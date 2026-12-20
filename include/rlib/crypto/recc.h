@@ -161,6 +161,14 @@ R_API rboolean r_ecc_key_get_q (const RCryptoKey * key, REcurveAffinePoint * q);
  * @param out       Output buffer.
  * @param outsize   On entry, capacity of @p out; on success, updated
  *                  to the number of bytes written.
+ * @return @c R_CRYPTO_OK on success;
+ *         @c R_CRYPTO_INVAL on NULL inputs, an off-curve or identity peer
+ *         point, or an identity shared point;
+ *         @c R_CRYPTO_WRONG_TYPE on a non-ECDH key or curve mismatch;
+ *         @c R_CRYPTO_BUFFER_TOO_SMALL when @p out is undersized;
+ *         @c R_CRYPTO_NOT_AVAILABLE when the crypto backend can't use @p priv;
+ *         @c R_CRYPTO_ERROR on a key without curve math, or an internal
+ *         failure.
  */
 R_API RCryptoResult r_ecdh_compute_shared (const RCryptoKey * priv,
     const RCryptoKey * peer_pub, ruint8 * out, rsize * outsize);

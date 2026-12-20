@@ -159,7 +159,9 @@ R_API rboolean r_ed448_key_get_pub (const RCryptoKey * key,
  * @return @c R_CRYPTO_OK on success;
  *         @c R_CRYPTO_INVAL on NULL inputs;
  *         @c R_CRYPTO_WRONG_TYPE on a non-Ed448 private key;
- *         @c R_CRYPTO_BUFFER_TOO_SMALL when @p sig is undersized.
+ *         @c R_CRYPTO_BUFFER_TOO_SMALL when @p sig is undersized;
+ *         @c R_CRYPTO_NOT_AVAILABLE when the crypto backend can't use @p key;
+ *         @c R_CRYPTO_SIGN_FAILED when the backend fails to sign.
  */
 R_API RCryptoResult r_ed448_sign (const RCryptoKey * key,
     rconstpointer msg, rsize msgsize,
@@ -181,8 +183,9 @@ R_API RCryptoResult r_ed448_sign (const RCryptoKey * key,
  *         @c R_CRYPTO_VERIFY_FAILED on a well-formed signature
  *         that fails the verify equation;
  *         @c R_CRYPTO_INVAL on NULL inputs / size mismatch /
- *         malformed @c R / @c S / public key;
- *         @c R_CRYPTO_WRONG_TYPE on a non-Ed448 key.
+ *         malformed @c R / @c S;
+ *         @c R_CRYPTO_WRONG_TYPE on a non-Ed448 key;
+ *         @c R_CRYPTO_NOT_AVAILABLE when the crypto backend can't use @p key.
  */
 R_API RCryptoResult r_ed448_verify (const RCryptoKey * key,
     rconstpointer msg, rsize msgsize,

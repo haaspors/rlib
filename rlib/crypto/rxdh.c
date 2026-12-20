@@ -96,13 +96,14 @@ static const RCryptoAlgoInfo g_xdh_key_info = {
   NULL, NULL, NULL, NULL, NULL
 };
 
-static rboolean
+static void
 r_xdh_key_setup (RXdhPubKey * key, const ruint8 * scalar)
 {
   const RXdhOps * ops = r_xdh_ops ();
 
-  return r_crypto_key_backend_init (&key->key, &ops->base) &&
-    ops->setup (key->key.state, key->curve_id, scalar);
+  if (!r_crypto_key_backend_init (&key->key, &ops->base) ||
+      !ops->setup (key->key.state, key->curve_id, scalar))
+    r_crypto_key_destroy (&key->key);
 }
 
 RCryptoKey *
@@ -150,11 +151,7 @@ r_xdh_priv_key_new (REcurveID curve, rconstpointer pub_u, rsize pub_u_size,
   r_memcpy (ret->pub.pub_u, pub_u, coord_bytes);
   r_memcpy (ret->scalar, scalar, coord_bytes);
 
-  if (!r_xdh_key_setup (&ret->pub, ret->scalar)) {
-    r_crypto_key_unref ((RCryptoKey *)ret);
-    return NULL;
-  }
-
+  r_xdh_key_setup (&ret->pub, ret->scalar);
   return (RCryptoKey *)ret;
 }
 
@@ -216,6 +213,7 @@ r_xdh_compute_shared (const RCryptoKey * priv, const RCryptoKey * peer_pub,
 {
   const RXdhPrivKey * me;
   const RXdhPubKey * peer;
+  RCryptoResult ret;
 
   if (R_UNLIKELY (priv == NULL || peer_pub == NULL))
     return R_CRYPTO_INVAL;
@@ -235,12 +233,11 @@ r_xdh_compute_shared (const RCryptoKey * priv, const RCryptoKey * peer_pub,
     return R_CRYPTO_WRONG_TYPE;
   if (*outsize < me->pub.coord_bytes)
     return R_CRYPTO_BUFFER_TOO_SMALL;
+  if (priv->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
 
   /* The backend reports the RFC 7748 §6 all-zero shared secret. */
-  if (!R_XDH_KEY_OPS (priv)->derive (priv->state, me->pub.curve_id, me->scalar,
-        peer->pub_u, out))
-    return R_CRYPTO_INVAL;
-
-  *outsize = me->pub.coord_bytes;
-  return R_CRYPTO_OK;
+  if ((ret = R_XDH_KEY_OPS (priv)->derive (priv->state, peer->pub_u, out)) == R_CRYPTO_OK)
+    *outsize = me->pub.coord_bytes;
+  return ret;
 }

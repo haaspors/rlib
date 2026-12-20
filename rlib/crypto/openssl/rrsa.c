@@ -48,6 +48,13 @@ r_ossl_rsa_setup (rpointer state, const RRsaKeyParams * params)
   rsize i, count = 2;
   rboolean ok;
 
+  /* Every operation fails for these. */
+  if (r_mpint_bits_used (params->n) > OPENSSL_RSA_MAX_MODULUS_BITS ||
+      !r_mpint_isodd (params->n) ||
+      r_mpint_ucmp (params->e, params->n) >= 0 ||
+      (r_mpint_bits_used (params->n) > 3072 && r_mpint_bits_used (params->e) > 64))
+    return FALSE;
+
   if (params->d != NULL) {
     count = 3;
     if (!r_mpint_iszero (params->p) && !r_mpint_iszero (params->q) &&
@@ -103,9 +110,10 @@ r_ossl_rsa_op (const ROsslRsa * s, rboolean private_op,
     return failed;
   buf = r_alloca (nbytes);
 
-  if ((private_op ? EVP_PKEY_decrypt_init (ctx) : EVP_PKEY_encrypt_init (ctx)) == 1 &&
-      EVP_PKEY_CTX_set_rsa_padding (ctx, RSA_NO_PADDING) == 1 &&
-      (private_op ? EVP_PKEY_decrypt (ctx, buf, &len, in + off, nbytes) :
+  if ((private_op ? EVP_PKEY_decrypt_init (ctx) : EVP_PKEY_encrypt_init (ctx)) != 1 ||
+      EVP_PKEY_CTX_set_rsa_padding (ctx, RSA_NO_PADDING) != 1) {
+    ret = R_CRYPTO_NOT_AVAILABLE;
+  } else if ((private_op ? EVP_PKEY_decrypt (ctx, buf, &len, in + off, nbytes) :
                     EVP_PKEY_encrypt (ctx, buf, &len, in + off, nbytes)) == 1 &&
       len == nbytes) {
     r_memset (out, 0, off);

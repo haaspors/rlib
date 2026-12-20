@@ -23,6 +23,7 @@
 
 typedef struct {
   EVP_PKEY * pkey;
+  REcurveID curve;
 } ROsslXdh;
 
 static const rchar *
@@ -58,6 +59,7 @@ r_ossl_xdh_setup (rpointer state, REcurveID curve, const ruint8 * scalar)
 {
   ROsslXdh * s = state;
 
+  s->curve = curve;
   return (s->pkey = r_ossl_xdh_pkey (curve, scalar, NULL)) != NULL;
 }
 
@@ -88,33 +90,31 @@ r_ossl_xdh_public_from_private (REcurveID curve, const ruint8 * scalar,
   return ok;
 }
 
-static rboolean
-r_ossl_xdh_derive (rconstpointer state, REcurveID curve, const ruint8 * scalar,
-    const ruint8 * peer_u, ruint8 * out)
+static RCryptoResult
+r_ossl_xdh_derive (rconstpointer state, const ruint8 * peer_u, ruint8 * out)
 {
   const ROsslXdh * s = state;
-  EVP_PKEY_CTX * ctx = NULL;
+  EVP_PKEY_CTX * ctx;
   EVP_PKEY * peer;
-  const rchar * name;
+  RCryptoResult ret = R_CRYPTO_ERROR;
   rsize size, len;
-  rboolean ok;
 
-  (void) scalar;
+  if (r_ossl_xdh_name (s->curve, &size) == NULL ||
+      (peer = r_ossl_xdh_pkey (s->curve, NULL, peer_u)) == NULL)
+    return R_CRYPTO_ERROR;
 
-  if ((name = r_ossl_xdh_name (curve, &size)) == NULL ||
-      (peer = r_ossl_xdh_pkey (curve, NULL, peer_u)) == NULL)
-    return FALSE;
-
-  /* Derivation fails on the all-zero shared secret. */
-  len = size;
-  ok = (ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) != NULL &&
-    EVP_PKEY_derive_init (ctx) == 1 &&
-    EVP_PKEY_derive_set_peer (ctx, peer) == 1 &&
-    EVP_PKEY_derive (ctx, out, &len) == 1 && len == size;
+  if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) != NULL &&
+      EVP_PKEY_derive_init (ctx) == 1 &&
+      EVP_PKEY_derive_set_peer (ctx, peer) == 1) {
+    /* Derivation fails on the all-zero shared secret. */
+    len = size;
+    ret = EVP_PKEY_derive (ctx, out, &len) == 1 && len == size ?
+      R_CRYPTO_OK : R_CRYPTO_INVAL;
+  }
 
   EVP_PKEY_CTX_free (ctx);
   EVP_PKEY_free (peer);
-  return ok;
+  return ret;
 }
 
 static const RXdhOps r_ossl_xdh = {

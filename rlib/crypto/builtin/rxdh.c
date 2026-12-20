@@ -22,17 +22,26 @@
 #include <rlib/crypto/recurve-montgomery.h>
 #include <rlib/rmem.h>
 
+typedef struct {
+  REcurveMontgomery curve;
+  const ruint8 * scalar;
+} RXdhBuiltin;
+
 static rboolean
 r_xdh_builtin_setup (rpointer state, REcurveID curve, const ruint8 * scalar)
 {
-  (void) scalar;
-  return r_ecurve_montgomery_init (state, curve);
+  RXdhBuiltin * s = state;
+
+  s->scalar = scalar;
+  return r_ecurve_montgomery_init (&s->curve, curve);
 }
 
 static void
 r_xdh_builtin_clear (rpointer state)
 {
-  r_ecurve_montgomery_clear (state);
+  RXdhBuiltin * s = state;
+
+  r_ecurve_montgomery_clear (&s->curve);
 }
 
 static rboolean
@@ -51,16 +60,17 @@ r_xdh_builtin_public_from_private (REcurveID curve, const ruint8 * scalar,
   return ok;
 }
 
-static rboolean
-r_xdh_builtin_derive (rconstpointer state, REcurveID curve, const ruint8 * scalar,
-    const ruint8 * peer_u, ruint8 * out)
+static RCryptoResult
+r_xdh_builtin_derive (rconstpointer state, const ruint8 * peer_u, ruint8 * out)
 {
-  (void) curve;
-  return r_ecurve_montgomery_ladder (out, scalar, peer_u, state);
+  const RXdhBuiltin * s = state;
+
+  return r_ecurve_montgomery_ladder (out, s->scalar, peer_u, &s->curve) ?
+    R_CRYPTO_OK : R_CRYPTO_INVAL;
 }
 
 static const RXdhOps r_xdh_builtin = {
-  { sizeof (REcurveMontgomery), r_xdh_builtin_clear },
+  { sizeof (RXdhBuiltin), r_xdh_builtin_clear },
   r_xdh_builtin_public_from_private,
   r_xdh_builtin_setup,
   r_xdh_builtin_derive,

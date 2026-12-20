@@ -19,6 +19,7 @@ rlibtest_sources = [
   'rclock.c',
   'rcpufeatures.c',
   'rcrc.c',
+  'rcryptobackend.c',
   'rcryptocert.c',
   'rcryptocipher.c',
   'rtruststore.c',
@@ -141,4 +142,3 @@ if host_machine.system() == 'android'
     link_with : librlib,
     install : false)
 endif
-

@@ -22,6 +22,7 @@
 
 #include <rlib/crypto/red25519.h>
 #include <rlib/crypto/red448.h>
+#include <rlib/crypto/recurve-edwards.h>
 
 #include <rlib/rmem.h>
 #include <rlib/rrand.h>
@@ -43,6 +44,7 @@ typedef struct {
 typedef struct {
   RCryptoAlgoInfo pub_info;
   RCryptoAlgoInfo priv_info;
+  REcurveID curve;
   ruint bits;
   rsize size;
   const ruint8 * order;   /* L, big-endian */
@@ -78,13 +80,13 @@ static const ruint8 ed448_L_be[56] = {
 static const REdDsaParams g_ed25519 = {
   { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, NULL, r_eddsa_verify_vt, NULL },
   { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt, NULL },
-  255, R_ED25519_PUB_KEY_SIZE, ed25519_L_be, sizeof (ed25519_L_be),
+  R_ECURVE_ID_X25519, 255, R_ED25519_PUB_KEY_SIZE, ed25519_L_be, sizeof (ed25519_L_be),
 };
 
 static const REdDsaParams g_ed448 = {
   { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, NULL, r_eddsa_verify_vt, NULL },
   { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt, NULL },
-  448, R_ED448_PUB_KEY_SIZE, ed448_L_be, sizeof (ed448_L_be),
+  R_ECURVE_ID_X448, 448, R_ED448_PUB_KEY_SIZE, ed448_L_be, sizeof (ed448_L_be),
 };
 
 static const REdDsaOps *
@@ -113,6 +115,20 @@ r_eddsa_s_is_canonical (const REdDsaParams * params, const ruint8 * s)
       return sb < lb;
   }
   return FALSE;
+}
+
+static rboolean
+r_eddsa_point_is_valid (const REdDsaParams * params, const ruint8 * enc)
+{
+  REcurveEdwards curve;
+  REcurveEdwardsPoint P;
+  rboolean ret;
+
+  if (!r_ecurve_edwards_init (&curve, params->curve))
+    return FALSE;
+  ret = r_ecurve_edwards_point_decode (&P, enc, &curve);
+  r_ecurve_edwards_clear (&curve);
+  return ret;
 }
 
 static void
@@ -144,6 +160,8 @@ r_eddsa_pub_key_new (const REdDsaParams * params, rconstpointer pub, rsize pubsi
 
   if (R_UNLIKELY (pub == NULL || pubsize != params->size))
     return NULL;
+  if (!r_eddsa_point_is_valid (params, pub))
+    return NULL;
   if ((ret = r_mem_new0 (REdDsaPubKey)) == NULL) return NULL;
 
   r_ref_init (&ret->key, r_eddsa_pub_key_free);
@@ -153,10 +171,8 @@ r_eddsa_pub_key_new (const REdDsaParams * params, rconstpointer pub, rsize pubsi
   r_memcpy (ret->pub_enc, pub, params->size);
 
   if (!r_crypto_key_backend_init (&ret->key, &ops->base) ||
-      !ops->setup_public (ret->key.state, ret->pub_enc)) {
-    r_crypto_key_unref ((RCryptoKey *)ret);
-    return NULL;
-  }
+      !ops->setup_public (ret->key.state, ret->pub_enc))
+    r_crypto_key_destroy (&ret->key);
 
   return (RCryptoKey *)ret;
 }
@@ -233,6 +249,8 @@ r_eddsa_sign (const REdDsaParams * params, const RCryptoKey * key,
     return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (*sigsize < 2 * params->size))
     return R_CRYPTO_BUFFER_TOO_SMALL;
+  if (key->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
 
   if ((ret = R_EDDSA_KEY_OPS (key)->sign (key->state, msg, msgsize, sig)) == R_CRYPTO_OK)
     *sigsize = 2 * params->size;
@@ -243,6 +261,8 @@ static RCryptoResult
 r_eddsa_verify (const REdDsaParams * params, const RCryptoKey * key,
     rconstpointer msg, rsize msgsize, rconstpointer sig, rsize sigsize)
 {
+  RCryptoResult ret;
+
   if (R_UNLIKELY (key == NULL || sig == NULL))
     return R_CRYPTO_INVAL;
   if (R_UNLIKELY (msg == NULL && msgsize != 0))
@@ -254,8 +274,15 @@ r_eddsa_verify (const REdDsaParams * params, const RCryptoKey * key,
     return R_CRYPTO_WRONG_TYPE;
   if (!r_eddsa_s_is_canonical (params, (const ruint8 *) sig + params->size))
     return R_CRYPTO_INVAL;
+  if (key->backend == NULL)
+    return r_eddsa_point_is_valid (params, sig) ? R_CRYPTO_NOT_AVAILABLE : R_CRYPTO_INVAL;
 
-  return R_EDDSA_KEY_OPS (key)->verify (key->state, msg, msgsize, sig);
+  /* Decoding R costs as much as a verify, so only a failed one pays for
+   * telling a malformed R from a signature that doesn't verify. */
+  ret = R_EDDSA_KEY_OPS (key)->verify (key->state, msg, msgsize, sig);
+  if (ret == R_CRYPTO_VERIFY_FAILED && !r_eddsa_point_is_valid (params, sig))
+    ret = R_CRYPTO_INVAL;
+  return ret;
 }
 
 /* The key operations of RCryptoAlgoInfo. EdDSA here is "pure": it signs the
