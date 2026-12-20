@@ -23,6 +23,12 @@ RTEST (rcipher, find_by_type, RTEST_FAST)
   r_assert_cmpptr (r_crypto_cipher_find_by_type (R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CTR, 128), !=, NULL);
   r_assert_cmpptr (r_crypto_cipher_find_by_type (R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CTR, 192), !=, NULL);
   r_assert_cmpptr (r_crypto_cipher_find_by_type (R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CTR, 256), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_type (R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CFB, 128), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_type (R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CFB, 192), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_type (R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CFB, 256), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_type (R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_OFB, 128), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_type (R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_OFB, 192), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_type (R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_OFB, 256), !=, NULL);
 }
 RTEST_END;
 
@@ -41,6 +47,12 @@ RTEST (rcipher, find_by_str, RTEST_FAST)
   r_assert_cmpptr (r_crypto_cipher_find_by_str ("AES-128-CTR"), !=, NULL);
   r_assert_cmpptr (r_crypto_cipher_find_by_str ("AES-192-CTR"), !=, NULL);
   r_assert_cmpptr (r_crypto_cipher_find_by_str ("AES-256-CTR"), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_str ("AES-128-CFB"), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_str ("AES-192-CFB"), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_str ("AES-256-CFB"), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_str ("AES-128-OFB"), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_str ("AES-192-OFB"), !=, NULL);
+  r_assert_cmpptr (r_crypto_cipher_find_by_str ("AES-256-OFB"), !=, NULL);
 }
 RTEST_END;
 
