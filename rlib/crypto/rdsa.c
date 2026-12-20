@@ -17,7 +17,7 @@
  */
 
 #include "config.h"
-#include "rcrypto-private.h"
+#include "rcrypto-backend-private.h"
 
 #include <rlib/crypto/rdsa.h>
 
@@ -35,23 +35,42 @@ typedef struct {
   rmpint y;
 } RDsaPubKey;
 
-/* Per-key Montgomery context for mod-q arithmetic. r_dsa_sign needs
- * a CT Mont context, R^2 mod q, the Fermat exponent (q - 2) and x in
- * Mont form on every call; precomputing these once at key construction
- * lets repeated signs by the same key skip the per-call setup work. */
 typedef struct {
   RDsaPubKey pub;
 
   rint32 ver;
   rmpint x;
-
-  RMpintFEMontCtx ctx_q;
-  RMpintFE mont_r_sq_q;
-  RMpintFE q_minus_2_fe;
-  RMpintFE x_M;
-  ruint q_minus_2_bits;
-  ruint q_bits;
 } RDsaPrivKey;
+
+#define R_DSA_KEY_OPS(k) ((const RDsaOps *) (k)->backend)
+
+static const RDsaOps *
+r_dsa_ops (void)
+{
+  return r_dsa_builtin_ops ();
+}
+
+/* Attach the backend once the key's fields are final; priv is NULL for a
+ * public key. A public key whose backend can't take it, or that lacks
+ * domain parameters, keeps no backend and can't verify. */
+static rboolean
+r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
+{
+  const RDsaOps * ops = r_dsa_ops ();
+  RDsaKeyParams params = { &pub->p, &pub->q, &pub->g, &pub->y,
+    priv != NULL ? &priv->x : NULL };
+
+  if (r_mpint_iszero (&pub->p) || r_mpint_iszero (&pub->q) ||
+      r_mpint_iszero (&pub->g))
+    return FALSE;
+  if (priv != NULL && !r_mpint_isodd (&pub->q))
+    return FALSE;
+  if (r_crypto_key_backend_init (&pub->key, &ops->base) &&
+      ops->setup (pub->key.state, &params))
+    return TRUE;
+  r_crypto_key_destroy (&pub->key);
+  return FALSE;
+}
 
 static void
 r_dsa_pub_key_free (rpointer data)
@@ -59,31 +78,13 @@ r_dsa_pub_key_free (rpointer data)
   RDsaPubKey * key;
 
   if ((key = data) != NULL) {
+    r_crypto_key_destroy ((RCryptoKey *)key);
     r_mpint_clear (&key->p);
     r_mpint_clear (&key->q);
     r_mpint_clear (&key->g);
     r_mpint_clear (&key->y);
-    r_crypto_key_destroy ((RCryptoKey *)key);
     r_free (key);
   }
-}
-
-/* FIPS 186-4 §4.6: the integer z fed to the sign/verify equations is
- * formed from the leftmost min(N, outlen) bits of the message hash,
- * where N is the bit length of q. The mpint is assumed uninitialised
- * on entry. */
-static void
-r_dsa_hash_to_mpint (rmpint * z, const rmpint * q,
-    const ruint8 * hash, rsize hashsize)
-{
-  ruint qbits = r_mpint_bits_used (q);
-  rsize hashbits = hashsize * 8;
-  rsize use_bits = qbits < hashbits ? qbits : hashbits;
-  rsize use_bytes = (use_bits + 7) / 8;
-
-  r_mpint_init_binary (z, hash, use_bytes);
-  if ((use_bits & 7) != 0)
-    r_mpint_shr (z, z, 8 - (use_bits & 7));
 }
 
 /* Decode Dss-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER } (RFC 3279
@@ -136,17 +137,6 @@ r_dsa_sign (const RCryptoKey * key, RPrng * prng, RMsgDigestType mdtype,
     rconstpointer hash, rsize hashsize, rpointer sig, rsize * sigsize)
 {
   const RDsaPrivKey * pk = (const RDsaPrivKey *)key;
-  rmpint k, r, s, z;
-  RMpintFE k_fe, k_M, kinv_M, z_fe, z_M, r_fe, r_M;
-  RMpintFE xr_M, zr_M, s_M, s_fe;
-  ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
-  RAsn1BinEncoder * enc = NULL;
-  ruint8 * sigbuf = NULL;
-  rsize qbytes, kbytes, sigbufsize;
-  ruint8 * kbuf;
-  rboolean own_prng = FALSE;
-  rboolean ok = FALSE;
-  RCryptoResult ret;
 
   (void) mdtype;  /* DSA signs the raw hash; mdtype is purely informational. */
 
@@ -157,134 +147,11 @@ r_dsa_sign (const RCryptoKey * key, RPrng * prng, RMsgDigestType mdtype,
   if (R_UNLIKELY (r_mpint_iszero (&pk->pub.p) || r_mpint_iszero (&pk->pub.q) ||
         r_mpint_iszero (&pk->pub.g) || r_mpint_iszero (&pk->x)))
     return R_CRYPTO_INVAL;
+  if (R_UNLIKELY (key->backend == NULL))
+    return R_CRYPTO_NOT_AVAILABLE;
 
-  if (prng == NULL) {
-    if ((prng = r_rand_prng_new ()) == NULL)
-      return R_CRYPTO_ERROR;
-    own_prng = TRUE;
-  } else {
-    r_prng_ref (prng);
-  }
-
-  /* Sample 64 extra bits beyond q before reducing — FIPS 186-4
-   * Appendix B.2.1's "Extra Random Bits" technique. Reducing N+64
-   * uniform bits modulo q drops the resulting bias on k from
-   * (2^N - q)/2^N down to ~2^-64, which is cryptographically
-   * negligible. The naive "sample N bits then reduce" approach skews
-   * the low end of [1, q-1] in a way that leaks a fraction of a bit
-   * per signature and stacks across many signatures. */
-  qbytes = (r_mpint_bits_used (&pk->pub.q) + 7) / 8;
-  kbytes = qbytes + 8;
-  kbuf = r_alloca (kbytes);
-
-  /* k is the per-signature secret nonce; everything derived from it
-   * (kinv_M, s_M, the FE temporaries) is equally sensitive. The
-   * rmpints want secure-clear so they don't linger in freed heap;
-   * the inline-storage FEs get memclear_secure'd at function exit.
-   * The mod-q Montgomery context and x_M are precomputed on the
-   * private key (cached in r_dsa_priv_key_precompute_cache) so this
-   * function doesn't pay the setup cost per signature. */
-  r_mpint_init_secure (&k);
-  r_mpint_init (&r);
-  r_mpint_init (&s);
-  r_dsa_hash_to_mpint (&z, &pk->pub.q, hash, hashsize);
-
-  /* z is loop-invariant - it depends only on the hash input, not on
-   * k - so the FE / Mont lift happens once outside the retry. */
-  r_mpint_fe_from_mpint (&z_fe, &z, pk->ctx_q.n_digits);
-  r_mpint_fe_mont_in (&z_M, &z_fe, &pk->mont_r_sq_q, &pk->ctx_q);
-
-  for (;;) {
-    do {
-      if (!r_prng_fill (prng, kbuf, kbytes))
-        goto cleanup;
-      r_mpint_set_binary (&k, kbuf, kbytes);
-      if (!r_mpint_mod (&k, &k, &pk->pub.q))
-        goto cleanup;
-    } while (r_mpint_iszero (&k));
-
-    /* r = (g^k mod p) mod q. The CT expmod processes exactly
-     * bit_count(q) bits of k regardless of k's actual value, so the
-     * iteration count doesn't leak k's bit length. */
-    if (!r_mpint_expmod_ct (&r, &pk->pub.g, &k, &pk->pub.p, pk->q_bits) ||
-        !r_mpint_mod (&r, &r, &pk->pub.q))
-      goto cleanup;
-    if (r_mpint_iszero (&r))
-      continue;
-
-    /* CT s = k^-1 * (z + x*r) mod q. All arithmetic runs through the
-     * fixed-width FE primitives; k^-1 uses Fermat instead of the
-     * extended-Euclidean ladder so the inversion itself no longer
-     * leaks k. The multiplicative blinding the old path used as
-     * defence-in-depth is dropped - the CT inverter is the actual
-     * fix. */
-    r_mpint_fe_from_mpint (&k_fe, &k, pk->ctx_q.n_digits);
-    r_mpint_fe_from_mpint (&r_fe, &r, pk->ctx_q.n_digits);
-    r_mpint_fe_mont_in (&k_M, &k_fe, &pk->mont_r_sq_q, &pk->ctx_q);
-    r_mpint_fe_mont_in (&r_M, &r_fe, &pk->mont_r_sq_q, &pk->ctx_q);
-    r_mpint_fe_invmod_mont (&kinv_M, &k_M, &pk->q_minus_2_fe,
-        pk->q_minus_2_bits, &pk->mont_r_sq_q, &pk->ctx_q);
-    r_mpint_fe_mul_mont (&xr_M, &pk->x_M, &r_M, &pk->ctx_q);
-    r_mpint_fe_add (&zr_M, &z_M, &xr_M, &pk->ctx_q);
-    r_mpint_fe_mul_mont (&s_M, &kinv_M, &zr_M, &pk->ctx_q);
-    r_mpint_fe_mont_out (&s_fe, &s_M, &pk->ctx_q);
-    if (!r_mpint_fe_to_mpint (&s, &s_fe, pk->ctx_q.n_digits))
-      goto cleanup;
-    if (!r_mpint_iszero (&s))
-      break;
-  }
-
-  /* Dss-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER } */
-  if ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)) == NULL)
-    goto cleanup;
-  if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) != R_ASN1_ENCODER_OK)
-    goto cleanup;
-  if (r_asn1_bin_encoder_add_integer_mpint (enc, &r) != R_ASN1_ENCODER_OK ||
-      r_asn1_bin_encoder_add_integer_mpint (enc, &s) != R_ASN1_ENCODER_OK) {
-    r_asn1_bin_encoder_end_constructed (enc);
-    goto cleanup;
-  }
-  r_asn1_bin_encoder_end_constructed (enc);
-
-  if ((sigbuf = r_asn1_bin_encoder_get_data (enc, &sigbufsize)) == NULL)
-    goto cleanup;
-
-  if (*sigsize < sigbufsize) {
-    ret = R_CRYPTO_BUFFER_TOO_SMALL;
-    goto cleanup_with_ret;
-  }
-  r_memcpy (sig, sigbuf, sigbufsize);
-  *sigsize = sigbufsize;
-  ok = TRUE;
-
-cleanup:
-  ret = ok ? R_CRYPTO_OK : R_CRYPTO_SIGN_FAILED;
-cleanup_with_ret:
-  r_free (sigbuf);
-  if (enc != NULL) r_asn1_bin_encoder_unref (enc);
-  r_mpint_clear (&k);
-  r_mpint_clear (&r);
-  r_mpint_clear (&s);
-  r_mpint_clear (&z);
-  /* Inline-storage FE temporaries derived from k live on the stack
-   * and would survive the function frame until overwritten; wipe
-   * them explicitly so they don't leak into a later allocation. The
-   * key-cached fields (ctx_q, mont_r_sq_q, q_minus_2_fe, x_M) stay
-   * around with the key and get wiped in r_dsa_priv_key_free. */
-  r_memclear_secure (&k_fe, sizeof (k_fe));
-  r_memclear_secure (&k_M, sizeof (k_M));
-  r_memclear_secure (&kinv_M, sizeof (kinv_M));
-  r_memclear_secure (&z_fe, sizeof (z_fe));
-  r_memclear_secure (&z_M, sizeof (z_M));
-  r_memclear_secure (&r_fe, sizeof (r_fe));
-  r_memclear_secure (&r_M, sizeof (r_M));
-  r_memclear_secure (&xr_M, sizeof (xr_M));
-  r_memclear_secure (&zr_M, sizeof (zr_M));
-  r_memclear_secure (&s_M, sizeof (s_M));
-  r_memclear_secure (&s_fe, sizeof (s_fe));
-  r_prng_unref (prng);
-  (void) own_prng;
-  return ret;
+  return R_DSA_KEY_OPS (key)->sign (key->state, prng, hash, hashsize,
+      sig, sigsize);
 }
 
 static RCryptoResult
@@ -292,7 +159,7 @@ r_dsa_verify (const RCryptoKey * key, RMsgDigestType mdtype,
     rconstpointer hash, rsize hashsize, rconstpointer sig, rsize sigsize)
 {
   const RDsaPubKey * pk = (const RDsaPubKey *)key;
-  rmpint r, s, z, w, u1, u2, gu1, yu2, v;
+  rmpint r, s;
   RCryptoResult ret = R_CRYPTO_VERIFY_FAILED;
 
   (void) mdtype;
@@ -311,34 +178,11 @@ r_dsa_verify (const RCryptoKey * key, RMsgDigestType mdtype,
       r_mpint_iszero (&s) || r_mpint_cmp (&s, &pk->q) >= 0)
     goto out;
 
-  r_dsa_hash_to_mpint (&z, &pk->q, hash, hashsize);
-  r_mpint_init (&w);
-  r_mpint_init (&u1);
-  r_mpint_init (&u2);
-  r_mpint_init (&gu1);
-  r_mpint_init (&yu2);
-  r_mpint_init (&v);
-
-  /* v = ((g^u1 * y^u2) mod p) mod q  where u1 = z*w, u2 = r*w, w = s^-1 mod q */
-  if (r_mpint_invmod (&w, &s, &pk->q) &&
-      r_mpint_mul (&u1, &z, &w) && r_mpint_mod (&u1, &u1, &pk->q) &&
-      r_mpint_mul (&u2, &r, &w) && r_mpint_mod (&u2, &u2, &pk->q) &&
-      r_mpint_expmod (&gu1, &pk->g, &u1, &pk->p) &&
-      r_mpint_expmod (&yu2, &pk->y, &u2, &pk->p) &&
-      r_mpint_mul (&v, &gu1, &yu2) &&
-      r_mpint_mod (&v, &v, &pk->p) &&
-      r_mpint_mod (&v, &v, &pk->q) &&
-      r_mpint_cmp (&v, &r) == 0) {
-    ret = R_CRYPTO_OK;
-  }
-
-  r_mpint_clear (&z);
-  r_mpint_clear (&w);
-  r_mpint_clear (&u1);
-  r_mpint_clear (&u2);
-  r_mpint_clear (&gu1);
-  r_mpint_clear (&yu2);
-  r_mpint_clear (&v);
+  if (R_UNLIKELY (key->backend == NULL))
+    ret = R_CRYPTO_NOT_AVAILABLE;
+  else
+    ret = R_DSA_KEY_OPS (key)->verify (key->state, hash, hashsize,
+        sig, sigsize, &r, &s);
 
 out:
   r_mpint_clear (&r);
@@ -419,52 +263,13 @@ r_dsa_pub_key_init (RCryptoKey * key, ruint bits)
   key->bits = bits;
 }
 
-/* Populate the per-key Montgomery cache (ctx_q, mont_r_sq_q,
- * q_minus_2_fe, q_bits, q_minus_2_bits, x_M) from pub.q + x. Callers
- * invoke this from each construction path once q and x are final.
- * Returns FALSE if q is even (Mont setup requires gcd(q, 2)=1) or
- * doesn't fit in the FE storage; for any real DSA key both hold. */
-static rboolean
-r_dsa_priv_key_precompute_cache (RDsaPrivKey * pk)
-{
-  rmpint q_minus_2;
-  RMpintFE x_fe;
-  rboolean ok = FALSE;
-
-  if (!r_mpint_fe_mont_ctx_init (&pk->ctx_q, &pk->pub.q))
-    return FALSE;
-  if (!r_mpint_fe_compute_r_squared (&pk->mont_r_sq_q, &pk->pub.q,
-        pk->ctx_q.n_digits))
-    return FALSE;
-
-  r_mpint_init (&q_minus_2);
-  if (r_mpint_sub_i32 (&q_minus_2, &pk->pub.q, 2)) {
-    r_mpint_fe_from_mpint (&pk->q_minus_2_fe, &q_minus_2, pk->ctx_q.n_digits);
-    pk->q_minus_2_bits = r_mpint_bits_used (&q_minus_2);
-    pk->q_bits = r_mpint_bits_used (&pk->pub.q);
-
-    r_mpint_fe_from_mpint (&x_fe, &pk->x, pk->ctx_q.n_digits);
-    r_mpint_fe_mont_in (&pk->x_M, &x_fe, &pk->mont_r_sq_q, &pk->ctx_q);
-    r_memclear_secure (&x_fe, sizeof (x_fe));
-    ok = TRUE;
-  }
-  r_mpint_clear (&q_minus_2);
-  return ok;
-}
-
 static void
 r_dsa_priv_key_free (rpointer data)
 {
   RDsaPrivKey * key;
 
   if ((key = data) != NULL) {
-    /* The cached FE fields hold values derived from the secret x (and
-     * the long-term modulus q); wipe before the freeing the struct so
-     * they don't linger on the heap. */
-    r_memclear_secure (&key->ctx_q, sizeof (key->ctx_q));
-    r_memclear_secure (&key->mont_r_sq_q, sizeof (key->mont_r_sq_q));
-    r_memclear_secure (&key->q_minus_2_fe, sizeof (key->q_minus_2_fe));
-    r_memclear_secure (&key->x_M, sizeof (key->x_M));
+    r_crypto_key_destroy ((RCryptoKey *)key);
     r_mpint_clear (&key->x);
     r_dsa_pub_key_free (key);
   }
@@ -500,6 +305,7 @@ r_dsa_pub_key_new_full (const rmpint * p, const rmpint * q,
       else            r_mpint_init (&ret->g);
       r_mpint_init_copy (&ret->y, y);
       r_dsa_pub_key_init (&ret->key, r_mpint_bits_used (&ret->y));
+      r_dsa_key_setup (ret, NULL);
     }
   } else {
     ret = NULL;
@@ -523,6 +329,7 @@ r_dsa_pub_key_new_binary (rconstpointer p, rsize psize,
       r_mpint_init_binary (&ret->g, g, gsize);
       r_mpint_init_binary (&ret->y, y, ysize);
       r_dsa_pub_key_init (&ret->key, r_mpint_bits_used (&ret->y));
+      r_dsa_key_setup (ret, NULL);
     }
   } else {
     ret = NULL;
@@ -546,7 +353,7 @@ r_dsa_priv_key_new (const rmpint * p, const rmpint * q,
       r_mpint_init_copy (&ret->pub.y, y);
       r_mpint_init_copy_secure (&ret->x, x);
       r_dsa_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.y));
-      if (!r_dsa_priv_key_precompute_cache (ret)) {
+      if (!r_dsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         return NULL;
       }
@@ -575,7 +382,7 @@ r_dsa_priv_key_new_binary (rconstpointer p, rsize psize,
       r_mpint_init_binary (&ret->pub.y, y, ysize);
       r_mpint_init_binary_secure (&ret->x, x, xsize);
       r_dsa_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.y));
-      if (!r_dsa_priv_key_precompute_cache (ret)) {
+      if (!r_dsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         return NULL;
       }
@@ -771,7 +578,7 @@ r_dsa_priv_key_new_gen (rsize L, rsize N, RPrng * prng)
   if (!r_mpint_expmod (&ret->pub.y, &ret->pub.g, &ret->x, &ret->pub.p))
     goto fail;
 
-  if (!r_dsa_priv_key_precompute_cache (ret))
+  if (!r_dsa_key_setup (&ret->pub, ret))
     goto fail;
 
   r_prng_unref (prng);
@@ -811,7 +618,7 @@ r_dsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
       ret = NULL;
     } else {
       r_dsa_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.y));
-      if (!r_dsa_priv_key_precompute_cache (ret)) {
+      if (!r_dsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         ret = NULL;
       }
