@@ -491,7 +491,7 @@ r_dsa_pub_key_new_full (const rmpint * p, const rmpint * q,
   RDsaPubKey * ret;
 
   if (y != NULL) {
-    if ((ret = r_mem_new (RDsaPubKey)) != NULL) {
+    if ((ret = r_mem_new0 (RDsaPubKey)) != NULL) {
       if (p != NULL)  r_mpint_init_copy (&ret->p, p);
       else            r_mpint_init (&ret->p);
       if (q != NULL)  r_mpint_init_copy (&ret->q, q);
@@ -517,7 +517,7 @@ r_dsa_pub_key_new_binary (rconstpointer p, rsize psize,
 
   if (p != NULL && psize > 0 && q != NULL && qsize > 0 &&
       g != NULL && gsize > 0 && y != NULL && ysize > 0) {
-    if ((ret = r_mem_new (RDsaPubKey)) != NULL) {
+    if ((ret = r_mem_new0 (RDsaPubKey)) != NULL) {
       r_mpint_init_binary (&ret->p, p, psize);
       r_mpint_init_binary (&ret->q, q, qsize);
       r_mpint_init_binary (&ret->g, g, gsize);

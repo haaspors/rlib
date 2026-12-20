@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "rcrypto-private.h"
+#include "rcrypto-backend-private.h"
 
 #include <rlib/crypto/rxdh.h>
 
@@ -26,13 +27,12 @@
 
 /* RFC 7748 §5: X25519 u and scalar are 32 bytes, X448 are 56. The
  * fixed-size storage in the key struct accommodates both - the actual
- * "live" length per key is curve->coord_bytes. */
+ * "live" length per key is coord_bytes. */
 #define R_XDH_MAX_COORD_BYTES   56
 
 typedef struct {
   RCryptoKey key;
   REcurveID curve_id;
-  REcurveMontgomery curve;
   rsize coord_bytes;
   ruint8 pub_u[R_XDH_MAX_COORD_BYTES];
 } RXdhPubKey;
@@ -41,6 +41,14 @@ typedef struct {
   RXdhPubKey pub;
   ruint8 scalar[R_XDH_MAX_COORD_BYTES];
 } RXdhPrivKey;
+
+#define R_XDH_KEY_OPS(k) ((const RXdhOps *) (k)->backend)
+
+static const RXdhOps *
+r_xdh_ops (void)
+{
+  return r_xdh_builtin_ops ();
+}
 
 static rsize
 r_xdh_coord_bytes_for (REcurveID curve)
@@ -58,7 +66,6 @@ r_xdh_pub_key_free (rpointer data)
   RXdhPubKey * key;
 
   if ((key = data) != NULL) {
-    r_ecurve_montgomery_clear (&key->curve);
     r_crypto_key_destroy ((RCryptoKey *)key);
     r_free (key);
   }
@@ -70,9 +77,8 @@ r_xdh_priv_key_free (rpointer data)
   RXdhPrivKey * key;
 
   if ((key = data) != NULL) {
-    r_memclear_secure (key->scalar, sizeof (key->scalar));
-    r_ecurve_montgomery_clear (&key->pub.curve);
     r_crypto_key_destroy ((RCryptoKey *)key);
+    r_memclear_secure (key->scalar, sizeof (key->scalar));
     r_free (key);
   }
 }
@@ -86,6 +92,15 @@ static const RCryptoAlgoInfo g_xdh_key_info = {
   NULL, NULL, NULL, NULL, NULL
 };
 
+static rboolean
+r_xdh_key_setup (RXdhPubKey * key, const ruint8 * scalar)
+{
+  const RXdhOps * ops = r_xdh_ops ();
+
+  return r_crypto_key_backend_init (&key->key, &ops->base) &&
+    ops->setup (key->key.state, key->curve_id, scalar);
+}
+
 RCryptoKey *
 r_xdh_pub_key_new (REcurveID curve, rconstpointer pub_u, rsize pub_u_size)
 {
@@ -97,19 +112,14 @@ r_xdh_pub_key_new (REcurveID curve, rconstpointer pub_u, rsize pub_u_size)
   if (pub_u_size != coord_bytes) return NULL;
 
   if ((ret = r_mem_new0 (RXdhPubKey)) == NULL) return NULL;
-  if (!r_ecurve_montgomery_init (&ret->curve, curve)) {
-    r_free (ret);
-    return NULL;
-  }
-
-  ret->curve_id = curve;
-  ret->coord_bytes = coord_bytes;
-  r_memcpy (ret->pub_u, pub_u, coord_bytes);
 
   r_ref_init (&ret->key, r_xdh_pub_key_free);
   ret->key.type = R_CRYPTO_PUBLIC_KEY;
   ret->key.algo = &g_xdh_key_info;
   ret->key.bits = (ruint)(coord_bytes * 8);
+  ret->curve_id = curve;
+  ret->coord_bytes = coord_bytes;
+  r_memcpy (ret->pub_u, pub_u, coord_bytes);
 
   return (RCryptoKey *)ret;
 }
@@ -126,20 +136,20 @@ r_xdh_priv_key_new (REcurveID curve, rconstpointer pub_u, rsize pub_u_size,
   if (pub_u_size != coord_bytes || scalarsize != coord_bytes) return NULL;
 
   if ((ret = r_mem_new0 (RXdhPrivKey)) == NULL) return NULL;
-  if (!r_ecurve_montgomery_init (&ret->pub.curve, curve)) {
-    r_free (ret);
-    return NULL;
-  }
-
-  ret->pub.curve_id = curve;
-  ret->pub.coord_bytes = coord_bytes;
-  r_memcpy (ret->pub.pub_u, pub_u, coord_bytes);
-  r_memcpy (ret->scalar, scalar, coord_bytes);
 
   r_ref_init (&ret->pub.key, r_xdh_priv_key_free);
   ret->pub.key.type = R_CRYPTO_PRIVATE_KEY;
   ret->pub.key.algo = &g_xdh_key_info;
   ret->pub.key.bits = (ruint)(coord_bytes * 8);
+  ret->pub.curve_id = curve;
+  ret->pub.coord_bytes = coord_bytes;
+  r_memcpy (ret->pub.pub_u, pub_u, coord_bytes);
+  r_memcpy (ret->scalar, scalar, coord_bytes);
+
+  if (!r_xdh_key_setup (&ret->pub, ret->scalar)) {
+    r_crypto_key_unref ((RCryptoKey *)ret);
+    return NULL;
+  }
 
   return (RCryptoKey *)ret;
 }
@@ -149,8 +159,6 @@ r_xdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
 {
   ruint8 scalar[R_XDH_MAX_COORD_BYTES];
   ruint8 pub_u[R_XDH_MAX_COORD_BYTES];
-  ruint8 basepoint[R_XDH_MAX_COORD_BYTES];
-  REcurveMontgomery curve_params;
   RCryptoKey * key = NULL;
   rsize coord_bytes;
 
@@ -162,25 +170,12 @@ r_xdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
     r_prng_ref (prng);
   }
 
-  if (!r_prng_fill (prng, scalar, coord_bytes))
-    goto cleanup;
+  /* The public value is computed on the clamped scalar, so storing the
+   * unclamped random bytes still gives the right key. */
+  if (r_prng_fill (prng, scalar, coord_bytes) &&
+      r_xdh_ops ()->public_from_private (curve, scalar, pub_u))
+    key = r_xdh_priv_key_new (curve, pub_u, coord_bytes, scalar, coord_bytes);
 
-  /* Derive the public u-coordinate from the random scalar against
-   * the base-point. The ladder clamps internally so storing the
-   * unclamped random scalar still gives the correct public key. */
-  if (!r_ecurve_montgomery_init (&curve_params, curve))
-    goto cleanup;
-  r_memset (basepoint, 0, sizeof (basepoint));
-  basepoint[0] = (curve == R_ECURVE_ID_X25519) ? 9u : 5u;
-  if (!r_ecurve_montgomery_ladder (pub_u, scalar, basepoint, &curve_params)) {
-    r_ecurve_montgomery_clear (&curve_params);
-    goto cleanup;
-  }
-  r_ecurve_montgomery_clear (&curve_params);
-
-  key = r_xdh_priv_key_new (curve, pub_u, coord_bytes, scalar, coord_bytes);
-
-cleanup:
   r_memclear_secure (scalar, sizeof (scalar));
   r_prng_unref (prng);
   return key;
@@ -237,9 +232,9 @@ r_xdh_compute_shared (const RCryptoKey * priv, const RCryptoKey * peer_pub,
   if (*outsize < me->pub.coord_bytes)
     return R_CRYPTO_BUFFER_TOO_SMALL;
 
-  /* The math layer surfaces the RFC 7748 §6 zero-shared check via
-   * its return value, so we don't have to inspect out. */
-  if (!r_ecurve_montgomery_ladder (out, me->scalar, peer->pub_u, &me->pub.curve))
+  /* The backend reports the RFC 7748 §6 all-zero shared secret. */
+  if (!R_XDH_KEY_OPS (priv)->derive (priv->state, me->pub.curve_id, me->scalar,
+        peer->pub_u, out))
     return R_CRYPTO_INVAL;
 
   *outsize = me->pub.coord_bytes;

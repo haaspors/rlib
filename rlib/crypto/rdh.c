@@ -181,7 +181,7 @@ r_dh_pub_key_new (const rmpint * p, const rmpint * g, const rmpint * y)
   if (R_UNLIKELY (p == NULL || g == NULL || y == NULL))
     return NULL;
 
-  if ((ret = r_mem_new (RDhPubKey)) != NULL) {
+  if ((ret = r_mem_new0 (RDhPubKey)) != NULL) {
     r_mpint_init_copy (&ret->p, p);
     r_mpint_init_copy (&ret->g, g);
     r_mpint_init_copy (&ret->y, y);
@@ -202,7 +202,7 @@ r_dh_pub_key_new_binary (rconstpointer p, rsize psize,
       y == NULL || ysize == 0))
     return NULL;
 
-  if ((ret = r_mem_new (RDhPubKey)) != NULL) {
+  if ((ret = r_mem_new0 (RDhPubKey)) != NULL) {
     r_mpint_init_binary (&ret->p, p, psize);
     r_mpint_init_binary (&ret->g, g, gsize);
     r_mpint_init_binary (&ret->y, y, ysize);
@@ -221,7 +221,7 @@ r_dh_priv_key_new (const rmpint * p, const rmpint * g,
   if (R_UNLIKELY (p == NULL || g == NULL || y == NULL || x == NULL))
     return NULL;
 
-  if ((ret = r_mem_new (RDhPrivKey)) != NULL) {
+  if ((ret = r_mem_new0 (RDhPrivKey)) != NULL) {
     ret->ver = 0;
     r_mpint_init_copy (&ret->pub.p, p);
     r_mpint_init_copy (&ret->pub.g, g);
@@ -245,7 +245,7 @@ r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
       y == NULL || ysize == 0 || x == NULL || xsize == 0))
     return NULL;
 
-  if ((ret = r_mem_new (RDhPrivKey)) != NULL) {
+  if ((ret = r_mem_new0 (RDhPrivKey)) != NULL) {
     ret->ver = 0;
     r_mpint_init_binary (&ret->pub.p, p, psize);
     r_mpint_init_binary (&ret->pub.g, g, gsize);
@@ -282,7 +282,7 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
     r_prng_ref (prng);
   }
 
-  if ((ret = r_mem_new (RDhPrivKey)) == NULL)
+  if ((ret = r_mem_new0 (RDhPrivKey)) == NULL)
     goto out;
 
   ret->ver = 0;
@@ -469,7 +469,7 @@ r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 
   if (R_UNLIKELY (dec == NULL || tlv == NULL))
     return NULL;
-  if ((ret = r_mem_new (RDhPrivKey)) == NULL)
+  if ((ret = r_mem_new0 (RDhPrivKey)) == NULL)
     return NULL;
 
   r_mpint_init (&ret->pub.p);

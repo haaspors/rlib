@@ -298,7 +298,7 @@ r_rsa_pub_key_new (const rmpint * n, const rmpint * e)
   RRsaPubKey * ret;
 
   if (n != NULL && e != NULL) {
-    if ((ret = r_mem_new (RRsaPubKey)) != NULL) {
+    if ((ret = r_mem_new0 (RRsaPubKey)) != NULL) {
       r_mpint_init_copy (&ret->n, n);
       r_mpint_init_copy (&ret->e, e);
       ret->padding = R_RSA_PADDING_PKCS1_V15;
@@ -318,7 +318,7 @@ r_rsa_pub_key_new_binary (rconstpointer n, rsize nsize,
   RRsaPubKey * ret;
 
   if (n != NULL && nsize > 0 && e != NULL && esize > 0) {
-    if ((ret = r_mem_new (RRsaPubKey)) != NULL) {
+    if ((ret = r_mem_new0 (RRsaPubKey)) != NULL) {
       r_mpint_init_binary (&ret->n, n, nsize);
       r_mpint_init_binary (&ret->e, e, esize);
       ret->padding = R_RSA_PADDING_PKCS1_V15;

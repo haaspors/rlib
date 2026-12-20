@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "rcrypto-private.h"
+#include "rcrypto-backend-private.h"
 
 #include <rlib/crypto/rdh.h>
 #include <rlib/crypto/rdsa.h>
@@ -33,10 +34,26 @@
 #include <rlib/rmemfile.h>
 #include <rlib/rstr.h>
 
+rboolean
+r_crypto_key_backend_init (RCryptoKey * key, const RCryptoKeyBackend * backend)
+{
+  key->backend = backend;
+  if (backend->statesize > 0)
+    return (key->state = r_malloc0 (backend->statesize)) != NULL;
+  return TRUE;
+}
+
 void
 r_crypto_key_destroy (RCryptoKey * key)
 {
-  (void) key;
+  if (key->backend != NULL && key->state != NULL) {
+    if (key->backend->clear != NULL)
+      key->backend->clear (key->state);
+    r_memclear_secure (key->state, key->backend->statesize);
+    r_free (key->state);
+  }
+  key->backend = NULL;
+  key->state = NULL;
 }
 
 RCryptoKeyType
