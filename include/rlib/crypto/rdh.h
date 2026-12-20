@@ -130,6 +130,10 @@ R_API RCryptoKey * r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
  *
  * Used by the PEM and X.509 import paths to materialise an
  * @ref RCryptoKey from a DER blob.
+ *
+ * @return The private key, or @c NULL on a malformed encoding, or when the
+ *         crypto backend refuses the group (OpenSSL takes an odd @c p of 512
+ *         bits or more).
  */
 R_API RCryptoKey * r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec,
     RAsn1BinTLV * tlv) R_ATTR_MALLOC;

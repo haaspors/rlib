@@ -365,7 +365,7 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
    * it lives (secure-cleared) in ret->x. */
   r_memclear_secure (xbuf, pbytes);
 
-  if (!r_mpint_expmod (&ret->pub.y, &ret->pub.g, &ret->x, &ret->pub.p)) {
+  if (!r_dh_ops ()->public_from_private (&ret->pub.p, &ret->pub.g, &ret->x, &ret->pub.y)) {
     r_dh_priv_key_free (ret);
     ret = NULL;
   } else {
@@ -511,7 +511,7 @@ r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 
   /* Recover y from (g, x, p) so the caller has a complete key without
    * having to compute it themselves. */
-  if (!r_mpint_expmod (&ret->pub.y, &ret->pub.g, &ret->x, &ret->pub.p)) {
+  if (!r_dh_ops ()->public_from_private (&ret->pub.p, &ret->pub.g, &ret->x, &ret->pub.y)) {
     r_dh_priv_key_free (ret);
     return NULL;
   }

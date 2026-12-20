@@ -572,6 +572,59 @@ RTEST (recdh, priv_key_rejects_out_of_range_scalar, RTEST_FAST)
 }
 RTEST_END;
 
+/* With d of zero_x the x-coordinate of Q starts with a zero byte. */
+static const struct { REcurveID id; ruint16 zero_x; } r_test_ecdh_curves[] = {
+  { R_ECURVE_ID_SECP192R1,  48 }, { R_ECURVE_ID_SECP224R1, 361 },
+  { R_ECURVE_ID_SECP256R1, 379 }, { R_ECURVE_ID_SECP384R1, 197 },
+  { R_ECURVE_ID_SECP521R1, 273 }, { R_ECURVE_ID_SECP256K1, 153 },
+};
+
+RTEST_LOOP (recdh, priv_key_computes_q, RTEST_FAST, 0, R_N_ELEMENTS (r_test_ecdh_curves))
+{
+  REcurve params;
+  rmpint d;
+  ruint8 scalar[66];
+  rsize size, i;
+  rboolean even = FALSE, odd = FALSE;
+
+  r_assert (r_ecurve_init (&params, r_test_ecdh_curves[__i].id));
+  size = (r_mpint_bits_used (&params.n) + 7) / 8;
+  r_mpint_init (&d);
+
+  for (i = 0; i < 6; i++) {
+    REcurveAffinePoint Q, expected;
+    RCryptoKey * key;
+
+    /* n - d gives the same x as d, and the other y. */
+    r_mpint_set_i32 (&d, i < 2 ? 1 : i < 4 ? 2 : r_test_ecdh_curves[__i].zero_x);
+    if (i % 2 != 0)
+      r_assert (r_mpint_sub (&d, &params.n, &d));
+    r_assert (r_mpint_to_binary_with_size (&d, scalar, size));
+
+    r_ecurve_point_init (&Q);
+    r_ecurve_point_init (&expected);
+    r_assert (r_ecurve_point_scalar_mul (&expected, &d, &params.G, &params));
+    if (r_mpint_isodd (&expected.y))
+      odd = TRUE;
+    else
+      even = TRUE;
+
+    r_assert_cmpptr ((key = r_ecdh_priv_key_new (r_test_ecdh_curves[__i].id, NULL, 0, scalar, size)), !=, NULL);
+    r_assert (r_ecc_key_get_q (key, &Q));
+    r_assert_cmpint (r_mpint_cmp (&Q.x, &expected.x), ==, 0);
+    r_assert_cmpint (r_mpint_cmp (&Q.y, &expected.y), ==, 0);
+    r_crypto_key_unref (key);
+
+    r_ecurve_point_clear (&Q);
+    r_ecurve_point_clear (&expected);
+  }
+  r_assert (even && odd);
+
+  r_mpint_clear (&d);
+  r_ecurve_clear (&params);
+}
+RTEST_END;
+
 RTEST (recdh, priv_key_new_rejects_mismatched_ecp_and_scalar, RTEST_FAST)
 {
   /* When both halves of a keypair are supplied, they have to match.

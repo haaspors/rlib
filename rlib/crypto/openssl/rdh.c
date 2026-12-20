@@ -38,27 +38,35 @@ r_ossl_dh_takes_modulus (const rmpint * p)
   return bits >= 512 && bits <= OPENSSL_DH_MAX_MODULUS_BITS && r_mpint_isodd (p);
 }
 
+/* Either y or x may be NULL. */
 static EVP_PKEY *
 r_ossl_dh_pkey (const rmpint * p, const rmpint * g, const rmpint * y,
     const rmpint * x)
 {
-  const rchar * names[] = {
-    OSSL_PKEY_PARAM_FFC_P, OSSL_PKEY_PARAM_FFC_G,
-    OSSL_PKEY_PARAM_PUB_KEY, OSSL_PKEY_PARAM_PRIV_KEY,
-  };
-  const rmpint * values[] = { p, g, y, x };
+  const rchar * names[4] = { OSSL_PKEY_PARAM_FFC_P, OSSL_PKEY_PARAM_FFC_G };
+  const rmpint * values[4] = { p, g };
   BIGNUM * bns[R_N_ELEMENTS (names)] = { NULL };
-  rsize i, count = x != NULL ? 4 : 3;
+  rsize i, count = 2, secret_from;
   OSSL_PARAM_BLD * bld;
   OSSL_PARAM * params = NULL;
   EVP_PKEY_CTX * ctx = NULL;
   EVP_PKEY * pkey = NULL;
   rboolean ok;
 
+  if (y != NULL) {
+    names[count] = OSSL_PKEY_PARAM_PUB_KEY;
+    values[count++] = y;
+  }
+  secret_from = count;
+  if (x != NULL) {
+    names[count] = OSSL_PKEY_PARAM_PRIV_KEY;
+    values[count++] = x;
+  }
+
   if ((bld = OSSL_PARAM_BLD_new ()) == NULL)
     return NULL;
   for (i = 0, ok = TRUE; ok && i < count; i++)
-    ok = r_ossl_param_push_mpint (bld, names[i], values[i], i == 3, &bns[i]);
+    ok = r_ossl_param_push_mpint (bld, names[i], values[i], i >= secret_from, &bns[i]);
 
   if (ok && (params = OSSL_PARAM_BLD_to_param (bld)) != NULL &&
       (ctx = EVP_PKEY_CTX_new_from_name (NULL, "DH", NULL)) != NULL &&
@@ -124,8 +132,31 @@ r_ossl_dh_derive (rconstpointer state, const rmpint * peer_y, ruint8 * out,
   return ret;
 }
 
+/* A provider has no operation for this, but y = g^x mod p is also what x
+ * derives with a peer whose public value is g. */
+static rboolean
+r_ossl_dh_public_from_private (const rmpint * p, const rmpint * g,
+    const rmpint * x, rmpint * y)
+{
+  ROsslDh s = { p, g, NULL };
+  rsize size = (r_mpint_bits_used (p) + 7) / 8;
+  ruint8 * buf;
+  rboolean ok;
+
+  if (!r_ossl_dh_takes_modulus (p))
+    return FALSE;
+
+  buf = r_alloca (size);
+  if ((ok = (s.pkey = r_ossl_dh_pkey (p, g, NULL, x)) != NULL &&
+        r_ossl_dh_derive (&s, g, buf, size) == R_CRYPTO_OK))
+    r_mpint_set_binary (y, buf, size);
+  EVP_PKEY_free (s.pkey);
+  return ok;
+}
+
 static const RDhOps r_ossl_dh = {
   { sizeof (ROsslDh), r_ossl_dh_clear },
+  r_ossl_dh_public_from_private,
   r_ossl_dh_setup,
   r_ossl_dh_derive,
 };

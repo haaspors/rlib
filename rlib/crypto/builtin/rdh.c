@@ -50,8 +50,16 @@ r_dh_builtin_derive (rconstpointer state, const rmpint * peer_y,
   return ret;
 }
 
+static rboolean
+r_dh_builtin_public_from_private (const rmpint * p, const rmpint * g,
+    const rmpint * x, rmpint * y)
+{
+  return r_mpint_expmod (y, g, x, p);
+}
+
 static const RDhOps g__r_dh_builtin_ops = {
   { sizeof (RDhBuiltin), NULL },
+  r_dh_builtin_public_from_private,
   r_dh_builtin_setup,
   r_dh_builtin_derive,
 };
