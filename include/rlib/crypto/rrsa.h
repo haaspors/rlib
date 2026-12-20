@@ -304,6 +304,10 @@ R_API RCryptoResult r_rsa_pkcs1v1_5_decrypt_implicit (const RCryptoKey * key,
  * @brief RSASSA-PKCS1-v1_5 sign over message bytes.
  *
  * Hashes @p msg with @p mdtype, then signs the resulting digest.
+ *
+ * @note @p prng supplies the blinding factor for the private-key
+ * operation. The OpenSSL crypto backend blinds with its own generator
+ * and ignores @p prng.
  */
 R_API RCryptoResult r_rsa_pkcs1v1_5_sign_msg (const RCryptoKey * key, RPrng * prng,
     RMsgDigestType mdtype, rconstpointer msg, rsize msgsize,
@@ -367,7 +371,9 @@ R_API RCryptoResult r_rsa_pkcs1v1_5_verify_hash (const RCryptoKey * key,
  * @p mdtype. The mask-generation function is MGF1 with the same @p mdtype and
  * the salt length equals the digest length (@c sLen = @c hLen) -- the profile
  * TLS 1.3 @c rsa_pss_rsae_* uses. @p prng supplies the random salt and the
- * blinding factor, so it must be cryptographically secure.
+ * blinding factor, so it must be cryptographically secure. The OpenSSL
+ * crypto backend blinds with its own generator, but still takes the salt
+ * from @p prng.
  *
  * @param key Private RSA key.
  * @param prng Cryptographically secure PRNG for the salt / blinding.

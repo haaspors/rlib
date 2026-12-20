@@ -215,7 +215,11 @@ typedef struct {
       const ruint8 * in, ruint8 * out, rsize size);
 } RRsaOps;
 
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+R_API_HIDDEN const RRsaOps * r_rsa_openssl_ops (void);
+#else
 R_API_HIDDEN const RRsaOps * r_rsa_builtin_ops (void);
+#endif
 
 R_END_DECLS
 
