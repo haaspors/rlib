@@ -59,7 +59,11 @@ typedef struct {
 static const REccOps *
 r_ecc_ops (void)
 {
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  return r_ecc_openssl_ops ();
+#else
   return r_ecc_builtin_ops ();
+#endif
 }
 
 /* Attach the backend once pub->curve / Q (and d) are final. A key whose

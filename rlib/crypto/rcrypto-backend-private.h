@@ -184,7 +184,11 @@ typedef struct {
       ruint8 * out);
 } REccOps;
 
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+R_API_HIDDEN const REccOps * r_ecc_openssl_ops (void);
+#else
 R_API_HIDDEN const REccOps * r_ecc_builtin_ops (void);
+#endif
 
 R_END_DECLS
 
