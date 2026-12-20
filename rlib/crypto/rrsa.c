@@ -208,8 +208,7 @@ r_rsa_ops (void)
 }
 
 /* Attach the backend once the key's fields are final; priv is NULL for a
- * public key. A public key whose backend can't take it keeps no backend,
- * and its operations return R_CRYPTO_NOT_AVAILABLE. */
+ * public key. Returns FALSE only for a private key rlib itself rejects. */
 static rboolean
 r_rsa_key_setup (RRsaPubKey * pub, const RRsaPrivKey * priv)
 {
@@ -226,11 +225,10 @@ r_rsa_key_setup (RRsaPubKey * pub, const RRsaPrivKey * priv)
     params.dq = &priv->dq;
     params.qp = &priv->qp;
   }
-  if (r_crypto_key_backend_init (&pub->key, &ops->base) &&
-      ops->setup (pub->key.state, &params))
-    return TRUE;
-  r_crypto_key_destroy (&pub->key);
-  return FALSE;
+  if (!r_crypto_key_backend_init (&pub->key, &ops->base) ||
+      !ops->setup (pub->key.state, &params))
+    r_crypto_key_destroy (&pub->key);
+  return TRUE;
 }
 
 static void

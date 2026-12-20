@@ -29,6 +29,15 @@ typedef struct {
   EVP_PKEY * pkey;
 } ROsslDh;
 
+/* Derivation fails for any other p. */
+static rboolean
+r_ossl_dh_takes_modulus (const rmpint * p)
+{
+  ruint bits = r_mpint_bits_used (p);
+
+  return bits >= 512 && bits <= OPENSSL_DH_MAX_MODULUS_BITS && r_mpint_isodd (p);
+}
+
 static EVP_PKEY *
 r_ossl_dh_pkey (const rmpint * p, const rmpint * g, const rmpint * y,
     const rmpint * x)
@@ -72,6 +81,8 @@ r_ossl_dh_setup (rpointer state, const RDhKeyParams * params)
 {
   ROsslDh * s = state;
 
+  if (!r_ossl_dh_takes_modulus (params->p))
+    return FALSE;
   s->p = params->p;
   s->g = params->g;
   return (s->pkey = r_ossl_dh_pkey (params->p, params->g, params->y, params->x)) != NULL;
@@ -93,20 +104,24 @@ r_ossl_dh_derive (rconstpointer state, const rmpint * peer_y, ruint8 * out,
   EVP_PKEY_CTX * ctx = NULL;
   EVP_PKEY * peer;
   rsize len = size;
-  rboolean ok;
+  RCryptoResult ret = R_CRYPTO_ERROR;
 
   if ((peer = r_ossl_dh_pkey (s->p, s->g, peer_y, NULL)) == NULL)
     return R_CRYPTO_ERROR;
 
-  ok = (ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) != NULL &&
-    EVP_PKEY_derive_init (ctx) == 1 &&
-    EVP_PKEY_CTX_set_dh_pad (ctx, 1) == 1 &&
-    EVP_PKEY_derive_set_peer (ctx, peer) == 1 &&
-    EVP_PKEY_derive (ctx, out, &len) == 1 && len == size;
+  if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) == NULL) {
+    ret = R_CRYPTO_ERROR;
+  } else if (EVP_PKEY_derive_init (ctx) != 1 ||
+      EVP_PKEY_CTX_set_dh_pad (ctx, 1) != 1) {
+    ret = R_CRYPTO_NOT_AVAILABLE;
+  } else if (EVP_PKEY_derive_set_peer (ctx, peer) == 1 &&
+      EVP_PKEY_derive (ctx, out, &len) == 1 && len == size) {
+    ret = R_CRYPTO_OK;
+  }
 
   EVP_PKEY_CTX_free (ctx);
   EVP_PKEY_free (peer);
-  return ok ? R_CRYPTO_OK : R_CRYPTO_ERROR;
+  return ret;
 }
 
 static const RDhOps r_ossl_dh = {

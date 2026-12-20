@@ -19,8 +19,6 @@
 #include "config.h"
 #include "../rcrypto-backend-private.h"
 
-#include <rlib/crypto/recurve-edwards.h>
-
 #include <openssl/evp.h>
 
 typedef struct {
@@ -29,13 +27,12 @@ typedef struct {
 
 typedef struct {
   const rchar * name;
-  REcurveID curve;
   rsize keysize;
   rsize sigsize;
 } ROsslEdDsaAlgo;
 
-static const ROsslEdDsaAlgo r_ossl_ed25519_algo = { "ED25519", R_ECURVE_ID_X25519, 32, 64 };
-static const ROsslEdDsaAlgo r_ossl_ed448_algo = { "ED448", R_ECURVE_ID_X448, 57, 114 };
+static const ROsslEdDsaAlgo r_ossl_ed25519_algo = { "ED25519", 32, 64 };
+static const ROsslEdDsaAlgo r_ossl_ed448_algo = { "ED448", 57, 114 };
 
 static void
 r_ossl_eddsa_clear (rpointer state)
@@ -45,22 +42,13 @@ r_ossl_eddsa_clear (rpointer state)
   EVP_PKEY_free (s->pkey);
 }
 
-/* Raw public keys are not checked to be on the curve when imported. */
 static rboolean
 r_ossl_eddsa_setup_public (const ROsslEdDsaAlgo * algo, rpointer state,
     const ruint8 * pub)
 {
   ROsslEdDsa * s = state;
-  REcurveEdwards curve;
-  REcurveEdwardsPoint A;
-  rboolean ok;
 
-  if (!r_ecurve_edwards_init (&curve, algo->curve))
-    return FALSE;
-  ok = r_ecurve_edwards_point_decode (&A, pub, &curve);
-  r_ecurve_edwards_clear (&curve);
-
-  return ok && (s->pkey = EVP_PKEY_new_raw_public_key_ex (NULL, algo->name,
+  return (s->pkey = EVP_PKEY_new_raw_public_key_ex (NULL, algo->name,
           NULL, pub, algo->keysize)) != NULL;
 }
 

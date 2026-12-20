@@ -55,8 +55,8 @@ r_dsa_ops (void)
 }
 
 /* Attach the backend once the key's fields are final; priv is NULL for a
- * public key. A public key whose backend can't take it, or that lacks
- * domain parameters, keeps no backend and can't verify. */
+ * public key. Returns FALSE for a key rlib itself rejects; a public key
+ * without domain parameters is kept, without a backend. */
 static rboolean
 r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
 {
@@ -69,11 +69,10 @@ r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
     return FALSE;
   if (priv != NULL && !r_mpint_isodd (&pub->q))
     return FALSE;
-  if (r_crypto_key_backend_init (&pub->key, &ops->base) &&
-      ops->setup (pub->key.state, &params))
-    return TRUE;
-  r_crypto_key_destroy (&pub->key);
-  return FALSE;
+  if (!r_crypto_key_backend_init (&pub->key, &ops->base) ||
+      !ops->setup (pub->key.state, &params))
+    r_crypto_key_destroy (&pub->key);
+  return TRUE;
 }
 
 static void

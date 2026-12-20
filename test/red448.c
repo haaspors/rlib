@@ -207,6 +207,19 @@ RTEST (red448, verify_rejects_tampered_signature, RTEST_FAST)
   ret = r_ed448_verify (pub, t2_msg, sizeof (t2_msg), bad_sig, 114);
   r_assert (ret == R_CRYPTO_INVAL || ret == R_CRYPTO_VERIFY_FAILED);
 
+  /* y = 2 is canonical but not on the curve: malformed on every backend. */
+  r_memcpy (bad_sig, t2_sig, 114);
+  r_memset (bad_sig, 0, 57);
+  bad_sig[0] = 2;
+  r_assert_cmpint (r_ed448_verify (pub, t2_msg, sizeof (t2_msg), bad_sig, 114),
+      ==, R_CRYPTO_INVAL);
+
+  /* y = 1 is the neutral element, x = 0, which has no negative. */
+  bad_sig[0] = 1;
+  bad_sig[56] = 0x80;
+  r_assert_cmpint (r_ed448_verify (pub, t2_msg, sizeof (t2_msg), bad_sig, 114),
+      ==, R_CRYPTO_INVAL);
+
   r_crypto_key_unref (pub);
 }
 RTEST_END;

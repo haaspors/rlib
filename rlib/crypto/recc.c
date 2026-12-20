@@ -66,19 +66,15 @@ r_ecc_ops (void)
 #endif
 }
 
-/* Attach the backend once pub->curve / Q (and d) are final. A key whose
- * backend can't take it keeps no backend, and signing, verifying and
- * deriving then return R_CRYPTO_NOT_AVAILABLE. */
-static rboolean
+/* Attach the backend once pub->curve / Q (and d) are final. */
+static void
 r_ecc_key_setup (REccPubKey * pub, RCryptoAlgorithm algo, const rmpint * d)
 {
   const REccOps * ops = r_ecc_ops ();
 
-  if (r_crypto_key_backend_init (&pub->key, &ops->base) &&
-      ops->setup (pub->key.state, algo, pub->namedcurve, &pub->curve, &pub->Q, d))
-    return TRUE;
-  r_crypto_key_destroy (&pub->key);
-  return FALSE;
+  if (!r_crypto_key_backend_init (&pub->key, &ops->base) ||
+      !ops->setup (pub->key.state, algo, pub->namedcurve, &pub->curve, &pub->Q, d))
+    r_crypto_key_destroy (&pub->key);
 }
 
 /* Forward declarations - the algo-info structs in the key-init helpers
@@ -664,10 +660,8 @@ r_ecc_priv_key_new_full (REcurveID curve, RCryptoAlgorithm algo,
     goto fail;
   ret->scalarsize = scalarsize;
 
-  /* ECDSA stays lenient here, as for the public point above. */
-  if (ret->pub.has_math &&
-      !r_ecc_key_setup (&ret->pub, algo, &ret->d) && is_ecdh)
-    goto fail;
+  if (ret->pub.has_math)
+    r_ecc_key_setup (&ret->pub, algo, &ret->d);
 
   r_ref_init (&ret->pub.key, r_ecc_priv_key_free);
   ret->pub.key.type = R_CRYPTO_PRIVATE_KEY;
@@ -829,10 +823,7 @@ r_ecdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
 
   r_memclear_secure (dbuf, dbytes);
   r_prng_unref (prng);
-  if (!r_ecc_key_setup (&ret->pub, R_CRYPTO_ALGO_ECDH, &ret->d)) {
-    r_crypto_key_unref (&ret->pub.key);
-    return NULL;
-  }
+  r_ecc_key_setup (&ret->pub, R_CRYPTO_ALGO_ECDH, &ret->d);
   return (RCryptoKey *) ret;
 
 fail:

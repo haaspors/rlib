@@ -116,7 +116,15 @@ R_API_HIDDEN const RCryptoCipherOps * r_chacha20_poly1305_builtin_ops (const RCr
 /* Keys. The front-end key keeps the key material, which its getters and
  * export need. A backend may add statesize bytes of state, allocated zeroed
  * by r_crypto_key_backend_init; r_crypto_key_destroy calls clear and wipes
- * it. Each algorithm family's ops struct starts with this. */
+ * it. Each algorithm family's ops struct starts with this.
+ *
+ * The front-end does all validation. A key fails to construct only when
+ * that validation rejects it, or when the backend must compute part of the
+ * key (a public value from a private one) and can't. Any other setup
+ * refusal, e.g. a size a FIPS provider won't take, leaves the key without a
+ * backend, and its operations return R_CRYPTO_NOT_AVAILABLE; so does an
+ * operation the backend refuses at call time. There is no fallback to the
+ * builtin backend. */
 struct RCryptoKeyBackend {
   rsize statesize;
   void (*clear) (rpointer state);
@@ -126,15 +134,15 @@ R_API_HIDDEN rboolean r_crypto_key_backend_init (RCryptoKey * key,
     const RCryptoKeyBackend * backend);
 
 /* X25519 / X448. Only private keys have a backend; setup gets the private
- * scalar. Scalars and u-coordinates are little-endian, 32 or 56 bytes.
- * derive returns FALSE for the all-zero shared secret. */
+ * scalar, which stays valid for the lifetime of the state. Scalars and
+ * u-coordinates are little-endian, 32 or 56 bytes. derive returns
+ * R_CRYPTO_INVAL for the all-zero shared secret. */
 typedef struct {
   RCryptoKeyBackend base;
   rboolean (*public_from_private) (REcurveID curve, const ruint8 * scalar,
       ruint8 * pub_u);
   rboolean (*setup) (rpointer state, REcurveID curve, const ruint8 * scalar);
-  rboolean (*derive) (rconstpointer state, REcurveID curve, const ruint8 * scalar,
-      const ruint8 * peer_u, ruint8 * out);
+  RCryptoResult (*derive) (rconstpointer state, const ruint8 * peer_u, ruint8 * out);
 } RXdhOps;
 
 #ifdef R_CRYPTO_BACKEND_OPENSSL
@@ -145,8 +153,9 @@ R_API_HIDDEN const RXdhOps * r_xdh_builtin_ops (void);
 
 /* Ed25519 / Ed448 (RFC 8032): 32 or 57 byte seeds and public keys, 64 or
  * 114 byte signatures. setup_private derives the public key encoding into
- * pub; setup_public rejects an encoding that is not a curve point. The
- * front-end has checked that S is canonical before verify. */
+ * pub. The front-end has checked that the public key decodes to a curve
+ * point and that S is canonical. verify reports an R that doesn't decode as
+ * R_CRYPTO_INVAL or R_CRYPTO_VERIFY_FAILED, and never accepts it. */
 typedef struct {
   RCryptoKeyBackend base;
   rboolean (*setup_public) (rpointer state, const ruint8 * pub);

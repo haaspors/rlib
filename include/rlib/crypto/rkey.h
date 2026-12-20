@@ -55,6 +55,12 @@
  *
  * Keys are reference-counted (@c r_crypto_key_ref / @c _unref);
  * destructors wipe key material with @c r_memclear_secure.
+ *
+ * A key the selected crypto backend refuses, e.g. a size outside what an
+ * OpenSSL FIPS provider allows, still constructs when rlib itself accepts
+ * it, unless the backend is needed to compute part of the key.
+ * Its operations then return @c R_CRYPTO_NOT_AVAILABLE,
+ * as does an operation the backend refuses at call time.
  */
 
 R_BEGIN_DECLS
@@ -100,7 +106,7 @@ typedef enum {
 typedef enum {
   R_CRYPTO_OK                     = 0,    /**< @brief Operation succeeded. */
   R_CRYPTO_INVAL,                         /**< @brief Invalid input (NULL pointer, malformed encoding, etc.). */
-  R_CRYPTO_NOT_AVAILABLE,                 /**< @brief Operation is not supported by this key / algorithm. */
+  R_CRYPTO_NOT_AVAILABLE,                 /**< @brief Operation is not supported by this key / algorithm, or by the crypto backend. */
   R_CRYPTO_BUFFER_TOO_SMALL,              /**< @brief Output buffer too small for the result. */
   R_CRYPTO_WRONG_TYPE,                    /**< @brief Wrong key type for the requested operation (e.g. signing with a public key). */
   R_CRYPTO_WRONG_SIZE,                    /**< @brief Operand size does not match the key's natural size. */
