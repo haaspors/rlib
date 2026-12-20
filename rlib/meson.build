@@ -143,9 +143,9 @@ configure_file(input : 'rconfig.h.meson', output : 'rconfig.h',
 librlib = build_target(rlib_name,
   sources : [ rlib_sources ],
   include_directories : inc,
-  dependencies : [ libm, libdl, libthread, librt, libwin, libmac ],
+  dependencies : [ libm, libdl, libthread, librt, libwin, libmac, libcrypto ],
   version : rlib_version,
-  c_args : [ '-DRLIB_COMPILATION' ],
+  c_args : [ '-DRLIB_COMPILATION' ] + rlib_crypto_args,
   install : true,
   target_type : rlib_build_target)
 

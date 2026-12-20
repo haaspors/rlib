@@ -38,6 +38,7 @@ So a green local Linux build is not enough for code that touches platform-specif
 meson setup _build_asan  -Db_sanitize=address,undefined -Db_lundef=false -Dc_args=-fno-sanitize=function
 meson setup _build_mingw --cross-file cross/mingw-w64-x86_64.ini
 meson setup _build_android_aarch64 --cross-file cross/android-aarch64.ini   # NDK clang on PATH
+meson setup _build_openssl -Dcrypto_backend=openssl                         # libcrypto >= 3.5
 ```
 
 The sanitizer build emits warnings the plain build does not, e.g. `-Wmaybe-uninitialized`.
