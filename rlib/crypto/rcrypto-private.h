@@ -52,12 +52,16 @@ typedef struct {
   RCryptoKeyExportAsn1 export;
 } RCryptoAlgoInfo;
 
+typedef struct RCryptoKeyBackend RCryptoKeyBackend;
+
 struct RCryptoKey {
   RRef ref;
   RCryptoKeyType type;
   ruint bits;
 
   const RCryptoAlgoInfo * algo;
+  const RCryptoKeyBackend * backend;
+  rpointer state;
 };
 
 struct RCryptoCert {

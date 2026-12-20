@@ -24,7 +24,10 @@
 
 #include <rlib/rtypes.h>
 
+#include "rcrypto-private.h"
+
 #include <rlib/crypto/rcipher.h>
+#include <rlib/crypto/recurve.h>
 #include <rlib/crypto/rmsgdigest.h>
 
 R_BEGIN_DECLS
@@ -109,6 +112,32 @@ R_API_HIDDEN const RCryptoCipherOps * r_crypto_cipher_builtin_ops (const RCrypto
 R_API_HIDDEN const RCryptoCipherOps * r_aes_builtin_ops (const RCryptoCipherInfo * info);
 R_API_HIDDEN const RCryptoCipherOps * r_chacha20_poly1305_builtin_ops (const RCryptoCipherInfo * info);
 #endif
+
+/* Keys. The front-end key keeps the key material, which its getters and
+ * export need. A backend may add statesize bytes of state, allocated zeroed
+ * by r_crypto_key_backend_init; r_crypto_key_destroy calls clear and wipes
+ * it. Each algorithm family's ops struct starts with this. */
+struct RCryptoKeyBackend {
+  rsize statesize;
+  void (*clear) (rpointer state);
+};
+
+R_API_HIDDEN rboolean r_crypto_key_backend_init (RCryptoKey * key,
+    const RCryptoKeyBackend * backend);
+
+/* X25519 / X448. Only private keys have a backend; setup gets the private
+ * scalar. Scalars and u-coordinates are little-endian, 32 or 56 bytes.
+ * derive returns FALSE for the all-zero shared secret. */
+typedef struct {
+  RCryptoKeyBackend base;
+  rboolean (*public_from_private) (REcurveID curve, const ruint8 * scalar,
+      ruint8 * pub_u);
+  rboolean (*setup) (rpointer state, REcurveID curve, const ruint8 * scalar);
+  rboolean (*derive) (rconstpointer state, REcurveID curve, const ruint8 * scalar,
+      const ruint8 * peer_u, ruint8 * out);
+} RXdhOps;
+
+R_API_HIDDEN const RXdhOps * r_xdh_builtin_ops (void);
 
 R_END_DECLS
 
