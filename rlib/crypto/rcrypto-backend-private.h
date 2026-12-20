@@ -157,8 +157,13 @@ typedef struct {
       const ruint8 * sig);
 } REdDsaOps;
 
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+R_API_HIDDEN const REdDsaOps * r_ed25519_openssl_ops (void);
+R_API_HIDDEN const REdDsaOps * r_ed448_openssl_ops (void);
+#else
 R_API_HIDDEN const REdDsaOps * r_ed25519_builtin_ops (void);
 R_API_HIDDEN const REdDsaOps * r_ed448_builtin_ops (void);
+#endif
 
 R_END_DECLS
 

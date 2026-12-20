@@ -45,10 +45,9 @@
  * 57 bytes and the signature to 114 bytes (@c R || @c S, both
  * little-endian).
  *
- * Private keys carry a 57-byte seed plus the cached clamped
- * scalar @c s and the @c prefix half derived once at key
- * construction via @c SHAKE256(seed, 114); the cached values let
- * the sign path skip the seed-hash setup on every call.
+ * Private keys carry a 57-byte seed, from which the clamped scalar
+ * @c s and the nonce @c prefix are derived via
+ * @c SHAKE256(seed, 114).
  *
  * RFC 8032 §5.2 takes a context parameter that gets folded into a
  * @c dom4(F, C) domain-separation prefix on every sign / verify
@@ -57,11 +56,13 @@
  * in place to support exposing a caller-supplied context as a
  * small additive follow-up.
  *
- * Verification follows RFC 8032 §5.2.7 with the cofactored
- * equation @c [4]SB == [4]R + [4]kA. The @c S field of the
- * signature is rejected when it is not in the canonical range
- * @c [0, L); the public key is rejected on a non-canonical
- * encoding.
+ * Verification follows RFC 8032 §5.2.7. The builtin backend uses the
+ * cofactored equation @c [4]SB == [4]R + [4]kA; the OpenSSL backend
+ * checks the equation its own way, which agrees on every signature an
+ * RFC 8032 signer produces but may differ on crafted small-order
+ * inputs. A signature is rejected when @c S is not in the canonical
+ * range @c [0, L) or @c R is not a canonical point encoding; the
+ * public key is rejected on a non-canonical encoding.
  */
 
 R_BEGIN_DECLS
@@ -84,9 +85,7 @@ R_BEGIN_DECLS
  *
  * The encoding must be canonical (the embedded @c y component
  * decodes to a value strictly less than the field prime, and the
- * resulting point lies on edwards448). The constructor decodes
- * once and caches the point internally so verify doesn't pay the
- * cost on every call.
+ * resulting point lies on edwards448).
  *
  * @param pub      57-byte little-endian encoding.
  * @param pubsize  Must be exactly @c R_ED448_PUB_KEY_SIZE.
@@ -103,8 +102,7 @@ R_API RCryptoKey * r_ed448_pub_key_new (rconstpointer pub,
  * 114-byte output: the first 57 bytes are clamped to produce the
  * scalar @c s, and the second 57 bytes become the
  * deterministic-nonce @c prefix. The public key is derived as
- * @c encode(s * B). Both @c s, @c prefix, and the encoded public
- * key are cached on the returned key.
+ * @c encode(s * B).
  *
  * @param seed      57-byte seed.
  * @param seedsize  Must be exactly @c R_ED448_SEED_SIZE.
@@ -170,8 +168,8 @@ R_API RCryptoResult r_ed448_sign (const RCryptoKey * key,
 /**
  * @brief Verify an Ed448 signature.
  *
- * Implements the cofactored verify equation of RFC 8032 §5.2.7:
- * @c [4]SB == [4]R + [4]kA. Rejects non-canonical @c S (>= L) and
+ * Implements the verify equation of RFC 8032 §5.2.7 (cofactored on the
+ * builtin backend, see above). Rejects non-canonical @c S (>= L) and
  * malformed @p sig.
  *
  * @param key      Ed448 public key.

@@ -43,14 +43,15 @@
  * PRNG (unlike ECDSA). The public key encodes to 32 bytes and the
  * signature to 64 bytes (@c R || @c S, both little-endian).
  *
- * Private keys carry a 32-byte seed plus the cached clamped scalar
- * @c s and the @c prefix half derived once at key construction via
- * @c SHA-512(seed); the cached values let the sign path skip the
- * seed-hash setup on every call.
+ * Private keys carry a 32-byte seed, from which the clamped scalar
+ * @c s and the nonce @c prefix are derived via @c SHA-512(seed).
  *
- * Verification follows RFC 8032 §5.1.7 with the cofactored equation
- * @c [8]SB == [8]R + [8]kA. The @c S field of the signature is
- * rejected when it is not in the canonical range @c [0, L); the
+ * Verification follows RFC 8032 §5.1.7. The builtin backend uses the
+ * cofactored equation @c [8]SB == [8]R + [8]kA; the OpenSSL backend
+ * uses the cofactorless one, which agrees on every signature an
+ * RFC 8032 signer produces but may differ on crafted small-order
+ * inputs. A signature is rejected when @c S is not in the canonical
+ * range @c [0, L) or @c R is not a canonical point encoding; the
  * public key is rejected on a non-canonical encoding.
  *
  * Ed448 sign / verify lives in @c rlib/crypto/red448.h; the shared
@@ -77,9 +78,7 @@ R_BEGIN_DECLS
  *
  * The encoding must be canonical (the embedded @c y component must
  * decode to a value strictly less than the field prime, and the
- * resulting point must lie on edwards25519). The constructor
- * decodes once and caches the point internally so verify doesn't
- * pay the cost on every call.
+ * resulting point must lie on edwards25519).
  *
  * @param pub      32-byte little-endian encoding.
  * @param pubsize  Must be exactly @c R_ED25519_PUB_KEY_SIZE.
@@ -95,8 +94,7 @@ R_API RCryptoKey * r_ed25519_pub_key_new (rconstpointer pub,
  * Per RFC 8032 §5.1.5 the seed is hashed once via SHA-512: the
  * first 32 bytes are clamped to produce the scalar @c s, and the
  * second 32 bytes become the deterministic-nonce @c prefix. The
- * public key is derived as @c encode(s * B). Both @c s, @c prefix,
- * and the encoded public key are cached on the returned key.
+ * public key is derived as @c encode(s * B).
  *
  * @param seed      32-byte seed.
  * @param seedsize  Must be exactly @c R_ED25519_SEED_SIZE.
@@ -161,8 +159,8 @@ R_API RCryptoResult r_ed25519_sign (const RCryptoKey * key,
 /**
  * @brief Verify an Ed25519 signature.
  *
- * Implements the cofactored verify equation of RFC 8032 §5.1.7:
- * @c [8]SB == [8]R + [8]kA. Rejects non-canonical @c S (>= L) and
+ * Implements the verify equation of RFC 8032 §5.1.7 (cofactored on the
+ * builtin backend, see above). Rejects non-canonical @c S (>= L) and
  * malformed @p sig.
  *
  * @param key      Ed25519 public key.
