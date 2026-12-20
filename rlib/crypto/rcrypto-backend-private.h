@@ -221,6 +221,26 @@ R_API_HIDDEN const RRsaOps * r_rsa_openssl_ops (void);
 R_API_HIDDEN const RRsaOps * r_rsa_builtin_ops (void);
 #endif
 
+/* Finite-field Diffie-Hellman. setup gets the private key's group, public
+ * and private values, which stay valid for the lifetime of the state. The
+ * front-end has checked that peer_y is in (1, p-1); derive writes the
+ * shared secret left-padded to size, the byte length of p. */
+typedef struct {
+  const rmpint * p;
+  const rmpint * g;
+  const rmpint * y;
+  const rmpint * x;
+} RDhKeyParams;
+
+typedef struct {
+  RCryptoKeyBackend base;
+  rboolean (*setup) (rpointer state, const RDhKeyParams * params);
+  RCryptoResult (*derive) (rconstpointer state, const rmpint * peer_y,
+      ruint8 * out, rsize size);
+} RDhOps;
+
+R_API_HIDDEN const RDhOps * r_dh_builtin_ops (void);
+
 R_END_DECLS
 
 #endif /* __R_CRYPTO_BACKEND_PRIVATE_H__ */

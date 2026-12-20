@@ -17,7 +17,7 @@
  */
 
 #include "config.h"
-#include "rcrypto-private.h"
+#include "rcrypto-backend-private.h"
 
 #include <rlib/crypto/rdh.h>
 
@@ -70,10 +70,10 @@ r_dh_pub_key_free (rpointer data)
   RDhPubKey * key;
 
   if ((key = data) != NULL) {
+    r_crypto_key_destroy ((RCryptoKey *)key);
     r_mpint_clear (&key->p);
     r_mpint_clear (&key->g);
     r_mpint_clear (&key->y);
-    r_crypto_key_destroy ((RCryptoKey *)key);
     r_free (key);
   }
 }
@@ -154,14 +154,30 @@ r_dh_priv_key_free (rpointer data)
   RDhPrivKey * key;
 
   if ((key = data) != NULL) {
+    r_crypto_key_destroy ((RCryptoKey *)key);
     r_mpint_clear (&key->x);
     r_dh_pub_key_free (key);
   }
 }
 
-static void
-r_dh_priv_key_init (RCryptoKey * key, ruint bits)
+#define R_DH_KEY_OPS(k) ((const RDhOps *) (k)->backend)
+
+static const RDhOps *
+r_dh_ops (void)
 {
+  return r_dh_builtin_ops ();
+}
+
+/* Called once the key's fields are final. A key whose backend can't take
+ * it keeps no backend, and r_dh_compute_shared then returns
+ * R_CRYPTO_NOT_AVAILABLE. */
+static void
+r_dh_priv_key_setup (RCryptoKey * key, ruint bits)
+{
+  RDhPrivKey * priv = (RDhPrivKey *) key;
+  const RDhOps * ops = r_dh_ops ();
+  RDhKeyParams params = { &priv->pub.p, &priv->pub.g, &priv->pub.y, &priv->x };
+
   static const RCryptoAlgoInfo dh_priv_key_info = {
     R_CRYPTO_ALGO_DH, R_DH_STR,
     NULL, NULL, NULL, NULL, r_dh_priv_key_export
@@ -171,6 +187,10 @@ r_dh_priv_key_init (RCryptoKey * key, ruint bits)
   key->type = R_CRYPTO_PRIVATE_KEY;
   key->algo = &dh_priv_key_info;
   key->bits = bits;
+
+  if (!r_crypto_key_backend_init (key, &ops->base) ||
+      !ops->setup (key->state, &params))
+    r_crypto_key_destroy (key);
 }
 
 RCryptoKey *
@@ -227,7 +247,7 @@ r_dh_priv_key_new (const rmpint * p, const rmpint * g,
     r_mpint_init_copy (&ret->pub.g, g);
     r_mpint_init_copy (&ret->pub.y, y);
     r_mpint_init_copy_secure (&ret->x, x);
-    r_dh_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
+    r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
   }
 
   return (RCryptoKey *)ret;
@@ -251,7 +271,7 @@ r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
     r_mpint_init_binary (&ret->pub.g, g, gsize);
     r_mpint_init_binary (&ret->pub.y, y, ysize);
     r_mpint_init_binary_secure (&ret->x, x, xsize);
-    r_dh_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
+    r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
   }
 
   return (RCryptoKey *)ret;
@@ -345,7 +365,7 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
     r_dh_priv_key_free (ret);
     ret = NULL;
   } else {
-    r_dh_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
+    r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
   }
 
   r_mpint_clear (&p_2);
@@ -409,7 +429,7 @@ r_dh_compute_shared (const RCryptoKey * priv, const RCryptoKey * peer_pub,
 {
   const RDhPrivKey * me;
   const RDhPubKey * peer;
-  rmpint shared, p_1;
+  rmpint p_1;
   rsize pbytes;
   RCryptoResult ret;
 
@@ -448,17 +468,11 @@ r_dh_compute_shared (const RCryptoKey * priv, const RCryptoKey * peer_pub,
   }
   r_mpint_clear (&p_1);
 
-  r_mpint_init (&shared);
-  if (!r_mpint_expmod (&shared, &peer->y, &me->x, &me->pub.p)) {
-    ret = R_CRYPTO_ERROR;
-  } else if (!r_mpint_to_binary_with_size (&shared, out, pbytes)) {
-    ret = R_CRYPTO_ERROR;
-  } else {
-    *outsize = pbytes;
-    ret = R_CRYPTO_OK;
-  }
-  r_mpint_clear (&shared);
+  if (priv->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
 
+  if ((ret = R_DH_KEY_OPS (priv)->derive (priv->state, &peer->y, out, pbytes)) == R_CRYPTO_OK)
+    *outsize = pbytes;
   return ret;
 }
 
@@ -498,7 +512,7 @@ r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     return NULL;
   }
 
-  r_dh_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
+  r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
   return (RCryptoKey *)ret;
 }
 
