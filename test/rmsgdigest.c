@@ -411,9 +411,77 @@ RTEST (rmsgdigest, sha512_fill_block, R_TEST_TYPE_FAST)
 }
 RTEST_END;
 
+RTEST (rmsgdigest, get_data_mid_stream_keeps_state, R_TEST_TYPE_FAST)
+{
+  RMsgDigestType type;
+
+  for (type = R_MSG_DIGEST_TYPE_MD2; type <= R_MSG_DIGEST_TYPE_SHA512; type++) {
+    RMsgDigest * md, * oneshot;
+    ruint8 mid[64], a[64], b[64];
+    rsize midsize, asize, bsize;
+
+    r_assert_cmpptr ((md = r_msg_digest_new (type)), !=, NULL);
+    r_assert_cmpptr ((oneshot = r_msg_digest_new (type)), !=, NULL);
+
+    r_assert (r_msg_digest_update (md, "foo", 3));
+    r_assert (r_msg_digest_get_data (md, mid, sizeof (mid), &midsize));
+    r_assert (r_msg_digest_update (md, "bar", 3));
+    r_assert (r_msg_digest_get_data (md, a, sizeof (a), &asize));
+
+    r_assert (r_msg_digest_update (oneshot, "foobar", 6));
+    r_assert (r_msg_digest_finish (oneshot));
+    r_assert (r_msg_digest_get_data (oneshot, b, sizeof (b), &bsize));
+
+    r_assert_cmpuint (asize, ==, bsize);
+    r_assert_cmpmem (a, ==, b, asize);
+    r_assert_cmpmem (mid, !=, a, midsize);
+
+    r_msg_digest_free (oneshot);
+    r_msg_digest_free (md);
+  }
+}
+RTEST_END;
+
+RTEST (rmsgdigest, update_null_and_reset, R_TEST_TYPE_FAST)
+{
+  RMsgDigestType type;
+
+  for (type = R_MSG_DIGEST_TYPE_MD2; type < R_MSG_DIGEST_TYPE_COUNT; type++) {
+    RMsgDigest * md, * oneshot;
+    ruint8 a[64], b[64];
+
+    r_assert_cmpptr ((md = r_msg_digest_new (type)), !=, NULL);
+    r_assert_cmpptr ((oneshot = r_msg_digest_new (type)), !=, NULL);
+    r_assert (!r_msg_digest_update (md, NULL, 5));
+    r_assert (!r_msg_digest_update (md, NULL, 0));
+
+    r_assert (r_msg_digest_update (md, "foo", 3));
+    r_assert (r_msg_digest_finish (md));
+    r_msg_digest_reset (md);
+    r_assert (r_msg_digest_update (md, "bar", 3));
+    r_assert (r_msg_digest_update (oneshot, "bar", 3));
+
+    if (type == R_MSG_DIGEST_TYPE_SHAKE256) {
+      r_assert (r_msg_digest_squeeze (md, a, sizeof (a)));
+      r_assert (r_msg_digest_squeeze (oneshot, b, sizeof (b)));
+      r_assert_cmpmem (a, ==, b, sizeof (a));
+    } else {
+      rsize asize, bsize;
+      r_assert (r_msg_digest_get_data (md, a, sizeof (a), &asize));
+      r_assert (r_msg_digest_get_data (oneshot, b, sizeof (b), &bsize));
+      r_assert_cmpuint (asize, ==, bsize);
+      r_assert_cmpmem (a, ==, b, asize);
+    }
+
+    r_msg_digest_free (oneshot);
+    r_msg_digest_free (md);
+  }
+}
+RTEST_END;
+
 RTEST (rmsgdigest, free_wipes_state, R_TEST_TYPE_FAST)
 {
-  /* Sentinel-tagged input shorter than the MD5 block: with no
+  /* Sentinel-tagged input shorter than the MD4 block: with no
    * finalise call the trailing per-algorithm partial-block buffer
    * still holds the raw input bytes verbatim. r_msg_digest_free
    * must wipe the whole md (mdsize covers the trailing state)
@@ -426,7 +494,7 @@ RTEST (rmsgdigest, free_wipes_state, R_TEST_TYPE_FAST)
   RMsgDigest * md;
 
   r_wipe_witness_install ();
-  r_assert_cmpptr ((md = r_msg_digest_new (R_MSG_DIGEST_TYPE_MD5)), !=, NULL);
+  r_assert_cmpptr ((md = r_msg_digest_new (R_MSG_DIGEST_TYPE_MD4)), !=, NULL);
   r_assert (r_msg_digest_update (md, sentinel, sizeof (sentinel)));
   r_msg_digest_free (md);
   r_wipe_witness_uninstall ();

@@ -23,6 +23,7 @@ rlib_sources = [
   'rmemscan.c',
   'os/rmodule.c',
   'crypto/rmsgdigest.c',
+  'crypto/builtin/rmsgdigest.c',
   'rpoll.c',
   'rprng-crypto.c',
   'rprng-kiss.c',
