@@ -165,6 +165,27 @@ R_API_HIDDEN const REdDsaOps * r_ed25519_builtin_ops (void);
 R_API_HIDDEN const REdDsaOps * r_ed448_builtin_ops (void);
 #endif
 
+/* ECDSA / ECDH on the short Weierstrass curves. ECDH public keys have no
+ * backend. The front-end has parsed and validated Q, and range-checked d;
+ * curve, q and d stay valid for the lifetime of the state, and d is NULL
+ * for an ECDSA public key. Signatures are DER Ecdsa-Sig-Value; verify also
+ * gets the decoded, range-checked r and s. derive writes coord_bytes of the
+ * shared x-coordinate. */
+typedef struct {
+  RCryptoKeyBackend base;
+  rboolean (*setup) (rpointer state, RCryptoAlgorithm algo, REcurveID id,
+      const REcurve * curve, const REcurveAffinePoint * q, const rmpint * d);
+  RCryptoResult (*sign) (rconstpointer state, RPrng * prng,
+      const ruint8 * hash, rsize hashsize, ruint8 * sig, rsize * sigsize);
+  RCryptoResult (*verify) (rconstpointer state, const ruint8 * hash,
+      rsize hashsize, rconstpointer sig, rsize sigsize,
+      const rmpint * r, const rmpint * s);
+  RCryptoResult (*derive) (rconstpointer state, const REcurveAffinePoint * peer,
+      ruint8 * out);
+} REccOps;
+
+R_API_HIDDEN const REccOps * r_ecc_builtin_ops (void);
+
 R_END_DECLS
 
 #endif /* __R_CRYPTO_BACKEND_PRIVATE_H__ */
