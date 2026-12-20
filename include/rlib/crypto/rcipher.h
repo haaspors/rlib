@@ -251,8 +251,9 @@ R_API RCryptoCipher * r_crypto_cipher_null_new (/* accept key */) R_ATTR_MALLOC;
 /**
  * @brief Create a cipher instance for @p info using @p key.
  *
- * Dispatches to the algorithm family's factory; the returned cipher
- * is bound to @p info for its lifetime.
+ * Dispatches to the crypto backend rlib was built with; the returned
+ * cipher is bound to @p info for its lifetime. Operations do not modify
+ * the cipher, so one instance can be used from several threads at once.
  *
  * @param info  Descriptor selected via @c _find_by_str / @c _find_by_type.
  * @param key   Key bytes; size dictated by @c info->keybits.

@@ -140,6 +140,7 @@ R_API RCryptoCipher * r_cipher_aes_256_ccm_new (const ruint8 * key) R_ATTR_MALLO
  * callers that build their own mode of operation (e.g. KW, custom
  * KDFs); ordinary use should go through the mode-aware
  * @c r_crypto_cipher_encrypt entry point.
+ * Both require an AES-ECB @c cipher and return @c FALSE for any other.
  * @{
  */
 /**
@@ -172,6 +173,7 @@ R_API rboolean r_cipher_aes_ecb_decrypt_block (const RCryptoCipher * cipher,
  *
  * Both carry a 64-bit integrity check, so unwrap verifies as it decrypts and
  * fails closed on a wrong key or tampered ciphertext. Buffers must not overlap.
+ * A @c cipher that is not AES-ECB is rejected as a bad argument.
  * @{
  */
 /** @brief Wrapped output size, in octets, for @p n plaintext octets (RFC 3394). */
@@ -246,6 +248,9 @@ R_API rboolean r_cipher_aes_key_unwrap_pad (const RCryptoCipher * cipher,
  * @c CTR and @c OFB are self-inverse - encrypt and decrypt are the
  * same operation - so each is exposed once and the matching
  * @c _decrypt alias resolves to its @c _encrypt sibling.
+ *
+ * Each requires an AES @c cipher created for its mode and returns
+ * @c R_CRYPTO_CIPHER_INVAL for any other cipher.
  * @{
  */
 /** @brief AES-ECB encrypt. */
