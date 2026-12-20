@@ -18,6 +18,9 @@
 
 #include "config.h"
 #include "rcrypto-private.h"
+#include "rcrypto-backend-private.h"
+
+#include <rlib/rmem.h>
 
 #include <rlib/rstr.h>
 
@@ -107,23 +110,42 @@ r_crypto_cipher_null_new ()
   return ret;
 }
 
+static void
+r_crypto_cipher_impl_free (rpointer data)
+{
+  RCryptoCipherImpl * impl = data;
+  const RCryptoCipherOps * ops = impl->ops;
+  rpointer state = (ruint8 *) impl + R_CRYPTO_CIPHER_IMPL_SIZE;
+
+  if (ops->clear != NULL)
+    ops->clear (state);
+  r_memclear_secure (impl, R_CRYPTO_CIPHER_IMPL_SIZE + ops->statesize);
+  r_free (impl);
+}
+
 RCryptoCipher *
 r_crypto_cipher_new (const RCryptoCipherInfo * info, const ruint8 * key)
 {
-  if (R_UNLIKELY (info == NULL)) return NULL;
+  RCryptoCipherImpl * impl;
+  const RCryptoCipherOps * ops;
 
-  switch (info->type) {
-    case R_CRYPTO_CIPHER_ALGO_NULL:
-      return r_crypto_cipher_null_new ();
-    case R_CRYPTO_CIPHER_ALGO_AES:
-      return r_cipher_aes_new_with_info (info, key);
-    case R_CRYPTO_CIPHER_ALGO_CHACHA20:
-      return r_cipher_chacha20_poly1305_new_with_info (info, key);
-    default:
-      break;
+  if (R_UNLIKELY (info == NULL)) return NULL;
+  if (info->type == R_CRYPTO_CIPHER_ALGO_NULL)
+    return r_crypto_cipher_null_new ();
+  if (R_UNLIKELY (key == NULL) || (ops = r_crypto_cipher_builtin_ops (info)) == NULL)
+    return NULL;
+
+  if ((impl = r_malloc0 (R_CRYPTO_CIPHER_IMPL_SIZE + ops->statesize)) != NULL) {
+    r_ref_init (impl, r_crypto_cipher_impl_free);
+    impl->cipher.info = info;
+    impl->ops = ops;
+    if (!ops->setup ((ruint8 *) impl + R_CRYPTO_CIPHER_IMPL_SIZE, info, key)) {
+      r_crypto_cipher_unref ((RCryptoCipher *) impl);
+      impl = NULL;
+    }
   }
 
-  return NULL;
+  return (RCryptoCipher *) impl;
 }
 
 rboolean

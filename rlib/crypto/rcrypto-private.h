@@ -101,7 +101,6 @@ R_API_HIDDEN void r_poly1305_init (RPoly1305Ctx * ctx, const ruint8 key[32]);
 R_API_HIDDEN void r_poly1305_update (RPoly1305Ctx * ctx, const ruint8 * m, rsize bytes);
 R_API_HIDDEN void r_poly1305_finish (RPoly1305Ctx * ctx, ruint8 mac[16]);
 
-R_API_HIDDEN RCryptoCipher * r_cipher_aes_new_with_info (const RCryptoCipherInfo * info, const ruint8 * key);
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_null_cipher;
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_aes_128_ecb;
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_aes_192_ecb;
@@ -119,7 +118,6 @@ R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_aes_128_ccm;
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_aes_192_ccm;
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_aes_256_ccm;
 
-R_API_HIDDEN RCryptoCipher * r_cipher_chacha20_poly1305_new_with_info (const RCryptoCipherInfo * info, const ruint8 * key);
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_chacha20_poly1305;
 
 R_END_DECLS

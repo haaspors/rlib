@@ -17,6 +17,8 @@
  */
 
 #include "config.h"
+#include "../rcrypto-backend-private.h"
+
 #include <rlib/crypto/raes.h>
 #include "raes-data.inc"
 
@@ -109,8 +111,6 @@ r_aes_ctr_add (ruint8 iv[R_AES_BLOCK_BYTES], ruint32 n)
 }
 
 struct RAesCipher {
-  RCryptoCipher cipher;
-
   ruint8 key[R_AES_MAX_KEY_BYTES];
 
   ruint32 erk[R_AES_BLOCK_BYTES * sizeof (ruint32)];
@@ -118,7 +118,7 @@ struct RAesCipher {
   ruint8 rounds;
 
   /* Per-block fast path picked once at construction in
-   * r_cipher_aes_new_with_info based on r_cpu_has; saves the
+   * r_aes_builtin_setup based on r_cpu_has; saves the
    * feature check + extra branch on every block dispatch. */
   RAesBlockFn encrypt_block;
   RAesBlockFn decrypt_block;
@@ -217,314 +217,186 @@ R_AES_BLOCKS_FN_DECL (r_cipher_aes_ecb_decrypt_blocks8_armv8_192);
 R_AES_BLOCKS_FN_DECL (r_cipher_aes_ecb_decrypt_blocks8_armv8_256);
 #endif
 
-const RCryptoCipherInfo g__r_crypto_cipher_aes_128_ecb =  { "AES-128-ECB",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_ECB, 128, 16, 16,
-  r_cipher_aes_ecb_encrypt, r_cipher_aes_ecb_decrypt,
-  NULL, NULL
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_192_ecb = { "AES-192-ECB",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_ECB, 192, 16, 16,
-  r_cipher_aes_ecb_encrypt, r_cipher_aes_ecb_decrypt,
-  NULL, NULL
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_256_ecb = { "AES-256-ECB",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_ECB, 256, 16, 16,
-  r_cipher_aes_ecb_encrypt, r_cipher_aes_ecb_decrypt,
-  NULL, NULL
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_128_cbc = { "AES-128-CBC",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CBC, 128, 16, 16,
-  r_cipher_aes_cbc_encrypt, r_cipher_aes_cbc_decrypt,
-  NULL, NULL
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_192_cbc = { "AES-192-CBC",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CBC, 192, 16, 16,
-  r_cipher_aes_cbc_encrypt, r_cipher_aes_cbc_decrypt,
-  NULL, NULL
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_256_cbc = { "AES-256-CBC",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CBC, 256, 16, 16,
-  r_cipher_aes_cbc_encrypt, r_cipher_aes_cbc_decrypt,
-  NULL, NULL
-};
-
-const RCryptoCipherInfo g__r_crypto_cipher_aes_128_ctr = { "AES-128-CTR",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CTR, 128, 16, 16,
-  r_cipher_aes_ctr_encrypt, r_cipher_aes_ctr_decrypt,
-  NULL, NULL
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_192_ctr = { "AES-192-CTR",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CTR, 192, 16, 16,
-  r_cipher_aes_ctr_encrypt, r_cipher_aes_ctr_decrypt,
-  NULL, NULL
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_256_ctr = { "AES-256-CTR",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CTR, 256, 16, 16,
-  r_cipher_aes_ctr_encrypt, r_cipher_aes_ctr_decrypt,
-  NULL, NULL
-};
-
-const RCryptoCipherInfo g__r_crypto_cipher_aes_128_cfb = { "AES-128-CFB",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CFB, 128, 16, 16,
-  r_cipher_aes_cfb_encrypt, r_cipher_aes_cfb_decrypt,
-  NULL, NULL
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_192_cfb = { "AES-192-CFB",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CFB, 192, 16, 16,
-  r_cipher_aes_cfb_encrypt, r_cipher_aes_cfb_decrypt,
-  NULL, NULL
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_256_cfb = { "AES-256-CFB",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CFB, 256, 16, 16,
-  r_cipher_aes_cfb_encrypt, r_cipher_aes_cfb_decrypt,
-  NULL, NULL
-};
-
-const RCryptoCipherInfo g__r_crypto_cipher_aes_128_ofb = { "AES-128-OFB",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_OFB, 128, 16, 16,
-  r_cipher_aes_ofb_encrypt, r_cipher_aes_ofb_decrypt,
-  NULL, NULL
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_192_ofb = { "AES-192-OFB",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_OFB, 192, 16, 16,
-  r_cipher_aes_ofb_encrypt, r_cipher_aes_ofb_decrypt,
-  NULL, NULL
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_128_gcm = { "AES-128-GCM",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_GCM, 128, 12, 16,
-  NULL, NULL,
-  r_cipher_aes_gcm_encrypt, r_cipher_aes_gcm_decrypt
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_192_gcm = { "AES-192-GCM",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_GCM, 192, 12, 16,
-  NULL, NULL,
-  r_cipher_aes_gcm_encrypt, r_cipher_aes_gcm_decrypt
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_256_gcm = { "AES-256-GCM",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_GCM, 256, 12, 16,
-  NULL, NULL,
-  r_cipher_aes_gcm_encrypt, r_cipher_aes_gcm_decrypt
-};
-
-/* CCM advertises ivsize == 0 because the nonce length is caller-
- * chosen per call within 7..13; the AEAD ops validate it themselves. */
-const RCryptoCipherInfo g__r_crypto_cipher_aes_128_ccm = { "AES-128-CCM",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CCM, 128, 0, 16,
-  NULL, NULL,
-  r_cipher_aes_ccm_encrypt, r_cipher_aes_ccm_decrypt
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_192_ccm = { "AES-192-CCM",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CCM, 192, 0, 16,
-  NULL, NULL,
-  r_cipher_aes_ccm_encrypt, r_cipher_aes_ccm_decrypt
-};
-const RCryptoCipherInfo g__r_crypto_cipher_aes_256_ccm = { "AES-256-CCM",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_CCM, 256, 0, 16,
-  NULL, NULL,
-  r_cipher_aes_ccm_encrypt, r_cipher_aes_ccm_decrypt
-};
-
-const RCryptoCipherInfo g__r_crypto_cipher_aes_256_ofb = { "AES-256-OFB",
-  R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_OFB, 256, 16, 16,
-  r_cipher_aes_ofb_encrypt, r_cipher_aes_ofb_decrypt,
-  NULL, NULL
-};
-
-static void
-r_cipher_aes_free (RAesCipher * cipher)
+static rboolean
+r_aes_builtin_setup (rpointer state, const RCryptoCipherInfo * info,
+    const ruint8 * key)
 {
-  /* key + round-key schedules are key-equivalent; wipe before
-   * release so heap reuse, swap, or core dumps don't expose them. */
-  r_memclear_secure (cipher, sizeof (*cipher));
-  r_free (cipher);
-}
+  RAesCipher * ret = state;
+  ruint8 i;
+  ruint32 * rk, * src;
 
-RCryptoCipher *
-r_cipher_aes_new_with_info (const RCryptoCipherInfo * info, const ruint8 * key)
-{
-  RAesCipher * ret;
+  r_memcpy (ret->key, key, info->keybits / 8);
 
-  if (R_UNLIKELY (key == NULL)) return NULL;
+  rk = ret->erk;
+  for (i = 0; i < info->keybits / 32; i++)
+    rk[i] = r_load_le32 (&key[i * 4]);
 
-  if ((ret = r_mem_new (RAesCipher)) != NULL) {
-    ruint8 i;
-    ruint32 * rk, * src;
+  switch (info->keybits) {
+    case 128:
+      ret->rounds = 10;
 
-    r_ref_init (ret, r_cipher_aes_free);
-    ret->cipher.info = info;
-    r_memcpy (ret->key, key, info->keybits / 8);
+      for (i = 0; i < 10; i++, rk += 4) {
+        rk[4]  = rk[0] ^ r_aes_round_data[i] ^
+          ((ruint32) r_aes_fsbox[(rk[3] >>  8) & 0xff]      ) ^
+          ((ruint32) r_aes_fsbox[(rk[3] >> 16) & 0xff] <<  8) ^
+          ((ruint32) r_aes_fsbox[(rk[3] >> 24) & 0xff] << 16) ^
+          ((ruint32) r_aes_fsbox[(rk[3]      ) & 0xff] << 24);
 
-    rk = ret->erk;
-    for (i = 0; i < info->keybits / 32; i++)
-      rk[i] = r_load_le32 (&key[i * 4]);
+        rk[5]  = rk[1] ^ rk[4];
+        rk[6]  = rk[2] ^ rk[5];
+        rk[7]  = rk[3] ^ rk[6];
+      }
+      break;
 
-    switch (info->keybits) {
-      case 128:
-        ret->rounds = 10;
+    case 192:
+      ret->rounds = 12;
 
-        for (i = 0; i < 10; i++, rk += 4) {
-          rk[4]  = rk[0] ^ r_aes_round_data[i] ^
-            ((ruint32) r_aes_fsbox[(rk[3] >>  8) & 0xff]      ) ^
-            ((ruint32) r_aes_fsbox[(rk[3] >> 16) & 0xff] <<  8) ^
-            ((ruint32) r_aes_fsbox[(rk[3] >> 24) & 0xff] << 16) ^
-            ((ruint32) r_aes_fsbox[(rk[3]      ) & 0xff] << 24);
+      for (i = 0; i < 8; i++, rk += 6) {
+        rk[6]  = rk[0] ^ r_aes_round_data[i] ^
+          ((ruint32) r_aes_fsbox[(rk[5] >>  8) & 0xff]      ) ^
+          ((ruint32) r_aes_fsbox[(rk[5] >> 16) & 0xff] <<  8) ^
+          ((ruint32) r_aes_fsbox[(rk[5] >> 24) & 0xff] << 16) ^
+          ((ruint32) r_aes_fsbox[(rk[5]      ) & 0xff] << 24);
 
-          rk[5]  = rk[1] ^ rk[4];
-          rk[6]  = rk[2] ^ rk[5];
-          rk[7]  = rk[3] ^ rk[6];
-        }
-        break;
+        rk[7]  = rk[1] ^ rk[6];
+        rk[8]  = rk[2] ^ rk[7];
+        rk[9]  = rk[3] ^ rk[8];
+        rk[10] = rk[4] ^ rk[9];
+        rk[11] = rk[5] ^ rk[10];
+      }
+      break;
 
-      case 192:
-        ret->rounds = 12;
+    case 256:
+      ret->rounds = 14;
 
-        for (i = 0; i < 8; i++, rk += 6) {
-          rk[6]  = rk[0] ^ r_aes_round_data[i] ^
-            ((ruint32) r_aes_fsbox[(rk[5] >>  8) & 0xff]      ) ^
-            ((ruint32) r_aes_fsbox[(rk[5] >> 16) & 0xff] <<  8) ^
-            ((ruint32) r_aes_fsbox[(rk[5] >> 24) & 0xff] << 16) ^
-            ((ruint32) r_aes_fsbox[(rk[5]      ) & 0xff] << 24);
+      for (i = 0; i < 7; i++, rk += 8) {
+          rk[8]  = rk[0] ^ r_aes_round_data[i] ^
+            ((ruint32) r_aes_fsbox[(rk[7] >>  8) & 0xff]      ) ^
+            ((ruint32) r_aes_fsbox[(rk[7] >> 16) & 0xff] <<  8) ^
+            ((ruint32) r_aes_fsbox[(rk[7] >> 24) & 0xff] << 16) ^
+            ((ruint32) r_aes_fsbox[(rk[7]      ) & 0xff] << 24);
 
-          rk[7]  = rk[1] ^ rk[6];
-          rk[8]  = rk[2] ^ rk[7];
-          rk[9]  = rk[3] ^ rk[8];
-          rk[10] = rk[4] ^ rk[9];
-          rk[11] = rk[5] ^ rk[10];
-        }
-        break;
+          rk[9]  = rk[1] ^ rk[8];
+          rk[10] = rk[2] ^ rk[9];
+          rk[11] = rk[3] ^ rk[10];
 
-      case 256:
-        ret->rounds = 14;
+          rk[12] = rk[4] ^
+            ((ruint32) r_aes_fsbox[(rk[11]      ) & 0xff]      ) ^
+            ((ruint32) r_aes_fsbox[(rk[11] >>  8) & 0xff] <<  8) ^
+            ((ruint32) r_aes_fsbox[(rk[11] >> 16) & 0xff] << 16) ^
+            ((ruint32) r_aes_fsbox[(rk[11] >> 24) & 0xff] << 24);
 
-        for (i = 0; i < 7; i++, rk += 8) {
-            rk[8]  = rk[0] ^ r_aes_round_data[i] ^
-              ((ruint32) r_aes_fsbox[(rk[7] >>  8) & 0xff]      ) ^
-              ((ruint32) r_aes_fsbox[(rk[7] >> 16) & 0xff] <<  8) ^
-              ((ruint32) r_aes_fsbox[(rk[7] >> 24) & 0xff] << 16) ^
-              ((ruint32) r_aes_fsbox[(rk[7]      ) & 0xff] << 24);
+          rk[13] = rk[5] ^ rk[12];
+          rk[14] = rk[6] ^ rk[13];
+          rk[15] = rk[7] ^ rk[14];
+      }
+      break;
+  }
 
-            rk[9]  = rk[1] ^ rk[8];
-            rk[10] = rk[2] ^ rk[9];
-            rk[11] = rk[3] ^ rk[10];
+  src = ret->erk + ret->rounds * sizeof (ruint32);
+  rk = ret->drk;
 
-            rk[12] = rk[4] ^
-              ((ruint32) r_aes_fsbox[(rk[11]      ) & 0xff]      ) ^
-              ((ruint32) r_aes_fsbox[(rk[11] >>  8) & 0xff] <<  8) ^
-              ((ruint32) r_aes_fsbox[(rk[11] >> 16) & 0xff] << 16) ^
-              ((ruint32) r_aes_fsbox[(rk[11] >> 24) & 0xff] << 24);
+  *rk++ = src[0];
+  *rk++ = src[1];
+  *rk++ = src[2];
+  *rk++ = src[3];
 
-            rk[13] = rk[5] ^ rk[12];
-            rk[14] = rk[6] ^ rk[13];
-            rk[15] = rk[7] ^ rk[14];
-        }
-        break;
-    }
+  for (i = ret->rounds - 1, src -= 4; i > 0; i--, src -= 4) {
+    *rk++ = r_aes_rtbl[0][r_aes_fsbox[(src[0]      ) & 0xff]] ^
+            r_aes_rtbl[1][r_aes_fsbox[(src[0] >>  8) & 0xff]] ^
+            r_aes_rtbl[2][r_aes_fsbox[(src[0] >> 16) & 0xff]] ^
+            r_aes_rtbl[3][r_aes_fsbox[(src[0] >> 24) & 0xff]];
+    *rk++ = r_aes_rtbl[0][r_aes_fsbox[(src[1]      ) & 0xff]] ^
+            r_aes_rtbl[1][r_aes_fsbox[(src[1] >>  8) & 0xff]] ^
+            r_aes_rtbl[2][r_aes_fsbox[(src[1] >> 16) & 0xff]] ^
+            r_aes_rtbl[3][r_aes_fsbox[(src[1] >> 24) & 0xff]];
+    *rk++ = r_aes_rtbl[0][r_aes_fsbox[(src[2]      ) & 0xff]] ^
+            r_aes_rtbl[1][r_aes_fsbox[(src[2] >>  8) & 0xff]] ^
+            r_aes_rtbl[2][r_aes_fsbox[(src[2] >> 16) & 0xff]] ^
+            r_aes_rtbl[3][r_aes_fsbox[(src[2] >> 24) & 0xff]];
+    *rk++ = r_aes_rtbl[0][r_aes_fsbox[(src[3]      ) & 0xff]] ^
+            r_aes_rtbl[1][r_aes_fsbox[(src[3] >>  8) & 0xff]] ^
+            r_aes_rtbl[2][r_aes_fsbox[(src[3] >> 16) & 0xff]] ^
+            r_aes_rtbl[3][r_aes_fsbox[(src[3] >> 24) & 0xff]];
+  }
 
-    src = ret->erk + ret->rounds * sizeof (ruint32);
-    rk = ret->drk;
-
-    *rk++ = src[0];
-    *rk++ = src[1];
-    *rk++ = src[2];
-    *rk++ = src[3];
-
-    for (i = ret->rounds - 1, src -= 4; i > 0; i--, src -= 4) {
-      *rk++ = r_aes_rtbl[0][r_aes_fsbox[(src[0]      ) & 0xff]] ^
-              r_aes_rtbl[1][r_aes_fsbox[(src[0] >>  8) & 0xff]] ^
-              r_aes_rtbl[2][r_aes_fsbox[(src[0] >> 16) & 0xff]] ^
-              r_aes_rtbl[3][r_aes_fsbox[(src[0] >> 24) & 0xff]];
-      *rk++ = r_aes_rtbl[0][r_aes_fsbox[(src[1]      ) & 0xff]] ^
-              r_aes_rtbl[1][r_aes_fsbox[(src[1] >>  8) & 0xff]] ^
-              r_aes_rtbl[2][r_aes_fsbox[(src[1] >> 16) & 0xff]] ^
-              r_aes_rtbl[3][r_aes_fsbox[(src[1] >> 24) & 0xff]];
-      *rk++ = r_aes_rtbl[0][r_aes_fsbox[(src[2]      ) & 0xff]] ^
-              r_aes_rtbl[1][r_aes_fsbox[(src[2] >>  8) & 0xff]] ^
-              r_aes_rtbl[2][r_aes_fsbox[(src[2] >> 16) & 0xff]] ^
-              r_aes_rtbl[3][r_aes_fsbox[(src[2] >> 24) & 0xff]];
-      *rk++ = r_aes_rtbl[0][r_aes_fsbox[(src[3]      ) & 0xff]] ^
-              r_aes_rtbl[1][r_aes_fsbox[(src[3] >>  8) & 0xff]] ^
-              r_aes_rtbl[2][r_aes_fsbox[(src[3] >> 16) & 0xff]] ^
-              r_aes_rtbl[3][r_aes_fsbox[(src[3] >> 24) & 0xff]];
-    }
-
-    *rk++ = *src++;
-    *rk++ = *src++;
-    *rk++ = *src++;
-    *rk++ = *src++;
+  *rk++ = *src++;
+  *rk++ = *src++;
+  *rk++ = *src++;
+  *rk++ = *src++;
 
 #ifdef HAVE_WMMINTRIN_H
-    if (r_cpu_has (R_CPU_FEATURE_AES_NI)) {
-      switch (ret->rounds) {
-        case 10:
-          ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_aesni_128;
-          ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_aesni_128;
-          ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_aesni_128;
-          ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_aesni_128;
-          ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_aesni_128;
-          ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_aesni_128;
-          break;
-        case 12:
-          ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_aesni_192;
-          ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_aesni_192;
-          ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_aesni_192;
-          ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_aesni_192;
-          ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_aesni_192;
-          ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_aesni_192;
-          break;
-        default: /* 14 = AES-256 */
-          ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_aesni_256;
-          ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_aesni_256;
-          ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_aesni_256;
-          ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_aesni_256;
-          ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_aesni_256;
-          ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_aesni_256;
-          break;
-      }
-    } else
-#elif defined(HAVE_ARM_NEON_H)
-    if (r_cpu_has (R_CPU_FEATURE_ARM_AES)) {
-      switch (ret->rounds) {
-        case 10:
-          ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_armv8_128;
-          ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_armv8_128;
-          ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_armv8_128;
-          ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_armv8_128;
-          ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_armv8_128;
-          ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_armv8_128;
-          break;
-        case 12:
-          ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_armv8_192;
-          ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_armv8_192;
-          ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_armv8_192;
-          ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_armv8_192;
-          ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_armv8_192;
-          ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_armv8_192;
-          break;
-        default: /* 14 = AES-256 */
-          ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_armv8_256;
-          ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_armv8_256;
-          ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_armv8_256;
-          ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_armv8_256;
-          ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_armv8_256;
-          ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_armv8_256;
-          break;
-      }
-    } else
-#endif
-    {
-      ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_sw;
-      ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_sw;
-      ret->encrypt_blocks_x4  = NULL;  /* mode loops fall back to single-block */
-      ret->decrypt_blocks_x4  = NULL;
-      ret->encrypt_blocks_x8  = NULL;
-      ret->decrypt_blocks_x8  = NULL;
+  if (r_cpu_has (R_CPU_FEATURE_AES_NI)) {
+    switch (ret->rounds) {
+      case 10:
+        ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_aesni_128;
+        ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_aesni_128;
+        ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_aesni_128;
+        ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_aesni_128;
+        ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_aesni_128;
+        ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_aesni_128;
+        break;
+      case 12:
+        ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_aesni_192;
+        ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_aesni_192;
+        ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_aesni_192;
+        ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_aesni_192;
+        ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_aesni_192;
+        ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_aesni_192;
+        break;
+      default: /* 14 = AES-256 */
+        ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_aesni_256;
+        ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_aesni_256;
+        ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_aesni_256;
+        ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_aesni_256;
+        ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_aesni_256;
+        ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_aesni_256;
+        break;
     }
+  } else
+#elif defined(HAVE_ARM_NEON_H)
+  if (r_cpu_has (R_CPU_FEATURE_ARM_AES)) {
+    switch (ret->rounds) {
+      case 10:
+        ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_armv8_128;
+        ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_armv8_128;
+        ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_armv8_128;
+        ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_armv8_128;
+        ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_armv8_128;
+        ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_armv8_128;
+        break;
+      case 12:
+        ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_armv8_192;
+        ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_armv8_192;
+        ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_armv8_192;
+        ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_armv8_192;
+        ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_armv8_192;
+        ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_armv8_192;
+        break;
+      default: /* 14 = AES-256 */
+        ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_armv8_256;
+        ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_armv8_256;
+        ret->encrypt_blocks_x4  = r_cipher_aes_ecb_encrypt_blocks_armv8_256;
+        ret->decrypt_blocks_x4  = r_cipher_aes_ecb_decrypt_blocks_armv8_256;
+        ret->encrypt_blocks_x8  = r_cipher_aes_ecb_encrypt_blocks8_armv8_256;
+        ret->decrypt_blocks_x8  = r_cipher_aes_ecb_decrypt_blocks8_armv8_256;
+        break;
+    }
+  } else
+#endif
+  {
+    ret->encrypt_block      = r_cipher_aes_ecb_encrypt_block_sw;
+    ret->decrypt_block      = r_cipher_aes_ecb_decrypt_block_sw;
+    ret->encrypt_blocks_x4  = NULL;  /* mode loops fall back to single-block */
+    ret->decrypt_blocks_x4  = NULL;
+    ret->encrypt_blocks_x8  = NULL;
+    ret->decrypt_blocks_x8  = NULL;
   }
 
   /* GCM-specific setup: derive H = E_K(0^128) and pick a GHASH kernel.
    * Done once per cipher so the per-op fast path is just a function-
    * pointer dispatch. */
-  if (ret != NULL && info->mode == R_CRYPTO_CIPHER_MODE_GCM) {
+  if (info->mode == R_CRYPTO_CIPHER_MODE_GCM) {
     ruint8 zero[R_AES_BLOCK_BYTES] = { 0 };
     ret->encrypt_block (ret, ret->ghash_h, zero);
     ret->ghash_mul = NULL;
@@ -573,221 +445,7 @@ r_cipher_aes_new_with_info (const RCryptoCipherInfo * info, const ruint8 * key)
     }
   }
 
-  return (RCryptoCipher *)ret;
-}
-
-RCryptoCipher *
-r_cipher_aes_128_ecb_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_128_ecb, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_192_ecb_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_192_ecb, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_256_ecb_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_256_ecb, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_128_cbc_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_128_cbc, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_192_cbc_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_192_cbc, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_256_cbc_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_256_cbc, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_128_ctr_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_128_ctr, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_192_ctr_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_192_ctr, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_256_ctr_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_256_ctr, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_128_cfb_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_128_cfb, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_192_cfb_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_192_cfb, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_256_cfb_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_256_cfb, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_128_ofb_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_128_ofb, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_192_ofb_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_192_ofb, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_256_ofb_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_256_ofb, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_128_gcm_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_128_gcm, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_192_gcm_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_192_gcm, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_256_gcm_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_256_gcm, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_128_ccm_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_128_ccm, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_192_ccm_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_192_ccm, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_256_ccm_new (const ruint8 * key)
-{
-  return r_cipher_aes_new_with_info (&g__r_crypto_cipher_aes_256_ccm, key);
-}
-
-RCryptoCipher *
-r_cipher_aes_new (RCryptoCipherMode mode, ruint bits, const ruint8 * key)
-{
-  switch (bits) {
-    case 128:
-      switch (mode) {
-        case R_CRYPTO_CIPHER_MODE_ECB:
-          return r_cipher_aes_128_ecb_new (key);
-        case R_CRYPTO_CIPHER_MODE_CBC:
-          return r_cipher_aes_128_cbc_new (key);
-        case R_CRYPTO_CIPHER_MODE_CTR:
-          return r_cipher_aes_128_ctr_new (key);
-        case R_CRYPTO_CIPHER_MODE_CFB:
-          return r_cipher_aes_128_cfb_new (key);
-        case R_CRYPTO_CIPHER_MODE_OFB:
-          return r_cipher_aes_128_ofb_new (key);
-        case R_CRYPTO_CIPHER_MODE_GCM:
-          return r_cipher_aes_128_gcm_new (key);
-        case R_CRYPTO_CIPHER_MODE_CCM:
-          return r_cipher_aes_128_ccm_new (key);
-        default:
-          break;
-      }
-      break;
-    case 192:
-      switch (mode) {
-        case R_CRYPTO_CIPHER_MODE_ECB:
-          return r_cipher_aes_192_ecb_new (key);
-        case R_CRYPTO_CIPHER_MODE_CBC:
-          return r_cipher_aes_192_cbc_new (key);
-        case R_CRYPTO_CIPHER_MODE_CTR:
-          return r_cipher_aes_192_ctr_new (key);
-        case R_CRYPTO_CIPHER_MODE_CFB:
-          return r_cipher_aes_192_cfb_new (key);
-        case R_CRYPTO_CIPHER_MODE_OFB:
-          return r_cipher_aes_192_ofb_new (key);
-        case R_CRYPTO_CIPHER_MODE_GCM:
-          return r_cipher_aes_192_gcm_new (key);
-        case R_CRYPTO_CIPHER_MODE_CCM:
-          return r_cipher_aes_192_ccm_new (key);
-        default:
-          break;
-      }
-      break;
-    case 256:
-      switch (mode) {
-        case R_CRYPTO_CIPHER_MODE_ECB:
-          return r_cipher_aes_256_ecb_new (key);
-        case R_CRYPTO_CIPHER_MODE_CBC:
-          return r_cipher_aes_256_cbc_new (key);
-        case R_CRYPTO_CIPHER_MODE_CTR:
-          return r_cipher_aes_256_ctr_new (key);
-        case R_CRYPTO_CIPHER_MODE_CFB:
-          return r_cipher_aes_256_cfb_new (key);
-        case R_CRYPTO_CIPHER_MODE_OFB:
-          return r_cipher_aes_256_ofb_new (key);
-        case R_CRYPTO_CIPHER_MODE_GCM:
-          return r_cipher_aes_256_gcm_new (key);
-        case R_CRYPTO_CIPHER_MODE_CCM:
-          return r_cipher_aes_256_ccm_new (key);
-        default:
-          break;
-      }
-      break;
-    default:
-      break;
-  }
-
-  return NULL;
-}
-
-RCryptoCipher *
-r_cipher_aes_new_from_hex (RCryptoCipherMode mode, const rchar * hexkey)
-{
-  RCryptoCipher * ret;
-  ruint8 * key;
-  rsize size;
-
-  if ((key = r_str_hex_mem (hexkey, &size)) != NULL) {
-    ret = r_cipher_aes_new (mode, (ruint)(size * 8), key);
-    r_free (key);
-  } else {
-    ret = NULL;
-  }
-
-  return ret;
+  return TRUE;
 }
 
 #ifdef HAVE_WMMINTRIN_H
@@ -1626,13 +1284,11 @@ r_cipher_aes_ecb_encrypt_block_sw (const RAesCipher * aes,
   return TRUE;
 }
 
-rboolean
-r_cipher_aes_ecb_encrypt_block (const RCryptoCipher * cipher,
-    ruint8 ciphertxt[R_AES_BLOCK_BYTES], const ruint8 plaintxt[R_AES_BLOCK_BYTES])
+static rboolean
+r_aes_builtin_encrypt_block (rconstpointer cipher,
+    ruint8 * ciphertxt, const ruint8 * plaintxt)
 {
-  const RAesCipher * aes;
-  if (R_UNLIKELY (cipher == NULL)) return FALSE;
-  aes = (const RAesCipher *)cipher;
+  const RAesCipher * aes = cipher;
   return aes->encrypt_block (aes, ciphertxt, plaintxt);
 }
 
@@ -1685,190 +1341,16 @@ r_cipher_aes_ecb_decrypt_block_sw (const RAesCipher * aes,
   return TRUE;
 }
 
-rboolean
-r_cipher_aes_ecb_decrypt_block (const RCryptoCipher * cipher,
-    ruint8 plaintxt[R_AES_BLOCK_BYTES], const ruint8 ciphertxt[R_AES_BLOCK_BYTES])
+static rboolean
+r_aes_builtin_decrypt_block (rconstpointer cipher,
+    ruint8 * plaintxt, const ruint8 * ciphertxt)
 {
-  const RAesCipher * aes;
-  if (R_UNLIKELY (cipher == NULL)) return FALSE;
-  aes = (const RAesCipher *)cipher;
+  const RAesCipher * aes = cipher;
   return aes->decrypt_block (aes, plaintxt, ciphertxt);
 }
 
-/* RFC 3394 default integrity check value. */
-static const ruint8 r_aes_kw_iv[8] = {
-  0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6
-};
-
-/* XOR the 64-bit round counter @p t into @p a, big-endian (RFC 3394 2.2.1). */
-static inline void
-r_aes_kw_xor_t (ruint8 a[8], ruint64 t)
-{
-  a[7] ^= (ruint8)(t      ); a[6] ^= (ruint8)(t >>  8);
-  a[5] ^= (ruint8)(t >> 16); a[4] ^= (ruint8)(t >> 24);
-  a[3] ^= (ruint8)(t >> 32); a[2] ^= (ruint8)(t >> 40);
-  a[1] ^= (ruint8)(t >> 48); a[0] ^= (ruint8)(t >> 56);
-}
-
-/* RFC 3394 2.2.1 wrapping loop over the @p n 64-bit blocks at @p r (in place),
- * carrying the integrity register @p a. */
-static void
-r_aes_kw_wrap_core (const RCryptoCipher * cipher, ruint8 a[8], ruint8 * r, rsize n)
-{
-  ruint8 b[R_AES_BLOCK_BYTES];
-  rsize i, j;
-
-  for (j = 0; j < 6; j++) {
-    for (i = 0; i < n; i++) {
-      r_memcpy (b, a, 8);
-      r_memcpy (b + 8, r + i * 8, 8);
-      r_cipher_aes_ecb_encrypt_block (cipher, b, b);
-      r_memcpy (a, b, 8);
-      r_aes_kw_xor_t (a, (ruint64) n * j + (i + 1));
-      r_memcpy (r + i * 8, b + 8, 8);
-    }
-  }
-
-  r_memclear (b, sizeof (b));
-}
-
-/* Inverse of r_aes_kw_wrap_core; leaves the recovered integrity register in @p a. */
-static void
-r_aes_kw_unwrap_core (const RCryptoCipher * cipher, ruint8 a[8], ruint8 * r, rsize n)
-{
-  ruint8 b[R_AES_BLOCK_BYTES];
-  rsize i, j;
-
-  for (j = 6; j-- > 0; ) {
-    for (i = n; i-- > 0; ) {
-      r_memcpy (b, a, 8);
-      r_aes_kw_xor_t (b, (ruint64) n * j + (i + 1));
-      r_memcpy (b + 8, r + i * 8, 8);
-      r_cipher_aes_ecb_decrypt_block (cipher, b, b);
-      r_memcpy (a, b, 8);
-      r_memcpy (r + i * 8, b + 8, 8);
-    }
-  }
-
-  r_memclear (b, sizeof (b));
-}
-
-rboolean
-r_cipher_aes_key_wrap (const RCryptoCipher * cipher, ruint8 * out,
-    const ruint8 * in, rsize insize)
-{
-  ruint8 a[8];
-
-  if (R_UNLIKELY (cipher == NULL || out == NULL || in == NULL)) return FALSE;
-  if (R_UNLIKELY (insize < 16 || (insize & 7) != 0)) return FALSE;
-
-  r_memcpy (a, r_aes_kw_iv, 8);
-  r_memmove (out + 8, in, insize);
-  r_aes_kw_wrap_core (cipher, a, out + 8, insize / 8);
-  r_memcpy (out, a, 8);
-  return TRUE;
-}
-
-rboolean
-r_cipher_aes_key_unwrap (const RCryptoCipher * cipher, ruint8 * out,
-    const ruint8 * in, rsize insize)
-{
-  ruint8 a[8];
-
-  if (R_UNLIKELY (cipher == NULL || out == NULL || in == NULL)) return FALSE;
-  if (R_UNLIKELY (insize < 24 || (insize & 7) != 0)) return FALSE;
-
-  r_memcpy (a, in, 8);
-  r_memmove (out, in + 8, insize - 8);
-  r_aes_kw_unwrap_core (cipher, a, out, (insize - 8) / 8);
-  return r_memcmp_ct (a, r_aes_kw_iv, 8) == 0;
-}
-
-/* Build the RFC 5649 4.1 Alternative Initial Value: 0xA65959A6 || MLI. */
-static inline void
-r_aes_kw_pad_aiv (ruint8 aiv[8], rsize mli)
-{
-  aiv[0] = 0xa6; aiv[1] = 0x59; aiv[2] = 0x59; aiv[3] = 0xa6;
-  aiv[4] = (ruint8)(mli >> 24); aiv[5] = (ruint8)(mli >> 16);
-  aiv[6] = (ruint8)(mli >>  8); aiv[7] = (ruint8)(mli      );
-}
-
-rboolean
-r_cipher_aes_key_wrap_pad (const RCryptoCipher * cipher, ruint8 * out,
-    const ruint8 * in, rsize insize)
-{
-  ruint8 aiv[8];
-  rsize padded;
-
-  if (R_UNLIKELY (cipher == NULL || out == NULL || in == NULL)) return FALSE;
-  if (R_UNLIKELY (insize < 1 || insize > RUINT32_MAX)) return FALSE;
-
-  r_aes_kw_pad_aiv (aiv, insize);
-  padded = (insize + 7) & ~(rsize) 7;
-
-  if (padded == 8) {
-    /* One 64-bit block after padding: a single AES-ECB block of AIV || P. */
-    ruint8 block[R_AES_BLOCK_BYTES];
-    r_memcpy (block, aiv, 8);
-    r_memcpy (block + 8, in, insize);
-    r_memclear (block + 8 + insize, 8 - insize);
-    r_cipher_aes_ecb_encrypt_block (cipher, out, block);
-    r_memclear (block, sizeof (block));
-  } else {
-    r_memcpy (out, aiv, 8);
-    r_memcpy (out + 8, in, insize);
-    r_memclear (out + 8 + insize, padded - insize);
-    r_aes_kw_wrap_core (cipher, out, out + 8, padded / 8);
-  }
-
-  return TRUE;
-}
-
-rboolean
-r_cipher_aes_key_unwrap_pad (const RCryptoCipher * cipher, ruint8 * out,
-    rsize * outsize, const ruint8 * in, rsize insize)
-{
-  ruint8 aiv[8];
-  rsize n8, mli, i;
-  rboolean ok;
-
-  if (R_UNLIKELY (cipher == NULL || out == NULL || outsize == NULL || in == NULL))
-    return FALSE;
-  if (R_UNLIKELY (insize < 16 || (insize & 7) != 0)) return FALSE;
-
-  n8 = insize - 8;              /* length of the padded plaintext */
-
-  if (insize == 16) {
-    ruint8 block[R_AES_BLOCK_BYTES];
-    r_cipher_aes_ecb_decrypt_block (cipher, block, in);
-    r_memcpy (aiv, block, 8);
-    r_memcpy (out, block + 8, 8);
-    r_memclear (block, sizeof (block));
-  } else {
-    r_memcpy (aiv, in, 8);
-    r_memmove (out, in + 8, n8);
-    r_aes_kw_unwrap_core (cipher, aiv, out, n8 / 8);
-  }
-
-  /* Verify the AIV header, then that MLI leaves 0..7 zero pad octets, then
-   * that those pad octets are zero. Accumulate so a forgery cannot be probed
-   * bit by bit through early returns. */
-  mli = ((rsize) aiv[4] << 24) | ((rsize) aiv[5] << 16) |
-        ((rsize) aiv[6] << 8) | (rsize) aiv[7];
-  ok = (aiv[0] == 0xa6) & (aiv[1] == 0x59) & (aiv[2] == 0x59) & (aiv[3] == 0xa6);
-  ok &= (mli <= n8) & (mli + 8 > n8) & (mli > 0);
-  for (i = mli; i < n8; i++)
-    ok &= (out[i] == 0);
-
-  if (R_UNLIKELY (!ok))
-    return FALSE;
-
-  *outsize = mli;
-  return TRUE;
-}
-
-RCryptoCipherResult
-r_cipher_aes_ecb_encrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_ecb_encrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data, ruint8 * iv, rsize ivsize)
 {
   const RAesCipher * aes;
@@ -1877,11 +1359,6 @@ r_cipher_aes_ecb_encrypt (const RCryptoCipher * cipher,
 
   (void) iv;
   (void) ivsize;
-
-  if (R_UNLIKELY (cipher == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (data == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (dst == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY ((size % R_AES_BLOCK_BYTES) > 0)) return R_CRYPTO_CIPHER_WRONG_BLOCK_SIZE;
 
   aes = (const RAesCipher *)cipher;
   ptr = data;
@@ -1909,8 +1386,8 @@ r_cipher_aes_ecb_encrypt (const RCryptoCipher * cipher,
   return R_CRYPTO_CIPHER_OK;
 }
 
-RCryptoCipherResult
-r_cipher_aes_ecb_decrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_ecb_decrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data, ruint8 * iv, rsize ivsize)
 {
   const RAesCipher * aes;
@@ -1919,11 +1396,6 @@ r_cipher_aes_ecb_decrypt (const RCryptoCipher * cipher,
 
   (void) iv;
   (void) ivsize;
-
-  if (R_UNLIKELY (cipher == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (data == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (dst == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY ((size % R_AES_BLOCK_BYTES) > 0)) return R_CRYPTO_CIPHER_WRONG_BLOCK_SIZE;
 
   aes = (const RAesCipher *)cipher;
   ptr = data;
@@ -1951,31 +1423,27 @@ r_cipher_aes_ecb_decrypt (const RCryptoCipher * cipher,
   return R_CRYPTO_CIPHER_OK;
 }
 
-RCryptoCipherResult
-r_cipher_aes_cbc_encrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_cbc_encrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data, ruint8 * iv, rsize ivsize)
 {
   const ruint8 * ptr;
   int i;
 
-  if (R_UNLIKELY (cipher == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (data == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (dst == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (ivsize != R_AES_BLOCK_BYTES)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY ((size % R_AES_BLOCK_BYTES) > 0)) return R_CRYPTO_CIPHER_WRONG_BLOCK_SIZE;
+  (void) ivsize;
 
   for (ptr = data; ptr < ((ruint8 *)data) + size; ptr += R_AES_BLOCK_BYTES, dst += R_AES_BLOCK_BYTES) {
     for (i = 0; i < R_AES_BLOCK_BYTES; i++)
         dst[i] = ptr[i] ^ iv[i];
-    r_cipher_aes_ecb_encrypt_block (cipher, dst, dst);
+    r_aes_builtin_encrypt_block (cipher, dst, dst);
     r_memcpy (iv, dst, R_AES_BLOCK_BYTES);
   }
 
   return R_CRYPTO_CIPHER_OK;
 }
 
-RCryptoCipherResult
-r_cipher_aes_cbc_decrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_cbc_decrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data, ruint8 * iv, rsize ivsize)
 {
   const RAesCipher * aes;
@@ -1985,11 +1453,7 @@ r_cipher_aes_cbc_decrypt (const RCryptoCipher * cipher,
   int i;
   rsize w;
 
-  if (R_UNLIKELY (cipher == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (data == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (dst == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (ivsize != R_AES_BLOCK_BYTES)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY ((size % R_AES_BLOCK_BYTES) > 0)) return R_CRYPTO_CIPHER_WRONG_BLOCK_SIZE;
+  (void) ivsize;
 
   aes = (const RAesCipher *)cipher;
   ptr = data;
@@ -2044,8 +1508,8 @@ r_cipher_aes_cbc_decrypt (const RCryptoCipher * cipher,
 }
 
 
-RCryptoCipherResult
-r_cipher_aes_ctr_encrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_ctr_encrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data, ruint8 * iv, rsize ivsize)
 {
   const RAesCipher * aes;
@@ -2056,10 +1520,7 @@ r_cipher_aes_ctr_encrypt (const RCryptoCipher * cipher,
   rsize w;
   ruint8 scratch[R_AES_PARALLEL8_BYTES];
 
-  if (R_UNLIKELY (cipher == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (data == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (dst == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (ivsize != R_AES_BLOCK_BYTES)) return R_CRYPTO_CIPHER_INVAL;
+  (void) ivsize;
 
   size %= R_AES_BLOCK_BYTES;
   bsize -= size;
@@ -2120,8 +1581,8 @@ r_cipher_aes_ctr_encrypt (const RCryptoCipher * cipher,
   return R_CRYPTO_CIPHER_OK;
 }
 
-RCryptoCipherResult
-r_cipher_aes_cfb_encrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_cfb_encrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data, ruint8 * iv, rsize ivsize)
 {
   const ruint8 * ptr;
@@ -2129,16 +1590,13 @@ r_cipher_aes_cfb_encrypt (const RCryptoCipher * cipher,
   rsize bsize = size;
   ruint8 scratch[R_AES_BLOCK_BYTES];
 
-  if (R_UNLIKELY (cipher == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (data == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (dst == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (ivsize != R_AES_BLOCK_BYTES)) return R_CRYPTO_CIPHER_INVAL;
+  (void) ivsize;
 
   size %= R_AES_BLOCK_BYTES;
   bsize -= size;
 
   for (ptr = data; ptr < ((ruint8 *)data) + bsize; ptr += R_AES_BLOCK_BYTES, dst += R_AES_BLOCK_BYTES) {
-    r_cipher_aes_ecb_encrypt_block (cipher, scratch, iv);
+    r_aes_builtin_encrypt_block (cipher, scratch, iv);
     for (i = 0; i < R_AES_BLOCK_BYTES; i++)
       dst[i] = scratch[i] ^ ptr[i];
     /* CFB feedback: encrypt() input for the next block is the just-produced
@@ -2147,7 +1605,7 @@ r_cipher_aes_cfb_encrypt (const RCryptoCipher * cipher,
   }
 
   if (size > 0) {
-    r_cipher_aes_ecb_encrypt_block (cipher, scratch, iv);
+    r_aes_builtin_encrypt_block (cipher, scratch, iv);
     for (i = 0; i < (int)size; i++)
       dst[i] = scratch[i] ^ ptr[i];
   }
@@ -2156,8 +1614,8 @@ r_cipher_aes_cfb_encrypt (const RCryptoCipher * cipher,
   return R_CRYPTO_CIPHER_OK;
 }
 
-RCryptoCipherResult
-r_cipher_aes_cfb_decrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_cfb_decrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data, ruint8 * iv, rsize ivsize)
 {
   const RAesCipher * aes;
@@ -2169,10 +1627,7 @@ r_cipher_aes_cfb_decrypt (const RCryptoCipher * cipher,
   ruint8 scratch[R_AES_PARALLEL8_BYTES];
   ruint8 ctsave[R_AES_PARALLEL8_BYTES];
 
-  if (R_UNLIKELY (cipher == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (data == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (dst == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (ivsize != R_AES_BLOCK_BYTES)) return R_CRYPTO_CIPHER_INVAL;
+  (void) ivsize;
 
   size %= R_AES_BLOCK_BYTES;
   bsize -= size;
@@ -2236,18 +1691,15 @@ r_cipher_aes_cfb_decrypt (const RCryptoCipher * cipher,
   return R_CRYPTO_CIPHER_OK;
 }
 
-RCryptoCipherResult
-r_cipher_aes_ofb_encrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_ofb_encrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data, ruint8 * iv, rsize ivsize)
 {
   const ruint8 * ptr;
   int i;
   rsize bsize = size;
 
-  if (R_UNLIKELY (cipher == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (data == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (dst == NULL)) return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (ivsize != R_AES_BLOCK_BYTES)) return R_CRYPTO_CIPHER_INVAL;
+  (void) ivsize;
 
   size %= R_AES_BLOCK_BYTES;
   bsize -= size;
@@ -2255,13 +1707,13 @@ r_cipher_aes_ofb_encrypt (const RCryptoCipher * cipher,
   for (ptr = data; ptr < ((ruint8 *)data) + bsize; ptr += R_AES_BLOCK_BYTES, dst += R_AES_BLOCK_BYTES) {
     /* OFB keystream: y_i = AES-encrypt(y_{i-1}), starting from IV.
      * Encrypt in-place into iv so it carries forward. */
-    r_cipher_aes_ecb_encrypt_block (cipher, iv, iv);
+    r_aes_builtin_encrypt_block (cipher, iv, iv);
     for (i = 0; i < R_AES_BLOCK_BYTES; i++)
       dst[i] = iv[i] ^ ptr[i];
   }
 
   if (size > 0) {
-    r_cipher_aes_ecb_encrypt_block (cipher, iv, iv);
+    r_aes_builtin_encrypt_block (cipher, iv, iv);
     for (i = 0; i < (int)size; i++)
       dst[i] = iv[i] ^ ptr[i];
   }
@@ -2479,7 +1931,7 @@ r_gcm_compute_tag (const RAesCipher * aes,
  * computed tag is written to @p tag (encrypt) or compared in constant
  * time against the supplied @p tag (decrypt). */
 static RCryptoCipherResult
-r_aes_gcm_op (const RCryptoCipher * cipher,
+r_aes_gcm_op (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data,
     rconstpointer aad, rsize aadsize,
     const ruint8 * iv, rsize ivsize,
@@ -2495,18 +1947,7 @@ r_aes_gcm_op (const RCryptoCipher * cipher,
   ruint8 * dstp;
   rsize remaining, i;
 
-  if (R_UNLIKELY (cipher == NULL || iv == NULL || tag == NULL))
-    return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (size > 0 && (data == NULL || dst == NULL)))
-    return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (aadsize > 0 && aad == NULL))
-    return R_CRYPTO_CIPHER_INVAL;
-  /* Only the recommended 96-bit IV is supported; longer / shorter IVs
-   * need the alternate J0 construction (GHASH over IV). */
-  if (R_UNLIKELY (ivsize != 12))
-    return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (tagsize == 0 || tagsize > R_AES_BLOCK_BYTES))
-    return R_CRYPTO_CIPHER_INVAL;
+  (void) ivsize;
 
   aes = (const RAesCipher *) cipher;
 
@@ -2607,8 +2048,8 @@ r_aes_gcm_op (const RCryptoCipher * cipher,
   return R_CRYPTO_CIPHER_OK;
 }
 
-RCryptoCipherResult
-r_cipher_aes_gcm_encrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_gcm_encrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data,
     rconstpointer aad, rsize aadsize,
     ruint8 * iv, rsize ivsize,
@@ -2618,8 +2059,8 @@ r_cipher_aes_gcm_encrypt (const RCryptoCipher * cipher,
       iv, ivsize, tag, tagsize, TRUE);
 }
 
-RCryptoCipherResult
-r_cipher_aes_gcm_decrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_gcm_decrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data,
     rconstpointer aad, rsize aadsize,
     ruint8 * iv, rsize ivsize,
@@ -2793,7 +2234,7 @@ r_ccm_compute_mac (const RAesCipher * aes,
  * On auth failure the decrypted bytes remain in @p dst per CCM's
  * decrypt-then-verify shape; caller must discard. */
 static RCryptoCipherResult
-r_aes_ccm_op (const RCryptoCipher * cipher,
+r_aes_ccm_op (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data,
     rconstpointer aad, rsize aadsize,
     const ruint8 * iv, rsize ivsize,
@@ -2808,22 +2249,7 @@ r_aes_ccm_op (const RCryptoCipher * cipher,
   rsize L;
   rsize i;
 
-  if (R_UNLIKELY (cipher == NULL || iv == NULL || tag == NULL))
-    return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (size > 0 && (data == NULL || dst == NULL)))
-    return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (aadsize > 0 && aad == NULL))
-    return R_CRYPTO_CIPHER_INVAL;
-  if (R_UNLIKELY (ivsize < 7 || ivsize > 13))
-    return R_CRYPTO_CIPHER_INVAL;
-  /* CCM tag lengths: even, in [4, 16]. */
-  if (R_UNLIKELY (tagsize < 4 || tagsize > R_AES_BLOCK_BYTES || (tagsize & 1) != 0))
-    return R_CRYPTO_CIPHER_INVAL;
-
   L = 15 - ivsize;
-  /* size < 2^(8L) when L < sizeof(rsize). */
-  if (L < sizeof (rsize) && size >= ((rsize) 1 << (8 * L)))
-    return R_CRYPTO_CIPHER_INVAL;
 
   aes = (const RAesCipher *) cipher;
 
@@ -2864,8 +2290,8 @@ r_aes_ccm_op (const RCryptoCipher * cipher,
   return R_CRYPTO_CIPHER_OK;
 }
 
-RCryptoCipherResult
-r_cipher_aes_ccm_encrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_ccm_encrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data,
     rconstpointer aad, rsize aadsize,
     ruint8 * iv, rsize ivsize,
@@ -2875,8 +2301,8 @@ r_cipher_aes_ccm_encrypt (const RCryptoCipher * cipher,
       iv, ivsize, tag, tagsize, TRUE);
 }
 
-RCryptoCipherResult
-r_cipher_aes_ccm_decrypt (const RCryptoCipher * cipher,
+static RCryptoCipherResult
+r_aes_builtin_ccm_decrypt (rconstpointer cipher,
     ruint8 * dst, rsize size, rconstpointer data,
     rconstpointer aad, rsize aadsize,
     ruint8 * iv, rsize ivsize,
@@ -2886,3 +2312,40 @@ r_cipher_aes_ccm_decrypt (const RCryptoCipher * cipher,
       iv, ivsize, tag, tagsize, FALSE);
 }
 
+
+/******************************************************************************/
+/*  ops tables                                                                */
+/******************************************************************************/
+#define R_AES_BUILTIN_OPS(name, enc, dec, aenc, adec, benc, bdec)              \
+  static const RCryptoCipherOps name = { sizeof (RAesCipher),                  \
+    r_aes_builtin_setup, enc, dec, aenc, adec, benc, bdec, NULL }
+
+R_AES_BUILTIN_OPS (r_aes_builtin_ecb_ops, r_aes_builtin_ecb_encrypt, r_aes_builtin_ecb_decrypt,
+    NULL, NULL, r_aes_builtin_encrypt_block, r_aes_builtin_decrypt_block);
+R_AES_BUILTIN_OPS (r_aes_builtin_cbc_ops, r_aes_builtin_cbc_encrypt, r_aes_builtin_cbc_decrypt,
+    NULL, NULL, NULL, NULL);
+R_AES_BUILTIN_OPS (r_aes_builtin_ctr_ops, r_aes_builtin_ctr_encrypt, r_aes_builtin_ctr_encrypt,
+    NULL, NULL, NULL, NULL);
+R_AES_BUILTIN_OPS (r_aes_builtin_cfb_ops, r_aes_builtin_cfb_encrypt, r_aes_builtin_cfb_decrypt,
+    NULL, NULL, NULL, NULL);
+R_AES_BUILTIN_OPS (r_aes_builtin_ofb_ops, r_aes_builtin_ofb_encrypt, r_aes_builtin_ofb_encrypt,
+    NULL, NULL, NULL, NULL);
+R_AES_BUILTIN_OPS (r_aes_builtin_gcm_ops, NULL, NULL,
+    r_aes_builtin_gcm_encrypt, r_aes_builtin_gcm_decrypt, NULL, NULL);
+R_AES_BUILTIN_OPS (r_aes_builtin_ccm_ops, NULL, NULL,
+    r_aes_builtin_ccm_encrypt, r_aes_builtin_ccm_decrypt, NULL, NULL);
+
+const RCryptoCipherOps *
+r_aes_builtin_ops (const RCryptoCipherInfo * info)
+{
+  switch (info->mode) {
+    case R_CRYPTO_CIPHER_MODE_ECB:  return &r_aes_builtin_ecb_ops;
+    case R_CRYPTO_CIPHER_MODE_CBC:  return &r_aes_builtin_cbc_ops;
+    case R_CRYPTO_CIPHER_MODE_CTR:  return &r_aes_builtin_ctr_ops;
+    case R_CRYPTO_CIPHER_MODE_CFB:  return &r_aes_builtin_cfb_ops;
+    case R_CRYPTO_CIPHER_MODE_OFB:  return &r_aes_builtin_ofb_ops;
+    case R_CRYPTO_CIPHER_MODE_GCM:  return &r_aes_builtin_gcm_ops;
+    case R_CRYPTO_CIPHER_MODE_CCM:  return &r_aes_builtin_ccm_ops;
+    default:                        return NULL;
+  }
+}

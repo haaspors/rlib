@@ -24,6 +24,7 @@
 
 #include <rlib/rtypes.h>
 
+#include <rlib/crypto/rcipher.h>
 #include <rlib/crypto/rmsgdigest.h>
 
 R_BEGIN_DECLS
@@ -61,6 +62,49 @@ R_API_HIDDEN const RMsgDigestOps * r_msg_digest_openssl_ops (RMsgDigestType type
 #else
 R_API_HIDDEN const RMsgDigestOps * r_msg_digest_builtin_ops (RMsgDigestType type);
 #endif
+
+/* Ciphers. The front-end allocates statesize bytes zeroed after its header
+ * and calls setup once with the key. The operations take the state const:
+ * a cipher can be shared between threads, so a backend keeps per-call state
+ * on the stack or in a per-call copy. Arguments are validated by the
+ * front-end. encrypt/decrypt serve the non-AEAD modes, aead_* the AEAD ones,
+ * and encrypt_block/decrypt_block a single raw block (AES-ECB only). clear
+ * releases what setup acquired, before the front-end wipes; it also runs
+ * after a failed setup, on a state that may be partly set up. */
+typedef struct RCryptoCipherOps RCryptoCipherOps;
+struct RCryptoCipherOps {
+  rsize statesize;
+  rboolean (*setup) (rpointer state, const RCryptoCipherInfo * info,
+      const ruint8 * key);
+  RCryptoCipherResult (*encrypt) (rconstpointer state, ruint8 * dst, rsize size,
+      rconstpointer data, ruint8 * iv, rsize ivsize);
+  RCryptoCipherResult (*decrypt) (rconstpointer state, ruint8 * dst, rsize size,
+      rconstpointer data, ruint8 * iv, rsize ivsize);
+  RCryptoCipherResult (*aead_encrypt) (rconstpointer state, ruint8 * dst, rsize size,
+      rconstpointer data, rconstpointer aad, rsize aadsize,
+      ruint8 * iv, rsize ivsize, ruint8 * tag, rsize tagsize);
+  RCryptoCipherResult (*aead_decrypt) (rconstpointer state, ruint8 * dst, rsize size,
+      rconstpointer data, rconstpointer aad, rsize aadsize,
+      ruint8 * iv, rsize ivsize, ruint8 * tag, rsize tagsize);
+  rboolean (*encrypt_block) (rconstpointer state, ruint8 * dst, const ruint8 * src);
+  rboolean (*decrypt_block) (rconstpointer state, ruint8 * dst, const ruint8 * src);
+  void (*clear) (rpointer state);
+};
+
+/* A cipher instance: the public base, then the ops, then the backend state
+ * at an 8-byte boundary. */
+typedef struct {
+  RCryptoCipher cipher;
+  const RCryptoCipherOps * ops;
+} RCryptoCipherImpl;
+
+#define R_CRYPTO_CIPHER_IMPL_SIZE (((sizeof (RCryptoCipherImpl)) + 7) & ~((rsize) 7))
+#define R_CRYPTO_CIPHER_OPS(c)    (((const RCryptoCipherImpl *) (c))->ops)
+#define R_CRYPTO_CIPHER_STATE(c)  ((rconstpointer) ((const ruint8 *) (c) + R_CRYPTO_CIPHER_IMPL_SIZE))
+
+R_API_HIDDEN const RCryptoCipherOps * r_crypto_cipher_builtin_ops (const RCryptoCipherInfo * info);
+R_API_HIDDEN const RCryptoCipherOps * r_aes_builtin_ops (const RCryptoCipherInfo * info);
+R_API_HIDDEN const RCryptoCipherOps * r_chacha20_poly1305_builtin_ops (const RCryptoCipherInfo * info);
 
 R_END_DECLS
 

@@ -665,7 +665,7 @@ RTEST_END;
 
 RTEST (raes, free_wipes_cipher_state, RTEST_FAST)
 {
-  /* Sentinel-tagged AES key: if r_cipher_aes_free fails to wipe the
+  /* Sentinel-tagged AES key: if freeing the cipher fails to wipe the
    * RAesCipher (key + round-key schedules) before r_free, the bytes
    * survive in the freed-buffer pile the allocator hook captured. */
   static const ruint8 sentinel_key[32] = {
@@ -685,6 +685,41 @@ RTEST (raes, free_wipes_cipher_state, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (raes, mode_functions_require_matching_cipher, RTEST_FAST)
+{
+  static const ruint8 key[16] = { 0 };
+  ruint8 iv[16] = { 0 }, tag[16] = { 0 }, buf[32] = { 0 }, out[40];
+  rsize outsize;
+  RCryptoCipher * cbc, * gcm, * chacha;
+
+  r_assert_cmpptr ((cbc = r_cipher_aes_128_cbc_new (key)), !=, NULL);
+  r_assert_cmpptr ((gcm = r_cipher_aes_128_gcm_new (key)), !=, NULL);
+  r_assert_cmpptr ((chacha = r_cipher_chacha20_poly1305_new (buf)), !=, NULL);
+
+  r_assert (!r_cipher_aes_ecb_encrypt_block (cbc, out, buf));
+  r_assert (!r_cipher_aes_ecb_decrypt_block (cbc, out, buf));
+  r_assert (!r_cipher_aes_key_wrap (cbc, out, buf, 16));
+  r_assert (!r_cipher_aes_key_unwrap (cbc, out, buf, 24));
+  r_assert (!r_cipher_aes_key_wrap_pad (cbc, out, buf, 16));
+  r_assert (!r_cipher_aes_key_unwrap_pad (cbc, out, &outsize, buf, 24));
+
+  r_assert_cmpint (r_cipher_aes_ecb_encrypt (cbc, out, 16, buf, NULL, 0), ==, R_CRYPTO_CIPHER_INVAL);
+  r_assert_cmpint (r_cipher_aes_ctr_encrypt (cbc, out, 16, buf, iv, 16), ==, R_CRYPTO_CIPHER_INVAL);
+  r_assert_cmpint (r_cipher_aes_cbc_encrypt (cbc, out, 16, buf, NULL, 16), ==, R_CRYPTO_CIPHER_INVAL);
+  r_assert_cmpint (r_crypto_cipher_decrypt (cbc, out, 16, buf, NULL, 16), ==, R_CRYPTO_CIPHER_INVAL);
+  r_assert_cmpint (r_cipher_aes_cbc_encrypt (gcm, out, 16, buf, iv, 16), ==, R_CRYPTO_CIPHER_INVAL);
+  r_assert_cmpint (r_cipher_aes_ccm_encrypt (gcm, out, 16, buf, NULL, 0, iv, 12, tag, 16),
+      ==, R_CRYPTO_CIPHER_INVAL);
+  r_assert_cmpint (r_cipher_aes_gcm_encrypt (chacha, out, 16, buf, NULL, 0, iv, 12, tag, 16),
+      ==, R_CRYPTO_CIPHER_INVAL);
+  r_assert_cmpint (r_cipher_aes_gcm_encrypt (gcm, out, 16, buf, NULL, 0, iv, 12, tag, 16),
+      ==, R_CRYPTO_CIPHER_OK);
+
+  r_crypto_cipher_unref (chacha);
+  r_crypto_cipher_unref (gcm);
+  r_crypto_cipher_unref (cbc);
+}
+RTEST_END;
 
 /* RFC 3394 4.1: wrap 128 bits of key data with a 128-bit KEK. */
 RTEST (raes, key_wrap_rfc3394, RTEST_FAST)
@@ -777,6 +812,7 @@ RTEST (raes, key_wrap_failures, RTEST_FAST)
 {
   static const rchar kek[] = "000102030405060708090A0B0C0D0E0F";
   RCryptoCipher * cipher;
+  static const ruint8 zero[16] = { 0 };
   ruint8 pt[16] = { 0 }, out[24], back[16];
   rsize backsize;
 
@@ -795,10 +831,12 @@ RTEST (raes, key_wrap_failures, RTEST_FAST)
   r_assert (r_cipher_aes_key_wrap (cipher, out, pt, sizeof (pt)));
   out[3] ^= 0x80;
   r_assert (!r_cipher_aes_key_unwrap (cipher, back, out, 24));
+  r_assert_cmpmem (back, ==, zero, sizeof (back));
   out[3] ^= 0x80;
   r_assert (r_cipher_aes_key_wrap_pad (cipher, out, pt, sizeof (pt)));
   out[0] ^= 0x01;
   r_assert (!r_cipher_aes_key_unwrap_pad (cipher, back, &backsize, out, 24));
+  r_assert_cmpmem (back, ==, zero, sizeof (back));
 
   r_crypto_cipher_unref (cipher);
 }
