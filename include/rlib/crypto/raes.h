@@ -49,7 +49,7 @@
  *  - @c r_cipher_aes_NNN_MMM_new (key)     - explicit (mode, key-size) form.
  *  - @c r_cipher_aes_new_from_hex          - convenience for tests / config.
  *
- * **HW dispatch:** on x86 with AES-NI or on AArch64 with the +crypto
+ * **HW dispatch:** on the builtin backend, on x86 with AES-NI or on AArch64 with the +crypto
  * extension, the per-block primitive runs in hardware; falls back to
  * a constant-time-ish table implementation otherwise. Selection is
  * automatic at construction.
@@ -65,10 +65,11 @@ R_BEGIN_DECLS
 /**
  * @brief Create an AES cipher with explicit @p mode, @p bits, and @p key.
  *
- * @param mode  One of @c R_CRYPTO_CIPHER_MODE_ECB / CBC / CTR / CFB / OFB.
+ * @param mode  One of @c R_CRYPTO_CIPHER_MODE_ECB / CBC / CTR / CFB / OFB / GCM / CCM.
  * @param bits  128, 192, or 256.
  * @param key   @p bits / 8 key bytes.
- * @return Cipher instance, or @c NULL on invalid arguments.
+ * @return Cipher instance, or @c NULL on invalid arguments or when the
+ *   crypto backend refuses the cipher.
  */
 R_API RCryptoCipher * r_cipher_aes_new (RCryptoCipherMode mode, ruint bits, const ruint8 * key) R_ATTR_MALLOC;
 /**
@@ -309,7 +310,7 @@ R_API RCryptoCipherResult r_cipher_aes_gcm_encrypt (const RCryptoCipher * cipher
  *
  * Computes the expected tag over @p aad and @p data, then compares
  * (constant time) against @p tag. On mismatch returns
- * @c R_CRYPTO_CIPHER_AUTH_FAILED and leaves @p dst untouched.
+ * @c R_CRYPTO_CIPHER_AUTH_FAILED and zeroes @p dst.
  */
 R_API RCryptoCipherResult r_cipher_aes_gcm_decrypt (const RCryptoCipher * cipher,
     ruint8 * dst, rsize size, rconstpointer data,
@@ -324,8 +325,9 @@ R_API RCryptoCipherResult r_cipher_aes_gcm_decrypt (const RCryptoCipher * cipher
  * plus CTR-mode encryption. The nonce length @p ivsize must be 7..13
  * bytes; the resulting length-of-length field @c L = @c 15-ivsize
  * bounds the plaintext to fewer than @c 2^(8L) bytes (e.g. 64 KiB
- * at @c ivsize == 13, 16 MiB at @c ivsize == 12). Tag length must be
- * an even number in @c [4, 16].
+ * at @c ivsize == 13, 16 MiB at @c ivsize == 12), and both @p size and
+ * @p aadsize must not exceed @c RINT_MAX. Tag length must be an even
+ * number in @c [4, 16].
  *
  * Buffers may alias for in-place operation; @p iv is read-only.
  */
@@ -340,8 +342,7 @@ R_API RCryptoCipherResult r_cipher_aes_ccm_encrypt (const RCryptoCipher * cipher
  * Unlike GCM (where the tag is over ciphertext), CCM's tag is over
  * plaintext, so verification requires decrypting first. On a tag
  * mismatch this function returns @c R_CRYPTO_CIPHER_AUTH_FAILED and
- * @p dst already contains the decrypted bytes; the caller must
- * discard @p dst on auth failure.
+ * zeroes @p dst.
  */
 R_API RCryptoCipherResult r_cipher_aes_ccm_decrypt (const RCryptoCipher * cipher,
     ruint8 * dst, rsize size, rconstpointer data,

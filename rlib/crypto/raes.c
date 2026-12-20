@@ -98,6 +98,9 @@ r_aes_aead_check (const RCryptoCipher * cipher, RCryptoCipherMode mode,
     /* The message length must fit in the L-byte length field. */
     if (L < sizeof (rsize) && size >= ((rsize) 1 << (8 * L)))
       return R_CRYPTO_CIPHER_INVAL;
+    /* Not every backend takes CCM input beyond an int in one call. */
+    if (R_UNLIKELY (size > RINT_MAX || aadsize > RINT_MAX))
+      return R_CRYPTO_CIPHER_INVAL;
   }
 
   return R_CRYPTO_CIPHER_OK;
@@ -114,8 +117,11 @@ name (const RCryptoCipher * cipher,                                           \
   if ((res = r_aes_aead_check (cipher, mode, dst, size, data,                 \
           aad, aadsize, iv, ivsize, tag, tagsize)) != R_CRYPTO_CIPHER_OK)     \
     return res;                                                               \
-  return R_CRYPTO_CIPHER_OPS (cipher)->op (R_CRYPTO_CIPHER_STATE (cipher),    \
+  res = R_CRYPTO_CIPHER_OPS (cipher)->op (R_CRYPTO_CIPHER_STATE (cipher),     \
       dst, size, data, aad, aadsize, iv, ivsize, tag, tagsize);               \
+  if (res == R_CRYPTO_CIPHER_AUTH_FAILED && size > 0)                         \
+    r_memclear_secure (dst, size);                                            \
+  return res;                                                                 \
 }
 
 R_AES_AEAD_FUNC (r_cipher_aes_gcm_encrypt, R_CRYPTO_CIPHER_MODE_GCM, aead_encrypt)

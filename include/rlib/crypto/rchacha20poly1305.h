@@ -65,7 +65,8 @@ R_BEGIN_DECLS
  * @param key  32-byte (@ref R_CHACHA20POLY1305_KEY_SIZE) key.
  * @return Cipher instance bound to the ChaCha20-Poly1305 descriptor;
  *         release with @c r_crypto_cipher_unref. @c NULL on allocation
- *         failure or a @c NULL key.
+ *         failure, a @c NULL key, or when the crypto backend refuses
+ *         the algorithm.
  */
 R_API RCryptoCipher * r_cipher_chacha20_poly1305_new (const ruint8 * key) R_ATTR_MALLOC;
 
