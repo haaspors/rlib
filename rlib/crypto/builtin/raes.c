@@ -18,7 +18,7 @@
 
 #include "config.h"
 #include <rlib/crypto/raes.h>
-#include <rlib/crypto/raes-data.inc>
+#include "raes-data.inc"
 
 #include <rlib/rcpufeatures.h>
 #include <rlib/rmem.h>
