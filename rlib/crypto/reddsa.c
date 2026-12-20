@@ -1,0 +1,357 @@
+/* RLIB - Convenience library for useful things
+ * Copyright (C) 2016  Haakon Sporsheim <haakon.sporsheim@gmail.com>
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3.0 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library.
+ * See the COPYING file at the root of the source repository.
+ */
+
+#include "config.h"
+#include "rcrypto-private.h"
+#include "rcrypto-backend-private.h"
+
+#include <rlib/crypto/red25519.h>
+#include <rlib/crypto/red448.h>
+
+#include <rlib/rmem.h>
+#include <rlib/rrand.h>
+
+/* A public key, a seed, R and S all have the curve's encoding size; a
+ * signature is R followed by S. */
+#define R_EDDSA_MAX_SIZE    R_ED448_PUB_KEY_SIZE
+
+typedef struct {
+  RCryptoKey key;
+  ruint8 pub_enc[R_EDDSA_MAX_SIZE];
+} REdDsaPubKey;
+
+typedef struct {
+  REdDsaPubKey pub;
+  ruint8 seed[R_EDDSA_MAX_SIZE];
+} REdDsaPrivKey;
+
+typedef struct {
+  RCryptoAlgoInfo pub_info;
+  RCryptoAlgoInfo priv_info;
+  ruint bits;
+  rsize size;
+  const ruint8 * order;   /* L, big-endian */
+  rsize ordersize;
+} REdDsaParams;
+
+#define R_EDDSA_KEY_OPS(k) ((const REdDsaOps *) (k)->backend)
+
+static RCryptoResult r_eddsa_sign_vt (const RCryptoKey * key, RPrng * prng,
+    RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
+    rpointer sig, rsize * sigsize);
+static RCryptoResult r_eddsa_verify_vt (const RCryptoKey * key,
+    RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
+    rconstpointer sig, rsize sigsize);
+
+static const ruint8 ed25519_L_be[32] = {
+  0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x14, 0xde, 0xf9, 0xde, 0xa2, 0xf7, 0x9c, 0xd6,
+  0x58, 0x12, 0x63, 0x1a, 0x5c, 0xf5, 0xd3, 0xed,
+};
+
+static const ruint8 ed448_L_be[56] = {
+  0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0x7c, 0xca, 0x23, 0xe9,
+  0xc4, 0x4e, 0xdb, 0x49, 0xae, 0xd6, 0x36, 0x90,
+  0x21, 0x6c, 0xc2, 0x72, 0x8d, 0xc5, 0x8f, 0x55,
+  0x23, 0x78, 0xc2, 0x92, 0xab, 0x58, 0x44, 0xf3,
+};
+
+static const REdDsaParams g_ed25519 = {
+  { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, NULL, r_eddsa_verify_vt, NULL },
+  { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt, NULL },
+  255, R_ED25519_PUB_KEY_SIZE, ed25519_L_be, sizeof (ed25519_L_be),
+};
+
+static const REdDsaParams g_ed448 = {
+  { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, NULL, r_eddsa_verify_vt, NULL },
+  { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt, NULL },
+  448, R_ED448_PUB_KEY_SIZE, ed448_L_be, sizeof (ed448_L_be),
+};
+
+static const REdDsaOps *
+r_eddsa_ops (const REdDsaParams * params)
+{
+  return params == &g_ed448 ? r_ed448_builtin_ops () : r_ed25519_builtin_ops ();
+}
+
+/* RFC 8032 requires S < L. S is little-endian and may be longer than L. */
+static rboolean
+r_eddsa_s_is_canonical (const REdDsaParams * params, const ruint8 * s)
+{
+  rsize i;
+
+  for (i = params->ordersize; i < params->size; i++) {
+    if (s[i] != 0)
+      return FALSE;
+  }
+  for (i = 0; i < params->ordersize; i++) {
+    ruint8 sb = s[params->ordersize - 1 - i], lb = params->order[i];
+    if (sb != lb)
+      return sb < lb;
+  }
+  return FALSE;
+}
+
+static void
+r_eddsa_pub_key_free (rpointer data)
+{
+  REdDsaPubKey * key;
+  if ((key = data) != NULL) {
+    r_crypto_key_destroy ((RCryptoKey *)key);
+    r_free (key);
+  }
+}
+
+static void
+r_eddsa_priv_key_free (rpointer data)
+{
+  REdDsaPrivKey * key;
+  if ((key = data) != NULL) {
+    r_crypto_key_destroy ((RCryptoKey *)key);
+    r_memclear_secure (key->seed, sizeof (key->seed));
+    r_free (key);
+  }
+}
+
+static RCryptoKey *
+r_eddsa_pub_key_new (const REdDsaParams * params, rconstpointer pub, rsize pubsize)
+{
+  const REdDsaOps * ops = r_eddsa_ops (params);
+  REdDsaPubKey * ret;
+
+  if (R_UNLIKELY (pub == NULL || pubsize != params->size))
+    return NULL;
+  if ((ret = r_mem_new0 (REdDsaPubKey)) == NULL) return NULL;
+
+  r_ref_init (&ret->key, r_eddsa_pub_key_free);
+  ret->key.type = R_CRYPTO_PUBLIC_KEY;
+  ret->key.algo = &params->pub_info;
+  ret->key.bits = params->bits;
+  r_memcpy (ret->pub_enc, pub, params->size);
+
+  if (!r_crypto_key_backend_init (&ret->key, &ops->base) ||
+      !ops->setup_public (ret->key.state, ret->pub_enc)) {
+    r_crypto_key_unref ((RCryptoKey *)ret);
+    return NULL;
+  }
+
+  return (RCryptoKey *)ret;
+}
+
+static RCryptoKey *
+r_eddsa_priv_key_new (const REdDsaParams * params, rconstpointer seed, rsize seedsize)
+{
+  const REdDsaOps * ops = r_eddsa_ops (params);
+  REdDsaPrivKey * ret;
+
+  if (R_UNLIKELY (seed == NULL || seedsize != params->size))
+    return NULL;
+  if ((ret = r_mem_new0 (REdDsaPrivKey)) == NULL) return NULL;
+
+  r_ref_init (&ret->pub.key, r_eddsa_priv_key_free);
+  ret->pub.key.type = R_CRYPTO_PRIVATE_KEY;
+  ret->pub.key.algo = &params->priv_info;
+  ret->pub.key.bits = params->bits;
+  r_memcpy (ret->seed, seed, params->size);
+
+  if (!r_crypto_key_backend_init (&ret->pub.key, &ops->base) ||
+      !ops->setup_private (ret->pub.key.state, ret->seed, ret->pub.pub_enc)) {
+    r_crypto_key_unref ((RCryptoKey *)ret);
+    return NULL;
+  }
+
+  return (RCryptoKey *)ret;
+}
+
+static RCryptoKey *
+r_eddsa_priv_key_new_gen (const REdDsaParams * params, RPrng * prng)
+{
+  ruint8 seed[R_EDDSA_MAX_SIZE];
+  RCryptoKey * key = NULL;
+
+  if (prng == NULL) {
+    if ((prng = r_rand_prng_new ()) == NULL) return NULL;
+  } else {
+    r_prng_ref (prng);
+  }
+  if (r_prng_fill (prng, seed, params->size))
+    key = r_eddsa_priv_key_new (params, seed, params->size);
+
+  r_memclear_secure (seed, sizeof (seed));
+  r_prng_unref (prng);
+  return key;
+}
+
+static rboolean
+r_eddsa_key_get_pub (const REdDsaParams * params, const RCryptoKey * key,
+    const ruint8 ** pub, rsize * size)
+{
+  if (R_UNLIKELY (key == NULL || pub == NULL || size == NULL))
+    return FALSE;
+  if (R_UNLIKELY (key->algo->algo != params->pub_info.algo))
+    return FALSE;
+  *pub = ((const REdDsaPubKey *)key)->pub_enc;
+  *size = params->size;
+  return TRUE;
+}
+
+static RCryptoResult
+r_eddsa_sign (const REdDsaParams * params, const RCryptoKey * key,
+    rconstpointer msg, rsize msgsize, ruint8 * sig, rsize * sigsize)
+{
+  RCryptoResult ret;
+
+  if (R_UNLIKELY (key == NULL || sig == NULL || sigsize == NULL))
+    return R_CRYPTO_INVAL;
+  if (R_UNLIKELY (msg == NULL && msgsize != 0))
+    return R_CRYPTO_INVAL;
+  if (R_UNLIKELY (key->algo->algo != params->pub_info.algo ||
+        key->type != R_CRYPTO_PRIVATE_KEY))
+    return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (*sigsize < 2 * params->size))
+    return R_CRYPTO_BUFFER_TOO_SMALL;
+
+  if ((ret = R_EDDSA_KEY_OPS (key)->sign (key->state, msg, msgsize, sig)) == R_CRYPTO_OK)
+    *sigsize = 2 * params->size;
+  return ret;
+}
+
+static RCryptoResult
+r_eddsa_verify (const REdDsaParams * params, const RCryptoKey * key,
+    rconstpointer msg, rsize msgsize, rconstpointer sig, rsize sigsize)
+{
+  if (R_UNLIKELY (key == NULL || sig == NULL))
+    return R_CRYPTO_INVAL;
+  if (R_UNLIKELY (msg == NULL && msgsize != 0))
+    return R_CRYPTO_INVAL;
+  if (R_UNLIKELY (sigsize != 2 * params->size))
+    return R_CRYPTO_INVAL;
+  if (R_UNLIKELY (key->algo->algo != params->pub_info.algo ||
+        key->type != R_CRYPTO_PUBLIC_KEY))
+    return R_CRYPTO_WRONG_TYPE;
+  if (!r_eddsa_s_is_canonical (params, (const ruint8 *) sig + params->size))
+    return R_CRYPTO_INVAL;
+
+  return R_EDDSA_KEY_OPS (key)->verify (key->state, msg, msgsize, sig);
+}
+
+/* The key operations of RCryptoAlgoInfo. EdDSA here is "pure": it signs the
+ * message itself, so mdtype is ignored and the hash argument is the
+ * message. */
+static const REdDsaParams *
+r_eddsa_params (const RCryptoKey * key)
+{
+  return key->algo->algo == R_CRYPTO_ALGO_ED448 ? &g_ed448 : &g_ed25519;
+}
+
+static RCryptoResult
+r_eddsa_sign_vt (const RCryptoKey * key, RPrng * prng, RMsgDigestType mdtype,
+    rconstpointer hash, rsize hashsize, rpointer sig, rsize * sigsize)
+{
+  (void)prng;
+  (void)mdtype;
+  return r_eddsa_sign (r_eddsa_params (key), key, hash, hashsize, sig, sigsize);
+}
+
+static RCryptoResult
+r_eddsa_verify_vt (const RCryptoKey * key, RMsgDigestType mdtype,
+    rconstpointer hash, rsize hashsize, rconstpointer sig, rsize sigsize)
+{
+  (void)mdtype;
+  return r_eddsa_verify (r_eddsa_params (key), key, hash, hashsize, sig, sigsize);
+}
+
+RCryptoKey *
+r_ed25519_pub_key_new (rconstpointer pub, rsize pubsize)
+{
+  return r_eddsa_pub_key_new (&g_ed25519, pub, pubsize);
+}
+
+RCryptoKey *
+r_ed25519_priv_key_new (rconstpointer seed, rsize seedsize)
+{
+  return r_eddsa_priv_key_new (&g_ed25519, seed, seedsize);
+}
+
+RCryptoKey *
+r_ed25519_priv_key_new_gen (RPrng * prng)
+{
+  return r_eddsa_priv_key_new_gen (&g_ed25519, prng);
+}
+
+rboolean
+r_ed25519_key_get_pub (const RCryptoKey * key, const ruint8 ** pub, rsize * size)
+{
+  return r_eddsa_key_get_pub (&g_ed25519, key, pub, size);
+}
+
+RCryptoResult
+r_ed25519_sign (const RCryptoKey * key, rconstpointer msg, rsize msgsize,
+    ruint8 * sig, rsize * sigsize)
+{
+  return r_eddsa_sign (&g_ed25519, key, msg, msgsize, sig, sigsize);
+}
+
+RCryptoResult
+r_ed25519_verify (const RCryptoKey * key, rconstpointer msg, rsize msgsize,
+    rconstpointer sig, rsize sigsize)
+{
+  return r_eddsa_verify (&g_ed25519, key, msg, msgsize, sig, sigsize);
+}
+
+RCryptoKey *
+r_ed448_pub_key_new (rconstpointer pub, rsize pubsize)
+{
+  return r_eddsa_pub_key_new (&g_ed448, pub, pubsize);
+}
+
+RCryptoKey *
+r_ed448_priv_key_new (rconstpointer seed, rsize seedsize)
+{
+  return r_eddsa_priv_key_new (&g_ed448, seed, seedsize);
+}
+
+RCryptoKey *
+r_ed448_priv_key_new_gen (RPrng * prng)
+{
+  return r_eddsa_priv_key_new_gen (&g_ed448, prng);
+}
+
+rboolean
+r_ed448_key_get_pub (const RCryptoKey * key, const ruint8 ** pub, rsize * size)
+{
+  return r_eddsa_key_get_pub (&g_ed448, key, pub, size);
+}
+
+RCryptoResult
+r_ed448_sign (const RCryptoKey * key, rconstpointer msg, rsize msgsize,
+    ruint8 * sig, rsize * sigsize)
+{
+  return r_eddsa_sign (&g_ed448, key, msg, msgsize, sig, sigsize);
+}
+
+RCryptoResult
+r_ed448_verify (const RCryptoKey * key, rconstpointer msg, rsize msgsize,
+    rconstpointer sig, rsize sigsize)
+{
+  return r_eddsa_verify (&g_ed448, key, msg, msgsize, sig, sigsize);
+}
