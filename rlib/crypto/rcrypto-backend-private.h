@@ -190,6 +190,33 @@ R_API_HIDDEN const REccOps * r_ecc_openssl_ops (void);
 R_API_HIDDEN const REccOps * r_ecc_builtin_ops (void);
 #endif
 
+/* RSA primitives (RFC 8017 RSAEP / RSADP); padding stays in the front-end.
+ * d is NULL for a public key; a private key's absent CRT values are zero.
+ * The pointers stay valid for the lifetime of the state. in and out are
+ * size bytes, the front-end's modulus width, and in is in [1, n-1]. The
+ * private op may ignore prng, which otherwise draws the blinding factor. */
+typedef struct {
+  const rmpint * n;
+  const rmpint * e;
+  const rmpint * d;
+  const rmpint * p;
+  const rmpint * q;
+  const rmpint * dp;
+  const rmpint * dq;
+  const rmpint * qp;
+} RRsaKeyParams;
+
+typedef struct {
+  RCryptoKeyBackend base;
+  rboolean (*setup) (rpointer state, const RRsaKeyParams * params);
+  RCryptoResult (*public_op) (rconstpointer state, const ruint8 * in,
+      ruint8 * out, rsize size);
+  RCryptoResult (*private_op) (rconstpointer state, RPrng * prng,
+      const ruint8 * in, ruint8 * out, rsize size);
+} RRsaOps;
+
+R_API_HIDDEN const RRsaOps * r_rsa_builtin_ops (void);
+
 R_END_DECLS
 
 #endif /* __R_CRYPTO_BACKEND_PRIVATE_H__ */
