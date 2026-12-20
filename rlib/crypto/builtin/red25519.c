@@ -17,17 +17,13 @@
  */
 
 #include "config.h"
-#include "rcrypto-private.h"
+#include "../rcrypto-backend-private.h"
 
 #include <rlib/crypto/red25519.h>
-
 #include <rlib/crypto/recurve-edwards.h>
-#include <rlib/rmem.h>
 #include <rlib/crypto/rmsgdigest.h>
-#include <rlib/rrand.h>
+#include <rlib/rmem.h>
 
-/* L (the prime-order subgroup of edwards25519) as BE bytes for use
- * with r_mpint_init_binary. */
 static const ruint8 ed25519_L_be[32] = {
   0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -36,36 +32,12 @@ static const ruint8 ed25519_L_be[32] = {
 };
 
 typedef struct {
-  RCryptoKey key;
   REcurveEdwards curve;
-  ruint8 pub_enc[R_ED25519_PUB_KEY_SIZE];
   REcurveEdwardsPoint A;        /* Pre-decoded public point. */
-} REd25519PubKey;
-
-typedef struct {
-  REd25519PubKey pub;
-  ruint8 seed[R_ED25519_SEED_SIZE];
+  ruint8 pub_enc[32];
   ruint8 s_buf[32];             /* Clamped scalar, LE. */
-  ruint8 prefix[32];            /* SHA-512(seed)[32..63]. */
-} REd25519PrivKey;
-
-/* ---- Forward declarations for the algo-info table ------------------- */
-
-static RCryptoResult r_ed25519_sign_vt (const RCryptoKey * key, RPrng * prng,
-    RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
-    rpointer sig, rsize * sigsize);
-static RCryptoResult r_ed25519_verify_vt (const RCryptoKey * key,
-    RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
-    rconstpointer sig, rsize sigsize);
-
-static const RCryptoAlgoInfo g_ed25519_pub_key_info = {
-  R_CRYPTO_ALGO_ED25519, R_ED25519_STR,
-  NULL, NULL, NULL, r_ed25519_verify_vt, NULL
-};
-static const RCryptoAlgoInfo g_ed25519_priv_key_info = {
-  R_CRYPTO_ALGO_ED25519, R_ED25519_STR,
-  NULL, NULL, r_ed25519_sign_vt, r_ed25519_verify_vt, NULL
-};
+  ruint8 prefix[32];
+} REd25519Builtin;
 
 /* ---- LE-byte helpers ------------------------------------------------ */
 
@@ -127,158 +99,74 @@ r_ed25519_hash_to_scalar (rmpint * out, const ruint8 * hash64,
   return ok;
 }
 
-/* ---- Key lifecycle -------------------------------------------------- */
+/* ---- Key setup ------------------------------------------------------ */
 
 static void
-r_ed25519_pub_key_free (rpointer data)
+r_ed25519_builtin_clear (rpointer state)
 {
-  REd25519PubKey * key;
-  if ((key = data) != NULL) {
-    r_ecurve_edwards_clear (&key->curve);
-    r_memclear_secure (&key->A, sizeof (key->A));
-    r_crypto_key_destroy ((RCryptoKey *)key);
-    r_free (key);
-  }
+  REd25519Builtin * s = state;
+  r_ecurve_edwards_clear (&s->curve);
 }
 
-static void
-r_ed25519_priv_key_free (rpointer data)
+static rboolean
+r_ed25519_builtin_setup_public (rpointer state, const ruint8 * pub)
 {
-  REd25519PrivKey * key;
-  if ((key = data) != NULL) {
-    r_memclear_secure (key->seed, sizeof (key->seed));
-    r_memclear_secure (key->s_buf, sizeof (key->s_buf));
-    r_memclear_secure (key->prefix, sizeof (key->prefix));
-    r_ecurve_edwards_clear (&key->pub.curve);
-    r_memclear_secure (&key->pub.A, sizeof (key->pub.A));
-    r_crypto_key_destroy ((RCryptoKey *)key);
-    r_free (key);
-  }
+  REd25519Builtin * s = state;
+
+  if (!r_ecurve_edwards_init (&s->curve, R_ECURVE_ID_X25519))
+    return FALSE;
+  r_memcpy (s->pub_enc, pub, 32);
+  return r_ecurve_edwards_point_decode (&s->A, pub, &s->curve);
 }
 
-RCryptoKey *
-r_ed25519_pub_key_new (rconstpointer pub, rsize pubsize)
+static rboolean
+r_ed25519_builtin_setup_private (rpointer state, const ruint8 * seed, ruint8 * pub)
 {
-  REd25519PubKey * ret;
-
-  if (R_UNLIKELY (pub == NULL || pubsize != R_ED25519_PUB_KEY_SIZE))
-    return NULL;
-  if ((ret = r_mem_new0 (REd25519PubKey)) == NULL) return NULL;
-  if (!r_ecurve_edwards_init (&ret->curve, R_ECURVE_ID_X25519)) {
-    r_free (ret);
-    return NULL;
-  }
-  if (!r_ecurve_edwards_point_decode (&ret->A, pub, &ret->curve)) {
-    r_ecurve_edwards_clear (&ret->curve);
-    r_free (ret);
-    return NULL;
-  }
-  r_memcpy (ret->pub_enc, pub, R_ED25519_PUB_KEY_SIZE);
-
-  r_ref_init (&ret->key, r_ed25519_pub_key_free);
-  ret->key.type = R_CRYPTO_PUBLIC_KEY;
-  ret->key.algo = &g_ed25519_pub_key_info;
-  ret->key.bits = 255;
-
-  return (RCryptoKey *)ret;
-}
-
-RCryptoKey *
-r_ed25519_priv_key_new (rconstpointer seed, rsize seedsize)
-{
-  REd25519PrivKey * ret;
+  REd25519Builtin * s = state;
   ruint8 h[64];
   RSha512Part part;
   REcurveEdwardsPoint A;
 
-  if (R_UNLIKELY (seed == NULL || seedsize != R_ED25519_SEED_SIZE))
-    return NULL;
-  if ((ret = r_mem_new0 (REd25519PrivKey)) == NULL) return NULL;
-  if (!r_ecurve_edwards_init (&ret->pub.curve, R_ECURVE_ID_X25519)) {
-    r_free (ret);
-    return NULL;
-  }
-
-  r_memcpy (ret->seed, seed, R_ED25519_SEED_SIZE);
+  if (!r_ecurve_edwards_init (&s->curve, R_ECURVE_ID_X25519))
+    return FALSE;
 
   /* h = SHA-512(seed). */
-  part.data = ret->seed; part.size = R_ED25519_SEED_SIZE;
+  part.data = seed; part.size = R_ED25519_SEED_SIZE;
   if (!r_ed25519_sha512 (h, &part, 1))
     goto fail;
 
   /* s_buf = clamp(h[0..31]); prefix = h[32..63]. */
-  r_memcpy (ret->s_buf, h, 32);
-  ret->s_buf[0] &= 0xf8;
-  ret->s_buf[31] &= 0x7f;
-  ret->s_buf[31] |= 0x40;
-  r_memcpy (ret->prefix, h + 32, 32);
+  r_memcpy (s->s_buf, h, 32);
+  s->s_buf[0] &= 0xf8;
+  s->s_buf[31] &= 0x7f;
+  s->s_buf[31] |= 0x40;
+  r_memcpy (s->prefix, h + 32, 32);
 
   /* A = s * B; cache encoded form. */
-  r_ecurve_edwards_point_scalar_mul (&A, ret->s_buf, 32, 255,
-      &ret->pub.curve.B, &ret->pub.curve);
-  if (!r_ecurve_edwards_point_encode (ret->pub.pub_enc, &A, &ret->pub.curve))
+  r_ecurve_edwards_point_scalar_mul (&A, s->s_buf, 32, 255,
+      &s->curve.B, &s->curve);
+  if (!r_ecurve_edwards_point_encode (pub, &A, &s->curve))
     goto fail;
-  r_ecurve_edwards_point_copy (&ret->pub.A, &A);
-
-  r_ref_init (&ret->pub.key, r_ed25519_priv_key_free);
-  ret->pub.key.type = R_CRYPTO_PRIVATE_KEY;
-  ret->pub.key.algo = &g_ed25519_priv_key_info;
-  ret->pub.key.bits = 255;
+  r_ecurve_edwards_point_copy (&s->A, &A);
+  r_memcpy (s->pub_enc, pub, 32);
 
   r_memclear_secure (h, sizeof (h));
   r_memclear_secure (&A, sizeof (A));
-  return (RCryptoKey *)ret;
+  return TRUE;
 
 fail:
   r_memclear_secure (h, sizeof (h));
   r_memclear_secure (&A, sizeof (A));
-  r_memclear_secure (ret->seed, sizeof (ret->seed));
-  r_memclear_secure (ret->s_buf, sizeof (ret->s_buf));
-  r_memclear_secure (ret->prefix, sizeof (ret->prefix));
-  r_ecurve_edwards_clear (&ret->pub.curve);
-  r_free (ret);
-  return NULL;
+  return FALSE;
 }
 
-RCryptoKey *
-r_ed25519_priv_key_new_gen (RPrng * prng)
+/* ---- Sign / verify -------------------------------------------------- */
+
+static RCryptoResult
+r_ed25519_builtin_sign (rconstpointer state, const ruint8 * msg, rsize msgsize,
+    ruint8 * sig)
 {
-  ruint8 seed[R_ED25519_SEED_SIZE];
-  RCryptoKey * key = NULL;
-
-  if (prng == NULL) {
-    if ((prng = r_rand_prng_new ()) == NULL) return NULL;
-  } else {
-    r_prng_ref (prng);
-  }
-  if (r_prng_fill (prng, seed, sizeof (seed)))
-    key = r_ed25519_priv_key_new (seed, sizeof (seed));
-
-  r_memclear_secure (seed, sizeof (seed));
-  r_prng_unref (prng);
-  return key;
-}
-
-rboolean
-r_ed25519_key_get_pub (const RCryptoKey * key, const ruint8 ** pub,
-    rsize * size)
-{
-  if (R_UNLIKELY (key == NULL || pub == NULL || size == NULL))
-    return FALSE;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_ED25519))
-    return FALSE;
-  *pub = ((const REd25519PubKey *)key)->pub_enc;
-  *size = R_ED25519_PUB_KEY_SIZE;
-  return TRUE;
-}
-
-/* ---- Sign / verify ----------------------------------------------------- */
-
-RCryptoResult
-r_ed25519_sign (const RCryptoKey * key, rconstpointer msg, rsize msgsize,
-    ruint8 * sig, rsize * sigsize)
-{
-  const REd25519PrivKey * priv;
+  const REd25519Builtin * priv;
   rmpint L, r_mp, k_mp, s_mp, S_mp;
   ruint8 hash64[64];
   ruint8 R_enc[32];
@@ -286,17 +174,7 @@ r_ed25519_sign (const RCryptoKey * key, rconstpointer msg, rsize msgsize,
   REcurveEdwardsPoint R_pt;
   RCryptoResult ret = R_CRYPTO_ERROR;
 
-  if (R_UNLIKELY (key == NULL || sig == NULL || sigsize == NULL))
-    return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (msg == NULL && msgsize != 0))
-    return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_ED25519 ||
-        key->type != R_CRYPTO_PRIVATE_KEY))
-    return R_CRYPTO_WRONG_TYPE;
-  if (R_UNLIKELY (*sigsize < R_ED25519_SIG_SIZE))
-    return R_CRYPTO_BUFFER_TOO_SMALL;
-
-  priv = (const REd25519PrivKey *)key;
+  priv = state;
 
   r_mpint_init_binary (&L, ed25519_L_be, sizeof (ed25519_L_be));
   r_mpint_init (&r_mp);
@@ -321,15 +199,15 @@ r_ed25519_sign (const RCryptoKey * key, rconstpointer msg, rsize msgsize,
     if (!r_ed25519_mpint_to_le_bytes (r_le, 32, &r_mp))
       goto cleanup;
     r_ecurve_edwards_point_scalar_mul (&R_pt, r_le, 32, 255,
-        &priv->pub.curve.B, &priv->pub.curve);
+        &priv->curve.B, &priv->curve);
     r_memclear_secure (r_le, sizeof (r_le));
   }
-  if (!r_ecurve_edwards_point_encode (R_enc, &R_pt, &priv->pub.curve))
+  if (!r_ecurve_edwards_point_encode (R_enc, &R_pt, &priv->curve))
     goto cleanup;
 
   /* k = SHA-512(R || A || msg) mod L. */
   parts[0].data = R_enc;            parts[0].size = 32;
-  parts[1].data = priv->pub.pub_enc; parts[1].size = 32;
+  parts[1].data = priv->pub_enc; parts[1].size = 32;
   parts[2].data = msg;               parts[2].size = msgsize;
   if (!r_ed25519_sha512 (hash64, parts, 3))
     goto cleanup;
@@ -348,7 +226,6 @@ r_ed25519_sign (const RCryptoKey * key, rconstpointer msg, rsize msgsize,
   r_memcpy (sig, R_enc, 32);
   if (!r_ed25519_mpint_to_le_bytes (sig + 32, 32, &S_mp))
     goto cleanup;
-  *sigsize = R_ED25519_SIG_SIZE;
   ret = R_CRYPTO_OK;
 
 cleanup:
@@ -362,11 +239,11 @@ cleanup:
   return ret;
 }
 
-RCryptoResult
-r_ed25519_verify (const RCryptoKey * key, rconstpointer msg, rsize msgsize,
-    rconstpointer sig, rsize sigsize)
+static RCryptoResult
+r_ed25519_builtin_verify (rconstpointer state, const ruint8 * msg, rsize msgsize,
+    const ruint8 * sig)
 {
-  const REd25519PubKey * pub;
+  const REd25519Builtin * pub;
   const ruint8 * sb;
   rmpint L, S_mp, k_mp;
   ruint8 hash64[64];
@@ -374,17 +251,7 @@ r_ed25519_verify (const RCryptoKey * key, rconstpointer msg, rsize msgsize,
   REcurveEdwardsPoint R_pt, kA_pt, lhs_pt, rhs_pt;
   RCryptoResult ret = R_CRYPTO_ERROR;
 
-  if (R_UNLIKELY (key == NULL || sig == NULL))
-    return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (msg == NULL && msgsize != 0))
-    return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (sigsize != R_ED25519_SIG_SIZE))
-    return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_ED25519 ||
-        key->type != R_CRYPTO_PUBLIC_KEY))
-    return R_CRYPTO_WRONG_TYPE;
-
-  pub = (const REd25519PubKey *)key;
+  pub = state;
   sb = sig;
 
   /* Decode R. */
@@ -449,26 +316,16 @@ cleanup:
   return ret;
 }
 
-/* Generic-vtable adapters. Ed25519 is "pure" (consumes the full
- * message, not a pre-digest), so the mdtype / hash / hashsize args
- * are interpreted as msg / msgsize. The RCryptoAlgoInfo vtable's
- * sign / verify signature predates this distinction; we accept any
- * mdtype and treat the byte buffer as the message. */
-static RCryptoResult
-r_ed25519_sign_vt (const RCryptoKey * key, RPrng * prng,
-    RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
-    rpointer sig, rsize * sigsize)
-{
-  (void)prng;
-  (void)mdtype;
-  return r_ed25519_sign (key, hash, hashsize, sig, sigsize);
-}
+static const REdDsaOps r_ed25519_builtin = {
+  { sizeof (REd25519Builtin), r_ed25519_builtin_clear },
+  r_ed25519_builtin_setup_public,
+  r_ed25519_builtin_setup_private,
+  r_ed25519_builtin_sign,
+  r_ed25519_builtin_verify,
+};
 
-static RCryptoResult
-r_ed25519_verify_vt (const RCryptoKey * key,
-    RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
-    rconstpointer sig, rsize sigsize)
+const REdDsaOps *
+r_ed25519_builtin_ops (void)
 {
-  (void)mdtype;
-  return r_ed25519_verify (key, hash, hashsize, sig, sigsize);
+  return &r_ed25519_builtin;
 }

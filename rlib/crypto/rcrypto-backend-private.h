@@ -143,6 +143,23 @@ R_API_HIDDEN const RXdhOps * r_xdh_openssl_ops (void);
 R_API_HIDDEN const RXdhOps * r_xdh_builtin_ops (void);
 #endif
 
+/* Ed25519 / Ed448 (RFC 8032): 32 or 57 byte seeds and public keys, 64 or
+ * 114 byte signatures. setup_private derives the public key encoding into
+ * pub; setup_public rejects an encoding that is not a curve point. The
+ * front-end has checked that S is canonical before verify. */
+typedef struct {
+  RCryptoKeyBackend base;
+  rboolean (*setup_public) (rpointer state, const ruint8 * pub);
+  rboolean (*setup_private) (rpointer state, const ruint8 * seed, ruint8 * pub);
+  RCryptoResult (*sign) (rconstpointer state, const ruint8 * msg, rsize size,
+      ruint8 * sig);
+  RCryptoResult (*verify) (rconstpointer state, const ruint8 * msg, rsize size,
+      const ruint8 * sig);
+} REdDsaOps;
+
+R_API_HIDDEN const REdDsaOps * r_ed25519_builtin_ops (void);
+R_API_HIDDEN const REdDsaOps * r_ed448_builtin_ops (void);
+
 R_END_DECLS
 
 #endif /* __R_CRYPTO_BACKEND_PRIVATE_H__ */
