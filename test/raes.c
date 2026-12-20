@@ -715,6 +715,13 @@ RTEST (raes, mode_functions_require_matching_cipher, RTEST_FAST)
   r_assert_cmpint (r_cipher_aes_gcm_encrypt (gcm, out, 16, buf, NULL, 0, iv, 12, tag, 16),
       ==, R_CRYPTO_CIPHER_OK);
 
+  /* A failed AEAD decrypt zeroes dst, whatever the backend left there. */
+  tag[0] ^= 1;
+  r_memset (buf, 0xaa, 16);
+  r_assert_cmpint (r_cipher_aes_gcm_decrypt (gcm, buf, 16, out, NULL, 0, iv, 12, tag, 16),
+      ==, R_CRYPTO_CIPHER_AUTH_FAILED);
+  r_assert_cmpmem (buf, ==, key, 16);
+
   r_crypto_cipher_unref (chacha);
   r_crypto_cipher_unref (gcm);
   r_crypto_cipher_unref (cbc);

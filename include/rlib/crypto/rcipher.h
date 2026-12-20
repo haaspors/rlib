@@ -112,7 +112,7 @@ typedef enum {
   R_CRYPTO_CIPHER_WRONG_BLOCK_SIZE,     /**< Input not a multiple of @c blocksize for a block mode. */
   R_CRYPTO_CIPHER_NEEDS_AEAD,           /**< Cipher mode is AEAD; use @c r_crypto_cipher_encrypt_aead. */
   R_CRYPTO_CIPHER_NOT_AEAD,             /**< Cipher mode is not AEAD; use @c r_crypto_cipher_encrypt. */
-  R_CRYPTO_CIPHER_AUTH_FAILED,          /**< AEAD tag verification failed; plaintext must be discarded. */
+  R_CRYPTO_CIPHER_AUTH_FAILED,          /**< AEAD tag verification failed; the output is zeroed. */
 } RCryptoCipherResult;
 
 /** @brief Opaque cipher handle. */
@@ -258,6 +258,8 @@ R_API RCryptoCipher * r_crypto_cipher_null_new (/* accept key */) R_ATTR_MALLOC;
  * @param info  Descriptor selected via @c _find_by_str / @c _find_by_type.
  * @param key   Key bytes; size dictated by @c info->keybits.
  * @return Cipher instance; release with @c r_crypto_cipher_unref.
+ *   @c NULL if the backend cannot provide @p info, or if @p key is
+ *   @c NULL for any cipher but the NULL cipher.
  */
 R_API RCryptoCipher * r_crypto_cipher_new (const RCryptoCipherInfo * info,
     const ruint8 * key) R_ATTR_MALLOC;
@@ -319,8 +321,7 @@ R_API RCryptoCipherResult r_crypto_cipher_decrypt (const RCryptoCipher * cipher,
  * points with @c R_CRYPTO_CIPHER_NOT_AEAD; use @c r_crypto_cipher_encrypt
  * / @c _decrypt instead. Tag is detached (separate buffer from
  * @p dst); on decrypt, the function returns
- * @c R_CRYPTO_CIPHER_AUTH_FAILED on tag mismatch and the caller must
- * discard @p dst.
+ * @c R_CRYPTO_CIPHER_AUTH_FAILED on tag mismatch and zeroes @p dst.
  * @{
  */
 /**
@@ -350,8 +351,8 @@ R_API RCryptoCipherResult r_crypto_cipher_encrypt_aead (const RCryptoCipher * ci
  * Same arguments as @c r_crypto_cipher_encrypt_aead, but @p tag is an
  * input (the expected tag) and is compared in constant time against
  * the value computed from @p data + @p aad. On mismatch, returns
- * @c R_CRYPTO_CIPHER_AUTH_FAILED; @p dst contents are undefined and
- * must be discarded.
+ * @c R_CRYPTO_CIPHER_AUTH_FAILED and zeroes @p dst, so no unauthenticated
+ * plaintext is released.
  */
 R_API RCryptoCipherResult r_crypto_cipher_decrypt_aead (const RCryptoCipher * cipher,
     ruint8 * dst, rsize size, rconstpointer data,

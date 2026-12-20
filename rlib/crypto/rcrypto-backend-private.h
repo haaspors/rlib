@@ -102,9 +102,13 @@ typedef struct {
 #define R_CRYPTO_CIPHER_OPS(c)    (((const RCryptoCipherImpl *) (c))->ops)
 #define R_CRYPTO_CIPHER_STATE(c)  ((rconstpointer) ((const ruint8 *) (c) + R_CRYPTO_CIPHER_IMPL_SIZE))
 
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+R_API_HIDDEN const RCryptoCipherOps * r_crypto_cipher_openssl_ops (const RCryptoCipherInfo * info);
+#else
 R_API_HIDDEN const RCryptoCipherOps * r_crypto_cipher_builtin_ops (const RCryptoCipherInfo * info);
 R_API_HIDDEN const RCryptoCipherOps * r_aes_builtin_ops (const RCryptoCipherInfo * info);
 R_API_HIDDEN const RCryptoCipherOps * r_chacha20_poly1305_builtin_ops (const RCryptoCipherInfo * info);
+#endif
 
 R_END_DECLS
 

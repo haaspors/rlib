@@ -22,6 +22,7 @@
 #include "rcrypto-backend-private.h"
 
 #include <rlib/crypto/rpoly1305.h>
+#include <rlib/rmem.h>
 
 static RCryptoCipherResult
 r_cipher_chacha20_poly1305_check (const RCryptoCipher * cipher,
@@ -55,8 +56,11 @@ name (const RCryptoCipher * cipher,                                           \
   if ((res = r_cipher_chacha20_poly1305_check (cipher, dst, size, data,       \
           aad, aadsize, iv, ivsize, tag, tagsize)) != R_CRYPTO_CIPHER_OK)     \
     return res;                                                               \
-  return R_CRYPTO_CIPHER_OPS (cipher)->op (R_CRYPTO_CIPHER_STATE (cipher),    \
+  res = R_CRYPTO_CIPHER_OPS (cipher)->op (R_CRYPTO_CIPHER_STATE (cipher),     \
       dst, size, data, aad, aadsize, iv, ivsize, tag, tagsize);               \
+  if (res == R_CRYPTO_CIPHER_AUTH_FAILED && size > 0)                         \
+    r_memclear_secure (dst, size);                                            \
+  return res;                                                                 \
 }
 
 R_CHACHA20_POLY1305_FUNC (r_cipher_chacha20_poly1305_encrypt, aead_encrypt)

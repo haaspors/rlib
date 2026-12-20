@@ -129,6 +129,16 @@ r_crypto_cipher_impl_free (rpointer data)
   r_free (impl);
 }
 
+static const RCryptoCipherOps *
+r_crypto_cipher_ops (const RCryptoCipherInfo * info)
+{
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  return r_crypto_cipher_openssl_ops (info);
+#else
+  return r_crypto_cipher_builtin_ops (info);
+#endif
+}
+
 RCryptoCipher *
 r_crypto_cipher_new (const RCryptoCipherInfo * info, const ruint8 * key)
 {
@@ -138,7 +148,7 @@ r_crypto_cipher_new (const RCryptoCipherInfo * info, const ruint8 * key)
   if (R_UNLIKELY (info == NULL)) return NULL;
   if (info->type == R_CRYPTO_CIPHER_ALGO_NULL)
     return r_crypto_cipher_null_new ();
-  if (R_UNLIKELY (key == NULL) || (ops = r_crypto_cipher_builtin_ops (info)) == NULL)
+  if (R_UNLIKELY (key == NULL) || (ops = r_crypto_cipher_ops (info)) == NULL)
     return NULL;
 
   if ((impl = r_malloc0 (R_CRYPTO_CIPHER_IMPL_SIZE + ops->statesize)) != NULL) {
