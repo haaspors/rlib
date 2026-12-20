@@ -90,7 +90,11 @@ static const REdDsaParams g_ed448 = {
 static const REdDsaOps *
 r_eddsa_ops (const REdDsaParams * params)
 {
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  return params == &g_ed448 ? r_ed448_openssl_ops () : r_ed25519_openssl_ops ();
+#else
   return params == &g_ed448 ? r_ed448_builtin_ops () : r_ed25519_builtin_ops ();
+#endif
 }
 
 /* RFC 8032 requires S < L. S is little-endian and may be longer than L. */
