@@ -2,6 +2,10 @@
 #include <rlib/rlib.h>
 #include <rlib/rcrypto.h>
 
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+#include <openssl/err.h>
+#endif
+
 /* { version, p, g, x }, without the y that p, g and x give */
 static RCryptoKey *
 r_test_dh_key_without_y (ruint8 p, ruint8 g, ruint8 x)
@@ -66,3 +70,55 @@ RTEST (rcryptobackend, refused_key, RTEST_FAST)
   r_prng_unref (prng);
 }
 RTEST_END;
+
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+/* Failures that are an expected outcome must not leave errors on the
+ * calling thread's OpenSSL error queue. */
+RTEST (rcryptobackend, error_queue, RTEST_FAST)
+{
+  static const ruint8 one = 1;
+  ruint8 key[32] = { 1 }, iv[12] = { 0 }, data[16] = { 0 }, out[64], tag[16];
+  const ruint8 * pub;
+  RCryptoCipher * cipher;
+  RCryptoKey * a, * b;
+  RPrng * prng;
+  rsize n;
+
+  ERR_clear_error ();
+  r_assert_cmpptr ((prng = r_rand_prng_new ()), !=, NULL);
+
+  r_assert_cmpptr ((cipher = r_cipher_chacha20_poly1305_new (key)), !=, NULL);
+  r_assert_cmpint (r_crypto_cipher_encrypt_aead (cipher, out, sizeof (data), data,
+        NULL, 0, iv, sizeof (iv), tag, sizeof (tag)), ==, R_CRYPTO_CIPHER_OK);
+  tag[0] ^= 1;
+  r_assert_cmpint (r_crypto_cipher_decrypt_aead (cipher, out, sizeof (data), out,
+        NULL, 0, iv, sizeof (iv), tag, sizeof (tag)), ==, R_CRYPTO_CIPHER_AUTH_FAILED);
+  r_crypto_cipher_unref (cipher);
+
+  r_assert_cmpptr ((a = r_ed25519_priv_key_new_gen (prng)), !=, NULL);
+  r_assert (r_ed25519_key_get_pub (a, &pub, &n));
+  r_assert_cmpptr ((b = r_ed25519_pub_key_new (pub, n)), !=, NULL);
+  n = sizeof (out);
+  r_assert_cmpint (r_ed25519_sign (a, data, sizeof (data), out, &n), ==, R_CRYPTO_OK);
+  data[0] ^= 1;
+  r_assert_cmpint (r_ed25519_verify (b, data, sizeof (data), out, n), ==, R_CRYPTO_VERIFY_FAILED);
+  r_crypto_key_unref (a);
+  r_crypto_key_unref (b);
+
+  r_assert_cmpptr ((a = r_xdh_priv_key_new_gen (R_ECURVE_ID_X25519, prng)), !=, NULL);
+  r_memset (out, 0, 32);
+  r_assert_cmpptr ((b = r_xdh_pub_key_new (R_ECURVE_ID_X25519, out, 32)), !=, NULL);
+  n = sizeof (out);
+  r_assert_cmpint (r_xdh_compute_shared (a, b, out, &n), ==, R_CRYPTO_INVAL);
+  r_crypto_key_unref (a);
+  r_crypto_key_unref (b);
+
+  /* Q = G has an odd y, so the even one that is tried first is refused. */
+  r_assert_cmpptr ((a = r_ecdh_priv_key_new (R_ECURVE_ID_SECP256R1, NULL, 0, &one, 1)), !=, NULL);
+  r_crypto_key_unref (a);
+
+  r_prng_unref (prng);
+  r_assert_cmpuint (ERR_peek_error (), ==, 0);
+}
+RTEST_END;
+#endif

@@ -18,6 +18,34 @@
 
 #include "config.h"
 #include "rossl-private.h"
+#include "../../rlib-private.h"
+
+#include <rlib/rlog.h>
+
+R_LOG_CATEGORY_DEFINE_STATIC (rossl_logcat, "openssl", "OpenSSL crypto backend",
+    R_CLR_FG_CYAN);
+#define R_LOG_CAT_DEFAULT &rossl_logcat
+
+void
+r_crypto_openssl_init (void)
+{
+  r_log_category_register (&rossl_logcat);
+}
+
+void
+r_ossl_err_discard_from (const rchar * func)
+{
+  if (ERR_count_to_mark () > 0) {
+    const char * data = NULL, * reason;
+    int flags = 0;
+
+    reason = ERR_reason_error_string (ERR_peek_last_error_data (&data, &flags));
+    R_LOG_DEBUG ("%s: %s%s%s", func, reason != NULL ? reason : "unknown error",
+        (flags & ERR_TXT_STRING) != 0 ? ": " : "",
+        (flags & ERR_TXT_STRING) != 0 ? data : "");
+  }
+  ERR_pop_to_mark ();
+}
 
 BIGNUM *
 r_ossl_bn_from_mpint (const rmpint * x, rboolean secret)
@@ -45,4 +73,104 @@ r_ossl_param_push_mpint (OSSL_PARAM_BLD * bld, const rchar * key,
 {
   return (*bn = r_ossl_bn_from_mpint (x, secret)) != NULL &&
     OSSL_PARAM_BLD_push_BN (bld, key, *bn) == 1;
+}
+
+EVP_PKEY *
+r_ossl_pkey_fromdata (const rchar * type, OSSL_PARAM_BLD * bld, int selection)
+{
+  OSSL_PARAM * params;
+  EVP_PKEY_CTX * ctx = NULL;
+  EVP_PKEY * pkey = NULL;
+
+  if ((params = OSSL_PARAM_BLD_to_param (bld)) != NULL &&
+      (ctx = EVP_PKEY_CTX_new_from_name (NULL, type, NULL)) != NULL &&
+      EVP_PKEY_fromdata_init (ctx) == 1 &&
+      EVP_PKEY_fromdata (ctx, &pkey, selection, params) != 1)
+    pkey = NULL;
+
+  EVP_PKEY_CTX_free (ctx);
+  OSSL_PARAM_free (params);
+  return pkey;
+}
+
+EVP_PKEY *
+r_ossl_pkey_from_mpints (const rchar * type, int selection,
+    const rchar * const * names, const rmpint * const * values, rsize count,
+    rsize secret_from)
+{
+  BIGNUM * bns[8] = { NULL };
+  OSSL_PARAM_BLD * bld;
+  EVP_PKEY * pkey = NULL;
+  rboolean ok;
+  rsize i;
+
+  if (count > R_N_ELEMENTS (bns))
+    return NULL;
+  ERR_set_mark ();
+  if ((bld = OSSL_PARAM_BLD_new ()) != NULL) {
+    for (i = 0, ok = TRUE; ok && i < count; i++)
+      ok = r_ossl_param_push_mpint (bld, names[i], values[i], i >= secret_from, &bns[i]);
+    if (ok)
+      pkey = r_ossl_pkey_fromdata (type, bld, selection);
+    for (i = 0; i < count; i++)
+      BN_clear_free (bns[i]);
+    OSSL_PARAM_BLD_free (bld);
+  }
+  r_ossl_err_discard ();
+  return pkey;
+}
+
+RCryptoResult
+r_ossl_pkey_sign_hash (EVP_PKEY * pkey, const ruint8 * hash, rsize hashsize,
+    ruint8 * sig, rsize * sigsize)
+{
+  EVP_PKEY_CTX * ctx = NULL;
+  ruint8 * buf = NULL;
+  rsize len = 0;
+  RCryptoResult ret;
+
+  ERR_set_mark ();
+  if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, pkey, NULL)) == NULL) {
+    ret = R_CRYPTO_ERROR;
+  } else if (EVP_PKEY_sign_init (ctx) != 1) {
+    ret = R_CRYPTO_NOT_AVAILABLE;
+  } else if (EVP_PKEY_sign (ctx, NULL, &len, hash, hashsize) != 1) {
+    ret = R_CRYPTO_SIGN_FAILED;
+  } else if ((buf = r_malloc (len)) == NULL) {
+    ret = R_CRYPTO_ERROR;
+  } else if (EVP_PKEY_sign (ctx, buf, &len, hash, hashsize) != 1) {
+    ret = R_CRYPTO_SIGN_FAILED;
+  } else if (*sigsize < len) {
+    ret = R_CRYPTO_BUFFER_TOO_SMALL;
+  } else {
+    r_memcpy (sig, buf, len);
+    *sigsize = len;
+    ret = R_CRYPTO_OK;
+  }
+  r_ossl_err_discard ();
+
+  r_free (buf);
+  EVP_PKEY_CTX_free (ctx);
+  return ret;
+}
+
+RCryptoResult
+r_ossl_pkey_verify_hash (EVP_PKEY * pkey, const ruint8 * hash, rsize hashsize,
+    const ruint8 * sig, rsize sigsize)
+{
+  EVP_PKEY_CTX * ctx;
+  RCryptoResult ret;
+
+  ERR_set_mark ();
+  if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, pkey, NULL)) == NULL)
+    ret = R_CRYPTO_ERROR;
+  else if (EVP_PKEY_verify_init (ctx) != 1)
+    ret = R_CRYPTO_NOT_AVAILABLE;
+  else if (EVP_PKEY_verify (ctx, sig, sigsize, hash, hashsize) == 1)
+    ret = R_CRYPTO_OK;
+  else
+    ret = R_CRYPTO_VERIFY_FAILED;
+  r_ossl_err_discard ();
+  EVP_PKEY_CTX_free (ctx);
+  return ret;
 }

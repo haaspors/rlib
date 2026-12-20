@@ -17,10 +17,11 @@
  */
 
 #include "config.h"
-#include "../rcrypto-backend-private.h"
+#include "rossl-private.h"
 
 #include <rlib/rmem.h>
 
+#include <openssl/err.h>
 #include <openssl/evp.h>
 
 typedef struct {
@@ -34,11 +35,13 @@ static rboolean
 r_ossl_md_setup (rpointer state, const RMsgDigestOps * ops)
 {
   ROsslMsgDigest * s = state;
+  rboolean ok;
 
-  if ((s->md = EVP_MD_fetch (NULL, (const rchar *) ops->priv, NULL)) == NULL)
-    return FALSE;
-
-  return (s->ctx = EVP_MD_CTX_new ()) != NULL;
+  ERR_set_mark ();
+  ok = (s->md = EVP_MD_fetch (NULL, (const rchar *) ops->priv, NULL)) != NULL &&
+    (s->ctx = EVP_MD_CTX_new ()) != NULL;
+  r_ossl_err_discard ();
+  return ok;
 }
 
 static rboolean

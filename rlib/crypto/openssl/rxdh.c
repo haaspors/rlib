@@ -17,8 +17,9 @@
  */
 
 #include "config.h"
-#include "../rcrypto-backend-private.h"
+#include "rossl-private.h"
 
+#include <openssl/err.h>
 #include <openssl/evp.h>
 
 typedef struct {
@@ -60,7 +61,10 @@ r_ossl_xdh_setup (rpointer state, REcurveID curve, const ruint8 * scalar)
   ROsslXdh * s = state;
 
   s->curve = curve;
-  return (s->pkey = r_ossl_xdh_pkey (curve, scalar, NULL)) != NULL;
+  ERR_set_mark ();
+  s->pkey = r_ossl_xdh_pkey (curve, scalar, NULL);
+  r_ossl_err_discard ();
+  return s->pkey != NULL;
 }
 
 static void
@@ -76,17 +80,18 @@ r_ossl_xdh_public_from_private (REcurveID curve, const ruint8 * scalar,
     ruint8 * pub_u)
 {
   EVP_PKEY * pkey;
-  const rchar * name;
   rsize size, len;
   rboolean ok;
 
-  if ((name = r_ossl_xdh_name (curve, &size)) == NULL ||
-      (pkey = r_ossl_xdh_pkey (curve, scalar, NULL)) == NULL)
+  if (r_ossl_xdh_name (curve, &size) == NULL)
     return FALSE;
 
+  ERR_set_mark ();
   len = size;
-  ok = EVP_PKEY_get_raw_public_key (pkey, pub_u, &len) == 1 && len == size;
+  ok = (pkey = r_ossl_xdh_pkey (curve, scalar, NULL)) != NULL &&
+    EVP_PKEY_get_raw_public_key (pkey, pub_u, &len) == 1 && len == size;
   EVP_PKEY_free (pkey);
+  r_ossl_err_discard ();
   return ok;
 }
 
@@ -94,26 +99,31 @@ static RCryptoResult
 r_ossl_xdh_derive (rconstpointer state, const ruint8 * peer_u, ruint8 * out)
 {
   const ROsslXdh * s = state;
-  EVP_PKEY_CTX * ctx;
+  EVP_PKEY_CTX * ctx = NULL;
   EVP_PKEY * peer;
-  RCryptoResult ret = R_CRYPTO_ERROR;
+  RCryptoResult ret;
   rsize size, len;
 
-  if (r_ossl_xdh_name (s->curve, &size) == NULL ||
-      (peer = r_ossl_xdh_pkey (s->curve, NULL, peer_u)) == NULL)
+  if (r_ossl_xdh_name (s->curve, &size) == NULL)
     return R_CRYPTO_ERROR;
 
-  if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) != NULL &&
-      EVP_PKEY_derive_init (ctx) == 1 &&
-      EVP_PKEY_derive_set_peer (ctx, peer) == 1) {
+  ERR_set_mark ();
+  if ((peer = r_ossl_xdh_pkey (s->curve, NULL, peer_u)) == NULL ||
+      (ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) == NULL) {
+    ret = R_CRYPTO_ERROR;
+  } else if (EVP_PKEY_derive_init (ctx) != 1) {
+    ret = R_CRYPTO_NOT_AVAILABLE;
+  } else {
     /* Derivation fails on the all-zero shared secret. */
     len = size;
-    ret = EVP_PKEY_derive (ctx, out, &len) == 1 && len == size ?
+    ret = EVP_PKEY_derive_set_peer (ctx, peer) == 1 &&
+      EVP_PKEY_derive (ctx, out, &len) == 1 && len == size ?
       R_CRYPTO_OK : R_CRYPTO_INVAL;
   }
 
   EVP_PKEY_CTX_free (ctx);
   EVP_PKEY_free (peer);
+  r_ossl_err_discard ();
   return ret;
 }
 

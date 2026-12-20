@@ -17,11 +17,12 @@
  */
 
 #include "config.h"
-#include "../rcrypto-backend-private.h"
+#include "rossl-private.h"
 
 #include <rlib/rmem.h>
 
 #include <openssl/core_names.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 
 #define R_OSSL_CHUNK  (1 << 30)
@@ -54,11 +55,9 @@ r_ossl_cipher_template (const ROsslCipher * s, const ruint8 * key, int enc)
 }
 
 static rboolean
-r_ossl_cipher_setup (rpointer state, const RCryptoCipherInfo * info,
+r_ossl_cipher_init (ROsslCipher * s, const RCryptoCipherInfo * info,
     const ruint8 * key)
 {
-  ROsslCipher * s = state;
-
   if (R_UNLIKELY (info->keybits / 8u > sizeof (s->key)))
     return FALSE;
   if ((s->cipher = EVP_CIPHER_fetch (NULL, info->strtype, NULL)) == NULL)
@@ -74,6 +73,18 @@ r_ossl_cipher_setup (rpointer state, const RCryptoCipherInfo * info,
 
   return (s->enc = r_ossl_cipher_template (s, key, 1)) != NULL &&
     (s->dec = r_ossl_cipher_template (s, key, 0)) != NULL;
+}
+
+static rboolean
+r_ossl_cipher_setup (rpointer state, const RCryptoCipherInfo * info,
+    const ruint8 * key)
+{
+  rboolean ok;
+
+  ERR_set_mark ();
+  ok = r_ossl_cipher_init (state, info, key);
+  r_ossl_err_discard ();
+  return ok;
 }
 
 static void
@@ -127,8 +138,11 @@ r_ossl_cipher_op (rconstpointer state, int enc,
   rsize full = size - (size % 16);
   rboolean ok;
 
-  if ((ctx = r_ossl_cipher_ctx (enc ? s->enc : s->dec)) == NULL)
+  ERR_set_mark ();
+  if ((ctx = r_ossl_cipher_ctx (enc ? s->enc : s->dec)) == NULL) {
+    r_ossl_err_discard ();
     return R_CRYPTO_CIPHER_OOM;
+  }
 
   /* CFB carries the last whole ciphertext block, which in place decryption
    * is about to overwrite. */
@@ -156,6 +170,7 @@ r_ossl_cipher_op (rconstpointer state, int enc,
   }
 
   EVP_CIPHER_CTX_free (ctx);
+  r_ossl_err_discard ();
   return ok ? R_CRYPTO_CIPHER_OK : R_CRYPTO_CIPHER_INVAL;
 }
 
@@ -181,10 +196,12 @@ r_ossl_cipher_block (const EVP_CIPHER_CTX * tmpl, ruint8 * dst, const ruint8 * s
   EVP_CIPHER_CTX * ctx;
   rboolean ok;
 
-  if ((ctx = r_ossl_cipher_ctx (tmpl)) == NULL)
-    return FALSE;
-  ok = r_ossl_cipher_update (ctx, dst, src, 16);
-  EVP_CIPHER_CTX_free (ctx);
+  ERR_set_mark ();
+  if ((ok = (ctx = r_ossl_cipher_ctx (tmpl)) != NULL)) {
+    ok = r_ossl_cipher_update (ctx, dst, src, 16);
+    EVP_CIPHER_CTX_free (ctx);
+  }
+  r_ossl_err_discard ();
   return ok;
 }
 
@@ -264,8 +281,13 @@ r_ossl_cipher_aead_encrypt (rconstpointer state,
     rconstpointer aad, rsize aadsize,
     ruint8 * iv, rsize ivsize, ruint8 * tag, rsize tagsize)
 {
-  return r_ossl_cipher_aead (state, 1, dst, size, data,
+  RCryptoCipherResult ret;
+
+  ERR_set_mark ();
+  ret = r_ossl_cipher_aead (state, 1, dst, size, data,
       aad, aadsize, iv, ivsize, tag, tagsize);
+  r_ossl_err_discard ();
+  return ret;
 }
 
 static RCryptoCipherResult
@@ -274,8 +296,13 @@ r_ossl_cipher_aead_decrypt (rconstpointer state,
     rconstpointer aad, rsize aadsize,
     ruint8 * iv, rsize ivsize, ruint8 * tag, rsize tagsize)
 {
-  return r_ossl_cipher_aead (state, 0, dst, size, data,
+  RCryptoCipherResult ret;
+
+  ERR_set_mark ();
+  ret = r_ossl_cipher_aead (state, 0, dst, size, data,
       aad, aadsize, iv, ivsize, tag, tagsize);
+  r_ossl_err_discard ();
+  return ret;
 }
 
 static RCryptoCipherResult
@@ -329,8 +356,13 @@ r_ossl_cipher_ccm_encrypt (rconstpointer state,
     rconstpointer aad, rsize aadsize,
     ruint8 * iv, rsize ivsize, ruint8 * tag, rsize tagsize)
 {
-  return r_ossl_cipher_ccm (state, 1, dst, size, data,
+  RCryptoCipherResult ret;
+
+  ERR_set_mark ();
+  ret = r_ossl_cipher_ccm (state, 1, dst, size, data,
       aad, aadsize, iv, ivsize, tag, tagsize);
+  r_ossl_err_discard ();
+  return ret;
 }
 
 static RCryptoCipherResult
@@ -339,8 +371,13 @@ r_ossl_cipher_ccm_decrypt (rconstpointer state,
     rconstpointer aad, rsize aadsize,
     ruint8 * iv, rsize ivsize, ruint8 * tag, rsize tagsize)
 {
-  return r_ossl_cipher_ccm (state, 0, dst, size, data,
+  RCryptoCipherResult ret;
+
+  ERR_set_mark ();
+  ret = r_ossl_cipher_ccm (state, 0, dst, size, data,
       aad, aadsize, iv, ivsize, tag, tagsize);
+  r_ossl_err_discard ();
+  return ret;
 }
 
 static const RCryptoCipherOps r_ossl_cipher_ops = {

@@ -31,7 +31,7 @@ static rboolean
 r_ossl_rsa_setup (rpointer state, const RRsaKeyParams * params)
 {
   ROsslRsa * s = state;
-  const rchar * names[] = {
+  static const rchar * const names[] = {
     OSSL_PKEY_PARAM_RSA_N, OSSL_PKEY_PARAM_RSA_E, OSSL_PKEY_PARAM_RSA_D,
     OSSL_PKEY_PARAM_RSA_FACTOR1, OSSL_PKEY_PARAM_RSA_FACTOR2,
     OSSL_PKEY_PARAM_RSA_EXPONENT1, OSSL_PKEY_PARAM_RSA_EXPONENT2,
@@ -41,12 +41,7 @@ r_ossl_rsa_setup (rpointer state, const RRsaKeyParams * params)
     params->n, params->e, params->d, params->p, params->q,
     params->dp, params->dq, params->qp,
   };
-  BIGNUM * bns[R_N_ELEMENTS (names)] = { NULL };
-  OSSL_PARAM_BLD * bld;
-  OSSL_PARAM * ossl = NULL;
-  EVP_PKEY_CTX * ctx = NULL;
-  rsize i, count = 2;
-  rboolean ok;
+  rsize count = 2;
 
   /* Every operation fails for these. */
   if (r_mpint_bits_used (params->n) > OPENSSL_RSA_MAX_MODULUS_BITS ||
@@ -63,24 +58,9 @@ r_ossl_rsa_setup (rpointer state, const RRsaKeyParams * params)
       count = R_N_ELEMENTS (names);
   }
 
-  if ((bld = OSSL_PARAM_BLD_new ()) == NULL)
-    return FALSE;
-  for (i = 0, ok = TRUE; ok && i < count; i++)
-    ok = r_ossl_param_push_mpint (bld, names[i], values[i], i >= 2, &bns[i]);
-
-  if (ok && (ossl = OSSL_PARAM_BLD_to_param (bld)) != NULL &&
-      (ctx = EVP_PKEY_CTX_new_from_name (NULL, "RSA", NULL)) != NULL &&
-      EVP_PKEY_fromdata_init (ctx) == 1) {
-    if (EVP_PKEY_fromdata (ctx, &s->pkey,
-          params->d != NULL ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, ossl) != 1)
-      s->pkey = NULL;
-  }
-
-  EVP_PKEY_CTX_free (ctx);
-  OSSL_PARAM_free (ossl);
-  for (i = 0; i < count; i++)
-    BN_clear_free (bns[i]);
-  OSSL_PARAM_BLD_free (bld);
+  s->pkey = r_ossl_pkey_from_mpints ("RSA",
+      params->d != NULL ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY,
+      names, values, count, 2);
   return s->pkey != NULL;
 }
 
@@ -98,7 +78,7 @@ static RCryptoResult
 r_ossl_rsa_op (const ROsslRsa * s, rboolean private_op,
     const ruint8 * in, ruint8 * out, rsize size, RCryptoResult failed)
 {
-  EVP_PKEY_CTX * ctx;
+  EVP_PKEY_CTX * ctx = NULL;
   rsize nbytes = (rsize) EVP_PKEY_get_size (s->pkey);
   rsize off = size - nbytes, len = nbytes;
   ruint8 * buf;
@@ -106,11 +86,12 @@ r_ossl_rsa_op (const ROsslRsa * s, rboolean private_op,
 
   if (nbytes == 0 || size < nbytes)
     return R_CRYPTO_INVAL;
-  if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) == NULL)
-    return failed;
   buf = r_alloca (nbytes);
 
-  if ((private_op ? EVP_PKEY_decrypt_init (ctx) : EVP_PKEY_encrypt_init (ctx)) != 1 ||
+  ERR_set_mark ();
+  if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) == NULL) {
+    ret = R_CRYPTO_ERROR;
+  } else if ((private_op ? EVP_PKEY_decrypt_init (ctx) : EVP_PKEY_encrypt_init (ctx)) != 1 ||
       EVP_PKEY_CTX_set_rsa_padding (ctx, RSA_NO_PADDING) != 1) {
     ret = R_CRYPTO_NOT_AVAILABLE;
   } else if ((private_op ? EVP_PKEY_decrypt (ctx, buf, &len, in + off, nbytes) :
@@ -120,6 +101,8 @@ r_ossl_rsa_op (const ROsslRsa * s, rboolean private_op,
     r_memcpy (out + off, buf, nbytes);
     ret = R_CRYPTO_OK;
   }
+
+  r_ossl_err_discard ();
 
   r_memclear_secure (buf, nbytes);
   EVP_PKEY_CTX_free (ctx);

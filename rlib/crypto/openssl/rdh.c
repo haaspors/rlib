@@ -45,13 +45,7 @@ r_ossl_dh_pkey (const rmpint * p, const rmpint * g, const rmpint * y,
 {
   const rchar * names[4] = { OSSL_PKEY_PARAM_FFC_P, OSSL_PKEY_PARAM_FFC_G };
   const rmpint * values[4] = { p, g };
-  BIGNUM * bns[R_N_ELEMENTS (names)] = { NULL };
-  rsize i, count = 2, secret_from;
-  OSSL_PARAM_BLD * bld;
-  OSSL_PARAM * params = NULL;
-  EVP_PKEY_CTX * ctx = NULL;
-  EVP_PKEY * pkey = NULL;
-  rboolean ok;
+  rsize count = 2, secret_from;
 
   if (y != NULL) {
     names[count] = OSSL_PKEY_PARAM_PUB_KEY;
@@ -63,25 +57,9 @@ r_ossl_dh_pkey (const rmpint * p, const rmpint * g, const rmpint * y,
     values[count++] = x;
   }
 
-  if ((bld = OSSL_PARAM_BLD_new ()) == NULL)
-    return NULL;
-  for (i = 0, ok = TRUE; ok && i < count; i++)
-    ok = r_ossl_param_push_mpint (bld, names[i], values[i], i >= secret_from, &bns[i]);
-
-  if (ok && (params = OSSL_PARAM_BLD_to_param (bld)) != NULL &&
-      (ctx = EVP_PKEY_CTX_new_from_name (NULL, "DH", NULL)) != NULL &&
-      EVP_PKEY_fromdata_init (ctx) == 1) {
-    if (EVP_PKEY_fromdata (ctx, &pkey,
-          x != NULL ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, params) != 1)
-      pkey = NULL;
-  }
-
-  EVP_PKEY_CTX_free (ctx);
-  OSSL_PARAM_free (params);
-  for (i = 0; i < count; i++)
-    BN_clear_free (bns[i]);
-  OSSL_PARAM_BLD_free (bld);
-  return pkey;
+  return r_ossl_pkey_from_mpints ("DH",
+      x != NULL ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY,
+      names, values, count, secret_from);
 }
 
 static rboolean
@@ -112,11 +90,12 @@ r_ossl_dh_derive (rconstpointer state, const rmpint * peer_y, ruint8 * out,
   EVP_PKEY_CTX * ctx = NULL;
   EVP_PKEY * peer;
   rsize len = size;
-  RCryptoResult ret = R_CRYPTO_ERROR;
+  RCryptoResult ret;
 
   if ((peer = r_ossl_dh_pkey (s->p, s->g, peer_y, NULL)) == NULL)
     return R_CRYPTO_ERROR;
 
+  ERR_set_mark ();
   if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) == NULL) {
     ret = R_CRYPTO_ERROR;
   } else if (EVP_PKEY_derive_init (ctx) != 1 ||
@@ -125,8 +104,12 @@ r_ossl_dh_derive (rconstpointer state, const rmpint * peer_y, ruint8 * out,
   } else if (EVP_PKEY_derive_set_peer (ctx, peer) == 1 &&
       EVP_PKEY_derive (ctx, out, &len) == 1 && len == size) {
     ret = R_CRYPTO_OK;
+  } else {
+    /* The peer value or the shared secret is degenerate. */
+    ret = R_CRYPTO_INVAL;
   }
 
+  r_ossl_err_discard ();
   EVP_PKEY_CTX_free (ctx);
   EVP_PKEY_free (peer);
   return ret;

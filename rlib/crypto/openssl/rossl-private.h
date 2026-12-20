@@ -24,7 +24,17 @@
 #include <rlib/rmem.h>
 
 #include <openssl/bn.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
 #include <openssl/param_build.h>
+
+/* OpenSSL calls whose failure is an expected outcome (a refusal, a bad
+ * signature or tag, a rejected peer) are bracketed with ERR_set_mark () and
+ * r_ossl_err_discard (), so they leave no errors on the calling thread's
+ * queue for the application to find. The last one is logged at debug level.
+ * Digest updates fail only on misuse and stay unbracketed. */
+#define r_ossl_err_discard()  r_ossl_err_discard_from (R_STRFUNC)
+R_API_HIDDEN void r_ossl_err_discard_from (const rchar * func);
 
 /* Key values come from parsed keys, so they may be large: the byte buffers
  * live on the heap, not the stack. Negative values have no meaning here. */
@@ -34,5 +44,18 @@ R_API_HIDDEN BIGNUM * r_ossl_bn_from_mpint (const rmpint * x, rboolean secret);
  * are built. */
 R_API_HIDDEN rboolean r_ossl_param_push_mpint (OSSL_PARAM_BLD * bld,
     const rchar * key, const rmpint * x, rboolean secret, BIGNUM ** bn);
+/* Import the parameters built in bld as a key of type. */
+R_API_HIDDEN EVP_PKEY * r_ossl_pkey_fromdata (const rchar * type,
+    OSSL_PARAM_BLD * bld, int selection);
+/* Import count big integer parameters; those from secret_from on are
+ * private. */
+R_API_HIDDEN EVP_PKEY * r_ossl_pkey_from_mpints (const rchar * type, int selection,
+    const rchar * const * names, const rmpint * const * values, rsize count,
+    rsize secret_from);
+/* Sign or verify a prehashed message, with a DER (r, s) signature. */
+R_API_HIDDEN RCryptoResult r_ossl_pkey_sign_hash (EVP_PKEY * pkey,
+    const ruint8 * hash, rsize hashsize, ruint8 * sig, rsize * sigsize);
+R_API_HIDDEN RCryptoResult r_ossl_pkey_verify_hash (EVP_PKEY * pkey,
+    const ruint8 * hash, rsize hashsize, const ruint8 * sig, rsize sigsize);
 
 #endif /* __R_OSSL_PRIVATE_H__ */
