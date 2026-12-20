@@ -1342,10 +1342,11 @@ r_sha512_final (rpointer md)
   rsize bufsize = sha512->bufsize;
   ruint8 * ptr;
 
+  /* The length field is 128 bits (FIPS 180-4 §5.1.2). */
   sha512->buffer[bufsize++] = 0x80;
   ptr = sha512->buffer;
-  if (bufsize <= sizeof (sha512->buffer) - sizeof (ruint64)) {
-    rsize s = sizeof (sha512->buffer) - sizeof (ruint64) - bufsize;
+  if (bufsize <= sizeof (sha512->buffer) - 2 * sizeof (ruint64)) {
+    rsize s = sizeof (sha512->buffer) - 2 * sizeof (ruint64) - bufsize;
     r_memset (&ptr[bufsize], 0, s);
   } else {
     rsize s = sizeof (sha512->buffer) - bufsize;
