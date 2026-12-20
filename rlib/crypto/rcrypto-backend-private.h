@@ -179,9 +179,12 @@ R_API_HIDDEN const REdDsaOps * r_ed448_builtin_ops (void);
  * curve, q and d stay valid for the lifetime of the state, and d is NULL
  * for an ECDSA public key. Signatures are DER Ecdsa-Sig-Value; verify also
  * gets the decoded, range-checked r and s. derive writes coord_bytes of the
- * shared x-coordinate. */
+ * shared x-coordinate. public_from_private computes Q = dG into an
+ * initialised q, which also checks a Q supplied with an ECDH d. */
 typedef struct {
   RCryptoKeyBackend base;
+  rboolean (*public_from_private) (REcurveID id, const REcurve * curve,
+      const rmpint * d, REcurveAffinePoint * q);
   rboolean (*setup) (rpointer state, RCryptoAlgorithm algo, REcurveID id,
       const REcurve * curve, const REcurveAffinePoint * q, const rmpint * d);
   RCryptoResult (*sign) (rconstpointer state, RPrng * prng,
@@ -233,7 +236,8 @@ R_API_HIDDEN const RRsaOps * r_rsa_builtin_ops (void);
 /* Finite-field Diffie-Hellman. setup gets the private key's group, public
  * and private values, which stay valid for the lifetime of the state. The
  * front-end has checked that peer_y is in (1, p-1); derive writes the
- * shared secret left-padded to size, the byte length of p. */
+ * shared secret left-padded to size, the byte length of p.
+ * public_from_private computes y = g^x mod p. */
 typedef struct {
   const rmpint * p;
   const rmpint * g;
@@ -243,6 +247,8 @@ typedef struct {
 
 typedef struct {
   RCryptoKeyBackend base;
+  rboolean (*public_from_private) (const rmpint * p, const rmpint * g,
+      const rmpint * x, rmpint * y);
   rboolean (*setup) (rpointer state, const RDhKeyParams * params);
   RCryptoResult (*derive) (rconstpointer state, const rmpint * peer_y,
       ruint8 * out, rsize size);

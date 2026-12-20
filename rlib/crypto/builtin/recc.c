@@ -303,8 +303,17 @@ cleanup:
   return ret;
 }
 
+static rboolean
+r_ecc_builtin_public_from_private (REcurveID id, const REcurve * curve,
+    const rmpint * d, REcurveAffinePoint * q)
+{
+  (void) id;
+  return r_ecurve_point_scalar_mul (q, d, &curve->G, curve) && !q->is_infinity;
+}
+
 static const REccOps g__r_ecc_builtin_ops = {
   { sizeof (REccBuiltin), NULL },
+  r_ecc_builtin_public_from_private,
   r_ecc_builtin_setup,
   r_ecc_builtin_sign,
   r_ecc_builtin_verify,

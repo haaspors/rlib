@@ -103,6 +103,17 @@ R_API RCryptoKey * r_ecdsa_priv_key_new (REcurveID curve,
 /**
  * @brief Build an ECDH private key from a named curve, public point
  * and private scalar.
+ *
+ * The crypto backend derives @c Q from @p scalar; a supplied @p ecp
+ * must equal it.
+ *
+ * @param curve       The short-Weierstrass curve.
+ * @param ecp         Encoded public point @c Q, or @c NULL to derive it.
+ * @param ecpsize     Length of @p ecp.
+ * @param scalar      Big-endian private scalar @c d.
+ * @param scalarsize  Length of @p scalar.
+ * @return The key, or @c NULL when @p scalar is out of range, @p ecp does
+ *         not match it, or the crypto backend cannot derive @c Q.
  */
 R_API RCryptoKey * r_ecdh_priv_key_new (REcurveID curve,
     rconstpointer ecp, rsize ecpsize,

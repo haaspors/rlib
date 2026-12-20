@@ -1310,9 +1310,11 @@ RTEST (rcryptopem, dh_privkey_writer_roundtrip, RTEST_FAST)
   rmpint p, g, x, y, got;
   RCryptoKey * orig, * decoded;
 
-  /* Small toy group is enough — the writer/reader path is what's under
-   * test, not the math. */
-  r_mpint_init_str (&p, "0xFEDCBA9876543210FEDCBA9876543211", NULL, 16);
+  /* The smallest group that OpenSSL takes is enough — the writer/reader path
+   * is what's under test, not the math. */
+  r_mpint_init_str (&p,
+      "0xfeba4b77e0e12d8aefa16ec115f5744a81f3ef8981b168dc356783e055028775"
+      "5184ba27e7973bf1e2f44751e6b0c6be79a9501fca217d35d723cedc3620972f", NULL, 16);
   r_mpint_init_str (&g, "0x02", NULL, 16);
   r_mpint_init_str (&x, "0x0a0b0c0d0e0f10", NULL, 16);
   r_mpint_init (&y);

@@ -298,9 +298,8 @@ r_ecc_priv_key_load_scalar (REccPrivKey * priv, REcurveID curve,
       REcurveAffinePoint Qd;
       rboolean match;
       r_ecurve_point_init (&Qd);
-      match = r_ecurve_point_scalar_mul (&Qd, &priv->d,
-                  &priv->pub.curve.G, &priv->pub.curve) &&
-              !Qd.is_infinity &&
+      match = r_ecc_ops ()->public_from_private (curve, &priv->pub.curve,
+                  &priv->d, &Qd) &&
               r_mpint_cmp (&Qd.x, &priv->pub.Q.x) == 0 &&
               r_mpint_cmp (&Qd.y, &priv->pub.Q.y) == 0;
       r_ecurve_point_clear (&Qd);
@@ -326,8 +325,8 @@ r_ecc_priv_key_load_scalar (REccPrivKey * priv, REcurveID curve,
         return FALSE;
       }
       r_ecurve_point_init (&priv->pub.Q);
-      if (!r_ecurve_point_scalar_mul (&priv->pub.Q, &priv->d,
-            &priv->pub.curve.G, &priv->pub.curve)) {
+      if (!r_ecc_ops ()->public_from_private (curve, &priv->pub.curve,
+            &priv->d, &priv->pub.Q)) {
         r_ecurve_point_clear (&priv->pub.Q);
         r_ecurve_clear (&priv->pub.curve);
         r_mpint_clear (&priv->d);
@@ -781,7 +780,7 @@ r_ecdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
       break;
   }
 
-  if (!r_ecurve_point_scalar_mul (&Q, &d, &params.G, &params))
+  if (!r_ecc_ops ()->public_from_private (curve, &params, &d, &Q))
     goto fail;
 
   /* Serialise Q to a fresh SEC 1 uncompressed buffer for the byte
