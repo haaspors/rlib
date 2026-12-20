@@ -500,6 +500,42 @@ RTEST (rmsgdigest, update_null_and_reset, R_TEST_TYPE_FAST)
 }
 RTEST_END;
 
+static const struct {
+  RMsgDigestType type;
+  rsize len;
+  const rchar * hex;
+} _sha512_pad_vectors[] = {
+  { R_MSG_DIGEST_TYPE_SHA384, 112, "187d4e07cb306103c69967bf544d0dfbe9042577599c73c330abc0cb64c61236d5ed565ee19119d8c31779a38f791fcd" },
+  { R_MSG_DIGEST_TYPE_SHA384, 119, "c2fbb1911d6889e3db556b482236ab82f3c736f00a22c088641a09fdbbca27e3f1e3b6235bad20aee1ca083c76ac590c" },
+  { R_MSG_DIGEST_TYPE_SHA384, 120, "ca2f7755efa04d43651f9bcb466044511102e472c2a3981c836b487ee4508ca8461f8c396653123400762de4d6d17e63" },
+  { R_MSG_DIGEST_TYPE_SHA384, 240, "4d86957beab348a29180f02d02564ac1d32f5b4c217ece2b038f7c184f0cafc8c8e438eb82aa03796170e0a7ce8c0675" },
+  { R_MSG_DIGEST_TYPE_SHA512, 112, "c01d080efd492776a1c43bd23dd99d0a2e626d481e16782e75d54c2503b5dc32bd05f0f1ba33e568b88fd2d970929b719ecbb152f58f130a407c8830604b70ca" },
+  { R_MSG_DIGEST_TYPE_SHA512, 119, "130396a75cb483f2eee8c56d8a668bb3d2641f5243212c0bee2bd33da096ad9eb8179fe18f9eaacf76e09fae9de4c3f14ba13341e345be05bf76c182cc3468cb" },
+  { R_MSG_DIGEST_TYPE_SHA512, 120, "f241de612b01aa2fa3cf01531d2a8e5e17fc761dfd48a704a834a47f57d6eade7804ecc39be42fdef16ec6adeaf7c01c2fd0c4cc97d3860907cfa4a3b36d0c05" },
+  { R_MSG_DIGEST_TYPE_SHA512, 240, "4c296d90c61052a62ffb1dd196f1b7b09373b1f93e71836baebf89690546b7595684dbe9467a8e484fa0d1094272b4344a7c24f5fee8daedeb0bf549c985ab5f" },
+};
+
+/* Messages of 'a' whose final block leaves 112..119 bytes need a second
+ * padding block, since the SHA-384/512 length field is 16 bytes. */
+RTEST (rmsgdigest, sha512_pad_length_field, R_TEST_TYPE_FAST)
+{
+  ruint8 msg[240];
+  rsize i;
+
+  r_memset (msg, 'a', sizeof (msg));
+  for (i = 0; i < R_N_ELEMENTS (_sha512_pad_vectors); i++) {
+    RMsgDigest * md;
+    rchar * hex;
+
+    r_assert_cmpptr ((md = r_msg_digest_new (_sha512_pad_vectors[i].type)), !=, NULL);
+    r_assert (r_msg_digest_update (md, msg, _sha512_pad_vectors[i].len));
+    r_assert_cmpstr ((hex = r_msg_digest_get_hex (md)), ==, _sha512_pad_vectors[i].hex);
+    r_free (hex);
+    r_msg_digest_free (md);
+  }
+}
+RTEST_END;
+
 #ifndef R_CRYPTO_BACKEND_OPENSSL
 RTEST (rmsgdigest, free_wipes_state, R_TEST_TYPE_FAST)
 {
