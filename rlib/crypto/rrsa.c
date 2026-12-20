@@ -200,7 +200,11 @@ r_rsa_pub_key_init (RCryptoKey * key, ruint bits)
 static const RRsaOps *
 r_rsa_ops (void)
 {
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  return r_rsa_openssl_ops ();
+#else
   return r_rsa_builtin_ops ();
+#endif
 }
 
 /* Attach the backend once the key's fields are final; priv is NULL for a
