@@ -193,6 +193,51 @@ jobs:
           name: testlog-windows-rpoll-${{ matrix.buildtype }}
           path: build/meson-logs/
 
+  linux-openssl:
+    name: Linux openssl / ${{ matrix.compiler }} / ${{ matrix.buildtype }}
+    # Builds the OpenSSL crypto backend (-Dcrypto_backend=openssl) and runs the
+    # suite against it. The runner image's OpenSSL predates the 3.5 minimum, so
+    # build in a container whose distro ships a new enough one.
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+      # Docker opens every port to unprivileged binds, and the job runs as root;
+      # restore the host default and drop the bind capability so the
+      # privileged-port bind tests see the failure they expect.
+      options: --sysctl net.ipv4.ip_unprivileged_port_start=1024 --cap-drop NET_BIND_SERVICE
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        buildtype: ${{ fromJSON(github.event_name == 'pull_request' && '["debugoptimized"]' || '["debugoptimized","release"]') }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends meson ninja-build build-essential clang pkg-config libssl-dev
+      - name: Configure
+        env:
+          CC: ${{ matrix.compiler }}
+        run: meson setup build --buildtype=${{ matrix.buildtype }} -Dcrypto_backend=openssl
+      - name: Build
+        run: meson compile -C build
+      - name: Test
+        run: meson test -C build --print-errorlogs
+      - name: Test (--heavy)
+        # The scheduled Wycheproof corpora, against the OpenSSL backend too; see
+        # the full-tests job for the flags.
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.compiler == 'gcc' && matrix.buildtype == 'debugoptimized'
+        run: meson test -C build --print-errorlogs --timeout-multiplier 30 --test-args=-H
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: testlog-linux-openssl-${{ matrix.compiler }}-${{ matrix.buildtype }}
+          path: build/meson-logs/
+
   windows-mingw:
     name: Windows mingw cross / ${{ matrix.buildtype }}
     # Cross-compile the Windows build with mingw-w64 (GCC) to keep it coherent

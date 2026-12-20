@@ -111,3 +111,6 @@ set with `-D<option>=<value>`:
 meson setup build -Denable_sockets=false
 ```
 
+`-Dcrypto_backend=openssl` implements crypto primitives with OpenSSL 3.5 or newer;
+primitives not yet ported to it still use rlib's own.
+

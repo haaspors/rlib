@@ -124,3 +124,6 @@
 #mesondefine HAVE_INTRIN_H
 
 #endif /* _CONFIG_H_MESON_ */
+
+/* Defined with -Dcrypto_backend=openssl: ported primitives use OpenSSL. */
+#mesondefine R_CRYPTO_BACKEND_OPENSSL

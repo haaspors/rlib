@@ -616,6 +616,18 @@ if get_option('rpoll').enabled()
   rconf.set('R_EV_USE_RPOLL', 1)
 endif
 
+# -Dcrypto_backend=openssl links libcrypto (>= 3.5) for the primitives ported to
+# it; the rest still use rlib's built-in ones. Whatever the installed OpenSSL
+# marks deprecated is hidden, so the backend cannot creep onto it.
+rlib_crypto_args = []
+if get_option('crypto_backend') == 'openssl'
+  libcrypto = dependency('libcrypto', version : '>=3.5.0')
+  conf.set('R_CRYPTO_BACKEND_OPENSSL', 1)
+  rlib_crypto_args = [ '-DOPENSSL_NO_DEPRECATED' ]
+else
+  libcrypto = dependency('', required : false)
+endif
+
 configure_file(input : 'config.h.meson', output : 'config.h', configuration : conf)
 
 ###############################################################################

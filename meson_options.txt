@@ -28,3 +28,8 @@ option('rpoll',
     value : 'disabled',
     description : 'Windows: use the poll/select readiness event-loop backend instead of the default IOCP (completion-port) backend')
 
+option('crypto_backend',
+    type : 'combo',
+    choices : ['builtin', 'openssl'],
+    value : 'builtin',
+    description : 'implementation behind the crypto API: rlib\'s own, or OpenSSL (>= 3.5)')
