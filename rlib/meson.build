@@ -55,7 +55,6 @@ rlib_sources = [
   'charset/runicode.c',
   'charset/runicode-props.c',
   'crypto/raes.c',
-  'crypto/builtin/rxdh.c',
   'crypto/rchacha20.c',
   'crypto/rchacha20poly1305.c',
   'crypto/rcert.c',
@@ -141,6 +140,7 @@ if get_option('crypto_backend') == 'openssl'
   rlib_sources += [
     'crypto/openssl/rcipher.c',
     'crypto/openssl/rmsgdigest.c',
+    'crypto/openssl/rxdh.c',
   ]
 else
   rlib_sources += [
@@ -148,6 +148,7 @@ else
     'crypto/builtin/rchacha20poly1305.c',
     'crypto/builtin/rcipher.c',
     'crypto/builtin/rmsgdigest.c',
+    'crypto/builtin/rxdh.c',
   ]
 endif
 

@@ -47,7 +47,11 @@ typedef struct {
 static const RXdhOps *
 r_xdh_ops (void)
 {
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  return r_xdh_openssl_ops ();
+#else
   return r_xdh_builtin_ops ();
+#endif
 }
 
 static rsize

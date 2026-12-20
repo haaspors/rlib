@@ -1,0 +1,131 @@
+/* RLIB - Convenience library for useful things
+ * Copyright (C) 2026 Haakon Sporsheim <haakon.sporsheim@gmail.com>
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3.0 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library.
+ * See the COPYING file at the root of the source repository.
+ */
+
+#include "config.h"
+#include "../rcrypto-backend-private.h"
+
+#include <openssl/evp.h>
+
+typedef struct {
+  EVP_PKEY * pkey;
+} ROsslXdh;
+
+static const rchar *
+r_ossl_xdh_name (REcurveID curve, rsize * size)
+{
+  switch (curve) {
+    case R_ECURVE_ID_X25519:
+      *size = 32;
+      return "X25519";
+    case R_ECURVE_ID_X448:
+      *size = 56;
+      return "X448";
+    default:
+      return NULL;
+  }
+}
+
+static EVP_PKEY *
+r_ossl_xdh_pkey (REcurveID curve, const ruint8 * scalar, const ruint8 * pub_u)
+{
+  const rchar * name;
+  rsize size;
+
+  if ((name = r_ossl_xdh_name (curve, &size)) == NULL)
+    return NULL;
+  return scalar != NULL ?
+    EVP_PKEY_new_raw_private_key_ex (NULL, name, NULL, scalar, size) :
+    EVP_PKEY_new_raw_public_key_ex (NULL, name, NULL, pub_u, size);
+}
+
+static rboolean
+r_ossl_xdh_setup (rpointer state, REcurveID curve, const ruint8 * scalar)
+{
+  ROsslXdh * s = state;
+
+  return (s->pkey = r_ossl_xdh_pkey (curve, scalar, NULL)) != NULL;
+}
+
+static void
+r_ossl_xdh_clear (rpointer state)
+{
+  ROsslXdh * s = state;
+
+  EVP_PKEY_free (s->pkey);
+}
+
+static rboolean
+r_ossl_xdh_public_from_private (REcurveID curve, const ruint8 * scalar,
+    ruint8 * pub_u)
+{
+  EVP_PKEY * pkey;
+  const rchar * name;
+  rsize size, len;
+  rboolean ok;
+
+  if ((name = r_ossl_xdh_name (curve, &size)) == NULL ||
+      (pkey = r_ossl_xdh_pkey (curve, scalar, NULL)) == NULL)
+    return FALSE;
+
+  len = size;
+  ok = EVP_PKEY_get_raw_public_key (pkey, pub_u, &len) == 1 && len == size;
+  EVP_PKEY_free (pkey);
+  return ok;
+}
+
+static rboolean
+r_ossl_xdh_derive (rconstpointer state, REcurveID curve, const ruint8 * scalar,
+    const ruint8 * peer_u, ruint8 * out)
+{
+  const ROsslXdh * s = state;
+  EVP_PKEY_CTX * ctx = NULL;
+  EVP_PKEY * peer;
+  const rchar * name;
+  rsize size, len;
+  rboolean ok;
+
+  (void) scalar;
+
+  if ((name = r_ossl_xdh_name (curve, &size)) == NULL ||
+      (peer = r_ossl_xdh_pkey (curve, NULL, peer_u)) == NULL)
+    return FALSE;
+
+  /* Derivation fails on the all-zero shared secret. */
+  len = size;
+  ok = (ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) != NULL &&
+    EVP_PKEY_derive_init (ctx) == 1 &&
+    EVP_PKEY_derive_set_peer (ctx, peer) == 1 &&
+    EVP_PKEY_derive (ctx, out, &len) == 1 && len == size;
+
+  EVP_PKEY_CTX_free (ctx);
+  EVP_PKEY_free (peer);
+  return ok;
+}
+
+static const RXdhOps r_ossl_xdh = {
+  { sizeof (ROsslXdh), r_ossl_xdh_clear },
+  r_ossl_xdh_public_from_private,
+  r_ossl_xdh_setup,
+  r_ossl_xdh_derive,
+};
+
+const RXdhOps *
+r_xdh_openssl_ops (void)
+{
+  return &r_ossl_xdh;
+}
