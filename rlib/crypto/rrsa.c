@@ -17,7 +17,7 @@
  */
 
 #include "config.h"
-#include "rcrypto-private.h"
+#include "rcrypto-backend-private.h"
 
 #include <rlib/crypto/rrsa.h>
 
@@ -50,28 +50,6 @@ typedef struct {
   rmpint dp;
   rmpint dq;
   rmpint qp;
-
-  /* Per-modulus Montgomery setup cached at key construction by
-   * r_rsa_priv_key_precompute_cache and consumed by the FE_Big
-   * windowed exponentiation in r_rsa_modexp_private. Storing the
-   * full ctx + R^2 mod m here means each private op pays one
-   * r_mpint_fe_big_expmod_ct call instead of a per-call setup chain.
-   * ctx_p / r2_p / ctx_q / r2_q are only valid when the matching
-   * p / q are present (CRT path); have_pq tracks that. Inline
-   * storage is ~6 KB per private key at RSA-8192's worst case -
-   * fine for the typical "a handful of keys per process" workload,
-   * worth knowing if you're holding thousands. */
-  RMpintFE_BigMontCtx ctx_n;
-  RMpintFE_Big        r2_n;
-  RMpintFE_BigMontCtx ctx_p;
-  RMpintFE_Big        r2_p;
-  RMpintFE_BigMontCtx ctx_q;
-  RMpintFE_Big        r2_q;
-  /* Montgomery form of qInv in ctx_p; consumed by the CT CRT
-   * recombination so the inner mul_mont is a single FE op per private
-   * key use instead of a per-call mont_in chain. */
-  RMpintFE_Big        qInv_M_p;
-  rboolean have_pq;
 } RRsaPrivKey;
 
 static RCryptoResult
@@ -196,9 +174,9 @@ r_rsa_pub_key_free (rpointer data)
   RRsaPubKey * key;
 
   if ((key = data) != NULL) {
+    r_crypto_key_destroy ((RCryptoKey *)key);
     r_mpint_clear (&key->n);
     r_mpint_clear (&key->e);
-    r_crypto_key_destroy ((RCryptoKey *)key);
     r_free (key);
   }
 }
@@ -217,48 +195,38 @@ r_rsa_pub_key_init (RCryptoKey * key, ruint bits)
   key->bits = bits;
 }
 
-/* Populate the per-modulus FE_Big context cache (ctx_n / r2_n, plus
- * the p / q pair when the CRT primes are present) from n / p / q.
- * Called from each private-key construction path once those fields
- * are final. Returns FALSE on the degenerate cases - empty n, even
- * modulus, or modulus wider than R_MPINT_FE_BIG_MAX_DIGITS - none of
- * which occurs for a real RSA key but guarded so the cache populate
- * chain doesn't silently rot. */
-static rboolean
-r_rsa_priv_key_precompute_cache (RRsaPrivKey * pk)
+#define R_RSA_KEY_OPS(k) ((const RRsaOps *) (k)->backend)
+
+static const RRsaOps *
+r_rsa_ops (void)
 {
-  if (r_mpint_iszero (&pk->pub.n))
-    return FALSE;
-  if (!r_mpint_fe_big_mont_ctx_init (&pk->ctx_n, &pk->pub.n))
-    return FALSE;
-  if (!r_mpint_fe_big_compute_r_squared (&pk->r2_n, &pk->pub.n,
-        pk->ctx_n.n_digits))
-    return FALSE;
+  return r_rsa_builtin_ops ();
+}
 
-  pk->have_pq = !r_mpint_iszero (&pk->p) && !r_mpint_iszero (&pk->q);
-  if (pk->have_pq) {
-    if (!r_mpint_fe_big_mont_ctx_init (&pk->ctx_p, &pk->p))
-      return FALSE;
-    if (!r_mpint_fe_big_compute_r_squared (&pk->r2_p, &pk->p,
-          pk->ctx_p.n_digits))
-      return FALSE;
-    if (!r_mpint_fe_big_mont_ctx_init (&pk->ctx_q, &pk->q))
-      return FALSE;
-    if (!r_mpint_fe_big_compute_r_squared (&pk->r2_q, &pk->q,
-          pk->ctx_q.n_digits))
-      return FALSE;
+/* Attach the backend once the key's fields are final; priv is NULL for a
+ * public key. A public key whose backend can't take it keeps no backend,
+ * and its operations return R_CRYPTO_NOT_AVAILABLE. */
+static rboolean
+r_rsa_key_setup (RRsaPubKey * pub, const RRsaPrivKey * priv)
+{
+  const RRsaOps * ops = r_rsa_ops ();
+  RRsaKeyParams params = { &pub->n, &pub->e, NULL, NULL, NULL, NULL, NULL, NULL };
 
-    /* qInv lifts cleanly into ctx_p only if qInv < p (always true:
-     * it's defined as q^-1 mod p, so it's in [0, p)). The lift is one
-     * FE mul_mont per key build, paying off every private op. */
-    if (!r_mpint_iszero (&pk->qp)) {
-      RMpintFE_Big qInv_fe;
-      r_mpint_fe_big_from_mpint (&qInv_fe, &pk->qp, pk->ctx_p.n_digits);
-      r_mpint_fe_big_mont_in (&pk->qInv_M_p, &qInv_fe, &pk->r2_p, &pk->ctx_p);
-      r_memclear_secure (&qInv_fe, sizeof (qInv_fe));
-    }
+  if (priv != NULL) {
+    if (!r_mpint_isodd (&pub->n))
+      return FALSE;
+    params.d = &priv->d;
+    params.p = &priv->p;
+    params.q = &priv->q;
+    params.dp = &priv->dp;
+    params.dq = &priv->dq;
+    params.qp = &priv->qp;
   }
-  return TRUE;
+  if (r_crypto_key_backend_init (&pub->key, &ops->base) &&
+      ops->setup (pub->key.state, &params))
+    return TRUE;
+  r_crypto_key_destroy (&pub->key);
+  return FALSE;
 }
 
 static void
@@ -267,6 +235,7 @@ r_rsa_priv_key_free (rpointer data)
   RRsaPrivKey * key;
 
   if ((key = data) != NULL) {
+    r_crypto_key_destroy ((RCryptoKey *)key);
     r_mpint_clear (&key->d);
     r_mpint_clear (&key->p);
     r_mpint_clear (&key->q);
@@ -303,6 +272,7 @@ r_rsa_pub_key_new (const rmpint * n, const rmpint * e)
       r_mpint_init_copy (&ret->e, e);
       ret->padding = R_RSA_PADDING_PKCS1_V15;
       r_rsa_pub_key_init (&ret->key, r_mpint_bits_used (&ret->n));
+      r_rsa_key_setup (ret, NULL);
     }
   } else {
     ret = NULL;
@@ -323,6 +293,7 @@ r_rsa_pub_key_new_binary (rconstpointer n, rsize nsize,
       r_mpint_init_binary (&ret->e, e, esize);
       ret->padding = R_RSA_PADDING_PKCS1_V15;
       r_rsa_pub_key_init (&ret->key, r_mpint_bits_used (&ret->n));
+      r_rsa_key_setup (ret, NULL);
     }
   } else {
     ret = NULL;
@@ -348,7 +319,7 @@ r_rsa_priv_key_new (const rmpint * n, const rmpint * e, const rmpint * d)
       r_mpint_init_secure (&ret->qp);
       ret->pub.padding = R_RSA_PADDING_PKCS1_V15;
       r_rsa_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.n));
-      if (!r_rsa_priv_key_precompute_cache (ret)) {
+      if (!r_rsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         return NULL;
       }
@@ -385,7 +356,7 @@ r_rsa_priv_key_new_full (rint32 ver, const rmpint * n, const rmpint * e,
       else            r_mpint_init_secure (&ret->qp);
       ret->pub.padding = R_RSA_PADDING_PKCS1_V15;
       r_rsa_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.n));
-      if (!r_rsa_priv_key_precompute_cache (ret)) {
+      if (!r_rsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         return NULL;
       }
@@ -415,7 +386,7 @@ r_rsa_priv_key_new_binary (rconstpointer n, rsize nsize,
       r_mpint_init_secure (&ret->qp);
       ret->pub.padding = R_RSA_PADDING_PKCS1_V15;
       r_rsa_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.n));
-      if (!r_rsa_priv_key_precompute_cache (ret)) {
+      if (!r_rsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         return NULL;
       }
@@ -466,7 +437,7 @@ r_rsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     } else {
       ret->pub.padding = R_RSA_PADDING_PKCS1_V15;
       r_rsa_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.n));
-      if (!r_rsa_priv_key_precompute_cache (ret)) {
+      if (!r_rsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         ret = NULL;
       }
@@ -558,7 +529,7 @@ r_rsa_priv_key_new_gen (rsize bits, ruint64 e, RPrng * prng)
       r_mpint_invmod (&ret->d, &ret->pub.e, &p_1mulq_1);  /* d  = e^-1 mod ((p - 1) * (q - 1)) */
       r_mpint_mod (&ret->dp, &ret->d, &p_1);              /* dp = d mod (p - 1) */
       r_mpint_mod (&ret->dq, &ret->d, &q_1);              /* dq = d mod (q - 1) */
-      if (!r_rsa_priv_key_precompute_cache (ret)) {
+      if (!r_rsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref (ret);
         ret = NULL;
       }
@@ -683,33 +654,56 @@ r_rsa_priv_key_get_qp (const RCryptoKey * key, rmpint * qp)
   return TRUE;
 }
 
+/* RFC 8017 RSAEP / RSADP require the representative in [0, n-1]; zero is
+ * refused as well, since it is its own image. */
+static RCryptoResult
+r_rsa_check_representative (const RRsaPubKey * key, rconstpointer data,
+    rsize size)
+{
+  RCryptoResult ret = R_CRYPTO_OK;
+  rmpint x;
+
+  if (size != r_mpint_digits_used (&key->n) * sizeof (rmpint_digit))
+    return R_CRYPTO_INVAL;
+
+  r_mpint_init_binary (&x, data, size);
+  if (r_mpint_iszero (&x))
+    ret = R_CRYPTO_WRONG_SIZE;
+  else if (r_mpint_cmp (&x, &key->n) >= 0)
+    ret = R_CRYPTO_INVAL;
+  r_mpint_clear (&x);
+  return ret;
+}
 
 static RCryptoResult
 r_rsa_raw_encrypt_internal (const RRsaPubKey * key,
     rconstpointer data, ruint8 * out, rsize size)
 {
   RCryptoResult ret;
-  rsize k;
-  rmpint c, m;
 
-  k = r_mpint_digits_used (&key->n) * sizeof (rmpint_digit);
-  if (size != k)
-    return R_CRYPTO_INVAL;
+  if ((ret = r_rsa_check_representative (key, data, size)) != R_CRYPTO_OK)
+    return ret;
+  if (key->key.backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
+  return R_RSA_KEY_OPS (&key->key)->public_op (key->key.state, data, out, size);
+}
 
-  r_mpint_init_binary (&m, data, size);
-  if (r_mpint_iszero (&m)) {
-    r_mpint_clear (&m);
-    return R_CRYPTO_WRONG_SIZE;
+/* RFC 8017 RSAVP1: a signature that is no valid representative is an
+ * invalid signature. */
+static RCryptoResult
+r_rsa_verify_primitive (const RRsaPubKey * key, rconstpointer sig,
+    ruint8 * out, rsize size)
+{
+  RCryptoResult ret = r_rsa_raw_encrypt_internal (key, sig, out, size);
+
+  switch (ret) {
+    case R_CRYPTO_OK:
+    case R_CRYPTO_NOT_AVAILABLE:
+    case R_CRYPTO_ERROR:
+      return ret;
+    default:
+      return R_CRYPTO_VERIFY_FAILED;
   }
-
-  r_mpint_init_size (&c, r_mpint_digits_used (&key->n));
-
-  ret = r_mpint_expmod (&c, &m, &key->e, &key->n) &&
-    r_mpint_to_binary_with_size (&c, out, k);
-
-  r_mpint_clear (&m);
-  r_mpint_clear (&c);
-  return ret ? R_CRYPTO_OK : R_CRYPTO_ENCRYPT_FAILED;
 }
 
 RCryptoResult
@@ -733,197 +727,18 @@ r_rsa_raw_encrypt (const RCryptoKey * key, RPrng * prng,
   return ret;
 }
 
-/* The actual c^d mod n step. Caller is responsible for blinding c before
- * the call and unblinding m after — keeping that logic separate keeps the
- * CRT/non-CRT dispatch readable.
- *
- * The exponentiations use r_mpint_fe_big_expmod_ct so the private
- * exponent (d, or the CRT exponents dP / dQ) doesn't leak via array-
- * indexed dispatch or variable-time per-iteration reduce. FE_Big
- * stores intermediates at a fixed width and runs each Mont mul over
- * exactly ctx->n_digits iterations, so the dig_used residual that
- * the old r_mpint_expmod_ct_with_mp path carried is gone. exp_bits
- * caps are bit_count of the respective moduli - dP < p, dQ < q,
- * d < n - so the loop counts are bounded by public constants.
- *
- * Residual leak: the CRT post-processing (m2 reduce, subtract, mul
- * by qInv, etc.) still uses variable-time mpint primitives on values
- * that depend on the secret intermediates m1 / m2. Closing that
- * needs CT variants of mpint sub/mul/mod on top of FE_Big - a
- * separate follow-up; the dig_used residual on the expmod itself,
- * which dominated this codepath's leakage surface, is what this
- * commit eliminates. */
-static rboolean
-r_rsa_modexp_private (const RRsaPrivKey * key, const rmpint * c, rmpint * m)
-{
-  if (!r_mpint_iszero (&key->p) && !r_mpint_iszero (&key->q) &&
-      !r_mpint_iszero (&key->dp) && !r_mpint_iszero (&key->dq) &&
-      !r_mpint_iszero (&key->qp)) {
-    /* CRT path: ~4x faster than computing c^d mod n directly.
-     *   m1 = c^dp mod p
-     *   m2 = c^dq mod q
-     *   h  = (m1 - m2) * qInv mod p
-     *   m  = m2 + h * q
-     * The CT branch below assumes bits(p) >= bits(q), which is what
-     * keeps q < 2p and lets mod_ct reduce m2 with a single
-     * conditional subtract. */
-    if (r_mpint_bits_used (&key->p) >= r_mpint_bits_used (&key->q)) {
-      RMpintFE_Big m1_fe, m2_fe, m2_p_fe, h_fe, q_fe, m_wide;
-      ruint16 n_p = key->ctx_p.n_digits;
-      ruint16 n_q = key->ctx_q.n_digits;
-      rmpint m1, m2;
-      rboolean ok;
-
-      r_mpint_init_secure (&m1);
-      r_mpint_init_secure (&m2);
-
-      ok = r_mpint_fe_big_expmod_ct (&m1, c, &key->dp, &key->p,
-              &key->ctx_p, &key->r2_p, r_mpint_bits_used (&key->p))
-        && r_mpint_fe_big_expmod_ct (&m2, c, &key->dq, &key->q,
-              &key->ctx_q, &key->r2_q, r_mpint_bits_used (&key->q));
-      if (ok) {
-        r_mpint_fe_big_from_mpint (&m1_fe, &m1, n_p);
-        r_mpint_fe_big_from_mpint (&m2_fe, &m2, n_p);
-        r_mpint_fe_big_mod_ct (&m2_p_fe, &m2_fe, &key->ctx_p);
-
-        r_mpint_fe_big_sub (&h_fe, &m1_fe, &m2_p_fe, &key->ctx_p);
-        r_mpint_fe_big_mont_in (&h_fe, &h_fe, &key->r2_p, &key->ctx_p);
-        r_mpint_fe_big_mul_mont (&h_fe, &h_fe, &key->qInv_M_p, &key->ctx_p);
-        r_mpint_fe_big_mont_out (&h_fe, &h_fe, &key->ctx_p);
-
-        r_mpint_fe_big_from_mpint (&q_fe, &key->q, n_q);
-        r_mpint_fe_big_mul_ct (&m_wide, &h_fe, n_p, &q_fe, n_q);
-        r_mpint_fe_big_from_mpint (&m2_fe, &m2, n_q);
-        r_mpint_fe_big_add_ct (&m_wide, &m_wide,
-            (ruint16)(n_p + n_q), &m2_fe, n_q);
-
-        ok = r_mpint_fe_big_to_mpint (m, &m_wide, (ruint16)(n_p + n_q));
-      }
-
-      r_memclear_secure (&m1_fe, sizeof (m1_fe));
-      r_memclear_secure (&m2_fe, sizeof (m2_fe));
-      r_memclear_secure (&m2_p_fe, sizeof (m2_p_fe));
-      r_memclear_secure (&h_fe, sizeof (h_fe));
-      r_memclear_secure (&q_fe, sizeof (q_fe));
-      r_memclear_secure (&m_wide, sizeof (m_wide));
-      r_mpint_clear (&m1);
-      r_mpint_clear (&m2);
-      return ok;
-    } else {
-      /* bits(p) < bits(q): single conditional subtract isn't enough
-       * to reduce m2 mod p in CT, so use the original variable-time
-       * recombination. r_mpint_mod here leaks bits of m2 / qInv via
-       * its long-division timing - acceptable as a fallback for the
-       * uncommon odd-bit-length keygen path. */
-      rmpint m1, m2, m2_p, h;
-      rboolean ok;
-
-      r_mpint_init (&m1);
-      r_mpint_init (&m2);
-      r_mpint_init (&m2_p);
-      r_mpint_init (&h);
-
-      ok = r_mpint_fe_big_expmod_ct (&m1, c, &key->dp, &key->p,
-              &key->ctx_p, &key->r2_p, r_mpint_bits_used (&key->p))
-        && r_mpint_fe_big_expmod_ct (&m2, c, &key->dq, &key->q,
-              &key->ctx_q, &key->r2_q, r_mpint_bits_used (&key->q))
-        && r_mpint_mod (&m2_p, &m2, &key->p)
-        && r_mpint_sub (&h, &m1, &m2_p);
-      if (ok && r_mpint_isneg (&h))
-        ok = r_mpint_add (&h, &h, &key->p);
-      ok = ok
-        && r_mpint_mul (&h, &h, &key->qp)
-        && r_mpint_mod (&h, &h, &key->p)
-        && r_mpint_mul (m, &h, &key->q)
-        && r_mpint_add (m, m, &m2);
-
-      r_mpint_clear (&m1);
-      r_mpint_clear (&m2);
-      r_mpint_clear (&m2_p);
-      r_mpint_clear (&h);
-      return ok;
-    }
-  } else {
-    return r_mpint_fe_big_expmod_ct (m, c, &key->d, &key->pub.n,
-        &key->ctx_n, &key->r2_n, r_mpint_bits_used (&key->pub.n));
-  }
-}
-
 static RCryptoResult
 r_rsa_raw_decrypt_internal (const RRsaPrivKey * key, RPrng * prng,
     rconstpointer data, ruint8 * out, rsize size)
 {
   RCryptoResult ret;
-  rsize k;
-  rmpint c, m, r, r_inv, r_e;
-  ruint8 * rbuf;
-  rboolean own_prng = FALSE;
-  rboolean ok;
 
-  k = r_mpint_digits_used (&key->pub.n) * sizeof (rmpint_digit);
-  if (size != k)
-    return R_CRYPTO_INVAL;
-
-  r_mpint_init_binary (&c, data, size);
-  if (r_mpint_iszero (&c)) {
-    r_mpint_clear (&c);
-    return R_CRYPTO_WRONG_SIZE;
-  }
-
-  if (prng == NULL) {
-    if ((prng = r_rand_prng_new ()) == NULL) {
-      r_mpint_clear (&c);
-      return R_CRYPTO_ERROR;
-    }
-    own_prng = TRUE;
-  }
-
-  /* m ends up holding the plaintext; r / r_inv / r_e are the blinding
-   * factor and its variants. None of those should linger in freed
-   * heap after this function returns. */
-  r_mpint_init_size (&m, r_mpint_digits_used (&key->pub.n));
-  r_mpint_set_secure_clear (&m);
-  r_mpint_init_secure (&r);
-  r_mpint_init_secure (&r_inv);
-  r_mpint_init_secure (&r_e);
-  rbuf = r_alloca (size);
-
-  /* RSA blinding: instead of computing m = c^d mod n directly — whose
-   * timing would correlate with d — sample a random r in (0, n) with
-   * gcd(r, n) = 1, compute c' = c * r^e mod n, run the private-key op
-   * on c', then unblind via m = m' * r^-1 mod n. For random 2048-bit r
-   * and n = p*q the gcd is essentially always 1, but we still iterate
-   * until invmod succeeds rather than silently failing. */
-  do {
-    if (!r_prng_fill (prng, rbuf, size)) {
-      ok = FALSE;
-      goto done;
-    }
-    r_mpint_set_binary (&r, rbuf, size);
-    r_mpint_mod (&r, &r, &key->pub.n);
-  } while (r_mpint_iszero (&r) || !r_mpint_invmod (&r_inv, &r, &key->pub.n));
-
-  ok = r_mpint_expmod (&r_e, &r, &key->pub.e, &key->pub.n)
-    && r_mpint_mulmod (&c, &c, &r_e, &key->pub.n)
-    && r_rsa_modexp_private (key, &c, &m)
-    && r_mpint_mulmod (&m, &m, &r_inv, &key->pub.n)
-    && r_mpint_to_binary_with_size (&m, out, k);
-
-done:
-  ret = ok ? R_CRYPTO_OK : R_CRYPTO_DECRYPT_FAILED;
-
-  /* rbuf held raw PRNG output used to seed the blinding factor; the
-   * blinding mpint itself is wiped via secure-clear above. */
-  r_memclear_secure (rbuf, size);
-  r_mpint_clear (&c);
-  r_mpint_clear (&m);
-  r_mpint_clear (&r);
-  r_mpint_clear (&r_inv);
-  r_mpint_clear (&r_e);
-  if (own_prng)
-    r_prng_unref (prng);
-
-  return ret;
+  if ((ret = r_rsa_check_representative (&key->pub, data, size)) != R_CRYPTO_OK)
+    return ret;
+  if (key->pub.key.backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
+  return R_RSA_KEY_OPS (&key->pub.key)->private_op (key->pub.key.state, prng,
+      data, out, size);
 }
 
 RCryptoResult
@@ -1385,7 +1200,7 @@ r_rsa_pkcs1v1_5_verify_msg (const RCryptoKey * key,
 
   buffer = r_alloca (sigsize);
 
-  if ((ret = r_rsa_raw_encrypt_internal ((const RRsaPubKey*)key, sig, buffer, sigsize)) == R_CRYPTO_OK) {
+  if ((ret = r_rsa_verify_primitive ((const RRsaPubKey*)key, sig, buffer, sigsize)) == R_CRYPTO_OK) {
     ruint8 * ptr = buffer;
     RAsn1BinDecoder * dec;
 
@@ -1446,7 +1261,7 @@ r_rsa_pkcs1v1_5_verify_msg_with_hash (const RCryptoKey * key,
 
   buffer = r_alloca (sigsize);
 
-  if ((ret = r_rsa_raw_encrypt_internal ((const RRsaPubKey*)key, sig, buffer, sigsize)) == R_CRYPTO_OK) {
+  if ((ret = r_rsa_verify_primitive ((const RRsaPubKey*)key, sig, buffer, sigsize)) == R_CRYPTO_OK) {
     ruint8 * ptr = buffer;
     RAsn1BinDecoder * dec;
 
@@ -1498,7 +1313,7 @@ r_rsa_pkcs1v1_5_verify_hash (const RCryptoKey * key,
 
   buffer = r_alloca (sigsize);
 
-  if ((ret = r_rsa_raw_encrypt_internal ((const RRsaPubKey*)key, sig, buffer, sigsize)) == R_CRYPTO_OK) {
+  if ((ret = r_rsa_verify_primitive ((const RRsaPubKey*)key, sig, buffer, sigsize)) == R_CRYPTO_OK) {
     ruint8 * ptr = buffer;
 
     if (sigsize < 11 || *ptr++ != 0x00 || *ptr++ != R_RSA_EMSA_PKCS1)
@@ -1727,6 +1542,7 @@ r_rsa_pss_verify_hash (const RCryptoKey * key,
 {
   rsize k, modbits, embits, emlen, hlen;
   ruint8 * em;
+  RCryptoResult ret;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
@@ -1744,9 +1560,8 @@ r_rsa_pss_verify_hash (const RCryptoKey * key,
     return R_CRYPTO_VERIFY_FAILED;
 
   em = r_alloca (k);
-  if (r_rsa_raw_encrypt_internal ((const RRsaPubKey *) key, sig, em, k)
-        != R_CRYPTO_OK)
-    return R_CRYPTO_VERIFY_FAILED;
+  if ((ret = r_rsa_verify_primitive ((const RRsaPubKey *) key, sig, em, k)) != R_CRYPTO_OK)
+    return ret;
 
   return r_rsa_emsa_pss_verify (mdtype, hash, hlen, embits, em + (k - emlen), emlen);
 }
