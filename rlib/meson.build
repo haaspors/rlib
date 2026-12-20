@@ -54,7 +54,7 @@ rlib_sources = [
   'binfmt/rpeparser.c',
   'charset/runicode.c',
   'charset/runicode-props.c',
-  'crypto/raes.c',
+  'crypto/builtin/raes.c',
   'crypto/rchacha20.c',
   'crypto/rchacha20poly1305.c',
   'crypto/rcert.c',
