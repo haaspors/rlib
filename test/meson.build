@@ -120,7 +120,7 @@ rlibtest_sources = [
 rlibtest = executable('rlibtest',
   sources : rlibtest_sources,
   include_directories : inc,
-  dependencies : [ libm, libdl, libthread, librt ],
+  dependencies : [ libm, libdl, libthread, librt, libcrypto ],
   link_with : librlib,
   # On Android the .rtest-section walker can't run (bionic has no dlinfo before
   # API 30), so the runner falls back to dlsym'ing the _r_test_sym* pointers --

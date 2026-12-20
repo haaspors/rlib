@@ -60,34 +60,24 @@ r_ossl_ecc_pkey_from_encoded (const rchar * group, const ruint8 * ecp,
     rsize ecpsize, const rmpint * d)
 {
   OSSL_PARAM_BLD * bld;
-  OSSL_PARAM * params = NULL;
-  EVP_PKEY_CTX * ctx = NULL;
   EVP_PKEY * pkey = NULL;
   BIGNUM * bn = NULL;
-  rboolean ok;
 
-  if ((bld = OSSL_PARAM_BLD_new ()) == NULL)
-    return NULL;
-
-  ok = OSSL_PARAM_BLD_push_utf8_string (bld, OSSL_PKEY_PARAM_GROUP_NAME,
-        group, 0) == 1;
-  if (ok && ecp != NULL)
-    ok = OSSL_PARAM_BLD_push_octet_string (bld, OSSL_PKEY_PARAM_PUB_KEY,
-        ecp, ecpsize) == 1;
-  if (ok && d != NULL)
-    ok = r_ossl_param_push_mpint (bld, OSSL_PKEY_PARAM_PRIV_KEY, d, TRUE, &bn);
-  if (ok && (params = OSSL_PARAM_BLD_to_param (bld)) != NULL &&
-      (ctx = EVP_PKEY_CTX_new_from_name (NULL, "EC", NULL)) != NULL &&
-      EVP_PKEY_fromdata_init (ctx) == 1) {
-    if (EVP_PKEY_fromdata (ctx, &pkey,
-          d != NULL ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, params) != 1)
-      pkey = NULL;
+  ERR_set_mark ();
+  if ((bld = OSSL_PARAM_BLD_new ()) != NULL) {
+    if (OSSL_PARAM_BLD_push_utf8_string (bld, OSSL_PKEY_PARAM_GROUP_NAME,
+          group, 0) == 1 &&
+        (ecp == NULL ||
+         OSSL_PARAM_BLD_push_octet_string (bld, OSSL_PKEY_PARAM_PUB_KEY,
+           ecp, ecpsize) == 1) &&
+        (d == NULL ||
+         r_ossl_param_push_mpint (bld, OSSL_PKEY_PARAM_PRIV_KEY, d, TRUE, &bn)))
+      pkey = r_ossl_pkey_fromdata ("EC", bld,
+          d != NULL ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY);
+    BN_clear_free (bn);
+    OSSL_PARAM_BLD_free (bld);
   }
-
-  EVP_PKEY_CTX_free (ctx);
-  OSSL_PARAM_free (params);
-  BN_clear_free (bn);
-  OSSL_PARAM_BLD_free (bld);
+  r_ossl_err_discard ();
   return pkey;
 }
 
@@ -129,31 +119,9 @@ r_ossl_ecc_sign (rconstpointer state, RPrng * prng,
     const ruint8 * hash, rsize hashsize, ruint8 * sig, rsize * sigsize)
 {
   const ROsslEcc * s = state;
-  EVP_PKEY_CTX * ctx;
-  ruint8 * buf = NULL;
-  rsize len = 0;
-  RCryptoResult ret = R_CRYPTO_SIGN_FAILED;
 
   (void) prng;
-
-  if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) == NULL)
-    return R_CRYPTO_SIGN_FAILED;
-  if (EVP_PKEY_sign_init (ctx) == 1 &&
-      EVP_PKEY_sign (ctx, NULL, &len, hash, hashsize) == 1 &&
-      (buf = r_malloc (len)) != NULL &&
-      EVP_PKEY_sign (ctx, buf, &len, hash, hashsize) == 1) {
-    if (*sigsize < len) {
-      ret = R_CRYPTO_BUFFER_TOO_SMALL;
-    } else {
-      r_memcpy (sig, buf, len);
-      *sigsize = len;
-      ret = R_CRYPTO_OK;
-    }
-  }
-
-  r_free (buf);
-  EVP_PKEY_CTX_free (ctx);
-  return ret;
+  return r_ossl_pkey_sign_hash (s->pkey, hash, hashsize, sig, sigsize);
 }
 
 static RCryptoResult
@@ -161,19 +129,10 @@ r_ossl_ecc_verify (rconstpointer state, const ruint8 * hash, rsize hashsize,
     rconstpointer sig, rsize sigsize, const rmpint * r, const rmpint * s)
 {
   const ROsslEcc * st = state;
-  EVP_PKEY_CTX * ctx;
-  RCryptoResult ret = R_CRYPTO_VERIFY_FAILED;
 
   (void) r;
   (void) s;
-
-  if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, st->pkey, NULL)) == NULL)
-    return R_CRYPTO_ERROR;
-  if (EVP_PKEY_verify_init (ctx) == 1 &&
-      EVP_PKEY_verify (ctx, sig, sigsize, hash, hashsize) == 1)
-    ret = R_CRYPTO_OK;
-  EVP_PKEY_CTX_free (ctx);
-  return ret;
+  return r_ossl_pkey_verify_hash (st->pkey, hash, hashsize, sig, sigsize);
 }
 
 static RCryptoResult
@@ -184,19 +143,26 @@ r_ossl_ecc_derive (rconstpointer state, const REcurveAffinePoint * peer,
   EVP_PKEY_CTX * ctx = NULL;
   EVP_PKEY * peerkey;
   rsize len = s->curve->coord_bytes;
-  rboolean ok;
+  RCryptoResult ret;
 
   if ((peerkey = r_ossl_ecc_pkey (s, peer, NULL)) == NULL)
     return R_CRYPTO_INVAL;
 
-  ok = (ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) != NULL &&
-    EVP_PKEY_derive_init (ctx) == 1 &&
-    EVP_PKEY_derive_set_peer (ctx, peerkey) == 1 &&
-    EVP_PKEY_derive (ctx, out, &len) == 1 && len == s->curve->coord_bytes;
+  ERR_set_mark ();
+  if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) == NULL)
+    ret = R_CRYPTO_ERROR;
+  else if (EVP_PKEY_derive_init (ctx) != 1)
+    ret = R_CRYPTO_NOT_AVAILABLE;
+  else if (EVP_PKEY_derive_set_peer (ctx, peerkey) == 1 &&
+      EVP_PKEY_derive (ctx, out, &len) == 1 && len == s->curve->coord_bytes)
+    ret = R_CRYPTO_OK;
+  else
+    ret = R_CRYPTO_INVAL;
+  r_ossl_err_discard ();
 
   EVP_PKEY_CTX_free (ctx);
   EVP_PKEY_free (peerkey);
-  return ok ? R_CRYPTO_OK : R_CRYPTO_ERROR;
+  return ret;
 }
 
 /* Does the public key of pkey belong to its private key? */
@@ -206,9 +172,11 @@ r_ossl_ecc_pkey_is_pair (EVP_PKEY * pkey)
   EVP_PKEY_CTX * ctx;
   rboolean ok;
 
+  ERR_set_mark ();
   ok = (ctx = EVP_PKEY_CTX_new_from_pkey (NULL, pkey, NULL)) != NULL &&
     EVP_PKEY_pairwise_check (ctx) == 1;
   EVP_PKEY_CTX_free (ctx);
+  r_ossl_err_discard ();
   return ok;
 }
 

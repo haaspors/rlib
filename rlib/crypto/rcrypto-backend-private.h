@@ -124,7 +124,14 @@ R_API_HIDDEN const RCryptoCipherOps * r_chacha20_poly1305_builtin_ops (const RCr
  * refusal, e.g. a size a FIPS provider won't take, leaves the key without a
  * backend, and its operations return R_CRYPTO_NOT_AVAILABLE; so does an
  * operation the backend refuses at call time. There is no fallback to the
- * builtin backend. */
+ * builtin backend. ECDSA keys are the one exception to failing on rlib's
+ * own validation: a key whose point rlib can't parse still loads, without a
+ * backend, as certificates may carry keys on curves rlib lacks.
+ *
+ * Operations report a peer value or shared secret the algorithm defines as
+ * invalid as R_CRYPTO_INVAL, a signature that does not verify as
+ * R_CRYPTO_VERIFY_FAILED, and an allocation or other internal failure as
+ * R_CRYPTO_ERROR. */
 struct RCryptoKeyBackend {
   rsize statesize;
   void (*clear) (rpointer state);

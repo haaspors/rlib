@@ -17,8 +17,9 @@
  */
 
 #include "config.h"
-#include "../rcrypto-backend-private.h"
+#include "rossl-private.h"
 
+#include <openssl/err.h>
 #include <openssl/evp.h>
 
 typedef struct {
@@ -48,8 +49,11 @@ r_ossl_eddsa_setup_public (const ROsslEdDsaAlgo * algo, rpointer state,
 {
   ROsslEdDsa * s = state;
 
-  return (s->pkey = EVP_PKEY_new_raw_public_key_ex (NULL, algo->name,
-          NULL, pub, algo->keysize)) != NULL;
+  ERR_set_mark ();
+  s->pkey = EVP_PKEY_new_raw_public_key_ex (NULL, algo->name, NULL, pub,
+      algo->keysize);
+  r_ossl_err_discard ();
+  return s->pkey != NULL;
 }
 
 static rboolean
@@ -58,10 +62,14 @@ r_ossl_eddsa_setup_private (const ROsslEdDsaAlgo * algo, rpointer state,
 {
   ROsslEdDsa * s = state;
   rsize len = algo->keysize;
+  rboolean ok;
 
-  return (s->pkey = EVP_PKEY_new_raw_private_key_ex (NULL, algo->name, NULL,
+  ERR_set_mark ();
+  ok = (s->pkey = EVP_PKEY_new_raw_private_key_ex (NULL, algo->name, NULL,
           seed, algo->keysize)) != NULL &&
     EVP_PKEY_get_raw_public_key (s->pkey, pub, &len) == 1 && len == algo->keysize;
+  r_ossl_err_discard ();
+  return ok;
 }
 
 static RCryptoResult
@@ -72,15 +80,23 @@ r_ossl_eddsa_sign (const ROsslEdDsaAlgo * algo, rconstpointer state,
   static const ruint8 empty[1] = { 0 };
   EVP_MD_CTX * ctx;
   rsize siglen = algo->sigsize;
-  rboolean ok;
+  RCryptoResult ret;
 
-  if ((ctx = EVP_MD_CTX_new ()) == NULL)
+  ERR_set_mark ();
+  if ((ctx = EVP_MD_CTX_new ()) == NULL) {
+    r_ossl_err_discard ();
     return R_CRYPTO_ERROR;
-  ok = EVP_DigestSignInit_ex (ctx, NULL, NULL, NULL, NULL, s->pkey, NULL) == 1 &&
-    EVP_DigestSign (ctx, sig, &siglen, msg != NULL ? msg : empty, size) == 1 &&
-    siglen == algo->sigsize;
+  }
+  if (EVP_DigestSignInit_ex (ctx, NULL, NULL, NULL, NULL, s->pkey, NULL) != 1)
+    ret = R_CRYPTO_NOT_AVAILABLE;
+  else if (EVP_DigestSign (ctx, sig, &siglen, msg != NULL ? msg : empty, size) == 1 &&
+      siglen == algo->sigsize)
+    ret = R_CRYPTO_OK;
+  else
+    ret = R_CRYPTO_SIGN_FAILED;
+  r_ossl_err_discard ();
   EVP_MD_CTX_free (ctx);
-  return ok ? R_CRYPTO_OK : R_CRYPTO_SIGN_FAILED;
+  return ret;
 }
 
 static RCryptoResult
@@ -90,15 +106,21 @@ r_ossl_eddsa_verify (const ROsslEdDsaAlgo * algo, rconstpointer state,
   const ROsslEdDsa * s = state;
   static const ruint8 empty[1] = { 0 };
   EVP_MD_CTX * ctx;
-  RCryptoResult ret = R_CRYPTO_ERROR;
+  RCryptoResult ret;
 
-  if ((ctx = EVP_MD_CTX_new ()) == NULL)
+  ERR_set_mark ();
+  if ((ctx = EVP_MD_CTX_new ()) == NULL) {
+    r_ossl_err_discard ();
     return R_CRYPTO_ERROR;
-  if (EVP_DigestVerifyInit_ex (ctx, NULL, NULL, NULL, NULL, s->pkey, NULL) == 1) {
+  }
+  if (EVP_DigestVerifyInit_ex (ctx, NULL, NULL, NULL, NULL, s->pkey, NULL) != 1) {
+    ret = R_CRYPTO_NOT_AVAILABLE;
+  } else {
     ret = EVP_DigestVerify (ctx, sig, algo->sigsize,
         msg != NULL ? msg : empty, size) == 1 ?
       R_CRYPTO_OK : R_CRYPTO_VERIFY_FAILED;
   }
+  r_ossl_err_discard ();
   EVP_MD_CTX_free (ctx);
   return ret;
 }
