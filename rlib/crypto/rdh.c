@@ -165,7 +165,11 @@ r_dh_priv_key_free (rpointer data)
 static const RDhOps *
 r_dh_ops (void)
 {
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  return r_dh_openssl_ops ();
+#else
   return r_dh_builtin_ops ();
+#endif
 }
 
 /* Called once the key's fields are final. A key whose backend can't take
