@@ -47,7 +47,11 @@ typedef struct {
 static const RDsaOps *
 r_dsa_ops (void)
 {
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  return r_dsa_openssl_ops ();
+#else
   return r_dsa_builtin_ops ();
+#endif
 }
 
 /* Attach the backend once the key's fields are final; priv is NULL for a

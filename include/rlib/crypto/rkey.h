@@ -171,8 +171,8 @@ R_API RCryptoResult r_crypto_key_decrypt (const RCryptoKey * key, RPrng * prng,
  * @note For DSA / ECDSA, @p prng supplies the per-signature secret
  * nonce; a predictable nonce leaks the private key, so it must be
  * cryptographically secure (@ref r_prng_new_crypto). The OpenSSL
- * crypto backend draws the ECDSA nonce from its own generator and
- * ignores @p prng.
+ * crypto backend draws DSA and ECDSA nonces from its own generator
+ * and ignores @p prng.
  */
 R_API RCryptoResult r_crypto_key_sign (const RCryptoKey * key, RPrng * prng,
     RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,

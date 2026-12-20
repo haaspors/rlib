@@ -111,6 +111,7 @@ set with `-D<option>=<value>`:
 meson setup build -Denable_sockets=false
 ```
 
-`-Dcrypto_backend=openssl` implements crypto primitives with OpenSSL 3.5 or newer;
-primitives not yet ported to it still use rlib's own.
+`-Dcrypto_backend=openssl` runs all of rlib's crypto on OpenSSL 3.5 or newer
+and leaves rlib's own implementation out of the build.
+Algorithms OpenSSL lacks, such as MD2 and MD4, are then not available.
 
