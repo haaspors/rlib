@@ -245,6 +245,30 @@ R_API_HIDDEN const RDhOps * r_dh_openssl_ops (void);
 R_API_HIDDEN const RDhOps * r_dh_builtin_ops (void);
 #endif
 
+/* DSA (FIPS 186-4). The front-end has checked that p, q and g are set; x
+ * is NULL for a public key. The pointers stay valid for the lifetime of
+ * the state. Signatures are DER Dss-Sig-Value; verify also gets the
+ * decoded r and s, both in [1, q-1]. */
+typedef struct {
+  const rmpint * p;
+  const rmpint * q;
+  const rmpint * g;
+  const rmpint * y;
+  const rmpint * x;
+} RDsaKeyParams;
+
+typedef struct {
+  RCryptoKeyBackend base;
+  rboolean (*setup) (rpointer state, const RDsaKeyParams * params);
+  RCryptoResult (*sign) (rconstpointer state, RPrng * prng,
+      const ruint8 * hash, rsize hashsize, ruint8 * sig, rsize * sigsize);
+  RCryptoResult (*verify) (rconstpointer state, const ruint8 * hash,
+      rsize hashsize, rconstpointer sig, rsize sigsize,
+      const rmpint * r, const rmpint * s);
+} RDsaOps;
+
+R_API_HIDDEN const RDsaOps * r_dsa_builtin_ops (void);
+
 R_END_DECLS
 
 #endif /* __R_CRYPTO_BACKEND_PRIVATE_H__ */

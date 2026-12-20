@@ -19,6 +19,8 @@
 #include "config.h"
 #include "../rcrypto-backend-private.h"
 
+#include "rdsa-private.h"
+
 #include <rlib/format/rasn1.h>
 #include <rlib/rmem.h>
 #include <rlib/rrand.h>
@@ -71,24 +73,6 @@ r_ecdsa_priv_key_precompute_cache (REccBuiltin * pk)
   }
   r_mpint_clear (&n_minus_2);
   return ok;
-}
-
-/* SEC 1 §4.1.4 step 5 / FIPS 186-4 §6.4: the integer e fed to the
- * sign / verify equations is formed from the leftmost min(N, hashlen)
- * bits of the message hash, where N is the bit length of n. Same
- * truncation rule DSA uses. */
-static void
-r_ecdsa_hash_to_mpint (rmpint * e, const rmpint * n,
-    const ruint8 * hash, rsize hashsize)
-{
-  ruint nbits = r_mpint_bits_used (n);
-  rsize hashbits = hashsize * 8;
-  rsize use_bits = nbits < hashbits ? nbits : hashbits;
-  rsize use_bytes = (use_bits + 7) / 8;
-
-  r_mpint_init_binary (e, hash, use_bytes);
-  if ((use_bits & 7) != 0)
-    r_mpint_shr (e, e, 8 - (use_bits & 7));
 }
 
 static rboolean
@@ -146,7 +130,7 @@ r_ecc_builtin_sign (rconstpointer state, RPrng * prng,
   r_mpint_init_secure (&k);
   r_mpint_init (&r);
   r_mpint_init (&s);
-  r_ecdsa_hash_to_mpint (&e, &pk->curve->n, hash, hashsize);
+  r_dsa_hash_to_mpint (&e, &pk->curve->n, hash, hashsize);
   r_ecurve_point_init (&kG);
 
   /* e is loop-invariant (no dependency on k) so the FE / Mont lift is
@@ -257,7 +241,7 @@ r_ecc_builtin_verify (rconstpointer state, const ruint8 * hash, rsize hashsize,
   (void) sig;
   (void) sigsize;
 
-  r_ecdsa_hash_to_mpint (&e, &pk->curve->n, hash, hashsize);
+  r_dsa_hash_to_mpint (&e, &pk->curve->n, hash, hashsize);
   r_mpint_init (&w);
   r_mpint_init (&u1);
   r_mpint_init (&u2);
