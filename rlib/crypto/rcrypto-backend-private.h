@@ -137,7 +137,11 @@ typedef struct {
       const ruint8 * peer_u, ruint8 * out);
 } RXdhOps;
 
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+R_API_HIDDEN const RXdhOps * r_xdh_openssl_ops (void);
+#else
 R_API_HIDDEN const RXdhOps * r_xdh_builtin_ops (void);
+#endif
 
 R_END_DECLS
 
