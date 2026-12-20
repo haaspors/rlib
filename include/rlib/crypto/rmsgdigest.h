@@ -128,8 +128,10 @@ typedef struct RMsgDigest RMsgDigest;
  * (@c r_msg_digest_new_*). The returned object is owned by the
  * caller and freed with @c r_msg_digest_free.
  *
- * @return New digest handle, or @c NULL on unknown @p type or
- *         allocation failure.
+ * @return New digest handle, or @c NULL on unknown @p type,
+ *         allocation failure, or when the crypto backend cannot
+ *         provide @p type (MD2 and MD4 on the OpenSSL backend, or
+ *         an OpenSSL restricted to FIPS algorithms).
  */
 R_API RMsgDigest * r_msg_digest_new (RMsgDigestType type);
 
@@ -140,8 +142,8 @@ R_API RMsgDigest * r_msg_digest_new (RMsgDigestType type);
  */
 R_API void r_msg_digest_free (RMsgDigest * md);
 
-R_API RMsgDigest * r_msg_digest_new_md2 (void);     /**< @brief Construct a fresh MD2 digest. */
-R_API RMsgDigest * r_msg_digest_new_md4 (void);     /**< @brief Construct a fresh MD4 digest. */
+R_API RMsgDigest * r_msg_digest_new_md2 (void);     /**< @brief Construct a fresh MD2 digest; @c NULL on the OpenSSL backend. */
+R_API RMsgDigest * r_msg_digest_new_md4 (void);     /**< @brief Construct a fresh MD4 digest; @c NULL on the OpenSSL backend. */
 R_API RMsgDigest * r_msg_digest_new_md5 (void);     /**< @brief Construct a fresh MD5 digest. */
 R_API RMsgDigest * r_msg_digest_new_sha1 (void);    /**< @brief Construct a fresh SHA-1 digest. */
 R_API RMsgDigest * r_msg_digest_new_sha224 (void);  /**< @brief Construct a fresh SHA-224 digest. */

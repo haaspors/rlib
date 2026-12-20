@@ -23,7 +23,6 @@ rlib_sources = [
   'rmemscan.c',
   'os/rmodule.c',
   'crypto/rmsgdigest.c',
-  'crypto/builtin/rmsgdigest.c',
   'rpoll.c',
   'rprng-crypto.c',
   'rprng-kiss.c',
@@ -136,6 +135,16 @@ rlib_sources = [
   'rtc/rrtcsession.c',
   'rtc/rrtcsessiondescription.c',
 ]
+
+if get_option('crypto_backend') == 'openssl'
+  rlib_sources += [
+    'crypto/openssl/rmsgdigest.c',
+  ]
+else
+  rlib_sources += [
+    'crypto/builtin/rmsgdigest.c',
+  ]
+endif
 
 configure_file(input : 'rconfig.h.meson', output : 'rconfig.h',
   configuration : rconf,

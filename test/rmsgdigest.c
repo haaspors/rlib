@@ -1,6 +1,14 @@
+#include "config.h"
 #include <rlib/rlib.h>
 
+/* The OpenSSL backend has no MD2 and MD4, and keeps digest state outside
+ * rlib's allocation. */
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+#define R_MSG_DIGEST_TYPE_FIRST_AVAILABLE R_MSG_DIGEST_TYPE_MD5
+#else
+#define R_MSG_DIGEST_TYPE_FIRST_AVAILABLE R_MSG_DIGEST_TYPE_MD2
 #include "wipewitness.h"
+#endif
 
 RTEST (rmsgdigest, type_string, R_TEST_TYPE_FAST)
 {
@@ -54,6 +62,16 @@ RTEST (rmsgdigest, md5, R_TEST_TYPE_FAST)
 }
 RTEST_END;
 
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+RTEST (rmsgdigest, md2_md4_not_available, R_TEST_TYPE_FAST)
+{
+  r_assert_cmpptr (r_msg_digest_new_md2 (), ==, NULL);
+  r_assert_cmpptr (r_msg_digest_new_md4 (), ==, NULL);
+  r_assert_cmpptr (r_msg_digest_new (R_MSG_DIGEST_TYPE_MD2), ==, NULL);
+  r_assert_cmpptr (r_msg_digest_new (R_MSG_DIGEST_TYPE_MD4), ==, NULL);
+}
+RTEST_END;
+#else
 /* RFC 1319 Appendix A.5 test suite. */
 static const struct { const rchar * in; const rchar * hex; } _md2_vectors[] = {
   { "", "8350e5a3e24c153df2275c9f80692773" },
@@ -167,6 +185,7 @@ RTEST (rmsgdigest, md4_rfc_vectors, R_TEST_TYPE_FAST)
   }
 }
 RTEST_END;
+#endif
 
 RTEST (rmsgdigest, sha1, R_TEST_TYPE_FAST)
 {
@@ -203,6 +222,7 @@ RTEST (rmsgdigest, new_dispatch, R_TEST_TYPE_FAST)
    * just MD5/SHA1/SHA256/SHA512. */
   RMsgDigest * md;
 
+#ifndef R_CRYPTO_BACKEND_OPENSSL
   r_assert_cmpptr ((md = r_msg_digest_new (R_MSG_DIGEST_TYPE_MD2)), !=, NULL);
   r_assert_cmpuint (r_msg_digest_size (md), ==, 128 / 8);
   r_msg_digest_free (md);
@@ -210,6 +230,7 @@ RTEST (rmsgdigest, new_dispatch, R_TEST_TYPE_FAST)
   r_assert_cmpptr ((md = r_msg_digest_new (R_MSG_DIGEST_TYPE_MD4)), !=, NULL);
   r_assert_cmpuint (r_msg_digest_size (md), ==, 128 / 8);
   r_msg_digest_free (md);
+#endif
 
   r_assert_cmpptr ((md = r_msg_digest_new (R_MSG_DIGEST_TYPE_SHA224)), !=, NULL);
   r_assert_cmpuint (r_msg_digest_size (md), ==, 224 / 8);
@@ -415,7 +436,7 @@ RTEST (rmsgdigest, get_data_mid_stream_keeps_state, R_TEST_TYPE_FAST)
 {
   RMsgDigestType type;
 
-  for (type = R_MSG_DIGEST_TYPE_MD2; type <= R_MSG_DIGEST_TYPE_SHA512; type++) {
+  for (type = R_MSG_DIGEST_TYPE_FIRST_AVAILABLE; type <= R_MSG_DIGEST_TYPE_SHA512; type++) {
     RMsgDigest * md, * oneshot;
     ruint8 mid[64], a[64], b[64];
     rsize midsize, asize, bsize;
@@ -446,7 +467,7 @@ RTEST (rmsgdigest, update_null_and_reset, R_TEST_TYPE_FAST)
 {
   RMsgDigestType type;
 
-  for (type = R_MSG_DIGEST_TYPE_MD2; type < R_MSG_DIGEST_TYPE_COUNT; type++) {
+  for (type = R_MSG_DIGEST_TYPE_FIRST_AVAILABLE; type < R_MSG_DIGEST_TYPE_COUNT; type++) {
     RMsgDigest * md, * oneshot;
     ruint8 a[64], b[64];
 
@@ -479,6 +500,7 @@ RTEST (rmsgdigest, update_null_and_reset, R_TEST_TYPE_FAST)
 }
 RTEST_END;
 
+#ifndef R_CRYPTO_BACKEND_OPENSSL
 RTEST (rmsgdigest, free_wipes_state, R_TEST_TYPE_FAST)
 {
   /* Sentinel-tagged input shorter than the MD4 block: with no
@@ -502,6 +524,7 @@ RTEST (rmsgdigest, free_wipes_state, R_TEST_TYPE_FAST)
   r_assert (!r_wipe_witness_freed_contains (sentinel, sizeof (sentinel)));
 }
 RTEST_END;
+#endif
 
 
 /* ---- SHAKE256 (FIPS 202 §6.2). ---- */

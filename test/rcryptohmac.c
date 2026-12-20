@@ -1,3 +1,4 @@
+#include "config.h"
 #include <rlib/rcrypto.h>
 
 #include "wipewitness.h"
@@ -66,6 +67,10 @@ RTEST (rcryptomac, hmac_unsupported_type, R_TEST_TYPE_FAST)
 
   r_assert_cmpptr (r_hmac_new (R_MSG_DIGEST_TYPE_NONE, "k", 1), ==, NULL);
 
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  r_assert_cmpptr (r_hmac_new (R_MSG_DIGEST_TYPE_MD2, "k", 1), ==, NULL);
+  r_assert_cmpptr (r_hmac_new (R_MSG_DIGEST_TYPE_MD4, "k", 1), ==, NULL);
+#else
   /* Every implemented digest backs an HMAC; r_hmac_new should succeed. */
   r_assert_cmpptr ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_MD2, "k", 1)),
       !=, NULL);
@@ -73,6 +78,7 @@ RTEST (rcryptomac, hmac_unsupported_type, R_TEST_TYPE_FAST)
   r_assert_cmpptr ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_MD4, "k", 1)),
       !=, NULL);
   r_hmac_free (hmac);
+#endif
   r_assert_cmpptr ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_SHA224, "k", 1)),
       !=, NULL);
   r_hmac_free (hmac);

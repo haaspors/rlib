@@ -62,7 +62,11 @@ struct RMsgDigest {
 static const RMsgDigestOps *
 r_msg_digest_ops (RMsgDigestType type)
 {
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  return r_msg_digest_openssl_ops (type);
+#else
   return r_msg_digest_builtin_ops (type);
+#endif
 }
 
 RMsgDigest *
