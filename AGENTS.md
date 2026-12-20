@@ -9,6 +9,7 @@ See [README.md](README.md) for the overview and basic build.
 | ---------------- | -------- |
 | `include/rlib/`  | Public headers by module. `rlib.h` is the umbrella. |
 | `rlib/`          | Implementation. `*-private.h` headers are internal. |
+| `rlib/crypto/builtin/`, `rlib/crypto/openssl/` | Crypto backends behind `rlib/crypto/rcrypto-backend-private.h`; the front-end in `rlib/crypto/` keeps the public API. |
 | `test/`          | The `rlibtest` suite, plus `test/android` instrumented tests. |
 | `bench/`         | Micro-benchmarks. |
 | `example/`       | Standalone programs; also the manual check for what unit tests can't assert. |

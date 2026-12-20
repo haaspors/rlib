@@ -30,7 +30,9 @@ R_BEGIN_DECLS
 
 /* Interface between the crypto front-end and a backend (builtin, openssl).
  * The front-end owns the public API, argument checks and allocation; a
- * backend implements the primitive on state the front-end allocates. */
+ * backend implements the primitive on state the front-end allocates.
+ * Exactly one backend is built, and an algorithm it lacks is not available;
+ * nothing is borrowed from the other. */
 
 /* Message digests. The front-end allocates statesize bytes zeroed after its
  * header, calls setup once (if set), then init on creation and every reset.
@@ -53,7 +55,12 @@ struct RMsgDigestOps {
   void     (*clear)   (rpointer state);
 };
 
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+/* NULL for the types OpenSSL does not provide by default (MD2, MD4). */
+R_API_HIDDEN const RMsgDigestOps * r_msg_digest_openssl_ops (RMsgDigestType type);
+#else
 R_API_HIDDEN const RMsgDigestOps * r_msg_digest_builtin_ops (RMsgDigestType type);
+#endif
 
 R_END_DECLS
 
