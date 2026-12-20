@@ -267,7 +267,11 @@ typedef struct {
       const rmpint * r, const rmpint * s);
 } RDsaOps;
 
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+R_API_HIDDEN const RDsaOps * r_dsa_openssl_ops (void);
+#else
 R_API_HIDDEN const RDsaOps * r_dsa_builtin_ops (void);
+#endif
 
 R_END_DECLS
 

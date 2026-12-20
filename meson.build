@@ -616,8 +616,8 @@ if get_option('rpoll').enabled()
   rconf.set('R_EV_USE_RPOLL', 1)
 endif
 
-# -Dcrypto_backend=openssl links libcrypto (>= 3.5) for the primitives ported to
-# it; the rest still use rlib's built-in ones. Whatever the installed OpenSSL
+# -Dcrypto_backend=openssl runs all of rlib's crypto on libcrypto (>= 3.5) and
+# leaves the builtin backend out. Whatever the installed OpenSSL
 # marks deprecated is hidden, so the backend cannot creep onto it.
 rlib_crypto_args = []
 if get_option('crypto_backend') == 'openssl'

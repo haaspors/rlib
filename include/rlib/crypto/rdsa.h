@@ -149,7 +149,8 @@ R_API rboolean r_dsa_priv_key_get_x (const RCryptoKey * key, rmpint * x);
  *
  * @note @p prng supplies the per-signature secret nonce; a predictable
  * nonce leaks the private key, so it must be cryptographically secure
- * (@ref r_prng_new_crypto).
+ * (@ref r_prng_new_crypto). The OpenSSL crypto backend draws the nonce
+ * from its own generator and ignores @p prng.
  */
 R_API RCryptoResult r_dsa_sign_msg (const RCryptoKey * key, RPrng * prng,
     RMsgDigestType mdtype, rconstpointer msg, rsize msgsize,

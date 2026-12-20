@@ -125,5 +125,5 @@
 
 #endif /* _CONFIG_H_MESON_ */
 
-/* Defined with -Dcrypto_backend=openssl: ported primitives use OpenSSL. */
+/* Defined with -Dcrypto_backend=openssl: the crypto primitives use OpenSSL. */
 #mesondefine R_CRYPTO_BACKEND_OPENSSL
