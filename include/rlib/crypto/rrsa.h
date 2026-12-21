@@ -151,13 +151,17 @@ R_API RCryptoKey * r_rsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1Bin
 /**
  * @brief Generate a fresh RSA keypair.
  *
- * @param bits  Modulus size in bits.
- * @param e     Public exponent (typically 65537).
+ * The crypto backend generates the key.
+ *
+ * @param bits  Modulus size in bits, at least 128.
+ * @param e     Public exponent (typically 65537), odd and at least 3.
  * @param prng  Randomness source used for prime sampling; must be
  *              cryptographically secure — use @ref r_prng_new_crypto,
- *              not @ref r_prng_new_kiss / @ref r_prng_new_mt.
+ *              not @ref r_prng_new_kiss / @ref r_prng_new_mt. May be
+ *              ignored by the crypto backend.
  * @return New @ref RCryptoKey carrying the full CRT representation,
- *         or @c NULL on failure.
+ *         or @c NULL on failure, including when the crypto backend
+ *         refuses @p bits or @p e (OpenSSL takes at least 512 bits).
  */
 R_API RCryptoKey * r_rsa_priv_key_new_gen (rsize bits, ruint64 e,
     RPrng * prng) R_ATTR_MALLOC;

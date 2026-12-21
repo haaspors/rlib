@@ -67,6 +67,13 @@ RTEST (rcryptobackend, refused_key, RTEST_FAST)
         hash, sizeof (hash), out, &n), ==, R_CRYPTO_OK);
 #endif
   r_crypto_key_unref (a);
+
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  r_assert_cmpptr (r_rsa_priv_key_new_gen (256, 65537, prng), ==, NULL);
+#else
+  r_assert_cmpptr ((a = r_rsa_priv_key_new_gen (256, 65537, prng)), !=, NULL);
+  r_crypto_key_unref (a);
+#endif
   r_prng_unref (prng);
 }
 RTEST_END;

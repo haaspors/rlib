@@ -928,6 +928,7 @@ RTEST (rrsa, gen_key, RTEST_SLOW)
   rsize size;
 
   r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr (r_rsa_priv_key_new_gen (1024, 0x10000, prng), ==, NULL);
   r_assert_cmpptr ((key = r_rsa_priv_key_new_gen (1024, 0x10001, prng)), !=, NULL);
 
   /* Verify all RSA priv key intermediates */
@@ -973,11 +974,16 @@ RTEST (rrsa, gen_key, RTEST_SLOW)
     r_assert (r_mpint_invmod (&tmp, &q, &p));
     r_assert_cmpint (r_mpint_cmp (&tmp, &qp), ==, 0);
 
+    /* d inverts e modulo both p - 1 and q - 1; a backend may reduce it
+     * modulo lcm (p - 1, q - 1) rather than (p - 1) (q - 1). */
     r_mpint_sub_i32 (&p, &p, 1);
     r_mpint_sub_i32 (&q, &q, 1);
-    r_mpint_mul (&tmp, &p, &q);
-    r_assert (r_mpint_invmod (&tmp, &e, &tmp));
-    r_assert_cmpint (r_mpint_cmp (&tmp, &d), ==, 0);
+    r_assert (r_mpint_mul (&tmp, &d, &e));
+    r_assert (r_mpint_mod (&tmp, &tmp, &p));
+    r_assert_cmpint (r_mpint_cmp_i32 (&tmp, 1), ==, 0);
+    r_assert (r_mpint_mul (&tmp, &d, &e));
+    r_assert (r_mpint_mod (&tmp, &tmp, &q));
+    r_assert_cmpint (r_mpint_cmp_i32 (&tmp, 1), ==, 0);
 
     r_assert (r_mpint_mod (&tmp, &d, &p));
     r_assert_cmpint (r_mpint_cmp (&tmp, &dp), ==, 0);

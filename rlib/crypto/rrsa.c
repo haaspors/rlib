@@ -453,101 +453,47 @@ RCryptoKey *
 r_rsa_priv_key_new_gen (rsize bits, ruint64 e, RPrng * prng)
 {
   RRsaPrivKey * ret;
-  rmpint g, p_1, q_1, p_1mulq_1;
+  RRsaKeyGen k;
 
   if (R_UNLIKELY (bits < 128)) return NULL;
-  if (R_UNLIKELY (e < 3)) return NULL;
+  if (R_UNLIKELY (e < 3 || (e & 1) == 0)) return NULL;
 
-  if ((ret = r_mem_new0 (RRsaPrivKey)) != NULL) {
-    rboolean pq_gcd = FALSE;
+  if ((ret = r_mem_new0 (RRsaPrivKey)) == NULL)
+    return NULL;
 
-    r_rsa_priv_key_init (&ret->pub.key, (ruint)bits);
+  r_rsa_priv_key_init (&ret->pub.key, (ruint)bits);
+  r_mpint_init (&ret->pub.e);
+  r_mpint_set_u64 (&ret->pub.e, e);
+  r_mpint_init (&ret->pub.n);
+  r_mpint_init_secure (&ret->d);
+  r_mpint_init_secure (&ret->p);
+  r_mpint_init_secure (&ret->q);
+  r_mpint_init_secure (&ret->dp);
+  r_mpint_init_secure (&ret->dq);
+  r_mpint_init_secure (&ret->qp);
+  ret->pub.padding = R_RSA_PADDING_PKCS1_V15;
 
-    r_mpint_init (&ret->pub.e);
-    r_mpint_set_u64 (&ret->pub.e, e);
-    r_mpint_init (&ret->pub.n);
-    r_mpint_init_secure (&ret->p);
-    r_mpint_init_secure (&ret->q);
-
-    /* g, p_1, q_1, p_1mulq_1 are derived from the primes p / q and so
-     * are themselves secret. Mark them so the data buffers don't end
-     * up in freed heap after this function returns. */
-    r_mpint_init_secure (&g);
-    r_mpint_init_secure (&p_1);
-    r_mpint_init_secure (&q_1);
-    r_mpint_init_secure (&p_1mulq_1);
-
-    if (prng != NULL) {
-      r_prng_ref (prng);
-    } else if ((prng = r_rand_prng_new ()) == NULL) {
-      /* No usable PRNG and the caller didn't supply one. Bail out
-       * cleanly - the rest of the gen path relies on prng being
-       * non-NULL, and proceeding with a NULL would just crash
-       * inside r_mpint_gen_prime. */
-      r_mpint_clear (&p_1mulq_1);
-      r_mpint_clear (&q_1);
-      r_mpint_clear (&p_1);
-      r_mpint_clear (&g);
-      r_crypto_key_unref ((RCryptoKey *)ret);
-      return NULL;
-    }
-
-    /* Find two primes p and q where;
-     * GCD (e, (p - 1) * (q - 1)) == 1
-     */
-    do {
-      if (!r_mpint_gen_prime (&ret->p, bits / 2, prng))
-        break;
-
-      if (bits % 2) {
-        if (!r_mpint_gen_prime (&ret->q, (bits / 2) + 1, prng))
-          break;
-      } else {
-        if (!r_mpint_gen_prime (&ret->q, bits / 2, prng))
-          break;
-      }
-
-      if (r_mpint_cmp (&ret->p, &ret->q) == 0)
-        continue;
-      if (!r_mpint_mul (&ret->pub.n, &ret->p, &ret->q))
-        break;
-       if (r_mpint_bits_used (&ret->pub.n) != bits)
-        continue;
-
-      if (!r_mpint_sub_i32 (&p_1, &ret->p, 1) ||
-          !r_mpint_sub_i32 (&q_1, &ret->q, 1) ||
-          !r_mpint_mul (&p_1mulq_1, &p_1, &q_1) ||
-          !r_mpint_gcd (&g, &ret->pub.e, &p_1mulq_1))
-        break;
-    } while (!(pq_gcd = (r_mpint_cmp_i32 (&g, 1) == 0)));
-
-    if (pq_gcd) {
-      r_mpint_init_secure (&ret->d);
-      r_mpint_init_secure (&ret->dp);
-      r_mpint_init_secure (&ret->dq);
-      r_mpint_init_secure (&ret->qp);
-
-      r_mpint_invmod (&ret->qp, &ret->q, &ret->p);        /* qp = q^-1 mod p */
-      r_mpint_invmod (&ret->d, &ret->pub.e, &p_1mulq_1);  /* d  = e^-1 mod ((p - 1) * (q - 1)) */
-      r_mpint_mod (&ret->dp, &ret->d, &p_1);              /* dp = d mod (p - 1) */
-      r_mpint_mod (&ret->dq, &ret->d, &q_1);              /* dq = d mod (q - 1) */
-      if (!r_rsa_key_setup (&ret->pub, ret)) {
-        r_crypto_key_unref (ret);
-        ret = NULL;
-      }
-    } else {
-      r_crypto_key_unref (ret);
-      ret = NULL;
-    }
-
-    r_mpint_clear (&p_1mulq_1);
-    r_mpint_clear (&q_1);
-    r_mpint_clear (&p_1);
-    r_mpint_clear (&g);
-
-    r_prng_unref (prng);
+  if (prng != NULL) {
+    r_prng_ref (prng);
+  } else if ((prng = r_rand_prng_new ()) == NULL) {
+    r_crypto_key_unref ((RCryptoKey *)ret);
+    return NULL;
   }
 
+  k.n = &ret->pub.n;
+  k.d = &ret->d;
+  k.p = &ret->p;
+  k.q = &ret->q;
+  k.dp = &ret->dp;
+  k.dq = &ret->dq;
+  k.qp = &ret->qp;
+  if (!r_rsa_ops ()->generate (bits, &ret->pub.e, prng, &k) ||
+      !r_rsa_key_setup (&ret->pub, ret)) {
+    r_crypto_key_unref ((RCryptoKey *)ret);
+    ret = NULL;
+  }
+
+  r_prng_unref (prng);
   return (RCryptoKey *)ret;
 }
 

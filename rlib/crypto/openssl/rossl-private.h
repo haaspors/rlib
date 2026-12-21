@@ -39,6 +39,7 @@ R_API_HIDDEN void r_ossl_err_discard_from (const rchar * func);
 /* Key values come from parsed keys, so they may be large: the byte buffers
  * live on the heap, not the stack. Negative values have no meaning here. */
 R_API_HIDDEN BIGNUM * r_ossl_bn_from_mpint (const rmpint * x, rboolean secret);
+R_API_HIDDEN rboolean r_ossl_bn_to_mpint (const BIGNUM * bn, rmpint * x);
 /* Push x as the BIGNUM parameter key. The BIGNUM is returned in bn, as the
  * builder only references it; free it with BN_clear_free once the params
  * are built. */
