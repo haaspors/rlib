@@ -210,8 +210,31 @@ r_ossl_ecc_public_from_private (REcurveID id, const REcurve * curve,
   return ok;
 }
 
+/* Draws its randomness from OpenSSL, not prng. */
+static rboolean
+r_ossl_ecc_generate (REcurveID id, const REcurve * curve, RPrng * prng,
+    rmpint * d, REcurveAffinePoint * q)
+{
+  const rchar * group;
+  EVP_PKEY * pkey;
+  rboolean ok;
+
+  (void) prng;
+  if ((group = r_ossl_ecc_group (id)) == NULL)
+    return FALSE;
+
+  ERR_set_mark ();
+  ok = (pkey = EVP_PKEY_Q_keygen (NULL, NULL, "EC", group)) != NULL &&
+    r_ossl_pkey_get_mpint (pkey, OSSL_PKEY_PARAM_PRIV_KEY, d) &&
+    r_ossl_ecc_pkey_get_public (pkey, curve, q);
+  EVP_PKEY_free (pkey);
+  r_ossl_err_discard ();
+  return ok;
+}
+
 static const REccOps r_ossl_ecc = {
   { sizeof (ROsslEcc), r_ossl_ecc_clear },
+  r_ossl_ecc_generate,
   r_ossl_ecc_public_from_private,
   r_ossl_ecc_setup,
   r_ossl_ecc_sign,

@@ -45,6 +45,9 @@ R_API_HIDDEN rboolean r_ossl_bn_to_mpint (const BIGNUM * bn, rmpint * x);
  * are built. */
 R_API_HIDDEN rboolean r_ossl_param_push_mpint (OSSL_PARAM_BLD * bld,
     const rchar * key, const rmpint * x, rboolean secret, BIGNUM ** bn);
+/* Read the BIGNUM parameter name of pkey into x. */
+R_API_HIDDEN rboolean r_ossl_pkey_get_mpint (const EVP_PKEY * pkey,
+    const rchar * name, rmpint * x);
 /* Generate a key of type and copy out its size byte raw private key. */
 R_API_HIDDEN rboolean r_ossl_raw_keygen (const rchar * type, ruint8 * priv, rsize size);
 /* Import the parameters built in bld as a key of type. */

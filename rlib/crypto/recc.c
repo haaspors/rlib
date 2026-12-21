@@ -741,7 +741,6 @@ r_ecdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
   REcurve params;
   rmpint d;
   REcurveAffinePoint Q;
-  ruint8 * dbuf;
   ruint8 * ecpbuf;
   ruint8 * ecpcopy = NULL;
   ruint8 * scalarbuf = NULL;
@@ -766,21 +765,9 @@ r_ecdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
   r_mpint_init_secure (&d);
   r_ecurve_point_init (&Q);
 
-  /* Sample d in [1, n-1] by drawing a fresh integer of the same byte
-   * length as n and rejecting samples outside the half-open range.
-   * For real curves with n close to a power of two this loop
-   * converges immediately. */
   dbytes = (r_mpint_bits_used (&params.n) + 7) / 8;
-  dbuf = r_alloca (dbytes);
-  for (;;) {
-    if (!r_prng_fill (prng, dbuf, dbytes))
-      goto fail;
-    r_mpint_set_binary (&d, dbuf, dbytes);
-    if (r_mpint_cmp_i32 (&d, 1) >= 0 && r_mpint_cmp (&d, &params.n) < 0)
-      break;
-  }
-
-  if (!r_ecc_ops ()->public_from_private (curve, &params, &d, &Q))
+  if (!r_ecc_ops ()->generate (curve, &params, prng, &d, &Q) ||
+      r_mpint_cmp_i32 (&d, 1) < 0 || r_mpint_cmp (&d, &params.n) >= 0)
     goto fail;
 
   /* Serialise Q to a fresh SEC 1 uncompressed buffer for the byte
@@ -820,13 +807,11 @@ r_ecdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
   ret->pub.key.algo = &g_ecdh_priv_key_info;
   ret->pub.key.bits = (ruint) (dbytes * 8);
 
-  r_memclear_secure (dbuf, dbytes);
   r_prng_unref (prng);
   r_ecc_key_setup (&ret->pub, R_CRYPTO_ALGO_ECDH, &ret->d);
   return (RCryptoKey *) ret;
 
 fail:
-  r_memclear_secure (dbuf, dbytes);
   if (scalarbuf != NULL) {
     r_memclear_secure (scalarbuf, dbytes);
     r_free (scalarbuf);
