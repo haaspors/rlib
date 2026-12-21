@@ -467,16 +467,24 @@ r_dh_compute_shared (const RCryptoKey * priv, const RCryptoKey * peer_pub,
   r_mpint_init (&p_1);
   r_mpint_sub_i32 (&p_1, &me->pub.p, 1);
   if (r_mpint_cmp_i32 (&peer->y, 1) <= 0 || r_mpint_cmp (&peer->y, &p_1) >= 0) {
-    r_mpint_clear (&p_1);
-    return R_CRYPTO_INVAL;
+    ret = R_CRYPTO_INVAL;
+  } else if (priv->backend == NULL) {
+    ret = R_CRYPTO_NOT_AVAILABLE;
+  } else if ((ret = R_DH_KEY_OPS (priv)->derive (priv->state, &peer->y, out, pbytes)) == R_CRYPTO_OK) {
+    /* A peer y of small order outside a safe-prime group gives a shared
+     * secret of 1 or p-1, which carries no secret at all. */
+    rmpint z;
+
+    r_mpint_init_binary_secure (&z, out, pbytes);
+    if (r_mpint_cmp_i32 (&z, 1) == 0 || r_mpint_cmp (&z, &p_1) == 0) {
+      r_memclear_secure (out, pbytes);
+      ret = R_CRYPTO_INVAL;
+    } else {
+      *outsize = pbytes;
+    }
+    r_mpint_clear (&z);
   }
   r_mpint_clear (&p_1);
-
-  if (priv->backend == NULL)
-    return R_CRYPTO_NOT_AVAILABLE;
-
-  if ((ret = R_DH_KEY_OPS (priv)->derive (priv->state, &peer->y, out, pbytes)) == R_CRYPTO_OK)
-    *outsize = pbytes;
   return ret;
 }
 

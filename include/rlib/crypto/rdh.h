@@ -186,15 +186,23 @@ R_API rboolean r_dh_priv_key_get_x (const RCryptoKey * key, rmpint * x);
  * Computes @c peer_pub.y ^ priv.x mod priv.p and writes it to @p out
  * as a left-zero-padded big-endian byte string sized to match @c p.
  *
- * The two keys must share the same @c (p, g) group; the peer's @c y
- * is range-checked to be in @c (1, p-1) before the exponentiation
- * so that small-subgroup attacks fail with @c R_CRYPTO_INVAL.
+ * The two keys must share the same @c (p, g) group. The peer's @c y
+ * must be in @c (1, p-1), and a shared secret of 1 or @c p-1 is
+ * refused (NIST SP 800-56A rev. 3, section 5.7.1.1), so small-subgroup
+ * attacks fail with @c R_CRYPTO_INVAL.
  *
  * @param priv      Local private key.
  * @param peer_pub  Peer's public key.
  * @param out       Output buffer.
  * @param outsize   On entry, capacity of @p out; on success, updated
  *                  to the number of bytes written.
+ * @return @c R_CRYPTO_OK on success;
+ *         @c R_CRYPTO_INVAL on NULL inputs, a peer @c y out of range or
+ *         a degenerate shared secret;
+ *         @c R_CRYPTO_WRONG_TYPE on a non-DH key or different groups;
+ *         @c R_CRYPTO_BUFFER_TOO_SMALL when @p out is undersized;
+ *         @c R_CRYPTO_NOT_AVAILABLE when the crypto backend can't use @p priv;
+ *         @c R_CRYPTO_ERROR on an internal failure.
  */
 R_API RCryptoResult r_dh_compute_shared (const RCryptoKey * priv,
     const RCryptoKey * peer_pub, ruint8 * out, rsize * outsize);
