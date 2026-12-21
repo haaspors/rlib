@@ -429,3 +429,36 @@ RTEST (rdh, asn1_priv_roundtrip, RTEST_FAST)
   r_mpint_clear (&got);
 }
 RTEST_END;
+
+RTEST (rdh, compute_shared_rejects_degenerate_secret, RTEST_FAST)
+{
+  RCryptoKey * priv, * peer;
+  rmpint p, g, x, y;
+  ruint8 out[256];
+  rsize outsize = sizeof (out);
+  rsize i;
+
+  /* x = p-1 makes every peer y give the shared secret 1. */
+  r_assert (r_dh_named_group_get_params (R_DH_GROUP_MODP_2048, &p, &g));
+  r_mpint_init (&x);
+  r_mpint_sub_i32 (&x, &p, 1);
+  r_mpint_init (&y);
+  r_mpint_set_i32 (&y, 4);
+  r_assert_cmpptr ((priv = r_dh_priv_key_new (&p, &g, &g, &x)), !=, NULL);
+  r_assert_cmpptr ((peer = r_dh_pub_key_new (&p, &g, &y)), !=, NULL);
+
+  r_memset (out, 0xaa, sizeof (out));
+  r_assert_cmpint (r_dh_compute_shared (priv, peer, out, &outsize), ==, R_CRYPTO_INVAL);
+  r_assert_cmpuint (outsize, ==, sizeof (out));
+  /* The secret 1 must not be left in out. */
+  for (i = 0; i + 1 < sizeof (out) && out[i] == 0; i++);
+  r_assert (i + 1 < sizeof (out) || out[i] != 1);
+
+  r_crypto_key_unref (priv);
+  r_crypto_key_unref (peer);
+  r_mpint_clear (&p);
+  r_mpint_clear (&g);
+  r_mpint_clear (&x);
+  r_mpint_clear (&y);
+}
+RTEST_END;
