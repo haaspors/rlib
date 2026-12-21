@@ -214,7 +214,9 @@ R_API_HIDDEN const REccOps * r_ecc_builtin_ops (void);
  * d is NULL for a public key; a private key's absent CRT values are zero.
  * The pointers stay valid for the lifetime of the state. in and out are
  * size bytes, the front-end's modulus width, and in is in [1, n-1]. The
- * private op may ignore prng, which otherwise draws the blinding factor. */
+ * private op may ignore prng, which otherwise draws the blinding factor.
+ * generate makes a key of exactly bits with public exponent e into the
+ * initialised k; it may ignore prng, and FALSE means no key. */
 typedef struct {
   const rmpint * n;
   const rmpint * e;
@@ -227,7 +229,19 @@ typedef struct {
 } RRsaKeyParams;
 
 typedef struct {
+  rmpint * n;
+  rmpint * d;
+  rmpint * p;
+  rmpint * q;
+  rmpint * dp;
+  rmpint * dq;
+  rmpint * qp;
+} RRsaKeyGen;
+
+typedef struct {
   RCryptoKeyBackend base;
+  rboolean (*generate) (rsize bits, const rmpint * e, RPrng * prng,
+      const RRsaKeyGen * k);
   rboolean (*setup) (rpointer state, const RRsaKeyParams * params);
   RCryptoResult (*public_op) (rconstpointer state, const ruint8 * in,
       ruint8 * out, rsize size);

@@ -312,8 +312,58 @@ done:
   return ret;
 }
 
+/* Find primes p and q with n = pq of exactly bits and
+ * GCD (e, (p - 1) * (q - 1)) == 1, then derive d and the CRT values. */
+static rboolean
+r_rsa_builtin_generate (rsize bits, const rmpint * e, RPrng * prng,
+    const RRsaKeyGen * k)
+{
+  rmpint g, p_1, q_1, p_1mulq_1;
+  rboolean pq_gcd = FALSE;
+
+  /* Derived from p and q, so secret too. */
+  r_mpint_init_secure (&g);
+  r_mpint_init_secure (&p_1);
+  r_mpint_init_secure (&q_1);
+  r_mpint_init_secure (&p_1mulq_1);
+
+  do {
+    if (!r_mpint_gen_prime (k->p, bits / 2, prng))
+      break;
+    if (!r_mpint_gen_prime (k->q, bits / 2 + bits % 2, prng))
+      break;
+
+    if (r_mpint_cmp (k->p, k->q) == 0)
+      continue;
+    if (!r_mpint_mul (k->n, k->p, k->q))
+      break;
+    if (r_mpint_bits_used (k->n) != bits)
+      continue;
+
+    if (!r_mpint_sub_i32 (&p_1, k->p, 1) ||
+        !r_mpint_sub_i32 (&q_1, k->q, 1) ||
+        !r_mpint_mul (&p_1mulq_1, &p_1, &q_1) ||
+        !r_mpint_gcd (&g, e, &p_1mulq_1))
+      break;
+  } while (!(pq_gcd = (r_mpint_cmp_i32 (&g, 1) == 0)));
+
+  if (pq_gcd) {
+    pq_gcd = r_mpint_invmod (k->qp, k->q, k->p) &&     /* qp = q^-1 mod p */
+      r_mpint_invmod (k->d, e, &p_1mulq_1) &&          /* d  = e^-1 mod ((p - 1) * (q - 1)) */
+      r_mpint_mod (k->dp, k->d, &p_1) &&               /* dp = d mod (p - 1) */
+      r_mpint_mod (k->dq, k->d, &q_1);                 /* dq = d mod (q - 1) */
+  }
+
+  r_mpint_clear (&p_1mulq_1);
+  r_mpint_clear (&q_1);
+  r_mpint_clear (&p_1);
+  r_mpint_clear (&g);
+  return pq_gcd;
+}
+
 static const RRsaOps g__r_rsa_builtin_ops = {
   { sizeof (RRsaBuiltin), NULL },
+  r_rsa_builtin_generate,
   r_rsa_builtin_setup,
   r_rsa_builtin_public_op,
   r_rsa_builtin_private_op,

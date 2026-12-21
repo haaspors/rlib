@@ -68,6 +68,26 @@ r_ossl_bn_from_mpint (const rmpint * x, rboolean secret)
 }
 
 rboolean
+r_ossl_bn_to_mpint (const BIGNUM * bn, rmpint * x)
+{
+  rsize size = (rsize) BN_num_bytes (bn);
+  ruint8 * buf;
+  rboolean ok;
+
+  if (size == 0) {
+    r_mpint_zero (x);
+    return TRUE;
+  }
+  if ((buf = r_malloc (size)) == NULL)
+    return FALSE;
+  if ((ok = BN_bn2binpad (bn, buf, (int) size) == (int) size))
+    r_mpint_set_binary (x, buf, size);
+  r_memclear_secure (buf, size);
+  r_free (buf);
+  return ok;
+}
+
+rboolean
 r_ossl_param_push_mpint (OSSL_PARAM_BLD * bld, const rchar * key,
     const rmpint * x, rboolean secret, BIGNUM ** bn)
 {
