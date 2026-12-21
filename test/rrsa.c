@@ -1176,6 +1176,74 @@ RTEST (rrsa, pkcs1v1_5_buffers, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrsa, odd_modulus_sizes, RTEST_SLOW)
+{
+  static const rsize bits[] = { 1025, 1032 };
+  static const ruint8 msg[] = "odd modulus";
+  ruint8 hash[32], sig[136], ct[136], pt[136];
+  RCryptoKey * key;
+  RPrng * prng;
+  rsize i, k, size;
+
+  r_memset (hash, 0x42, sizeof (hash));
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (bits); i++) {
+    k = (bits[i] + 7) / 8;
+    r_assert_cmpptr ((key = r_rsa_priv_key_new_gen (bits[i], 0x10001, prng)), !=, NULL);
+
+    size = sizeof (ct);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_encrypt (key, prng, msg, sizeof (msg), ct, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpuint (size, ==, k);
+    size = sizeof (pt);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_decrypt (key, ct, k, pt, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpmem (pt, ==, msg, sizeof (msg));
+
+    size = sizeof (sig);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_sign_msg (key, prng, R_MSG_DIGEST_TYPE_SHA256,
+          msg, sizeof (msg), sig, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpuint (size, ==, k);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg (key, msg, sizeof (msg), sig, size), ==, R_CRYPTO_OK);
+
+    size = sizeof (sig);
+    r_assert_cmpint (r_rsa_pss_sign_hash (key, prng, R_MSG_DIGEST_TYPE_SHA256,
+          hash, sizeof (hash), sig, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpuint (size, ==, k);
+    r_assert_cmpint (r_rsa_pss_verify_hash (key, R_MSG_DIGEST_TYPE_SHA256,
+          hash, sizeof (hash), sig, size), ==, R_CRYPTO_OK);
+
+    r_crypto_key_unref (key);
+  }
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+RTEST (rrsa, pss_rejects_leading_octet, RTEST_SLOW)
+{
+  ruint8 hash[32] = { 7 }, sig[129], em[129];
+  RCryptoKey * key;
+  RPrng * prng;
+  rsize i, size;
+
+  /* With 8j + 1 bits the encoded message is an octet shorter than n. */
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((key = r_rsa_priv_key_new_gen (1025, 0x10001, prng)), !=, NULL);
+  for (i = 0; i < 32; i++) {
+    size = sizeof (sig);
+    r_assert_cmpint (r_rsa_pss_sign_hash (key, prng, R_MSG_DIGEST_TYPE_SHA256,
+          hash, sizeof (hash), sig, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpint (r_rsa_raw_encrypt (key, prng, sig, size, em, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpuint (em[0], ==, 0);
+    em[0] = 1;
+    /* Not every encoded message plus 2^1024 is below n. */
+    if (r_rsa_raw_decrypt (key, em, size, sig, &size) == R_CRYPTO_OK)
+      r_assert_cmpint (r_rsa_pss_verify_hash (key, R_MSG_DIGEST_TYPE_SHA256,
+            hash, sizeof (hash), sig, size), ==, R_CRYPTO_VERIFY_FAILED);
+  }
+  r_crypto_key_unref (key);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 #ifdef R_CRYPTO_BACKEND_OPENSSL
 static RCryptoKey *
 r_test_rsa_1024_key_new (void)

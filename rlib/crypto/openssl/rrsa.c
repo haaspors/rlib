@@ -72,21 +72,24 @@ r_ossl_rsa_clear (rpointer state)
   EVP_PKEY_free (s->pkey);
 }
 
-/* The front-end's width can exceed the modulus length; in < n, so the
- * extra leading bytes of in are zero, and out gets them back as zeros. */
+static rboolean
+r_ossl_rsa_size_ok (const ROsslRsa * s, rsize size)
+{
+  return (rsize) EVP_PKEY_get_size (s->pkey) == size;
+}
+
 static RCryptoResult
 r_ossl_rsa_op (const ROsslRsa * s, rboolean private_op,
     const ruint8 * in, ruint8 * out, rsize size, RCryptoResult failed)
 {
   EVP_PKEY_CTX * ctx = NULL;
-  rsize nbytes = (rsize) EVP_PKEY_get_size (s->pkey);
-  rsize off = size - nbytes, len = nbytes;
+  rsize len = size;
   ruint8 * buf;
   RCryptoResult ret = failed;
 
-  if (nbytes == 0 || size < nbytes)
+  if (!r_ossl_rsa_size_ok (s, size))
     return R_CRYPTO_INVAL;
-  buf = r_alloca (nbytes);
+  buf = r_alloca (size);
 
   ERR_set_mark ();
   if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) == NULL) {
@@ -94,17 +97,16 @@ r_ossl_rsa_op (const ROsslRsa * s, rboolean private_op,
   } else if ((private_op ? EVP_PKEY_decrypt_init (ctx) : EVP_PKEY_encrypt_init (ctx)) != 1 ||
       EVP_PKEY_CTX_set_rsa_padding (ctx, RSA_NO_PADDING) != 1) {
     ret = R_CRYPTO_NOT_AVAILABLE;
-  } else if ((private_op ? EVP_PKEY_decrypt (ctx, buf, &len, in + off, nbytes) :
-                    EVP_PKEY_encrypt (ctx, buf, &len, in + off, nbytes)) == 1 &&
-      len == nbytes) {
-    r_memset (out, 0, off);
-    r_memcpy (out + off, buf, nbytes);
+  } else if ((private_op ? EVP_PKEY_decrypt (ctx, buf, &len, in, size) :
+                    EVP_PKEY_encrypt (ctx, buf, &len, in, size)) == 1 &&
+      len == size) {
+    r_memcpy (out, buf, size);
     ret = R_CRYPTO_OK;
   }
 
   r_ossl_err_discard ();
 
-  r_memclear_secure (buf, nbytes);
+  r_memclear_secure (buf, size);
   EVP_PKEY_CTX_free (ctx);
   return ret;
 }
@@ -185,35 +187,24 @@ r_ossl_rsa_ctx_new (const ROsslRsa * s, ROsslRsaOp op, int padding,
   return ctx;
 }
 
-/* Offset of the modulus-length tail in a front-end width of size bytes. */
-static rboolean
-r_ossl_rsa_offset (const ROsslRsa * s, rsize size, rsize * nbytes, rsize * off)
-{
-  *nbytes = (rsize) EVP_PKEY_get_size (s->pkey);
-  *off = size - *nbytes;
-  return *nbytes > 0 && size >= *nbytes;
-}
-
 static RCryptoResult
 r_ossl_rsa_pkcs1_encrypt (rconstpointer state, RPrng * prng,
     const ruint8 * m, rsize msize, ruint8 * out, rsize size)
 {
   EVP_PKEY_CTX * ctx;
   RCryptoResult ret = R_CRYPTO_ENCRYPT_FAILED;
-  rsize nbytes, off, len;
+  rsize len;
 
   (void) prng;
-  if (!r_ossl_rsa_offset (state, size, &nbytes, &off))
+  if (!r_ossl_rsa_size_ok (state, size))
     return R_CRYPTO_INVAL;
 
   ERR_set_mark ();
   if ((ctx = r_ossl_rsa_ctx_new (state, R_OSSL_RSA_ENCRYPT, RSA_PKCS1_PADDING,
           R_MSG_DIGEST_TYPE_NONE, &ret)) != NULL) {
-    len = nbytes;
-    if (EVP_PKEY_encrypt (ctx, out + off, &len, m, msize) == 1 && len == nbytes) {
-      r_memset (out, 0, off);
+    len = size;
+    if (EVP_PKEY_encrypt (ctx, out, &len, m, msize) == 1 && len == size)
       ret = R_CRYPTO_OK;
-    }
     EVP_PKEY_CTX_free (ctx);
   }
   r_ossl_err_discard ();
@@ -226,18 +217,18 @@ r_ossl_rsa_pkcs1_decrypt (rconstpointer state, const ruint8 * in,
 {
   EVP_PKEY_CTX * ctx;
   RCryptoResult ret = R_CRYPTO_INVALID_PADDING;
-  rsize nbytes, off, len;
+  rsize len;
   ruint8 * buf;
 
-  if (!r_ossl_rsa_offset (state, size, &nbytes, &off))
+  if (!r_ossl_rsa_size_ok (state, size))
     return R_CRYPTO_INVAL;
-  buf = r_alloca (nbytes);
+  buf = r_alloca (size);
 
   ERR_set_mark ();
   if ((ctx = r_ossl_rsa_ctx_new (state, R_OSSL_RSA_DECRYPT, RSA_PKCS1_PADDING,
           R_MSG_DIGEST_TYPE_NONE, &ret)) != NULL) {
-    len = nbytes;
-    if (EVP_PKEY_decrypt (ctx, buf, &len, in + off, nbytes) == 1) {
+    len = size;
+    if (EVP_PKEY_decrypt (ctx, buf, &len, in, size) == 1) {
       if (len > *outsize) {
         ret = R_CRYPTO_BUFFER_TOO_SMALL;
       } else {
@@ -250,7 +241,7 @@ r_ossl_rsa_pkcs1_decrypt (rconstpointer state, const ruint8 * in,
   }
   r_ossl_err_discard ();
 
-  r_memclear_secure (buf, nbytes);
+  r_memclear_secure (buf, size);
   return ret;
 }
 
@@ -260,18 +251,16 @@ r_ossl_rsa_sign (const ROsslRsa * s, int padding, RMsgDigestType mdtype,
 {
   EVP_PKEY_CTX * ctx;
   RCryptoResult ret = R_CRYPTO_SIGN_FAILED;
-  rsize nbytes, off, len;
+  rsize len;
 
-  if (!r_ossl_rsa_offset (s, size, &nbytes, &off))
+  if (!r_ossl_rsa_size_ok (s, size))
     return R_CRYPTO_INVAL;
 
   ERR_set_mark ();
   if ((ctx = r_ossl_rsa_ctx_new (s, R_OSSL_RSA_SIGN, padding, mdtype, &ret)) != NULL) {
-    len = nbytes;
-    if (EVP_PKEY_sign (ctx, sig + off, &len, t, tsize) == 1 && len == nbytes) {
-      r_memset (sig, 0, off);
+    len = size;
+    if (EVP_PKEY_sign (ctx, sig, &len, t, tsize) == 1 && len == size)
       ret = R_CRYPTO_OK;
-    }
     EVP_PKEY_CTX_free (ctx);
   }
   r_ossl_err_discard ();
@@ -294,16 +283,16 @@ r_ossl_rsa_pkcs1_recover (rconstpointer state, const ruint8 * sig,
 {
   EVP_PKEY_CTX * ctx;
   RCryptoResult ret = R_CRYPTO_VERIFY_FAILED;
-  rsize nbytes, off, len;
+  rsize len;
 
-  if (!r_ossl_rsa_offset (state, size, &nbytes, &off))
+  if (!r_ossl_rsa_size_ok (state, size))
     return R_CRYPTO_VERIFY_FAILED;
 
   ERR_set_mark ();
   if ((ctx = r_ossl_rsa_ctx_new (state, R_OSSL_RSA_RECOVER, RSA_PKCS1_PADDING,
           R_MSG_DIGEST_TYPE_NONE, &ret)) != NULL) {
     len = size;
-    if (EVP_PKEY_verify_recover (ctx, t, &len, sig + off, nbytes) == 1) {
+    if (EVP_PKEY_verify_recover (ctx, t, &len, sig, size) == 1) {
       *tsize = len;
       ret = R_CRYPTO_OK;
     }
@@ -329,15 +318,14 @@ r_ossl_rsa_pss_verify (rconstpointer state, RMsgDigestType mdtype,
 {
   EVP_PKEY_CTX * ctx;
   RCryptoResult ret = R_CRYPTO_VERIFY_FAILED;
-  rsize nbytes, off;
 
-  if (!r_ossl_rsa_offset (state, size, &nbytes, &off))
+  if (!r_ossl_rsa_size_ok (state, size))
     return R_CRYPTO_VERIFY_FAILED;
 
   ERR_set_mark ();
   if ((ctx = r_ossl_rsa_ctx_new (state, R_OSSL_RSA_VERIFY, RSA_PKCS1_PSS_PADDING,
           mdtype, &ret)) != NULL) {
-    if (EVP_PKEY_verify (ctx, sig + off, nbytes, hash, hlen) == 1)
+    if (EVP_PKEY_verify (ctx, sig, size, hash, hlen) == 1)
       ret = R_CRYPTO_OK;
     EVP_PKEY_CTX_free (ctx);
   }

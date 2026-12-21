@@ -303,8 +303,8 @@ R_API_HIDDEN const REccOps * r_ecc_builtin_ops (void);
 
 /* RSA (RFC 8017). d is NULL for a public key; a private key's absent CRT
  * values are zero. The pointers stay valid for the lifetime of the state.
- * size is the front-end's modulus width, which may exceed the modulus
- * length by leading zero bytes; an input representative is in [1, n-1].
+ * size is k, the length of n in bytes; an input representative is in
+ * [1, n-1].
  * public_op and private_op are RSAEP / RSADP on size bytes. The PKCS#1
  * v1.5 ops pad a message m or DigestInfo-or-hash t that the front-end has
  * checked fits, and m or t may alias the output. decrypt reports bad
