@@ -996,6 +996,53 @@ RTEST (rmpint, expmod, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rmpint, expmod_unaligned_modulus, RTEST_FAST)
+{
+  rmpint b, e, m, res, ref;
+  rint32 i, bit;
+
+  r_mpint_init_str (&m, "0xcdb8b6d8fe442e3d437204e52db2221a58008a05a6c4647159c324c9859b810e"
+      "766ec9d28663ca828dd5f4b3b2e4b06ce60741c7a87ce42c8218072e8c35bf992dc9e9c616612e76"
+      "96a6cecc1b78e510617311d8a3c2ce6f447ed4d57b1e2feb89414c343c1027c4d1c386bbc4cd613e"
+      "30d8f16adf91b7584a2265b1f5", NULL, 16);
+  r_mpint_init_str (&b, "0x133d38f38ea99343b657ac78d02dd66631a98a6ddc28adfdb0e8414d8d6c47c6"
+      "d9fb6eb3a53fdd8d5ecdc9fb5e8b4bae04015cea36fddccada640af86cb20ccdb089a8ca7e3a763b"
+      "f0e9a3788dcafdfd7ebc6f6237b466120da240998ecf95442d658422b276e4f7ef04cf3ac5412cb3"
+      "4ef2604f521b1174fad3765e6e", NULL, 16);
+  r_mpint_init_str (&ref, "0xa7c7f2b2093f3305db171fe460981948a973bdcc0eefccb2bbaf3c9f6554d4b7"
+      "b582791ca895cb9e6ac8e83c54dd31f1afe462a267e6ffe9b33c0e4dfca48d100bdb6440f523b3de"
+      "3e08abb8f0fd84e444e9b0e86255607ea78e4b18216ddfd157309ba6b32473ffd663f8c08ce175fc"
+      "bd1e4f3d945a25733fecb6c15f", NULL, 16);
+  r_mpint_init_str (&e, "0x10001", NULL, 16);
+  r_mpint_init (&res);
+  r_assert_cmpuint (r_mpint_bits_used (&m), ==, 1000);
+  r_assert (r_mpint_expmod (&res, &b, &e, &m));
+  r_assert_cmpint (r_mpint_cmp (&res, &ref), ==, 0);
+
+  /* A 33-bit modulus leaves the top digit almost empty, so about half
+   * of all ladder results take the short-input reduce path. */
+  r_mpint_set_u64 (&m, RUINT64_CONSTANT (0x1a5a5a5a5));
+  for (i = 1; i <= 64; i++) {
+    r_mpint_set_u64 (&b, (ruint64) i * RUINT64_CONSTANT (0x2f0f0f0f));
+    r_assert (r_mpint_mod (&b, &b, &m));
+    r_mpint_set_u32 (&ref, 1);
+    for (bit = 16; bit >= 0; bit--) {
+      r_assert (r_mpint_mulmod (&ref, &ref, &ref, &m));
+      if ((0x10001 >> bit) & 1)
+        r_assert (r_mpint_mulmod (&ref, &ref, &b, &m));
+    }
+    r_assert (r_mpint_expmod (&res, &b, &e, &m));
+    r_assert_cmpint (r_mpint_cmp (&res, &ref), ==, 0);
+  }
+
+  r_mpint_clear (&res);
+  r_mpint_clear (&ref);
+  r_mpint_clear (&b);
+  r_mpint_clear (&e);
+  r_mpint_clear (&m);
+}
+RTEST_END;
+
 RTEST (rmpint, expmod_ct, RTEST_FAST)
 {
   rmpint b, e, m, expected, got;
