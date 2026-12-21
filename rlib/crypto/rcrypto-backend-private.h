@@ -298,7 +298,17 @@ R_API_HIDDEN const RDhOps * r_dh_builtin_ops (void);
 /* DSA (FIPS 186-4). The front-end has checked that p, q and g are set; x
  * is NULL for a public key. The pointers stay valid for the lifetime of
  * the state. Signatures are DER Dss-Sig-Value; verify also gets the
- * decoded r and s, both in [1, q-1]. */
+ * decoded r and s, both in [1, q-1]. generate makes fresh domain
+ * parameters for an approved (L, N) pair, an x in [1, q-1] and its y into
+ * the initialised k; it may ignore prng. */
+typedef struct {
+  rmpint * p;
+  rmpint * q;
+  rmpint * g;
+  rmpint * y;
+  rmpint * x;
+} RDsaKeyGen;
+
 typedef struct {
   const rmpint * p;
   const rmpint * q;
@@ -309,6 +319,7 @@ typedef struct {
 
 typedef struct {
   RCryptoKeyBackend base;
+  rboolean (*generate) (rsize L, rsize N, RPrng * prng, const RDsaKeyGen * k);
   rboolean (*setup) (rpointer state, const RDsaKeyParams * params);
   RCryptoResult (*sign) (rconstpointer state, RPrng * prng,
       const ruint8 * hash, rsize hashsize, ruint8 * sig, rsize * sigsize);

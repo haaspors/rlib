@@ -81,8 +81,58 @@ r_ossl_dsa_verify (rconstpointer state, const ruint8 * hash, rsize hashsize,
   return r_ossl_pkey_verify_hash (st->pkey, hash, hashsize, sig, sigsize);
 }
 
+static rboolean
+r_ossl_dsa_keygen (rsize L, rsize N, const RDsaKeyGen * k)
+{
+  EVP_PKEY_CTX * ctx, * kctx = NULL;
+  EVP_PKEY * params = NULL, * pkey = NULL;
+  OSSL_PARAM bits[4];
+  size_t pbits = L, qbits = N;
+  rboolean ok;
+
+  bits[0] = OSSL_PARAM_construct_size_t (OSSL_PKEY_PARAM_FFC_PBITS, &pbits);
+  bits[1] = OSSL_PARAM_construct_size_t (OSSL_PKEY_PARAM_FFC_QBITS, &qbits);
+  bits[2] = OSSL_PARAM_construct_utf8_string (OSSL_PKEY_PARAM_FFC_TYPE,
+      (rchar *) "fips186_4", 0);
+  bits[3] = OSSL_PARAM_construct_end ();
+
+  if ((ctx = EVP_PKEY_CTX_new_from_name (NULL, "DSA", NULL)) == NULL)
+    return FALSE;
+  ok = EVP_PKEY_paramgen_init (ctx) == 1 &&
+    EVP_PKEY_CTX_set_params (ctx, bits) == 1 &&
+    EVP_PKEY_generate (ctx, &params) == 1 &&
+    (kctx = EVP_PKEY_CTX_new_from_pkey (NULL, params, NULL)) != NULL &&
+    EVP_PKEY_keygen_init (kctx) == 1 &&
+    EVP_PKEY_generate (kctx, &pkey) == 1 &&
+    r_ossl_pkey_get_mpint (pkey, OSSL_PKEY_PARAM_FFC_P, k->p) &&
+    r_ossl_pkey_get_mpint (pkey, OSSL_PKEY_PARAM_FFC_Q, k->q) &&
+    r_ossl_pkey_get_mpint (pkey, OSSL_PKEY_PARAM_FFC_G, k->g) &&
+    r_ossl_pkey_get_mpint (pkey, OSSL_PKEY_PARAM_PUB_KEY, k->y) &&
+    r_ossl_pkey_get_mpint (pkey, OSSL_PKEY_PARAM_PRIV_KEY, k->x);
+
+  EVP_PKEY_free (pkey);
+  EVP_PKEY_CTX_free (kctx);
+  EVP_PKEY_free (params);
+  EVP_PKEY_CTX_free (ctx);
+  return ok;
+}
+
+/* Draws its randomness from OpenSSL, not prng. */
+static rboolean
+r_ossl_dsa_generate (rsize L, rsize N, RPrng * prng, const RDsaKeyGen * k)
+{
+  rboolean ok;
+
+  (void) prng;
+  ERR_set_mark ();
+  ok = r_ossl_dsa_keygen (L, N, k);
+  r_ossl_err_discard ();
+  return ok;
+}
+
 static const RDsaOps r_ossl_dsa = {
   { sizeof (ROsslDsa), r_ossl_dsa_clear },
+  r_ossl_dsa_generate,
   r_ossl_dsa_setup,
   r_ossl_dsa_sign,
   r_ossl_dsa_verify,

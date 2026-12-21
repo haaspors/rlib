@@ -114,17 +114,20 @@ R_API RCryptoKey * r_dsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1Bin
 /**
  * @brief Generate a fresh DSA keypair.
  *
- * Follows FIPS 186-4 §A.1.1.2 (probable primes @c p and @c q),
- * §A.2.1 (generator @c g) and §B.1.2 (private @c x, public @c y).
+ * The crypto backend generates fresh domain parameters per FIPS 186-4
+ * (probable primes @c p and @c q, generator @c g) and the private @c x.
  *
  * @param L     Modulus size in bits.
  * @param N     Subgroup-order size in bits.
  * @param prng  Randomness source; must be cryptographically secure —
  *              use @ref r_prng_new_crypto, not @ref r_prng_new_kiss /
- *              @ref r_prng_new_mt.
+ *              @ref r_prng_new_mt. May be ignored by the crypto backend.
  *
  * @c (L, N) must be one of the FIPS-approved size combinations:
  * @c (1024, 160), @c (2048, 224), @c (2048, 256) or @c (3072, 256).
+ *
+ * @return The key, or @c NULL on an unsupported size pair, allocation
+ *         failure, or when the crypto backend fails to generate one.
  */
 R_API RCryptoKey * r_dsa_priv_key_new_gen (rsize L, rsize N,
     RPrng * prng) R_ATTR_MALLOC;
