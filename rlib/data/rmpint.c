@@ -759,7 +759,7 @@ r_mpint_set_i64 (rmpint * mpi, rint64 value)
 void
 r_mpint_set_u64 (rmpint * mpi, ruint64 value)
 {
-  r_memset (&mpi->data[2], 0, (mpi->dig_alloc - 3) * sizeof (rmpint_digit));
+  r_memset (&mpi->data[2], 0, (mpi->dig_alloc - 2) * sizeof (rmpint_digit));
   mpi->data[1] = (rmpint_digit)(value >> 32);
   mpi->data[0] = (rmpint_digit)(value & RUINT32_MAX);
   mpi->dig_used = 2;
@@ -1156,10 +1156,9 @@ r_mpint_shl_digit (rmpint * dst, const rmpint * a, ruint16 d)
   if (dst == a) {
     r_memmove (&dst->data[d], a->data, a->dig_used * sizeof (rmpint_digit));
   } else {
-    if (dst->dig_alloc > a->dig_alloc)
-      r_memset (&dst->data[a->dig_alloc], 0, dst->dig_alloc - a->dig_alloc);
-
     r_memcpy (&dst->data[d], a->data, a->dig_used * sizeof (rmpint_digit));
+    r_memset (&dst->data[d + a->dig_used], 0,
+        (dst->dig_alloc - d - a->dig_used) * sizeof (rmpint_digit));
   }
 
   r_memset (dst->data, 0, d * sizeof (rmpint_digit));
@@ -1189,7 +1188,8 @@ r_mpint_shr_digit (rmpint * dst, const rmpint * a, ruint16 d)
   else
     r_memcpy (dst->data, &a->data[d], dst->dig_used * sizeof (rmpint_digit));
 
-  r_memset (&dst->data[dst->dig_used], 0, dst->dig_alloc - dst->dig_used);
+  r_memset (&dst->data[dst->dig_used], 0,
+      (dst->dig_alloc - dst->dig_used) * sizeof (rmpint_digit));
   return TRUE;
 }
 
