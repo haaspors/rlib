@@ -996,6 +996,56 @@ RTEST (rmpint, expmod, RTEST_FAST)
 }
 RTEST_END;
 
+static void
+dirty_digits (rmpint * mpi)
+{
+  ruint16 i;
+
+  for (i = 0; i < mpi->dig_alloc; i++)
+    mpi->data[i] = 0xa5a5a5a5;
+  mpi->dig_used = mpi->dig_alloc;
+}
+
+static rboolean
+tail_is_clear (const rmpint * mpi)
+{
+  ruint16 i;
+
+  for (i = mpi->dig_used; i < mpi->dig_alloc; i++) {
+    if (mpi->data[i] != 0)
+      return FALSE;
+  }
+  return TRUE;
+}
+
+RTEST (rmpint, shift_and_set_clear_tail, RTEST_FAST)
+{
+  rmpint a, dst;
+
+  r_mpint_init (&a);
+  r_mpint_init (&dst);
+  r_mpint_set_u32 (&a, 1);
+  r_assert (r_mpint_shl_digit (&a, &a, 10));
+
+  dirty_digits (&dst);
+  r_assert (r_mpint_shr_digit (&dst, &a, 3));
+  r_assert_cmpuint (r_mpint_digits_used (&dst), ==, 8);
+  r_assert (tail_is_clear (&dst));
+
+  dirty_digits (&dst);
+  r_assert (r_mpint_shl_digit (&dst, &a, 2));
+  r_assert_cmpuint (r_mpint_digits_used (&dst), ==, 13);
+  r_assert (tail_is_clear (&dst));
+
+  dirty_digits (&dst);
+  r_mpint_set_u64 (&dst, RUINT64_CONSTANT (0x123456789));
+  r_assert (tail_is_clear (&dst));
+
+  r_mpint_clear (&a);
+  r_mpint_clear (&dst);
+}
+RTEST_END;
+
 RTEST (rmpint, expmod_unaligned_modulus, RTEST_FAST)
 {
   rmpint b, e, m, res, ref;
