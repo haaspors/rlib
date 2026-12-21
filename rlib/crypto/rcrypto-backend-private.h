@@ -192,9 +192,13 @@ R_API_HIDDEN const REdDsaOps * r_ed448_builtin_ops (void);
  * for an ECDSA public key. Signatures are DER Ecdsa-Sig-Value; verify also
  * gets the decoded, range-checked r and s. derive writes coord_bytes of the
  * shared x-coordinate. public_from_private computes Q = dG into an
- * initialised q, which also checks a Q supplied with an ECDH d. */
+ * initialised q, which also checks a Q supplied with an ECDH d. generate
+ * makes a fresh d in [1, n-1] and its Q into an initialised d and q, and
+ * may ignore prng. */
 typedef struct {
   RCryptoKeyBackend base;
+  rboolean (*generate) (REcurveID id, const REcurve * curve, RPrng * prng,
+      rmpint * d, REcurveAffinePoint * q);
   rboolean (*public_from_private) (REcurveID id, const REcurve * curve,
       const rmpint * d, REcurveAffinePoint * q);
   rboolean (*setup) (rpointer state, RCryptoAlgorithm algo, REcurveID id,

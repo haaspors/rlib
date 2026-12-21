@@ -96,6 +96,17 @@ r_ossl_param_push_mpint (OSSL_PARAM_BLD * bld, const rchar * key,
 }
 
 rboolean
+r_ossl_pkey_get_mpint (const EVP_PKEY * pkey, const rchar * name, rmpint * x)
+{
+  BIGNUM * bn = NULL;
+  rboolean ok;
+
+  ok = EVP_PKEY_get_bn_param (pkey, name, &bn) == 1 && r_ossl_bn_to_mpint (bn, x);
+  BN_clear_free (bn);
+  return ok;
+}
+
+rboolean
 r_ossl_raw_keygen (const rchar * type, ruint8 * priv, rsize size)
 {
   EVP_PKEY * pkey;

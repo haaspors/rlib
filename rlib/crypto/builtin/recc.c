@@ -311,8 +311,29 @@ r_ecc_builtin_public_from_private (REcurveID id, const REcurve * curve,
   return r_ecurve_point_scalar_mul (q, d, &curve->G, curve) && !q->is_infinity;
 }
 
+/* Sample d in [1, n-1] by drawing an integer of the same byte length as
+ * n and rejecting samples outside the range. For real curves with n close
+ * to a power of two this converges immediately. */
+static rboolean
+r_ecc_builtin_generate (REcurveID id, const REcurve * curve, RPrng * prng,
+    rmpint * d, REcurveAffinePoint * q)
+{
+  rsize dbytes = (r_mpint_bits_used (&curve->n) + 7) / 8;
+  ruint8 * dbuf = r_alloca (dbytes);
+  rboolean ok;
+
+  while ((ok = r_prng_fill (prng, dbuf, dbytes))) {
+    r_mpint_set_binary (d, dbuf, dbytes);
+    if (r_mpint_cmp_i32 (d, 1) >= 0 && r_mpint_cmp (d, &curve->n) < 0)
+      break;
+  }
+  r_memclear_secure (dbuf, dbytes);
+  return ok && r_ecc_builtin_public_from_private (id, curve, d, q);
+}
+
 static const REccOps g__r_ecc_builtin_ops = {
   { sizeof (REccBuiltin), NULL },
+  r_ecc_builtin_generate,
   r_ecc_builtin_public_from_private,
   r_ecc_builtin_setup,
   r_ecc_builtin_sign,
