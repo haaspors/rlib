@@ -173,7 +173,7 @@ r_xdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
 
   /* The public value is computed on the clamped scalar, so storing the
    * unclamped random bytes still gives the right key. */
-  if (r_prng_fill (prng, scalar, coord_bytes) &&
+  if (r_xdh_ops ()->generate (curve, prng, scalar) &&
       r_xdh_ops ()->public_from_private (curve, scalar, pub_u))
     key = r_xdh_priv_key_new (curve, pub_u, coord_bytes, scalar, coord_bytes);
 

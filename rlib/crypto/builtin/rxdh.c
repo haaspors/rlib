@@ -21,6 +21,7 @@
 
 #include <rlib/crypto/recurve-montgomery.h>
 #include <rlib/rmem.h>
+#include <rlib/rrand.h>
 
 typedef struct {
   REcurveMontgomery curve;
@@ -69,8 +70,15 @@ r_xdh_builtin_derive (rconstpointer state, const ruint8 * peer_u, ruint8 * out)
     R_CRYPTO_OK : R_CRYPTO_INVAL;
 }
 
+static rboolean
+r_xdh_builtin_generate (REcurveID curve, RPrng * prng, ruint8 * scalar)
+{
+  return r_prng_fill (prng, scalar, curve == R_ECURVE_ID_X25519 ? 32 : 56);
+}
+
 static const RXdhOps r_xdh_builtin = {
   { sizeof (RXdhBuiltin), r_xdh_builtin_clear },
+  r_xdh_builtin_generate,
   r_xdh_builtin_public_from_private,
   r_xdh_builtin_setup,
   r_xdh_builtin_derive,

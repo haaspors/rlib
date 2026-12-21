@@ -23,6 +23,7 @@
 #include <rlib/crypto/recurve-edwards.h>
 #include <rlib/crypto/rmsgdigest.h>
 #include <rlib/rmem.h>
+#include <rlib/rrand.h>
 
 static const ruint8 ed448_L_be[56] = {
   0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -326,8 +327,15 @@ cleanup:
   return ret;
 }
 
+static rboolean
+r_ed448_builtin_generate (RPrng * prng, ruint8 * seed)
+{
+  return r_prng_fill (prng, seed, R_ED448_SEED_SIZE);
+}
+
 static const REdDsaOps r_ed448_builtin = {
   { sizeof (REd448Builtin), r_ed448_builtin_clear },
+  r_ed448_builtin_generate,
   r_ed448_builtin_setup_public,
   r_ed448_builtin_setup_private,
   r_ed448_builtin_sign,

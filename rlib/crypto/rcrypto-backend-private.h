@@ -144,9 +144,11 @@ R_API_HIDDEN rboolean r_crypto_key_backend_init (RCryptoKey * key,
 /* X25519 / X448. Only private keys have a backend; setup gets the private
  * scalar, which stays valid for the lifetime of the state. Scalars and
  * u-coordinates are little-endian, 32 or 56 bytes. derive returns
- * R_CRYPTO_INVAL for the all-zero shared secret. */
+ * R_CRYPTO_INVAL for the all-zero shared secret. generate makes a fresh
+ * private scalar and may ignore prng. */
 typedef struct {
   RCryptoKeyBackend base;
+  rboolean (*generate) (REcurveID curve, RPrng * prng, ruint8 * scalar);
   rboolean (*public_from_private) (REcurveID curve, const ruint8 * scalar,
       ruint8 * pub_u);
   rboolean (*setup) (rpointer state, REcurveID curve, const ruint8 * scalar);
@@ -160,12 +162,14 @@ R_API_HIDDEN const RXdhOps * r_xdh_builtin_ops (void);
 #endif
 
 /* Ed25519 / Ed448 (RFC 8032): 32 or 57 byte seeds and public keys, 64 or
- * 114 byte signatures. setup_private derives the public key encoding into
- * pub. The front-end has checked that the public key decodes to a curve
- * point and that S is canonical. verify reports an R that doesn't decode as
- * R_CRYPTO_INVAL or R_CRYPTO_VERIFY_FAILED, and never accepts it. */
+ * 114 byte signatures. generate makes a fresh seed and may ignore prng.
+ * setup_private derives the public key encoding into pub. The front-end
+ * has checked that the public key decodes to a curve point and that S is
+ * canonical. verify reports an R that doesn't decode as R_CRYPTO_INVAL or
+ * R_CRYPTO_VERIFY_FAILED, and never accepts it. */
 typedef struct {
   RCryptoKeyBackend base;
+  rboolean (*generate) (RPrng * prng, ruint8 * seed);
   rboolean (*setup_public) (rpointer state, const ruint8 * pub);
   rboolean (*setup_private) (rpointer state, const ruint8 * seed, ruint8 * pub);
   RCryptoResult (*sign) (rconstpointer state, const ruint8 * msg, rsize size,

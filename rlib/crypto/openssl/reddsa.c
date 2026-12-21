@@ -127,6 +127,13 @@ r_ossl_eddsa_verify (const ROsslEdDsaAlgo * algo, rconstpointer state,
 
 #define R_OSSL_EDDSA_OPS(n)                                                   \
 static rboolean                                                               \
+r_ossl_##n##_generate (RPrng * prng, ruint8 * seed)                           \
+{                                                                             \
+  (void) prng;                                                                \
+  return r_ossl_raw_keygen (r_ossl_##n##_algo.name, seed,                     \
+      r_ossl_##n##_algo.keysize);                                             \
+}                                                                             \
+static rboolean                                                               \
 r_ossl_##n##_setup_public (rpointer state, const ruint8 * pub)                \
 {                                                                             \
   return r_ossl_eddsa_setup_public (&r_ossl_##n##_algo, state, pub);          \
@@ -150,6 +157,7 @@ r_ossl_##n##_verify (rconstpointer state, const ruint8 * msg, rsize size,     \
 }                                                                             \
 static const REdDsaOps r_ossl_##n = {                                         \
   { sizeof (ROsslEdDsa), r_ossl_eddsa_clear },                                \
+  r_ossl_##n##_generate,                                                      \
   r_ossl_##n##_setup_public, r_ossl_##n##_setup_private,                      \
   r_ossl_##n##_sign, r_ossl_##n##_verify,                                     \
 };                                                                            \

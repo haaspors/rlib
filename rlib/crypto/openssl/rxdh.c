@@ -127,8 +127,21 @@ r_ossl_xdh_derive (rconstpointer state, const ruint8 * peer_u, ruint8 * out)
   return ret;
 }
 
+/* Draws its randomness from OpenSSL, not prng. */
+static rboolean
+r_ossl_xdh_generate (REcurveID curve, RPrng * prng, ruint8 * scalar)
+{
+  const rchar * name;
+  rsize size;
+
+  (void) prng;
+  return (name = r_ossl_xdh_name (curve, &size)) != NULL &&
+    r_ossl_raw_keygen (name, scalar, size);
+}
+
 static const RXdhOps r_ossl_xdh = {
   { sizeof (ROsslXdh), r_ossl_xdh_clear },
+  r_ossl_xdh_generate,
   r_ossl_xdh_public_from_private,
   r_ossl_xdh_setup,
   r_ossl_xdh_derive,
