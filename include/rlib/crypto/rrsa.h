@@ -247,6 +247,9 @@ R_API RCryptoResult r_rsa_oaep_decrypt (const RCryptoKey * key,
  * Legacy. New protocols should prefer OAEP. Encryption is fine; the
  * danger is on the decrypt side - see the security note on
  * @ref r_rsa_pkcs1v1_5_decrypt.
+ *
+ * @note @p prng supplies the padding. The OpenSSL crypto backend draws
+ * it from its own generator and ignores @p prng.
  */
 R_API RCryptoResult r_rsa_pkcs1v1_5_encrypt (const RCryptoKey * key, RPrng * prng,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize);
@@ -254,10 +257,9 @@ R_API RCryptoResult r_rsa_pkcs1v1_5_encrypt (const RCryptoKey * key, RPrng * prn
 /**
  * @brief Variable-length PKCS#1 v1.5 decrypt.
  *
- * Returns distinct error codes for each padding-validation failure
- * mode and walks the PS field via an early-out loop. Both of those
- * signals are attacker-observable - the function is a Bleichenbacher
- * oracle when exposed to chosen-ciphertext input.
+ * Reports bad padding as a distinct error, which an attacker can
+ * observe - the function is a Bleichenbacher oracle when exposed to
+ * chosen-ciphertext input.
  *
  * @warning SAFE only for trusted-source ciphertexts (e.g. blob
  * decryption where you encrypted the data yourself and just need to
@@ -334,7 +336,8 @@ R_API RCryptoResult r_rsa_pkcs1v1_5_sign_msg_hash (const RCryptoKey * key, RPrng
  *
  * The signed payload is the raw hash bytes. Used by protocols that
  * frame DigestInfo at a higher layer (e.g. some TLS 1.0 / 1.1
- * profiles).
+ * profiles). @p hashsize may be at most the modulus length less 11,
+ * or @c R_CRYPTO_BUFFER_TOO_SMALL is returned.
  */
 R_API RCryptoResult r_rsa_pkcs1v1_5_sign_hash (const RCryptoKey * key, RPrng * prng,
     rconstpointer hash, rsize hashsize, rpointer sig, rsize * sigsize);
@@ -376,8 +379,7 @@ R_API RCryptoResult r_rsa_pkcs1v1_5_verify_hash (const RCryptoKey * key,
  * the salt length equals the digest length (@c sLen = @c hLen) -- the profile
  * TLS 1.3 @c rsa_pss_rsae_* uses. @p prng supplies the random salt and the
  * blinding factor, so it must be cryptographically secure. The OpenSSL
- * crypto backend blinds with its own generator, but still takes the salt
- * from @p prng.
+ * crypto backend draws both from its own generator and ignores @p prng.
  *
  * @param key Private RSA key.
  * @param prng Cryptographically secure PRNG for the salt / blinding.

@@ -19,6 +19,7 @@
 #include "config.h"
 #include "../rcrypto-backend-private.h"
 
+#include <rlib/crypto/rmsgdigest.h>
 #include <rlib/rmem.h>
 #include <rlib/rrand.h>
 
@@ -312,6 +313,333 @@ done:
   return ret;
 }
 
+#define R_RSA_EMSA_PKCS1        0x01
+#define R_RSA_EME_PKCS1         0x02
+
+/* An encoded message that is no representative of n can't be fed to the
+ * primitive; only a modulus narrower than the front-end's width does that. */
+static RCryptoResult
+r_rsa_builtin_check_em (const RRsaBuiltin * pk, const ruint8 * em, rsize size)
+{
+  RCryptoResult ret = R_CRYPTO_OK;
+  rmpint x;
+
+  r_mpint_init_binary (&x, em, size);
+  if (r_mpint_iszero (&x) || r_mpint_cmp (&x, pk->n) >= 0)
+    ret = R_CRYPTO_INVAL;
+  r_mpint_clear (&x);
+  return ret;
+}
+
+static RCryptoResult
+r_rsa_builtin_pkcs1_encrypt (rconstpointer state, RPrng * prng,
+    const ruint8 * m, rsize msize, ruint8 * out, rsize size)
+{
+  RCryptoResult ret;
+
+  /* The message goes in first: it may alias out. */
+  r_memmove (out + size - msize, m, msize);
+  out[0] = 0x00;
+  out[1] = R_RSA_EME_PKCS1;
+  r_prng_fill_nonzero (prng, out + 2, size - msize - 3);
+  out[size - msize - 1] = 0x00;
+
+  if ((ret = r_rsa_builtin_check_em (state, out, size)) != R_CRYPTO_OK)
+    return ret;
+  return r_rsa_builtin_public_op (state, out, out, size);
+}
+
+static RCryptoResult
+r_rsa_builtin_pkcs1_decrypt (rconstpointer state, const ruint8 * in,
+    rsize size, ruint8 * out, rsize * outsize)
+{
+  RCryptoResult ret;
+  ruint8 * buffer;
+  rboolean scratch;
+
+  /* A too small out gets the padded plaintext in a scratch buffer, which
+   * holds a full RSA plaintext and so is wiped before returning. */
+  scratch = (*outsize < size);
+  buffer = scratch ? r_alloca (size) : out;
+
+  if ((ret = r_rsa_builtin_private_op (state, NULL, in, buffer, size)) == R_CRYPTO_OK) {
+    ruint8 * ptr;
+
+    if (size < 11 || buffer[0] != 0x00 || buffer[1] != R_RSA_EME_PKCS1) {
+      ret = R_CRYPTO_INVALID_PADDING;
+      goto out_wipe;
+    }
+
+    ptr = buffer + 2;
+    while (ptr < buffer + size && *ptr != 0) ptr++;
+
+    if (ptr - buffer < 10 || ptr >= buffer + size) {
+      ret = R_CRYPTO_INVALID_PADDING;
+      goto out_wipe;
+    }
+    ptr++;
+
+    if (*outsize < size - (ptr - buffer)) {
+      ret = R_CRYPTO_BUFFER_TOO_SMALL;
+      goto out_wipe;
+    }
+
+    *outsize = size - (ptr - buffer);
+    r_memmove (out, ptr, *outsize);
+    if (!scratch)
+      r_memclear_secure (out + *outsize, size - *outsize);
+  }
+
+out_wipe:
+  if (scratch || ret != R_CRYPTO_OK)
+    r_memclear_secure (buffer, size);
+  return ret;
+}
+
+static RCryptoResult
+r_rsa_builtin_pkcs1_sign (rconstpointer state, RPrng * prng,
+    const ruint8 * t, rsize tsize, ruint8 * sig, rsize size)
+{
+  RCryptoResult ret;
+
+  /* t goes in first: it may alias sig. */
+  r_memmove (sig + size - tsize, t, tsize);
+  sig[0] = 0x00;
+  sig[1] = R_RSA_EMSA_PKCS1;
+  r_memset (sig + 2, 0xff, size - 3 - tsize);
+  sig[size - tsize - 1] = 0x00;
+
+  if ((ret = r_rsa_builtin_check_em (state, sig, size)) != R_CRYPTO_OK)
+    return ret;
+  return r_rsa_builtin_private_op (state, prng, sig, sig, size);
+}
+
+static RCryptoResult
+r_rsa_builtin_pkcs1_recover (rconstpointer state, const ruint8 * sig,
+    rsize size, ruint8 * t, rsize * tsize)
+{
+  RCryptoResult ret;
+  ruint8 * ptr = t;
+
+  if ((ret = r_rsa_builtin_public_op (state, sig, t, size)) != R_CRYPTO_OK)
+    return ret;
+
+  if (size < 11 || *ptr++ != 0x00 || *ptr++ != R_RSA_EMSA_PKCS1)
+    return R_CRYPTO_VERIFY_FAILED;
+
+  while (ptr < t + size && *ptr == 0xff) ptr++;
+  if (ptr - t < 10 || ptr >= t + size || *ptr++ != 0x00)
+    return R_CRYPTO_VERIFY_FAILED;
+
+  *tsize = size - (ptr - t);
+  r_memmove (t, ptr, *tsize);
+  return R_CRYPTO_OK;
+}
+
+/* MGF1 (RFC 8017, B.2.1): mask = T_0 || T_1 || ... where
+ * T_i = Hash(seed || I2OSP(i, 4)), truncated to @masklen octets. */
+static rboolean
+r_rsa_mgf1 (RMsgDigestType mdtype, const ruint8 * seed, rsize seedlen,
+    ruint8 * mask, rsize masklen)
+{
+  RMsgDigest * md;
+  rsize hlen = r_msg_digest_type_size (mdtype);
+  rsize done = 0;
+  ruint32 counter;
+  ruint8 * digest;
+
+  if (R_UNLIKELY (hlen == 0))
+    return FALSE;
+
+  digest = r_alloca (hlen);
+  for (counter = 0; done < masklen; counter++) {
+    ruint8 cbuf[4];
+    rboolean ok;
+    rsize n;
+
+    cbuf[0] = (ruint8) (counter >> 24);
+    cbuf[1] = (ruint8) (counter >> 16);
+    cbuf[2] = (ruint8) (counter >> 8);
+    cbuf[3] = (ruint8) counter;
+
+    if ((md = r_msg_digest_new (mdtype)) == NULL)
+      return FALSE;
+    ok = r_msg_digest_update (md, seed, seedlen) &&
+         r_msg_digest_update (md, cbuf, sizeof (cbuf)) &&
+         r_msg_digest_get_data (md, digest, hlen, NULL);
+    r_msg_digest_free (md);
+    if (!ok)
+      return FALSE;
+
+    n = MIN (hlen, masklen - done);
+    r_memcpy (mask + done, digest, n);
+    done += n;
+  }
+
+  return TRUE;
+}
+
+/* EMSA-PSS-ENCODE (RFC 8017, 9.1.1) with sLen = hLen and MGF1(@mdtype).
+ * @mhash is the message digest; @em receives @emlen octets (the encoded
+ * message for an @embits-bit representative). */
+static RCryptoResult
+r_rsa_emsa_pss_encode (RPrng * prng, RMsgDigestType mdtype,
+    const ruint8 * mhash, rsize hlen, rsize embits, ruint8 * em, rsize emlen)
+{
+  static const ruint8 zeros8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+  rsize slen = hlen, dblen, nbits;
+  ruint8 * salt, * db, * dbmask, * h;
+  RMsgDigest * md;
+  rboolean ok;
+  rsize i;
+
+  /* emLen must hold maskedDB(dblen) || H(hlen) || 0xbc, and DB must hold
+   * PS || 0x01 || salt. */
+  if (R_UNLIKELY (emlen < hlen + slen + 2))
+    return R_CRYPTO_BUFFER_TOO_SMALL;
+  dblen = emlen - hlen - 1;
+
+  salt = r_alloca (slen);
+  if (R_UNLIKELY (!r_prng_fill (prng, salt, slen)))
+    return R_CRYPTO_ERROR;
+
+  /* H = Hash(0x00^8 || mHash || salt), written in place at em + dblen. */
+  h = em + dblen;
+  if ((md = r_msg_digest_new (mdtype)) == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
+  ok = r_msg_digest_update (md, zeros8, sizeof (zeros8)) &&
+       r_msg_digest_update (md, mhash, hlen) &&
+       r_msg_digest_update (md, salt, slen) &&
+       r_msg_digest_get_data (md, h, hlen, NULL);
+  r_msg_digest_free (md);
+  if (R_UNLIKELY (!ok))
+    return R_CRYPTO_SIGN_FAILED;
+
+  /* DB = 0x00^(dblen-slen-1) || 0x01 || salt. */
+  db = r_alloca (dblen);
+  r_memset (db, 0, dblen - slen - 1);
+  db[dblen - slen - 1] = 0x01;
+  r_memcpy (db + dblen - slen, salt, slen);
+
+  /* maskedDB = DB xor MGF1(H, dblen), written to em[0..dblen). */
+  dbmask = r_alloca (dblen);
+  if (R_UNLIKELY (!r_rsa_mgf1 (mdtype, h, hlen, dbmask, dblen)))
+    return R_CRYPTO_SIGN_FAILED;
+  for (i = 0; i < dblen; i++)
+    em[i] = db[i] ^ dbmask[i];
+
+  /* Clear the leftmost 8*emLen - emBits bits of the leftmost octet. */
+  nbits = 8 * emlen - embits;
+  if (nbits > 0)
+    em[0] &= (ruint8) (0xff >> nbits);
+
+  em[emlen - 1] = 0xbc;
+  return R_CRYPTO_OK;
+}
+
+/* EMSA-PSS-VERIFY (RFC 8017, 9.1.2), counterpart of the encode above. */
+static RCryptoResult
+r_rsa_emsa_pss_verify (RMsgDigestType mdtype, const ruint8 * mhash, rsize hlen,
+    rsize embits, const ruint8 * em, rsize emlen)
+{
+  static const ruint8 zeros8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+  rsize slen = hlen, dblen, nbits;
+  const ruint8 * maskeddb, * h, * salt;
+  ruint8 * db, * dbmask, * hprime;
+  RMsgDigest * md;
+  rboolean ok;
+  rsize i;
+
+  if (R_UNLIKELY (emlen < hlen + slen + 2))
+    return R_CRYPTO_VERIFY_FAILED;
+  if (em[emlen - 1] != 0xbc)
+    return R_CRYPTO_VERIFY_FAILED;
+
+  dblen = emlen - hlen - 1;
+  maskeddb = em;
+  h = em + dblen;
+
+  /* The leftmost 8*emLen - emBits bits of maskedDB must be zero. */
+  nbits = 8 * emlen - embits;
+  if (nbits > 0 && (maskeddb[0] & (ruint8) (0xff << (8 - nbits))) != 0)
+    return R_CRYPTO_VERIFY_FAILED;
+
+  /* DB = maskedDB xor MGF1(H, dblen), then clear the same leftmost bits. */
+  dbmask = r_alloca (dblen);
+  if (R_UNLIKELY (!r_rsa_mgf1 (mdtype, h, hlen, dbmask, dblen)))
+    return R_CRYPTO_VERIFY_FAILED;
+  db = r_alloca (dblen);
+  for (i = 0; i < dblen; i++)
+    db[i] = maskeddb[i] ^ dbmask[i];
+  if (nbits > 0)
+    db[0] &= (ruint8) (0xff >> nbits);
+
+  /* DB must be 0x00^(dblen-slen-1) || 0x01 || salt. */
+  for (i = 0; i < dblen - slen - 1; i++)
+    if (db[i] != 0)
+      return R_CRYPTO_VERIFY_FAILED;
+  if (db[dblen - slen - 1] != 0x01)
+    return R_CRYPTO_VERIFY_FAILED;
+  salt = db + dblen - slen;
+
+  /* H' = Hash(0x00^8 || mHash || salt) must equal H. */
+  hprime = r_alloca (hlen);
+  if ((md = r_msg_digest_new (mdtype)) == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
+  ok = r_msg_digest_update (md, zeros8, sizeof (zeros8)) &&
+       r_msg_digest_update (md, mhash, hlen) &&
+       r_msg_digest_update (md, salt, slen) &&
+       r_msg_digest_get_data (md, hprime, hlen, NULL);
+  r_msg_digest_free (md);
+  if (R_UNLIKELY (!ok))
+    return R_CRYPTO_VERIFY_FAILED;
+
+  return (r_memcmp (hprime, h, hlen) == 0) ? R_CRYPTO_OK : R_CRYPTO_VERIFY_FAILED;
+}
+
+static RCryptoResult
+r_rsa_builtin_pss_sign (rconstpointer state, RPrng * prng,
+    RMsgDigestType mdtype, const ruint8 * hash, rsize hlen,
+    ruint8 * sig, rsize size)
+{
+  const RRsaBuiltin * pk = state;
+  rsize embits = r_mpint_bits_used (pk->n) - 1;
+  rsize emlen = (embits + 7) / 8;
+  RCryptoResult ret;
+  ruint8 * em;
+
+  if (R_UNLIKELY (emlen > size))
+    return R_CRYPTO_BUFFER_TOO_SMALL;
+
+  em = r_alloca (size);
+  r_memset (em, 0, size - emlen);
+  if ((ret = r_rsa_emsa_pss_encode (prng, mdtype, hash, hlen, embits,
+          em + (size - emlen), emlen)) != R_CRYPTO_OK)
+    return ret;
+  if ((ret = r_rsa_builtin_check_em (pk, em, size)) != R_CRYPTO_OK)
+    return ret;
+  return r_rsa_builtin_private_op (state, prng, em, sig, size);
+}
+
+static RCryptoResult
+r_rsa_builtin_pss_verify (rconstpointer state, RMsgDigestType mdtype,
+    const ruint8 * hash, rsize hlen, const ruint8 * sig, rsize size)
+{
+  const RRsaBuiltin * pk = state;
+  rsize embits = r_mpint_bits_used (pk->n) - 1;
+  rsize emlen = (embits + 7) / 8;
+  RCryptoResult ret;
+  ruint8 * em;
+
+  if (R_UNLIKELY (emlen > size))
+    return R_CRYPTO_VERIFY_FAILED;
+
+  em = r_alloca (size);
+  if ((ret = r_rsa_builtin_public_op (state, sig, em, size)) != R_CRYPTO_OK)
+    return ret;
+  return r_rsa_emsa_pss_verify (mdtype, hash, hlen, embits, em + (size - emlen), emlen);
+}
+
 /* Find primes p and q with n = pq of exactly bits and
  * GCD (e, (p - 1) * (q - 1)) == 1, then derive d and the CRT values. */
 static rboolean
@@ -367,6 +695,12 @@ static const RRsaOps g__r_rsa_builtin_ops = {
   r_rsa_builtin_setup,
   r_rsa_builtin_public_op,
   r_rsa_builtin_private_op,
+  r_rsa_builtin_pkcs1_encrypt,
+  r_rsa_builtin_pkcs1_decrypt,
+  r_rsa_builtin_pkcs1_sign,
+  r_rsa_builtin_pkcs1_recover,
+  r_rsa_builtin_pss_sign,
+  r_rsa_builtin_pss_verify,
 };
 
 const RRsaOps *

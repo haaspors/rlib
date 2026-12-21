@@ -84,7 +84,7 @@ RTEST_END;
 RTEST (rcryptobackend, error_queue, RTEST_FAST)
 {
   static const ruint8 one = 1;
-  ruint8 key[32] = { 1 }, iv[12] = { 0 }, data[16] = { 0 }, out[64], tag[16];
+  ruint8 key[32] = { 1 }, iv[12] = { 0 }, data[16] = { 0 }, out[64], tag[16], rsa[128];
   const ruint8 * pub;
   RCryptoCipher * cipher;
   RCryptoKey * a, * b;
@@ -129,6 +129,24 @@ RTEST (rcryptobackend, error_queue, RTEST_FAST)
 
   /* Q = G has an odd y, so the even one that is tried first is refused. */
   r_assert_cmpptr ((a = r_ecdh_priv_key_new (R_ECURVE_ID_SECP256R1, NULL, 0, &one, 1)), !=, NULL);
+  r_crypto_key_unref (a);
+
+  r_assert_cmpptr (r_rsa_priv_key_new_gen (256, 0x10001, prng), ==, NULL);
+  r_assert_cmpptr ((a = r_rsa_priv_key_new_gen (1024, 0x10001, prng)), !=, NULL);
+  r_memset (rsa, 0x55, sizeof (rsa));
+  rsa[0] = 0x00;
+  rsa[1] = 0x03;
+  n = sizeof (rsa);
+  r_assert_cmpint (r_rsa_raw_encrypt (a, prng, rsa, sizeof (rsa), rsa, &n), ==, R_CRYPTO_OK);
+  n = sizeof (rsa);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_decrypt (a, rsa, sizeof (rsa), rsa, &n), ==, R_CRYPTO_INVALID_PADDING);
+  n = sizeof (rsa);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_sign_hash (a, prng, key, 32, rsa, &n), ==, R_CRYPTO_OK);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_verify_hash (a, iv, 12, rsa, n), ==, R_CRYPTO_VERIFY_FAILED);
+  n = sizeof (rsa);
+  r_assert_cmpint (r_rsa_pss_sign_hash (a, prng, R_MSG_DIGEST_TYPE_SHA256, key, 32, rsa, &n), ==, R_CRYPTO_OK);
+  key[0] ^= 1;
+  r_assert_cmpint (r_rsa_pss_verify_hash (a, R_MSG_DIGEST_TYPE_SHA256, key, 32, rsa, n), ==, R_CRYPTO_VERIFY_FAILED);
   r_crypto_key_unref (a);
 
   r_prng_unref (prng);
