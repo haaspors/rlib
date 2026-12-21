@@ -150,6 +150,7 @@ if get_option('crypto_backend') == 'openssl'
 else
   rlib_sources += [
     'crypto/builtin/raes.c',
+    'crypto/builtin/rchacha20.c',
     'crypto/builtin/rchacha20poly1305.c',
     'crypto/builtin/rcipher.c',
     'crypto/builtin/rdh.c',
