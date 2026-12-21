@@ -87,6 +87,29 @@ R_API_HIDDEN const RHmacOps * r_hmac_openssl_ops (void);
 R_API_HIDDEN const RHmacOps * r_hmac_builtin_ops (void);
 #endif
 
+#define R_KDF_MAX_HASH    64    /* SHA-512, the largest digest here */
+
+/* PBKDF2 (RFC 8018) and HKDF (RFC 5869) over HMAC. The front-end has checked
+ * the arguments: the buffers are set, the digest has a non-zero size, and an
+ * HKDF output is at most 255 digests long. hkdf_extract writes the digest
+ * size. */
+typedef struct {
+  rboolean (*pbkdf2) (RMsgDigestType prf, const ruint8 * password,
+      rsize passlen, const ruint8 * salt, rsize saltlen, ruint iterations,
+      ruint8 * out, rsize outlen);
+  rboolean (*hkdf_extract) (RMsgDigestType hash, const ruint8 * salt,
+      rsize saltlen, const ruint8 * ikm, rsize ikmlen, ruint8 * prk);
+  rboolean (*hkdf_expand) (RMsgDigestType hash, const ruint8 * prk,
+      rsize prklen, const ruint8 * info, rsize infolen, ruint8 * out,
+      rsize outlen);
+} RKdfOps;
+
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+R_API_HIDDEN const RKdfOps * r_kdf_openssl_ops (void);
+#else
+R_API_HIDDEN const RKdfOps * r_kdf_builtin_ops (void);
+#endif
+
 /* Ciphers. The front-end allocates statesize bytes zeroed after its header
  * and calls setup once with the key. The operations take the state const:
  * a cipher can be shared between threads, so a backend keeps per-call state

@@ -57,7 +57,7 @@ R_BEGIN_DECLS
  * @param outlen      Number of key bytes to derive; must be > 0.
  * @return @c TRUE on success; @c FALSE on invalid arguments (a @c NULL
  *         pointer, zero @p iterations or @p outlen, or a @p prf with no
- *         fixed output size).
+ *         fixed output size), or when the crypto backend can't derive it.
  */
 R_API rboolean r_kdf_pbkdf2 (RMsgDigestType prf,
     const ruint8 * password, rsize passlen,
@@ -79,7 +79,8 @@ R_API rboolean r_kdf_pbkdf2 (RMsgDigestType prf,
  * @param prk     Destination for the PRK, exactly
  *                @ref r_msg_digest_type_size (@p hash) bytes.
  * @return @c TRUE on success; @c FALSE on invalid arguments (a required
- *         @c NULL pointer or a @p hash with no fixed output size).
+ *         @c NULL pointer or a @p hash with no fixed output size), or when
+ *         the crypto backend can't derive it.
  */
 R_API rboolean r_hkdf_extract (RMsgDigestType hash,
     const ruint8 * salt, rsize saltlen,
@@ -96,13 +97,14 @@ R_API rboolean r_hkdf_extract (RMsgDigestType hash,
  * @param prklen  Length of @p prk in bytes.
  * @param info    Optional context/application info; may be @c NULL (with
  *                @p infolen 0).
- * @param infolen Length of @p info in bytes.
+ * @param infolen Length of @p info in bytes. OpenSSL 3.5 takes no more
+ *                than 32 KiB.
  * @param out     Destination buffer for @p outlen bytes.
  * @param outlen  Number of bytes to derive; must be > 0 and at most
  *                @c 255 * @c HashLen.
  * @return @c TRUE on success; @c FALSE on invalid arguments (a required
  *         @c NULL pointer, zero or oversized @p outlen, or a @p hash with no
- *         fixed output size).
+ *         fixed output size), or when the crypto backend can't derive it.
  */
 R_API rboolean r_hkdf_expand (RMsgDigestType hash,
     const ruint8 * prk, rsize prklen,
