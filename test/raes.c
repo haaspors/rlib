@@ -849,3 +849,152 @@ RTEST (raes, key_wrap_failures, RTEST_FAST)
   r_crypto_cipher_unref (cipher);
 }
 RTEST_END;
+
+RTEST (raes, reused_cipher_matches_fresh, RTEST_FAST)
+{
+  static const RCryptoCipherMode modes[] = {
+    R_CRYPTO_CIPHER_MODE_CBC, R_CRYPTO_CIPHER_MODE_CTR,
+    R_CRYPTO_CIPHER_MODE_CFB, R_CRYPTO_CIPHER_MODE_OFB,
+  };
+  static const rsize sizes[] = { 5, 16, 21, 64, 3, 48 };
+  ruint8 key[16], in[64], a[64], b[64], iva[16], ivb[16], tag[16], badtag[16];
+  RCryptoCipher * c, * fresh;
+  rsize m, i;
+
+  for (i = 0; i < sizeof (in); i++)
+    in[i] = (ruint8) (i * 7 + 1);
+  for (i = 0; i < sizeof (key); i++)
+    key[i] = (ruint8) (i + 0x40);
+
+  for (m = 0; m < R_N_ELEMENTS (modes); m++) {
+    r_assert_cmpptr ((c = r_cipher_aes_new (modes[m], 128, key)), !=, NULL);
+    for (i = 0; i < R_N_ELEMENTS (sizes); i++) {
+      if (modes[m] == R_CRYPTO_CIPHER_MODE_CBC && sizes[i] % 16 != 0)
+        continue;
+      r_assert_cmpptr ((fresh = r_cipher_aes_new (modes[m], 128, key)), !=, NULL);
+      r_memset (iva, (int) i, sizeof (iva));
+      r_memset (ivb, (int) i, sizeof (ivb));
+      r_assert_cmpint (r_crypto_cipher_encrypt (c, a, sizes[i], in, iva, 16), ==, R_CRYPTO_CIPHER_OK);
+      r_assert_cmpint (r_crypto_cipher_encrypt (fresh, b, sizes[i], in, ivb, 16), ==, R_CRYPTO_CIPHER_OK);
+      r_assert_cmpmem (a, ==, b, sizes[i]);
+      r_assert_cmpmem (iva, ==, ivb, 16);
+      r_memset (iva, (int) i, sizeof (iva));
+      r_assert_cmpint (r_crypto_cipher_decrypt (c, b, sizes[i], a, iva, 16), ==, R_CRYPTO_CIPHER_OK);
+      r_assert_cmpmem (b, ==, in, sizes[i]);
+      r_crypto_cipher_unref (fresh);
+    }
+    r_crypto_cipher_unref (c);
+  }
+
+  r_assert_cmpptr ((c = r_cipher_aes_new (R_CRYPTO_CIPHER_MODE_GCM, 128, key)), !=, NULL);
+  r_assert_cmpptr ((fresh = r_cipher_aes_new (R_CRYPTO_CIPHER_MODE_GCM, 128, key)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (sizes); i++) {
+    r_memset (iva, (int) i, 12);
+    r_assert_cmpint (r_crypto_cipher_encrypt_aead (c, a, sizes[i], in, key, 5, iva, 12, tag, 16), ==, R_CRYPTO_CIPHER_OK);
+    r_assert_cmpint (r_crypto_cipher_encrypt_aead (fresh, b, sizes[i], in, key, 5, iva, 12, badtag, 16), ==, R_CRYPTO_CIPHER_OK);
+    r_assert_cmpmem (a, ==, b, sizes[i]);
+    r_assert_cmpmem (tag, ==, badtag, 16);
+    badtag[0] ^= 1;
+    r_assert_cmpint (r_crypto_cipher_decrypt_aead (c, b, sizes[i], a, key, 5, iva, 12, badtag, 16), ==, R_CRYPTO_CIPHER_AUTH_FAILED);
+    r_assert_cmpint (r_crypto_cipher_decrypt_aead (c, b, sizes[i], a, key, 5, iva, 12, tag, 16), ==, R_CRYPTO_CIPHER_OK);
+    r_assert_cmpmem (b, ==, in, sizes[i]);
+  }
+  r_crypto_cipher_unref (fresh);
+  r_crypto_cipher_unref (c);
+
+  r_assert_cmpptr ((c = r_cipher_aes_new (R_CRYPTO_CIPHER_MODE_ECB, 128, key)), !=, NULL);
+  r_assert_cmpptr ((fresh = r_cipher_aes_new (R_CRYPTO_CIPHER_MODE_ECB, 128, key)), !=, NULL);
+  for (i = 0; i < 4; i++) {
+    r_assert (r_cipher_aes_ecb_encrypt_block (c, a, in + 16 * i));
+    r_assert (r_cipher_aes_ecb_encrypt_block (fresh, b, in + 16 * i));
+    r_assert_cmpmem (a, ==, b, 16);
+    r_assert (r_cipher_aes_ecb_decrypt_block (c, b, a));
+    r_assert_cmpmem (b, ==, in + 16 * i, 16);
+  }
+  r_crypto_cipher_unref (fresh);
+  r_crypto_cipher_unref (c);
+}
+RTEST_END;
+
+typedef RCryptoCipher * (*RTestAeadNew) (const ruint8 * key);
+
+static const struct {
+  RTestAeadNew cipher_new;
+  rsize tagsize;
+} aead_reuse_data[] = {
+  { r_cipher_aes_128_gcm_new, 16 },
+  { r_cipher_aes_128_gcm_new, 12 },
+  { r_cipher_chacha20_poly1305_new, 16 },
+};
+
+/* One cipher through sizes with and without a payload, in place, and after
+ * a failed tag. */
+RTEST_LOOP (raes, reused_aead_matches_fresh, RTEST_FAST, 0, R_N_ELEMENTS (aead_reuse_data))
+{
+  static const rsize sizes[] = { 64, 0, 5, 48, 1, 0, 33 };
+  const rsize tagsize = aead_reuse_data[__i].tagsize;
+  ruint8 key[32], in[64], a[64], b[64], iv[12], tag[16], freshtag[16];
+  RCryptoCipher * c, * fresh;
+  rsize i;
+
+  for (i = 0; i < sizeof (in); i++)
+    in[i] = (ruint8) (i * 7 + 1);
+  r_memset (key, 0x42, sizeof (key));
+
+  r_assert_cmpptr ((c = aead_reuse_data[__i].cipher_new (key)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (sizes); i++) {
+    r_assert_cmpptr ((fresh = aead_reuse_data[__i].cipher_new (key)), !=, NULL);
+    r_memset (iv, (int) i, sizeof (iv));
+    r_memcpy (a, in, sizeof (a));
+    r_assert_cmpint (r_crypto_cipher_encrypt_aead (c, a, sizes[i], a, key, i, iv, 12, tag, tagsize), ==, R_CRYPTO_CIPHER_OK);
+    r_assert_cmpint (r_crypto_cipher_encrypt_aead (fresh, b, sizes[i], in, key, i, iv, 12, freshtag, tagsize), ==, R_CRYPTO_CIPHER_OK);
+    r_assert_cmpmem (a, ==, b, sizes[i]);
+    r_assert_cmpmem (tag, ==, freshtag, tagsize);
+    freshtag[tagsize - 1] ^= 1;
+    r_assert_cmpint (r_crypto_cipher_decrypt_aead (c, b, sizes[i], a, key, i, iv, 12, freshtag, tagsize), ==, R_CRYPTO_CIPHER_AUTH_FAILED);
+    r_assert_cmpint (r_crypto_cipher_decrypt_aead (c, a, sizes[i], a, key, i, iv, 12, tag, tagsize), ==, R_CRYPTO_CIPHER_OK);
+    r_assert_cmpmem (a, ==, in, sizeof (a));
+    r_crypto_cipher_unref (fresh);
+  }
+  r_crypto_cipher_unref (c);
+}
+RTEST_END;
+
+/* Returns NULL when every round trip on the shared cipher came out right. */
+static rpointer
+shared_cipher_thread (rpointer data)
+{
+  static const ruint8 in[48] = { 1, 2, 3 };
+  RCryptoCipher * c = data;
+  ruint8 out[48], iv[12], tag[16];
+  ruint i;
+
+  for (i = 0; i < 500; i++) {
+    r_memset (iv, (int) (i & 0xff), sizeof (iv));
+    if (r_crypto_cipher_encrypt_aead (c, out, sizeof (out), in, NULL, 0,
+          iv, 12, tag, 16) != R_CRYPTO_CIPHER_OK ||
+        r_crypto_cipher_decrypt_aead (c, out, sizeof (out), out, NULL, 0,
+          iv, 12, tag, 16) != R_CRYPTO_CIPHER_OK ||
+        r_memcmp (in, out, sizeof (in)) != 0)
+      return RUINT_TO_POINTER (1);
+  }
+  return NULL;
+}
+
+RTEST (raes, shared_between_threads, RTEST_FAST)
+{
+  ruint8 key[16] = { 0x42 };
+  RThread * threads[4];
+  RCryptoCipher * c;
+  rsize i;
+
+  r_assert_cmpptr ((c = r_cipher_aes_128_gcm_new (key)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (threads); i++)
+    r_assert_cmpptr ((threads[i] = r_thread_new ("raes", shared_cipher_thread, c)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (threads); i++) {
+    r_assert_cmpptr (r_thread_join (threads[i]), ==, NULL);
+    r_thread_unref (threads[i]);
+  }
+  r_crypto_cipher_unref (c);
+}
+RTEST_END;
