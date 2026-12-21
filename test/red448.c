@@ -189,6 +189,29 @@ RTEST (red448, verify_pub_at_low_order_point_fails, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (red448, rejects_non_canonical_last_octet, RTEST_FAST)
+{
+  ruint8 pub[57], sig[114];
+  RCryptoKey * key;
+  ruint b;
+
+  /* RFC 8032 5.2.3: the low seven bits of the last octet belong to y, and
+   * any of them set makes y >= p. */
+  for (b = 0; b < 7; b++) {
+    r_memcpy (pub, t2_pub, sizeof (pub));
+    pub[56] |= (ruint8) (1u << b);
+    r_assert_cmpptr (r_ed448_pub_key_new (pub, sizeof (pub)), ==, NULL);
+  }
+
+  r_assert_cmpptr ((key = r_ed448_pub_key_new (t2_pub, sizeof (t2_pub))), !=, NULL);
+  r_memcpy (sig, t2_sig, sizeof (sig));
+  sig[56] |= 0x01;
+  r_assert_cmpint (r_ed448_verify (key, t2_msg, sizeof (t2_msg), sig, sizeof (sig)),
+      ==, R_CRYPTO_INVAL);
+  r_crypto_key_unref (key);
+}
+RTEST_END;
+
 RTEST (red448, verify_rejects_tampered_signature, RTEST_FAST)
 {
   RCryptoKey * pub = r_ed448_pub_key_new (t2_pub, 57);

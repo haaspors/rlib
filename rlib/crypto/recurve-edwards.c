@@ -836,6 +836,11 @@ r_ecurve_edwards_point_decode (REcurveEdwardsPoint * out,
   r_memcpy (y_bytes, in, curve->encoding_bytes);
   sign_bit = (y_bytes[curve->encoding_bytes - 1] & 0x80u) != 0;
   y_bytes[curve->encoding_bytes - 1] &= 0x7fu;
+  /* edwards448 encodes y in a byte of its own past coord_bytes; any bit of
+   * it set makes y >= p, which the comparison below never sees. */
+  if (curve->encoding_bytes > curve->coord_bytes &&
+      y_bytes[curve->encoding_bytes - 1] != 0)
+    return FALSE;
 
   r_edwards_mpint_init_from_le (&y_mp, y_bytes, curve->coord_bytes);
   /* Reject non-canonical y >= p. */
