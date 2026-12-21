@@ -637,6 +637,9 @@ r_rsa_builtin_pss_verify (rconstpointer state, RMsgDigestType mdtype,
   em = r_alloca (size);
   if ((ret = r_rsa_builtin_public_op (state, sig, em, size)) != R_CRYPTO_OK)
     return ret;
+  /* A modulus of 8j + 1 bits leaves an octet above the encoded message. */
+  if (size > emlen && em[0] != 0)
+    return R_CRYPTO_VERIFY_FAILED;
   return r_rsa_emsa_pss_verify (mdtype, hash, hlen, embits, em + (size - emlen), emlen);
 }
 

@@ -601,6 +601,13 @@ r_rsa_priv_key_get_qp (const RCryptoKey * key, rmpint * qp)
   return TRUE;
 }
 
+/* RFC 8017 k: the length of n in octets, which every block has. */
+static rsize
+r_rsa_modulus_size (const RRsaPubKey * key)
+{
+  return (r_mpint_bits_used (&key->n) + 7) / 8;
+}
+
 /* RFC 8017 RSAEP / RSADP require the representative in [0, n-1]; zero is
  * refused as well, since it is its own image. */
 static RCryptoResult
@@ -610,7 +617,7 @@ r_rsa_check_representative (const RRsaPubKey * key, rconstpointer data,
   RCryptoResult ret = R_CRYPTO_OK;
   rmpint x;
 
-  if (size != r_mpint_digits_used (&key->n) * sizeof (rmpint_digit))
+  if (size != r_rsa_modulus_size (key))
     return R_CRYPTO_INVAL;
 
   r_mpint_init_binary (&x, data, size);
@@ -736,7 +743,7 @@ r_rsa_pkcs1v1_5_encrypt (const RCryptoKey * key, RPrng * prng,
   if (R_UNLIKELY (data == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (out == NULL || outsize == NULL)) return R_CRYPTO_INVAL;
 
-  k = r_mpint_digits_used (&((const RRsaPubKey*)key)->n) * sizeof (rmpint_digit);
+  k = r_rsa_modulus_size ((const RRsaPubKey *)key);
   if (size > k - 11 || *outsize < k)
     return R_CRYPTO_WRONG_SIZE;
   if (key->backend == NULL)
@@ -760,7 +767,7 @@ r_rsa_pkcs1v1_5_decrypt (const RCryptoKey * key,
 
   if (R_UNLIKELY (data == NULL || out == NULL || outsize == NULL))
     return R_CRYPTO_INVAL;
-  if (size != r_mpint_digits_used (&((const RRsaPrivKey*)key)->pub.n) * sizeof (rmpint_digit))
+  if (size != r_rsa_modulus_size ((const RRsaPubKey *)key))
     return R_CRYPTO_WRONG_SIZE;
 
   if ((ret = r_rsa_check_representative ((const RRsaPubKey *)key, data, size)) != R_CRYPTO_OK)
@@ -872,7 +879,7 @@ r_rsa_pkcs1v1_5_decrypt_implicit (const RCryptoKey * key,
   if (R_UNLIKELY (data == NULL || out == NULL)) return R_CRYPTO_INVAL;
 
   pk = (const RRsaPrivKey *)key;
-  k = r_mpint_digits_used (&pk->pub.n) * sizeof (rmpint_digit);
+  k = r_rsa_modulus_size (&pk->pub);
   if (R_UNLIKELY (size != k)) return R_CRYPTO_WRONG_SIZE;
   /* PKCS#1 v1.5 requires |PS| >= 8 plus the 0x00 0x02 prefix and the
    * 0x00 separator, so the message can be at most k - 11 bytes. */
@@ -1033,7 +1040,7 @@ r_rsa_pkcs1v1_5_sign_msg_hash (const RCryptoKey * key, RPrng * prng,
   if (R_UNLIKELY (hash == NULL || hashsize == 0 || sig == NULL || sigsize == NULL))
     return R_CRYPTO_INVAL;
 
-  if (*sigsize < (k = r_crypto_key_get_bitsize (key) / 8))
+  if (*sigsize < (k = r_rsa_modulus_size ((const RRsaPubKey *)key)))
     return R_CRYPTO_BUFFER_TOO_SMALL;
   if ((oidsize = r_rsa_oid_from_msg_digest (mdtype, oidbuf)) == 0)
     return R_CRYPTO_HASH_FAILED;
@@ -1092,7 +1099,7 @@ r_rsa_pkcs1v1_5_sign_hash (const RCryptoKey * key, RPrng * prng,
   if (R_UNLIKELY (hash == NULL || hashsize == 0 || sig == NULL || sigsize == NULL))
     return R_CRYPTO_INVAL;
 
-  if (*sigsize < (k = r_crypto_key_get_bitsize (key) / 8))
+  if (*sigsize < (k = r_rsa_modulus_size ((const RRsaPubKey *)key)))
     return R_CRYPTO_BUFFER_TOO_SMALL;
   if (R_UNLIKELY (hashsize + 11 > k))
     return R_CRYPTO_BUFFER_TOO_SMALL;
@@ -1239,8 +1246,8 @@ r_rsa_pss_sign_hash (const RCryptoKey * key, RPrng * prng,
   if (R_UNLIKELY (hlen == 0 || hashsize != hlen))
     return R_CRYPTO_INVAL;
 
-  modbits = r_crypto_key_get_bitsize (key);
-  k = modbits / 8;
+  modbits = r_mpint_bits_used (&((const RRsaPubKey *)key)->n);
+  k = (modbits + 7) / 8;
   embits = modbits - 1;
   emlen = (embits + 7) / 8;
   if (R_UNLIKELY (*sigsize < k))
@@ -1272,8 +1279,8 @@ r_rsa_pss_verify_hash (const RCryptoKey * key,
   if (R_UNLIKELY (hlen == 0 || hashsize != hlen))
     return R_CRYPTO_INVAL;
 
-  modbits = r_crypto_key_get_bitsize (key);
-  k = modbits / 8;
+  modbits = r_mpint_bits_used (&((const RRsaPubKey *)key)->n);
+  k = (modbits + 7) / 8;
   embits = modbits - 1;
   emlen = (embits + 7) / 8;
   if (R_UNLIKELY (sigsize != k || emlen > k))
