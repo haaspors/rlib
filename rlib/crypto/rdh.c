@@ -291,12 +291,10 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
 {
   RDhPrivKey * ret;
   rmpint p_2;
-  rsize pbytes;
-  ruint8 * xbuf;
 
   if (R_UNLIKELY (p == NULL || g == NULL))
     return NULL;
-  if (R_UNLIKELY (r_mpint_cmp_i32 (p, 3) < 0))
+  if (R_UNLIKELY (r_mpint_cmp_i32 (p, 5) < 0))
     return NULL;
 
   if (prng == NULL) {
@@ -315,57 +313,13 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
   r_mpint_init (&ret->pub.y);
   r_mpint_init_secure (&ret->x);
 
+  if (ebits >= r_mpint_bits_used (p))
+    ebits = 0;
   r_mpint_init (&p_2);
   r_mpint_sub_i32 (&p_2, p, 2);
 
-  if (ebits == 0 || ebits >= r_mpint_bits_used (p)) {
-    /* Full-width: draw x of the same byte length as p, then keep
-     * resampling until 2 <= x <= p-2. With a fully-random sample on a
-     * real group this loop converges immediately. */
-    pbytes = (r_mpint_bits_used (p) + 7) / 8;
-    xbuf = r_alloca (pbytes);
-
-    for (;;) {
-      if (!r_prng_fill (prng, xbuf, pbytes)) {
-        r_memclear_secure (xbuf, pbytes);
-        r_dh_priv_key_free (ret);
-        ret = NULL;
-        r_mpint_clear (&p_2);
-        goto out;
-      }
-      r_mpint_set_binary (&ret->x, xbuf, pbytes);
-      if (r_mpint_cmp_i32 (&ret->x, 2) >= 0 && r_mpint_cmp (&ret->x, &p_2) <= 0)
-        break;
-    }
-  } else {
-    /* Short exponent: draw exactly @ebits random bits with the top bit
-     * forced set, so the exponent length - and hence the ~2^(ebits/2)
-     * kangaroo cost that bounds its security - is guaranteed. The result
-     * satisfies 2 <= x < 2^ebits < p-2 by construction, so no resampling
-     * is needed. */
-    ruint topbits = ebits & 7u;
-    pbytes = (ebits + 7) / 8;
-    xbuf = r_alloca (pbytes);
-
-    if (!r_prng_fill (prng, xbuf, pbytes)) {
-      r_memclear_secure (xbuf, pbytes);
-      r_dh_priv_key_free (ret);
-      ret = NULL;
-      r_mpint_clear (&p_2);
-      goto out;
-    }
-    if (topbits != 0)
-      xbuf[0] = (ruint8)((xbuf[0] & ((1u << topbits) - 1u)) | (1u << (topbits - 1u)));
-    else
-      xbuf[0] |= 0x80u;
-    r_mpint_set_binary (&ret->x, xbuf, pbytes);
-  }
-
-  /* xbuf held the raw private exponent; scrub it off the stack now that
-   * it lives (secure-cleared) in ret->x. */
-  r_memclear_secure (xbuf, pbytes);
-
-  if (!r_dh_ops ()->public_from_private (&ret->pub.p, &ret->pub.g, &ret->x, &ret->pub.y)) {
+  if (!r_dh_ops ()->generate (p, g, ebits, prng, &ret->x, &ret->pub.y) ||
+      r_mpint_cmp_i32 (&ret->x, 2) < 0 || r_mpint_cmp (&ret->x, &p_2) > 0) {
     r_dh_priv_key_free (ret);
     ret = NULL;
   } else {
