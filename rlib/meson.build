@@ -137,6 +137,7 @@ rlib_sources = [
 
 if get_option('crypto_backend') == 'openssl'
   rlib_sources += [
+    'crypto/openssl/rchacha20.c',
     'crypto/openssl/rcipher.c',
     'crypto/openssl/rdh.c',
     'crypto/openssl/rdsa.c',
@@ -145,6 +146,7 @@ if get_option('crypto_backend') == 'openssl'
     'crypto/openssl/rhmac.c',
     'crypto/openssl/rkdf.c',
     'crypto/openssl/rmsgdigest.c',
+    'crypto/openssl/rpoly1305.c',
     'crypto/openssl/rossl.c',
     'crypto/openssl/rrsa.c',
     'crypto/openssl/rxdh.c',
@@ -163,6 +165,7 @@ else
     'crypto/builtin/red25519.c',
     'crypto/builtin/red448.c',
     'crypto/builtin/rmsgdigest.c',
+    'crypto/builtin/rpoly1305.c',
     'crypto/builtin/rrsa.c',
     'crypto/builtin/rxdh.c',
   ]

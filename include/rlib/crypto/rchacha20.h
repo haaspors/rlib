@@ -37,17 +37,15 @@
  * @file rlib/crypto/rchacha20.h
  * @brief ChaCha20 stream cipher primitive (RFC 8439).
  *
- * A minimal, allocation-free implementation of the ChaCha20 core from
- * RFC 8439: the 20-round block function and the keystream-XOR helper
- * built on it. It uses a 256-bit key, a 96-bit nonce and a 32-bit
- * block counter.
+ * The ChaCha20 core from RFC 8439: the 20-round block function and the
+ * keystream-XOR helper built on it. It uses a 256-bit key, a 96-bit nonce
+ * and a 32-bit block counter.
  *
- * The block function and XOR helper are rlib's own low-level core, whichever
- * crypto backend is built; they back @ref r_prng_new_crypto on the builtin
- * backend and are exposed so their output can be checked directly against
- * the RFC 8439 test vectors. @ref r_cipher_chacha20_new is the same cipher
- * as an @c RCryptoCipher on the crypto backend. This header provides
- * confidentiality only.
+ * The block function and XOR helper run on the crypto backend; they back
+ * @ref r_prng_new_crypto on the builtin backend and are exposed so their
+ * output can be checked directly against the RFC 8439 test vectors.
+ * @ref r_cipher_chacha20_new is the same cipher as an @c RCryptoCipher.
+ * This header provides confidentiality only.
  */
 
 R_BEGIN_DECLS
@@ -70,8 +68,9 @@ R_BEGIN_DECLS
  * @param key     32-byte (@ref R_CHACHA20_KEY_SIZE) key.
  * @param counter Block counter; distinct counters yield distinct blocks.
  * @param nonce   12-byte (@ref R_CHACHA20_NONCE_SIZE) nonce.
+ * @return @c TRUE on success, @c FALSE if the crypto backend fails.
  */
-R_API void r_chacha20_block (ruint8 * out,
+R_API rboolean r_chacha20_block (ruint8 * out,
     const ruint8 * key, ruint32 counter, const ruint8 * nonce);
 
 /**
@@ -88,13 +87,15 @@ R_API void r_chacha20_block (ruint8 * out,
  * @param key     32-byte (@ref R_CHACHA20_KEY_SIZE) key.
  * @param counter Initial block counter.
  * @param nonce   12-byte (@ref R_CHACHA20_NONCE_SIZE) nonce.
+ * @return @c TRUE on success, @c FALSE if the crypto backend fails, which
+ *         leaves @p dst undefined.
  *
  * @warning The block counter is 32-bit, so a single (@p key, @p nonce)
  * pair yields at most 2³² blocks — 256 GiB — of keystream. The counter
  * wraps silently past that point and the keystream repeats, which is
  * catastrophic for confidentiality; split larger streams across nonces.
  */
-R_API void r_chacha20_xor (ruint8 * dst, const ruint8 * src, rsize size,
+R_API rboolean r_chacha20_xor (ruint8 * dst, const ruint8 * src, rsize size,
     const ruint8 * key, ruint32 counter, const ruint8 * nonce);
 
 /** @brief IV size of @ref r_cipher_chacha20_new, which is a 4-byte block

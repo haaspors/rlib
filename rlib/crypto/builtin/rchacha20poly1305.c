@@ -76,7 +76,7 @@ r_chacha20_poly1305_derive_key (ruint8 polykey[R_POLY1305_KEY_SIZE],
 {
   ruint8 block[R_CHACHA20_BLOCK_SIZE];
 
-  r_chacha20_block (block, key, 0, nonce);
+  r_chacha20_builtin_block (block, key, 0, nonce);
   r_memcpy (polykey, block, R_POLY1305_KEY_SIZE);
   r_memclear_secure (block, sizeof (block));
 }
@@ -97,7 +97,7 @@ r_chacha20_poly1305_builtin_encrypt (rconstpointer state,
 
   /* Payload keystream starts at block counter 1. */
   if (size > 0)
-    r_chacha20_xor (dst, data, size, key, 1, iv);
+    r_chacha20_builtin_xor (dst, data, size, key, 1, iv);
 
   {
     ruint8 tagcomputed[R_POLY1305_TAG_SIZE];
@@ -138,7 +138,7 @@ r_chacha20_poly1305_builtin_decrypt (rconstpointer state,
   }
 
   if (size > 0)
-    r_chacha20_xor (dst, data, size, key, 1, iv);
+    r_chacha20_builtin_xor (dst, data, size, key, 1, iv);
 
   r_memclear_secure (polykey, sizeof (polykey));
   return R_CRYPTO_CIPHER_OK;

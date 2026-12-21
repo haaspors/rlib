@@ -166,6 +166,37 @@ R_API_HIDDEN const RCryptoCipherOps * r_chacha20_builtin_ops (const RCryptoCiphe
 R_API_HIDDEN const RCryptoCipherOps * r_chacha20_poly1305_builtin_ops (const RCryptoCipherInfo * info);
 #endif
 
+/* Raw ChaCha20 keystream XOR (RFC 8439 section 2.4) from a block counter
+ * that wraps at 2^32, and the one-shot Poly1305 MAC (section 2.5). The
+ * builtin also has the incremental Poly1305 its ChaCha20-Poly1305 uses. */
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+R_API_HIDDEN rboolean r_chacha20_openssl_xor (ruint8 * dst, const ruint8 * src,
+    rsize size, const ruint8 * key, ruint32 counter, const ruint8 * nonce);
+R_API_HIDDEN rboolean r_poly1305_openssl_mac (ruint8 * tag, const ruint8 * msg,
+    rsize size, const ruint8 * key);
+#else
+R_API_HIDDEN void r_chacha20_builtin_block (ruint8 * out, const ruint8 * key,
+    ruint32 counter, const ruint8 * nonce);
+R_API_HIDDEN void r_chacha20_builtin_xor (ruint8 * dst, const ruint8 * src,
+    rsize size, const ruint8 * key, ruint32 counter, const ruint8 * nonce);
+R_API_HIDDEN void r_poly1305_builtin_mac (ruint8 * tag, const ruint8 * msg,
+    rsize size, const ruint8 * key);
+
+/* Radix-2^26 accumulator. */
+typedef struct {
+  ruint32 r[5];
+  ruint32 h[5];
+  ruint32 pad[4];
+  rsize leftover;
+  ruint8 buffer[16];
+  ruint8 final;
+} RPoly1305Ctx;
+
+R_API_HIDDEN void r_poly1305_init (RPoly1305Ctx * ctx, const ruint8 key[32]);
+R_API_HIDDEN void r_poly1305_update (RPoly1305Ctx * ctx, const ruint8 * m, rsize bytes);
+R_API_HIDDEN void r_poly1305_finish (RPoly1305Ctx * ctx, ruint8 mac[16]);
+#endif
+
 /* Keys. The front-end key keeps the key material, which its getters and
  * export need. A backend may add statesize bytes of state, allocated zeroed
  * by r_crypto_key_backend_init; r_crypto_key_destroy calls clear and wipes
