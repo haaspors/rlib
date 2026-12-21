@@ -61,7 +61,7 @@ RTEST_LOOP (rpoly1305, mac, RTEST_FAST, 0, R_N_ELEMENTS (mac_test_data))
       ==, sizeof (expected));
   r_assert_cmpuint (r_str_hex_to_binary (data->msg, msg, msgsize), ==, msgsize);
 
-  r_poly1305_mac (tag, msg, msgsize, key);
+  r_assert (r_poly1305_mac (tag, msg, msgsize, key));
   r_assert_cmpmem (tag, ==, expected, sizeof (expected));
 
   r_free (msg);

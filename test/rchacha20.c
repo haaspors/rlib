@@ -43,7 +43,7 @@ RTEST_LOOP (rchacha20, block, RTEST_FAST, 0, R_N_ELEMENTS (block_test_data))
   r_assert_cmpuint (r_str_hex_to_binary (data->keystream, expected, sizeof (expected)),
       ==, sizeof (expected));
 
-  r_chacha20_block (out, key, data->counter, nonce);
+  r_assert (r_chacha20_block (out, key, data->counter, nonce));
   r_assert_cmpmem (out, ==, expected, sizeof (expected));
 }
 RTEST_END;
@@ -75,11 +75,11 @@ RTEST (rchacha20, xor, RTEST_FAST)
       sizeof (expected)), ==, sizeof (expected));
 
   /* Encrypt: keystream XOR plaintext == ciphertext. */
-  r_chacha20_xor (out, (const ruint8 *) plaintext, size, key, 1, nonce);
+  r_assert (r_chacha20_xor (out, (const ruint8 *) plaintext, size, key, 1, nonce));
   r_assert_cmpmem (out, ==, expected, size);
 
   /* Decrypt is the same operation, recovering the plaintext. */
-  r_chacha20_xor (out, out, size, key, 1, nonce);
+  r_assert (r_chacha20_xor (out, out, size, key, 1, nonce));
   r_assert_cmpmem (out, ==, plaintext, size);
 }
 RTEST_END;
@@ -142,7 +142,7 @@ RTEST (rchacha20, cipher_counter_limit, RTEST_FAST)
   RCryptoCipher * cipher;
 
   r_memcpy (iv + 4, nonce, sizeof (nonce));
-  r_chacha20_block (block, key, RUINT32_MAX, nonce);
+  r_assert (r_chacha20_block (block, key, RUINT32_MAX, nonce));
 
   r_assert_cmpptr ((cipher = r_cipher_chacha20_new (key)), !=, NULL);
   r_assert_cmpint (r_crypto_cipher_encrypt (cipher, out, R_CHACHA20_BLOCK_SIZE,
@@ -151,5 +151,20 @@ RTEST (rchacha20, cipher_counter_limit, RTEST_FAST)
   r_assert_cmpint (r_crypto_cipher_encrypt (cipher, out, R_CHACHA20_BLOCK_SIZE + 1,
         zero, iv, sizeof (iv)), ==, R_CRYPTO_CIPHER_INVAL);
   r_crypto_cipher_unref (cipher);
+}
+RTEST_END;
+
+RTEST (rchacha20, xor_counter_wraps, RTEST_FAST)
+{
+  static const ruint8 nonce[R_CHACHA20_NONCE_SIZE] = { 1, 2, 3 };
+  static const ruint8 key[R_CHACHA20_KEY_SIZE] = { 7 };
+  ruint8 zero[2 * R_CHACHA20_BLOCK_SIZE + 1] = { 0 };
+  ruint8 out[sizeof (zero)], expected[3 * R_CHACHA20_BLOCK_SIZE];
+
+  r_assert (r_chacha20_block (expected, key, RUINT32_MAX, nonce));
+  r_assert (r_chacha20_block (expected + R_CHACHA20_BLOCK_SIZE, key, 0, nonce));
+  r_assert (r_chacha20_block (expected + 2 * R_CHACHA20_BLOCK_SIZE, key, 1, nonce));
+  r_assert (r_chacha20_xor (out, zero, sizeof (zero), key, RUINT32_MAX, nonce));
+  r_assert_cmpmem (out, ==, expected, sizeof (out));
 }
 RTEST_END;

@@ -35,17 +35,16 @@
  * @file rlib/crypto/rpoly1305.h
  * @brief Poly1305 one-time authenticator primitive (RFC 8439).
  *
- * A minimal, allocation-free implementation of the Poly1305 MAC from
- * RFC 8439 §2.5: given a 32-byte one-time key it authenticates an
- * arbitrary-length message into a 16-byte tag.
+ * The Poly1305 MAC from RFC 8439 §2.5, computed on the crypto backend:
+ * given a 32-byte one-time key it authenticates an arbitrary-length
+ * message into a 16-byte tag.
  *
  * Poly1305 is a *one-time* MAC — each key must authenticate exactly one
  * message. It is not a general keyed-hash; for a reusable keyed
  * authenticator use @ref r_crypto_hmac. The intended construction is
  * ChaCha20-Poly1305 (RFC 8439 §2.8), which derives a fresh one-time key
  * per message from the ChaCha20 keystream; that AEAD is provided by
- * @ref r_cipher_chacha20_poly1305_new and layers on top of this
- * primitive.
+ * @ref r_cipher_chacha20_poly1305_new.
  */
 
 R_BEGIN_DECLS
@@ -68,11 +67,13 @@ R_BEGIN_DECLS
  *              @p size is 0.
  * @param size  Number of message bytes.
  * @param key   32-byte (@ref R_POLY1305_KEY_SIZE) one-time key.
+ * @return @c TRUE on success, @c FALSE if the crypto backend fails, which
+ *         leaves @p tag undefined.
  *
  * @warning The key is single-use. Authenticating two different messages
  * under the same key lets an attacker forge tags.
  */
-R_API void r_poly1305_mac (ruint8 tag[R_POLY1305_TAG_SIZE],
+R_API rboolean r_poly1305_mac (ruint8 tag[R_POLY1305_TAG_SIZE],
     const ruint8 * msg, rsize size, const ruint8 key[R_POLY1305_KEY_SIZE]);
 
 R_END_DECLS
