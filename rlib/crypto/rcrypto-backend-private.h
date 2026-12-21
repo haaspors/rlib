@@ -267,7 +267,10 @@ R_API_HIDDEN const RRsaOps * r_rsa_builtin_ops (void);
  * and private values, which stay valid for the lifetime of the state. The
  * front-end has checked that peer_y is in (1, p-1); derive writes the
  * shared secret left-padded to size, the byte length of p.
- * public_from_private computes y = g^x mod p. */
+ * public_from_private computes y = g^x mod p. generate makes a fresh x in
+ * [2, p-2] and its y into an initialised x and y. A non-zero ebits, below the width of p,
+ * asks for a short x of about ebits bits, or longer; it is only set for
+ * the named groups. generate may ignore prng. */
 typedef struct {
   const rmpint * p;
   const rmpint * g;
@@ -277,6 +280,8 @@ typedef struct {
 
 typedef struct {
   RCryptoKeyBackend base;
+  rboolean (*generate) (const rmpint * p, const rmpint * g, ruint ebits,
+      RPrng * prng, rmpint * x, rmpint * y);
   rboolean (*public_from_private) (const rmpint * p, const rmpint * g,
       const rmpint * x, rmpint * y);
   rboolean (*setup) (rpointer state, const RDhKeyParams * params);

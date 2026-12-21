@@ -280,6 +280,13 @@ RTEST (rdh, gen_named_roundtrip, RTEST_SLOW)
   r_assert_cmpptr ((b_priv = r_dh_priv_key_new_gen_named (R_DH_GROUP_FFDHE_2048, prng)),
       !=, NULL);
 
+  /* Named groups use a short exponent. */
+  r_mpint_init (&y);
+  r_assert (r_dh_priv_key_get_x (a_priv, &y));
+  r_assert_cmpuint (r_mpint_bits_used (&y), >=, 160);
+  r_assert_cmpuint (r_mpint_bits_used (&y), <=, 256);
+  r_mpint_clear (&y);
+
   /* Public-only view for the peer; reuse the priv key's (p, g). */
   {
     rmpint p, g;
@@ -460,5 +467,25 @@ RTEST (rdh, compute_shared_rejects_degenerate_secret, RTEST_FAST)
   r_mpint_clear (&g);
   r_mpint_clear (&x);
   r_mpint_clear (&y);
+}
+RTEST_END;
+
+RTEST (rdh, gen_full_width_on_named_group, RTEST_SLOW)
+{
+  RCryptoKey * key;
+  RPrng * prng;
+  rmpint p, g, x;
+
+  r_mpint_init (&x);
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert (r_dh_named_group_get_params (R_DH_GROUP_FFDHE_2048, &p, &g));
+  r_assert_cmpptr ((key = r_dh_priv_key_new_gen (&p, &g, prng)), !=, NULL);
+  r_assert (r_dh_priv_key_get_x (key, &x));
+  r_assert_cmpuint (r_mpint_bits_used (&x), >, 2000);
+  r_crypto_key_unref (key);
+  r_prng_unref (prng);
+  r_mpint_clear (&x);
+  r_mpint_clear (&g);
+  r_mpint_clear (&p);
 }
 RTEST_END;

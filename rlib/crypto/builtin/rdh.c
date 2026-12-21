@@ -19,6 +19,9 @@
 #include "config.h"
 #include "../rcrypto-backend-private.h"
 
+#include <rlib/rmem.h>
+#include <rlib/rrand.h>
+
 typedef struct {
   const rmpint * p;
   const rmpint * x;
@@ -57,8 +60,51 @@ r_dh_builtin_public_from_private (const rmpint * p, const rmpint * g,
   return r_mpint_expmod (y, g, x, p);
 }
 
+static rboolean
+r_dh_builtin_generate (const rmpint * p, const rmpint * g, ruint ebits,
+    RPrng * prng, rmpint * x, rmpint * y)
+{
+  rsize xbytes;
+  ruint8 * xbuf;
+  rboolean ok;
+  rmpint p_2;
+
+  if (ebits == 0) {
+    /* Full width: draw x of the byte length of p and resample until
+     * 2 <= x <= p-2. On a real group this converges immediately. */
+    xbytes = (r_mpint_bits_used (p) + 7) / 8;
+    xbuf = r_alloca (xbytes);
+    r_mpint_init (&p_2);
+    r_mpint_sub_i32 (&p_2, p, 2);
+    while ((ok = r_prng_fill (prng, xbuf, xbytes))) {
+      r_mpint_set_binary (x, xbuf, xbytes);
+      if (r_mpint_cmp_i32 (x, 2) >= 0 && r_mpint_cmp (x, &p_2) <= 0)
+        break;
+    }
+    r_mpint_clear (&p_2);
+  } else {
+    /* Short exponent: exactly ebits random bits with the top bit set, so
+     * the exponent length, and the ~2^(ebits/2) kangaroo cost that bounds
+     * its security, is guaranteed. */
+    ruint topbits = ebits & 7u;
+    xbytes = (ebits + 7) / 8;
+    xbuf = r_alloca (xbytes);
+    if ((ok = r_prng_fill (prng, xbuf, xbytes))) {
+      if (topbits != 0)
+        xbuf[0] = (ruint8)((xbuf[0] & ((1u << topbits) - 1u)) | (1u << (topbits - 1u)));
+      else
+        xbuf[0] |= 0x80u;
+      r_mpint_set_binary (x, xbuf, xbytes);
+    }
+  }
+
+  r_memclear_secure (xbuf, xbytes);
+  return ok && r_dh_builtin_public_from_private (p, g, x, y);
+}
+
 static const RDhOps g__r_dh_builtin_ops = {
   { sizeof (RDhBuiltin), NULL },
+  r_dh_builtin_generate,
   r_dh_builtin_public_from_private,
   r_dh_builtin_setup,
   r_dh_builtin_derive,
