@@ -36,8 +36,9 @@
  *     HMAC(K, m) = H( (K' XOR opad) || H( (K' XOR ipad) || m ) )
  *
  * with @c K' the secret key padded / hashed to the underlying
- * digest's block size. rlib accepts any @ref RMsgDigestType for @c H
- * (SHA-1, the SHA-2 family, ...); the cost of HMAC is roughly two
+ * digest's block size. The crypto backend computes it, for any
+ * @ref RMsgDigestType it supports for @c H (SHA-1, the SHA-2 family, ...);
+ * the cost of HMAC is roughly two
  * digest computations on top of the input length.
  *
  * Typical use mirrors @ref r_msg_digest's absorb / squeeze cycle:
@@ -81,13 +82,15 @@ typedef struct RHmac       RHmac;
 /**
  * @brief Create a new HMAC state keyed by @p key.
  *
- * @param type     Underlying hash function (any @ref RMsgDigestType).
+ * @param type     Underlying hash function, a fixed-size @ref RMsgDigestType
+ *                 the crypto backend provides.
  * @param key      Secret key bytes.
  * @param keysize  Length of @p key in bytes; may be larger or smaller
  *                 than the hash block size (RFC 2104 prescribes how
  *                 each case is handled).
  * @return New @c RHmac on success, or @c NULL if @p type is
- *         unsupported or allocation failed. Free with
+ *         unsupported, the crypto backend cannot key an HMAC with it, or
+ *         allocation failed. Free with
  *         @ref r_hmac_free.
  */
 R_API RHmac * r_hmac_new (RMsgDigestType type, rconstpointer key, rsize keysize) R_ATTR_MALLOC;
@@ -124,7 +127,8 @@ R_API rboolean r_hmac_update (RHmac * hmac, rconstpointer data, rsize size);
  * @param out   Optional out-parameter receiving the number of bytes
  *              written. Pass @c NULL to ignore.
  * @return @c TRUE on success. The state becomes finalised; further
- *         @ref r_hmac_update calls fail until @ref r_hmac_reset.
+ *         @ref r_hmac_update calls fail until @ref r_hmac_reset, and
+ *         repeated calls return the same tag.
  */
 R_API rboolean r_hmac_get_data (RHmac * hmac, ruint8 * data, rsize size, rsize * out);
 

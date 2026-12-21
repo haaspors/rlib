@@ -19,47 +19,59 @@
 #include "config.h"
 #include <rlib/crypto/rhmac.h>
 
+#include "rcrypto-backend-private.h"
+
 #include <rlib/rmem.h>
 #include <rlib/rstr.h>
 
+#define R_HMAC_MAX_SIZE   64
+
+/* The backend state follows the header, 16-byte aligned. A finished MAC
+ * is kept so it can be read more than once. */
 struct RHmac {
-  RMsgDigest * inner;
-  RMsgDigest * outer;
-  ruint32 * keyblock;
-  rsize blocksize;
+  const RHmacOps * ops;
+  rsize size;
+  rsize allocsize;
+  rboolean failed;
+  rboolean final;
+  ruint8 mac[R_HMAC_MAX_SIZE];
 };
+
+#define R_HMAC_HDR_SIZE   ((sizeof (RHmac) + 15) & ~(rsize) 15)
+#define R_HMAC_STATE(h)   ((rpointer) ((ruint8 *) (h) + R_HMAC_HDR_SIZE))
+
+static const RHmacOps *
+r_hmac_ops (void)
+{
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  return r_hmac_openssl_ops ();
+#else
+  return r_hmac_builtin_ops ();
+#endif
+}
 
 RHmac *
 r_hmac_new (RMsgDigestType type, rconstpointer key, rsize keysize)
 {
+  const RHmacOps * ops = r_hmac_ops ();
   RHmac * hmac;
+  rsize size, allocsize;
 
   if (R_UNLIKELY (key == NULL && keysize > 0))
     return NULL;
+  if ((size = r_msg_digest_type_size (type)) == 0 || size > R_HMAC_MAX_SIZE)
+    return NULL;
 
-  if ((hmac = r_mem_new0 (RHmac)) != NULL) {
-    hmac->inner = r_msg_digest_new (type);
-    hmac->outer = r_msg_digest_new (type);
-    if (hmac->inner == NULL || hmac->outer == NULL) {
+  allocsize = R_HMAC_HDR_SIZE + ops->statesize;
+  if ((hmac = r_malloc0 (allocsize)) != NULL) {
+    hmac->ops = ops;
+    hmac->size = size;
+    hmac->allocsize = allocsize;
+    if (!ops->setup (R_HMAC_STATE (hmac), type, key, keysize) ||
+        !ops->init (R_HMAC_STATE (hmac))) {
       r_hmac_free (hmac);
       return NULL;
     }
-
-    hmac->blocksize = r_msg_digest_blocksize (hmac->inner);
-    hmac->keyblock = r_malloc0 (hmac->blocksize);
-    if (hmac->blocksize == 0 || hmac->keyblock == NULL) {
-      r_hmac_free (hmac);
-      return NULL;
-    }
-
-    if (keysize > hmac->blocksize) {
-      r_msg_digest_update (hmac->inner, key, keysize);
-      r_msg_digest_get_data (hmac->inner, (ruint8 *)hmac->keyblock, hmac->blocksize, NULL);
-    } else {
-      r_memcpy (hmac->keyblock, key, keysize);
-    }
-
-    r_hmac_reset (hmac);
   }
 
   return hmac;
@@ -69,13 +81,8 @@ void
 r_hmac_free (RHmac * hmac)
 {
   if (hmac != NULL) {
-    r_msg_digest_free (hmac->inner);
-    r_msg_digest_free (hmac->outer);
-    if (hmac->keyblock != NULL) {
-      /* keyblock holds the post-hash or zero-padded HMAC key. */
-      r_memclear_secure (hmac->keyblock, hmac->blocksize);
-      r_free (hmac->keyblock);
-    }
+    hmac->ops->clear (R_HMAC_STATE (hmac));
+    r_memclear_secure (hmac, hmac->allocsize);
     r_free (hmac);
   }
 }
@@ -84,52 +91,50 @@ rsize
 r_hmac_size (const RHmac * hmac)
 {
   if (R_UNLIKELY (hmac == NULL)) return 0;
-  return r_msg_digest_size (hmac->inner);
+  return hmac->size;
 }
 
 void
 r_hmac_reset (RHmac * hmac)
 {
-  rsize i;
-  ruint32 * block = r_alloca (hmac->blocksize);
-
-  r_msg_digest_reset (hmac->inner);
-  r_msg_digest_reset (hmac->outer);
-
-  for (i = 0; i < hmac->blocksize / sizeof (ruint32); i++)
-    block[i] = hmac->keyblock[i] ^ 0x36363636;
-  r_msg_digest_update (hmac->inner, block, hmac->blocksize);
-
-  for (i = 0; i < hmac->blocksize / sizeof (ruint32); i++)
-    block[i] = hmac->keyblock[i] ^ 0x5c5c5c5c;
-  r_msg_digest_update (hmac->outer, block, hmac->blocksize);
-
-  /* block carried the keyed ipad/opad expansions; wipe before the
-   * stack frame is popped. */
-  r_memclear_secure (block, hmac->blocksize);
+  if (R_UNLIKELY (hmac == NULL)) return;
+  r_memclear_secure (hmac->mac, sizeof (hmac->mac));
+  hmac->final = FALSE;
+  hmac->failed = !hmac->ops->init (R_HMAC_STATE (hmac));
 }
-
 
 rboolean
 r_hmac_update (RHmac * hmac, rconstpointer data, rsize size)
 {
-  if (hmac != NULL)
-    return r_msg_digest_update (hmac->inner, data, size);
-
-  return FALSE;
+  if (R_UNLIKELY (hmac == NULL || hmac->failed || hmac->final))
+    return FALSE;
+  if (R_UNLIKELY (data == NULL && size > 0))
+    return FALSE;
+  if (size == 0)
+    return TRUE;
+  return hmac->ops->update (R_HMAC_STATE (hmac), data, size);
 }
 
 rboolean
 r_hmac_get_data (RHmac * hmac, ruint8 * data, rsize size, rsize * out)
 {
-  if (R_UNLIKELY (hmac == NULL || data == NULL))
+  if (R_UNLIKELY (hmac == NULL || data == NULL || hmac->failed))
+    return FALSE;
+  if (R_UNLIKELY (size < hmac->size))
     return FALSE;
 
-  if (r_msg_digest_get_data (hmac->inner, data, size, &size) &&
-      r_msg_digest_update (hmac->outer, data, size))
-    return r_msg_digest_get_data (hmac->outer, data, size, out);
+  if (!hmac->final) {
+    if (!hmac->ops->final (R_HMAC_STATE (hmac), hmac->mac, hmac->size)) {
+      hmac->failed = TRUE;
+      return FALSE;
+    }
+    hmac->final = TRUE;
+  }
 
-  return FALSE;
+  r_memcpy (data, hmac->mac, hmac->size);
+  if (out != NULL)
+    *out = hmac->size;
+  return TRUE;
 }
 
 rchar *
@@ -138,7 +143,7 @@ r_hmac_get_hex (RHmac * hmac)
   ruint8 * data;
   rsize size;
 
-  if (hmac != NULL && (size = r_msg_digest_size (hmac->inner)) > 0 &&
+  if (hmac != NULL && (size = hmac->size) > 0 &&
       (data = r_alloca (size)) != NULL && r_hmac_get_data (hmac, data, size, NULL))
     return r_str_mem_hex (data, size);
 
@@ -153,7 +158,7 @@ r_hmac_verify (RHmac * hmac, rconstpointer expected_tag, rsize tag_size)
   rboolean ok;
 
   if (R_UNLIKELY (hmac == NULL || expected_tag == NULL)) return FALSE;
-  if (R_UNLIKELY ((hmac_size = r_msg_digest_size (hmac->inner)) == 0)) return FALSE;
+  if (R_UNLIKELY ((hmac_size = hmac->size) == 0)) return FALSE;
   /* Refuse over-long tags: tag_size > hmac_size would compare past
    * the HMAC output. tag_size == 0 is degenerate-true but cheap to
    * allow - r_memcmp_ct returns 0 there. */
