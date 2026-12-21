@@ -19,6 +19,7 @@
 #include "config.h"
 #include "rossl-private.h"
 
+#include <rlib/concurrency/ratomic.h>
 #include <rlib/rmem.h>
 
 #include <openssl/core_names.h>
@@ -27,14 +28,17 @@
 
 #define R_OSSL_CHUNK  (1 << 30)
 
-/* Keyed encrypt and decrypt templates, copied for every call so a cipher can
- * be used from several threads. CCM fixes the nonce and tag lengths at key
- * setup, so it keeps the raw key and keys a fresh context per call; ECB
- * keeps it for key wrap, a separate OpenSSL cipher. */
+/* Keyed encrypt and decrypt templates, copied for a call so a cipher can be
+ * used from several threads. idle holds one finished context per direction
+ * for the next call to take, so a cipher used from one thread copies once.
+ * CCM fixes the nonce and tag lengths at key setup, so it keeps the raw key
+ * and keys a fresh context per call; ECB keeps it for key wrap, a separate
+ * OpenSSL cipher. */
 typedef struct {
   EVP_CIPHER * cipher;
   EVP_CIPHER_CTX * enc;
   EVP_CIPHER_CTX * dec;
+  raptr idle[2];
   RCryptoCipherMode mode;
   rsize keysize;
   ruint8 key[32];
@@ -97,20 +101,43 @@ r_ossl_cipher_clear (rpointer state)
 
   EVP_CIPHER_CTX_free (s->enc);
   EVP_CIPHER_CTX_free (s->dec);
+  EVP_CIPHER_CTX_free (r_atomic_ptr_exchange (&s->idle[0], NULL));
+  EVP_CIPHER_CTX_free (r_atomic_ptr_exchange (&s->idle[1], NULL));
   EVP_CIPHER_free (s->cipher);
 }
 
+/* A context for one call, restarted on iv (NULL for ECB) so nothing from an
+ * earlier call carries over. The state is const to the ops, but idle is
+ * only touched atomically. */
 static EVP_CIPHER_CTX *
-r_ossl_cipher_ctx (const EVP_CIPHER_CTX * tmpl)
+r_ossl_cipher_ctx_take (const ROsslCipher * s, int enc, const ruint8 * iv)
 {
   EVP_CIPHER_CTX * ctx;
 
-  if ((ctx = EVP_CIPHER_CTX_new ()) != NULL && EVP_CIPHER_CTX_copy (ctx, tmpl) != 1) {
+  if ((ctx = r_atomic_ptr_exchange ((raptr *) &s->idle[enc], NULL)) == NULL &&
+      (ctx = EVP_CIPHER_CTX_new ()) != NULL &&
+      EVP_CIPHER_CTX_copy (ctx, enc ? s->enc : s->dec) != 1) {
+    EVP_CIPHER_CTX_free (ctx);
+    return NULL;
+  }
+
+  if (ctx != NULL && EVP_CipherInit_ex2 (ctx, NULL, NULL, iv, -1, NULL) != 1) {
     EVP_CIPHER_CTX_free (ctx);
     ctx = NULL;
   }
-
   return ctx;
+}
+
+/* Keeps ctx for the next call unless the call failed or another context
+ * is already waiting. */
+static void
+r_ossl_cipher_ctx_give (const ROsslCipher * s, int enc, EVP_CIPHER_CTX * ctx,
+    rboolean ok)
+{
+  rpointer none = NULL;
+
+  if (!ok || !r_atomic_ptr_cmp_xchg_strong ((raptr *) &s->idle[enc], &none, ctx))
+    EVP_CIPHER_CTX_free (ctx);
 }
 
 static rboolean
@@ -142,7 +169,8 @@ r_ossl_cipher_op (rconstpointer state, int enc,
   rboolean ok;
 
   ERR_set_mark ();
-  if ((ctx = r_ossl_cipher_ctx (enc ? s->enc : s->dec)) == NULL) {
+  if ((ctx = r_ossl_cipher_ctx_take (s, enc,
+          s->mode == R_CRYPTO_CIPHER_MODE_ECB ? NULL : iv)) == NULL) {
     r_ossl_err_discard ();
     return R_CRYPTO_CIPHER_OOM;
   }
@@ -152,9 +180,7 @@ r_ossl_cipher_op (rconstpointer state, int enc,
   if (s->mode == R_CRYPTO_CIPHER_MODE_CFB && !enc && full > 0)
     r_memcpy (feedback, (const ruint8 *) data + full - 16, 16);
 
-  ok = (s->mode == R_CRYPTO_CIPHER_MODE_ECB ||
-      EVP_CipherInit_ex2 (ctx, NULL, NULL, iv, -1, NULL) == 1) &&
-    r_ossl_cipher_update (ctx, dst, data, size);
+  ok = r_ossl_cipher_update (ctx, dst, data, size);
 
   if (ok) {
     switch (s->mode) {
@@ -172,7 +198,7 @@ r_ossl_cipher_op (rconstpointer state, int enc,
     }
   }
 
-  EVP_CIPHER_CTX_free (ctx);
+  r_ossl_cipher_ctx_give (s, enc, ctx, ok);
   r_ossl_err_discard ();
   return ok ? R_CRYPTO_CIPHER_OK : R_CRYPTO_CIPHER_INVAL;
 }
@@ -194,15 +220,15 @@ r_ossl_cipher_decrypt (rconstpointer state,
 }
 
 static rboolean
-r_ossl_cipher_block (const EVP_CIPHER_CTX * tmpl, ruint8 * dst, const ruint8 * src)
+r_ossl_cipher_block (const ROsslCipher * s, int enc, ruint8 * dst, const ruint8 * src)
 {
   EVP_CIPHER_CTX * ctx;
   rboolean ok;
 
   ERR_set_mark ();
-  if ((ok = (ctx = r_ossl_cipher_ctx (tmpl)) != NULL)) {
+  if ((ok = (ctx = r_ossl_cipher_ctx_take (s, enc, NULL)) != NULL)) {
     ok = r_ossl_cipher_update (ctx, dst, src, 16);
-    EVP_CIPHER_CTX_free (ctx);
+    r_ossl_cipher_ctx_give (s, enc, ctx, ok);
   }
   r_ossl_err_discard ();
   return ok;
@@ -211,13 +237,13 @@ r_ossl_cipher_block (const EVP_CIPHER_CTX * tmpl, ruint8 * dst, const ruint8 * s
 static rboolean
 r_ossl_cipher_encrypt_block (rconstpointer state, ruint8 * dst, const ruint8 * src)
 {
-  return r_ossl_cipher_block (((const ROsslCipher *) state)->enc, dst, src);
+  return r_ossl_cipher_block (state, 1, dst, src);
 }
 
 static rboolean
 r_ossl_cipher_decrypt_block (rconstpointer state, ruint8 * dst, const ruint8 * src)
 {
-  return r_ossl_cipher_block (((const ROsslCipher *) state)->dec, dst, src);
+  return r_ossl_cipher_block (state, 0, dst, src);
 }
 
 static rboolean
@@ -251,7 +277,6 @@ r_ossl_cipher_aead_finish (EVP_CIPHER_CTX * ctx, int enc, rboolean ok,
       R_CRYPTO_CIPHER_OK : R_CRYPTO_CIPHER_AUTH_FAILED;
   }
 
-  EVP_CIPHER_CTX_free (ctx);
   return ret;
 }
 
@@ -265,17 +290,20 @@ r_ossl_cipher_aead (rconstpointer state, int enc,
   EVP_CIPHER_CTX * ctx;
   rboolean ok;
 
+  RCryptoCipherResult ret;
+
   (void) ivsize;
 
-  if ((ctx = r_ossl_cipher_ctx (enc ? s->enc : s->dec)) == NULL)
+  if ((ctx = r_ossl_cipher_ctx_take (s, enc, iv)) == NULL)
     return R_CRYPTO_CIPHER_OOM;
 
-  ok = EVP_CipherInit_ex2 (ctx, NULL, NULL, iv, -1, NULL) == 1 &&
-    (enc || r_ossl_cipher_tag (ctx, enc, tag, tagsize)) &&
+  ok = (enc || r_ossl_cipher_tag (ctx, enc, tag, tagsize)) &&
     r_ossl_cipher_update (ctx, NULL, aad, aadsize) &&
     r_ossl_cipher_update (ctx, dst, data, size);
 
-  return r_ossl_cipher_aead_finish (ctx, enc, ok, tag, tagsize);
+  ret = r_ossl_cipher_aead_finish (ctx, enc, ok, tag, tagsize);
+  r_ossl_cipher_ctx_give (s, enc, ctx, ret == R_CRYPTO_CIPHER_OK);
+  return ret;
 }
 
 static RCryptoCipherResult
@@ -318,6 +346,7 @@ r_ossl_cipher_ccm (rconstpointer state, int enc,
   EVP_CIPHER_CTX * ctx;
   OSSL_PARAM params[3];
   ruint8 empty[1];
+  RCryptoCipherResult ret;
   int outl;
   rboolean ok;
 
@@ -350,7 +379,9 @@ r_ossl_cipher_ccm (rconstpointer state, int enc,
     EVP_CIPHER_CTX_free (ctx);
     return ok ? R_CRYPTO_CIPHER_OK : R_CRYPTO_CIPHER_INVAL;
   }
-  return r_ossl_cipher_aead_finish (ctx, enc, ok, tag, tagsize);
+  ret = r_ossl_cipher_aead_finish (ctx, enc, ok, tag, tagsize);
+  EVP_CIPHER_CTX_free (ctx);
+  return ret;
 }
 
 static RCryptoCipherResult

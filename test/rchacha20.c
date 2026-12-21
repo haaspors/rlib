@@ -168,3 +168,31 @@ RTEST (rchacha20, xor_counter_wraps, RTEST_FAST)
   r_assert_cmpmem (out, ==, expected, sizeof (out));
 }
 RTEST_END;
+
+RTEST (rchacha20, reused_cipher_matches_fresh, RTEST_FAST)
+{
+  static const rsize sizes[] = { 64, 0, 5, 130, 1, 200 };
+  ruint8 key[R_CHACHA20_KEY_SIZE], in[200], a[200], b[200];
+  ruint8 iva[R_CHACHA20_CIPHER_IV_SIZE], ivb[R_CHACHA20_CIPHER_IV_SIZE];
+  RCryptoCipher * c, * fresh;
+  rsize i;
+
+  r_memset (key, 0x42, sizeof (key));
+  for (i = 0; i < sizeof (in); i++)
+    in[i] = (ruint8) (i * 7 + 1);
+
+  r_assert_cmpptr ((c = r_cipher_chacha20_new (key)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (sizes); i++) {
+    r_assert_cmpptr ((fresh = r_cipher_chacha20_new (key)), !=, NULL);
+    r_memset (iva, (int) i, sizeof (iva));
+    r_memset (ivb, (int) i, sizeof (ivb));
+    r_memcpy (a, in, sizeof (a));
+    r_assert_cmpint (r_crypto_cipher_encrypt (c, a, sizes[i], a, iva, sizeof (iva)), ==, R_CRYPTO_CIPHER_OK);
+    r_assert_cmpint (r_crypto_cipher_encrypt (fresh, b, sizes[i], in, ivb, sizeof (ivb)), ==, R_CRYPTO_CIPHER_OK);
+    r_assert_cmpmem (a, ==, b, sizes[i]);
+    r_assert_cmpmem (a + sizes[i], ==, in + sizes[i], sizeof (a) - sizes[i]);
+    r_crypto_cipher_unref (fresh);
+  }
+  r_crypto_cipher_unref (c);
+}
+RTEST_END;
