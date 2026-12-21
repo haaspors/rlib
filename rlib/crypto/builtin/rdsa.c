@@ -275,8 +275,157 @@ r_dsa_builtin_verify (rconstpointer state, const ruint8 * hash, rsize hashsize,
   return ret;
 }
 
+/* Search for an L-bit prime p such that q divides (p-1).
+ * Picks a random even (L-N)-bit multiplier m, sets p = m*q + 1, and
+ * keeps retrying until both length and primality match. With ~1/L
+ * prime density the expected iteration count is O(L), each iteration
+ * dominated by the Miller-Rabin probability tests on the candidate. */
+/* Two-stage primality: first the small-witness sieve via the public
+ * isprime_t (cheap rejection of most composites), then random-witness
+ * Miller-Rabin against the prng. r_mpint_gen_prime's non-safe path
+ * uses only the small-witness stage, which can let crafted pseudo-
+ * primes through; for DSA we need p with p-1 divisible by q to give
+ * a group of exact order q, so a single non-prime slipping through
+ * breaks the math (g^q !≡ 1 mod p). */
+static rboolean
+r_dsa_strong_isprime (const rmpint * p, RPrng * prng)
+{
+  return r_mpint_isprime_t (p, 8) > R_MPINT_NON_PRIME &&
+      r_mpint_prime_miller_rabin_full (p, prng) > R_MPINT_NON_PRIME;
+}
+
+static rboolean
+r_dsa_gen_prime_p (rmpint * p, const rmpint * q, rsize L, RPrng * prng)
+{
+  rmpint m;
+  rsize N = r_mpint_bits_used (q);
+  rsize mbytes;
+  ruint8 * mbuf;
+
+  if (L <= N)
+    return FALSE;
+
+  mbytes = (L - N + 7) / 8;
+  mbuf = r_alloca (mbytes);
+  r_mpint_init (&m);
+
+  for (;;) {
+    if (!r_prng_fill (prng, mbuf, mbytes))
+      break;
+    /* Force m even so m * q is even and p = m * q + 1 is odd. */
+    mbuf[mbytes - 1] &= 0xfe;
+    r_mpint_set_binary (&m, mbuf, mbytes);
+    if (!r_mpint_mul (p, &m, q) || !r_mpint_add_i32 (p, p, 1))
+      break;
+    /* Reject candidates that fall short of L bits (m * q happened
+     * to land below 2^(L-1)). Statistically ~50% of samples make
+     * the cut and we move on to the expensive primality test. */
+    if (r_mpint_bits_used (p) != L)
+      continue;
+    if (r_dsa_strong_isprime (p, prng)) {
+      r_mpint_clear (&m);
+      return TRUE;
+    }
+  }
+
+  r_mpint_clear (&m);
+  return FALSE;
+}
+
+/* FIPS 186-4 §A.2.1 — pick g of order q in (Z/pZ)*: sample h in
+ * [2, p-2], compute g = h^((p-1)/q) mod p, retry while g == 1. */
+static rboolean
+r_dsa_gen_generator (rmpint * g, const rmpint * p, const rmpint * q,
+    RPrng * prng)
+{
+  rmpint e, h, pm1;
+  rsize pbytes = (r_mpint_bits_used (p) + 7) / 8;
+  ruint8 * hbuf;
+  rboolean ok = FALSE;
+
+  r_mpint_init (&e);
+  r_mpint_init (&h);
+  r_mpint_init (&pm1);
+  hbuf = r_alloca (pbytes);
+
+  /* Two-step compute to dodge aliasing: r_mpint_div doesn't take its
+   * numerator and quotient as the same mpint. */
+  if (!r_mpint_sub_i32 (&pm1, p, 1) || !r_mpint_div (&e, NULL, &pm1, q))
+    goto out;
+
+  for (;;) {
+    if (!r_prng_fill (prng, hbuf, pbytes))
+      break;
+    r_mpint_set_binary (&h, hbuf, pbytes);
+    r_mpint_mod (&h, &h, p);
+    if (r_mpint_cmp_i32 (&h, 2) < 0)
+      continue;
+    if (!r_mpint_expmod (g, &h, &e, p))
+      break;
+    if (r_mpint_cmp_i32 (g, 1) != 0) {
+      ok = TRUE;
+      break;
+    }
+  }
+
+out:
+  r_mpint_clear (&e);
+  r_mpint_clear (&h);
+  r_mpint_clear (&pm1);
+  return ok;
+}
+
+static rboolean
+r_dsa_builtin_generate (rsize L, rsize N, RPrng * prng, const RDsaKeyGen * k)
+{
+  rsize xbytes;
+  ruint8 * xbuf;
+  rboolean ok;
+
+  /* gen_prime uses the lenient small-witness sieve only; re-test with
+   * random witnesses to catch the rare crafted-or-unlucky composite. */
+  for (;;) {
+    if (!r_mpint_gen_prime (k->q, N, prng))
+      return FALSE;
+    if (r_dsa_strong_isprime (k->q, prng))
+      break;
+  }
+  if (!r_dsa_gen_prime_p (k->p, k->q, L, prng))
+    return FALSE;
+  if (!r_dsa_gen_generator (k->g, k->p, k->q, prng))
+    return FALSE;
+
+  /* Defensive: assert g actually has order q. If p was prime and the
+   * arithmetic was correct, g^q ≡ 1 mod p by Fermat — failure here
+   * means either a composite slipped through both primality tests or
+   * mpint arithmetic went sideways, and shipping such a key would
+   * produce signatures that can't be verified. */
+  {
+    rmpint t;
+    r_mpint_init (&t);
+    ok = r_mpint_expmod (&t, k->g, k->q, k->p) &&
+        r_mpint_cmp_i32 (&t, 1) == 0;
+    r_mpint_clear (&t);
+    if (!ok)
+      return FALSE;
+  }
+
+  /* Sample x with "Extra Random Bits" (FIPS 186-4 §B.1.1): N+64 random
+   * bits reduced mod q, reject 0. */
+  xbytes = (N + 7) / 8 + 8;
+  xbuf = r_alloca (xbytes);
+  while ((ok = r_prng_fill (prng, xbuf, xbytes))) {
+    r_mpint_set_binary (k->x, xbuf, xbytes);
+    if (!(ok = r_mpint_mod (k->x, k->x, k->q)) || !r_mpint_iszero (k->x))
+      break;
+  }
+  r_memclear_secure (xbuf, xbytes);
+  return ok && r_mpint_expmod (k->y, k->g, k->x, k->p);
+}
+
 static const RDsaOps g__r_dsa_builtin_ops = {
   { sizeof (RDsaBuiltin), NULL },
+  r_dsa_builtin_generate,
   r_dsa_builtin_setup,
   r_dsa_builtin_sign,
   r_dsa_builtin_verify,
