@@ -48,6 +48,8 @@ r_mpint_montgomery_reduce (rmpint * a, const rmpint * m, rmpint_digit mp)
 
   r_mpint_init_size (&c, 2*r_mpint_digits_used (m)+1);
   r_mpint_set (&c, a);
+  /* Carries land above a's top digit; get_digit would read them as 0. */
+  c.dig_used = MAX (c.dig_used, 2*r_mpint_digits_used (m)+1);
 
   for (x = 0; x < r_mpint_digits_used (m); x++) {
     rmpint_digit carry = 0;
@@ -68,7 +70,6 @@ r_mpint_montgomery_reduce (rmpint * a, const rmpint * m, rmpint_digit mp)
     }
   }
 
-  c.dig_used = 2*r_mpint_digits_used (m)+1;
   r_mpint_clamp (&c);
   r_mpint_shr_digit (a, &c, r_mpint_digits_used (m));
   r_mpint_clear (&c);
