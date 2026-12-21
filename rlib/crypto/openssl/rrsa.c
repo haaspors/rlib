@@ -124,6 +124,227 @@ r_ossl_rsa_private_op (rconstpointer state, RPrng * prng, const ruint8 * in,
   return r_ossl_rsa_op (state, TRUE, in, out, size, R_CRYPTO_DECRYPT_FAILED);
 }
 
+typedef enum {
+  R_OSSL_RSA_ENCRYPT,
+  R_OSSL_RSA_DECRYPT,
+  R_OSSL_RSA_SIGN,
+  R_OSSL_RSA_RECOVER,
+  R_OSSL_RSA_VERIFY,
+} ROsslRsaOp;
+
+/* PSS takes mdtype for the hash and MGF1 with a salt of the hash length.
+ * PKCS#1 v1.5 decryption reports bad padding instead of returning a
+ * synthetic message. Call inside an ERR mark; NULL sets *ret. */
+static EVP_PKEY_CTX *
+r_ossl_rsa_ctx_new (const ROsslRsa * s, ROsslRsaOp op, int padding,
+    RMsgDigestType mdtype, RCryptoResult * ret)
+{
+  const RMsgDigestOps * md = NULL;
+  EVP_PKEY_CTX * ctx;
+  OSSL_PARAM params[4], * p = params;
+  unsigned int implicit = 0;
+  int r = 0;
+
+  if (padding == RSA_PKCS1_PSS_PADDING &&
+      ((md = r_msg_digest_openssl_ops (mdtype)) == NULL || md->priv == NULL)) {
+    *ret = R_CRYPTO_NOT_AVAILABLE;
+    return NULL;
+  }
+  if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) == NULL) {
+    *ret = R_CRYPTO_ERROR;
+    return NULL;
+  }
+
+  switch (op) {
+    case R_OSSL_RSA_ENCRYPT: r = EVP_PKEY_encrypt_init (ctx); break;
+    case R_OSSL_RSA_DECRYPT: r = EVP_PKEY_decrypt_init (ctx); break;
+    case R_OSSL_RSA_SIGN:    r = EVP_PKEY_sign_init (ctx); break;
+    case R_OSSL_RSA_RECOVER: r = EVP_PKEY_verify_recover_init (ctx); break;
+    case R_OSSL_RSA_VERIFY:  r = EVP_PKEY_verify_init (ctx); break;
+  }
+
+  if (md != NULL) {
+    *p++ = OSSL_PARAM_construct_utf8_string (OSSL_SIGNATURE_PARAM_DIGEST,
+        (rchar *) md->priv, 0);
+    *p++ = OSSL_PARAM_construct_utf8_string (OSSL_SIGNATURE_PARAM_MGF1_DIGEST,
+        (rchar *) md->priv, 0);
+    *p++ = OSSL_PARAM_construct_utf8_string (OSSL_SIGNATURE_PARAM_PSS_SALTLEN,
+        (rchar *) OSSL_PKEY_RSA_PSS_SALT_LEN_DIGEST, 0);
+  } else if (op == R_OSSL_RSA_DECRYPT) {
+    *p++ = OSSL_PARAM_construct_uint (OSSL_ASYM_CIPHER_PARAM_IMPLICIT_REJECTION,
+        &implicit);
+  }
+  *p = OSSL_PARAM_construct_end ();
+
+  if (r != 1 || EVP_PKEY_CTX_set_rsa_padding (ctx, padding) != 1 ||
+      (p != params && EVP_PKEY_CTX_set_params (ctx, params) != 1)) {
+    EVP_PKEY_CTX_free (ctx);
+    *ret = R_CRYPTO_NOT_AVAILABLE;
+    return NULL;
+  }
+  return ctx;
+}
+
+/* Offset of the modulus-length tail in a front-end width of size bytes. */
+static rboolean
+r_ossl_rsa_offset (const ROsslRsa * s, rsize size, rsize * nbytes, rsize * off)
+{
+  *nbytes = (rsize) EVP_PKEY_get_size (s->pkey);
+  *off = size - *nbytes;
+  return *nbytes > 0 && size >= *nbytes;
+}
+
+static RCryptoResult
+r_ossl_rsa_pkcs1_encrypt (rconstpointer state, RPrng * prng,
+    const ruint8 * m, rsize msize, ruint8 * out, rsize size)
+{
+  EVP_PKEY_CTX * ctx;
+  RCryptoResult ret = R_CRYPTO_ENCRYPT_FAILED;
+  rsize nbytes, off, len;
+
+  (void) prng;
+  if (!r_ossl_rsa_offset (state, size, &nbytes, &off))
+    return R_CRYPTO_INVAL;
+
+  ERR_set_mark ();
+  if ((ctx = r_ossl_rsa_ctx_new (state, R_OSSL_RSA_ENCRYPT, RSA_PKCS1_PADDING,
+          R_MSG_DIGEST_TYPE_NONE, &ret)) != NULL) {
+    len = nbytes;
+    if (EVP_PKEY_encrypt (ctx, out + off, &len, m, msize) == 1 && len == nbytes) {
+      r_memset (out, 0, off);
+      ret = R_CRYPTO_OK;
+    }
+    EVP_PKEY_CTX_free (ctx);
+  }
+  r_ossl_err_discard ();
+  return ret;
+}
+
+static RCryptoResult
+r_ossl_rsa_pkcs1_decrypt (rconstpointer state, const ruint8 * in,
+    rsize size, ruint8 * out, rsize * outsize)
+{
+  EVP_PKEY_CTX * ctx;
+  RCryptoResult ret = R_CRYPTO_INVALID_PADDING;
+  rsize nbytes, off, len;
+  ruint8 * buf;
+
+  if (!r_ossl_rsa_offset (state, size, &nbytes, &off))
+    return R_CRYPTO_INVAL;
+  buf = r_alloca (nbytes);
+
+  ERR_set_mark ();
+  if ((ctx = r_ossl_rsa_ctx_new (state, R_OSSL_RSA_DECRYPT, RSA_PKCS1_PADDING,
+          R_MSG_DIGEST_TYPE_NONE, &ret)) != NULL) {
+    len = nbytes;
+    if (EVP_PKEY_decrypt (ctx, buf, &len, in + off, nbytes) == 1) {
+      if (len > *outsize) {
+        ret = R_CRYPTO_BUFFER_TOO_SMALL;
+      } else {
+        r_memcpy (out, buf, len);
+        *outsize = len;
+        ret = R_CRYPTO_OK;
+      }
+    }
+    EVP_PKEY_CTX_free (ctx);
+  }
+  r_ossl_err_discard ();
+
+  r_memclear_secure (buf, nbytes);
+  return ret;
+}
+
+static RCryptoResult
+r_ossl_rsa_sign (const ROsslRsa * s, int padding, RMsgDigestType mdtype,
+    const ruint8 * t, rsize tsize, ruint8 * sig, rsize size)
+{
+  EVP_PKEY_CTX * ctx;
+  RCryptoResult ret = R_CRYPTO_SIGN_FAILED;
+  rsize nbytes, off, len;
+
+  if (!r_ossl_rsa_offset (s, size, &nbytes, &off))
+    return R_CRYPTO_INVAL;
+
+  ERR_set_mark ();
+  if ((ctx = r_ossl_rsa_ctx_new (s, R_OSSL_RSA_SIGN, padding, mdtype, &ret)) != NULL) {
+    len = nbytes;
+    if (EVP_PKEY_sign (ctx, sig + off, &len, t, tsize) == 1 && len == nbytes) {
+      r_memset (sig, 0, off);
+      ret = R_CRYPTO_OK;
+    }
+    EVP_PKEY_CTX_free (ctx);
+  }
+  r_ossl_err_discard ();
+  return ret;
+}
+
+/* Without a digest the signature covers t as given. */
+static RCryptoResult
+r_ossl_rsa_pkcs1_sign (rconstpointer state, RPrng * prng,
+    const ruint8 * t, rsize tsize, ruint8 * sig, rsize size)
+{
+  (void) prng;
+  return r_ossl_rsa_sign (state, RSA_PKCS1_PADDING, R_MSG_DIGEST_TYPE_NONE,
+      t, tsize, sig, size);
+}
+
+static RCryptoResult
+r_ossl_rsa_pkcs1_recover (rconstpointer state, const ruint8 * sig,
+    rsize size, ruint8 * t, rsize * tsize)
+{
+  EVP_PKEY_CTX * ctx;
+  RCryptoResult ret = R_CRYPTO_VERIFY_FAILED;
+  rsize nbytes, off, len;
+
+  if (!r_ossl_rsa_offset (state, size, &nbytes, &off))
+    return R_CRYPTO_VERIFY_FAILED;
+
+  ERR_set_mark ();
+  if ((ctx = r_ossl_rsa_ctx_new (state, R_OSSL_RSA_RECOVER, RSA_PKCS1_PADDING,
+          R_MSG_DIGEST_TYPE_NONE, &ret)) != NULL) {
+    len = size;
+    if (EVP_PKEY_verify_recover (ctx, t, &len, sig + off, nbytes) == 1) {
+      *tsize = len;
+      ret = R_CRYPTO_OK;
+    }
+    EVP_PKEY_CTX_free (ctx);
+  }
+  r_ossl_err_discard ();
+  return ret;
+}
+
+static RCryptoResult
+r_ossl_rsa_pss_sign (rconstpointer state, RPrng * prng,
+    RMsgDigestType mdtype, const ruint8 * hash, rsize hlen,
+    ruint8 * sig, rsize size)
+{
+  (void) prng;
+  return r_ossl_rsa_sign (state, RSA_PKCS1_PSS_PADDING, mdtype,
+      hash, hlen, sig, size);
+}
+
+static RCryptoResult
+r_ossl_rsa_pss_verify (rconstpointer state, RMsgDigestType mdtype,
+    const ruint8 * hash, rsize hlen, const ruint8 * sig, rsize size)
+{
+  EVP_PKEY_CTX * ctx;
+  RCryptoResult ret = R_CRYPTO_VERIFY_FAILED;
+  rsize nbytes, off;
+
+  if (!r_ossl_rsa_offset (state, size, &nbytes, &off))
+    return R_CRYPTO_VERIFY_FAILED;
+
+  ERR_set_mark ();
+  if ((ctx = r_ossl_rsa_ctx_new (state, R_OSSL_RSA_VERIFY, RSA_PKCS1_PSS_PADDING,
+          mdtype, &ret)) != NULL) {
+    if (EVP_PKEY_verify (ctx, sig + off, nbytes, hash, hlen) == 1)
+      ret = R_CRYPTO_OK;
+    EVP_PKEY_CTX_free (ctx);
+  }
+  r_ossl_err_discard ();
+  return ret;
+}
+
 static rboolean
 r_ossl_rsa_keygen (rsize bits, const rmpint * e, const RRsaKeyGen * k)
 {
@@ -188,6 +409,12 @@ static const RRsaOps r_ossl_rsa = {
   r_ossl_rsa_setup,
   r_ossl_rsa_public_op,
   r_ossl_rsa_private_op,
+  r_ossl_rsa_pkcs1_encrypt,
+  r_ossl_rsa_pkcs1_decrypt,
+  r_ossl_rsa_pkcs1_sign,
+  r_ossl_rsa_pkcs1_recover,
+  r_ossl_rsa_pss_sign,
+  r_ossl_rsa_pss_verify,
 };
 
 const RRsaOps *

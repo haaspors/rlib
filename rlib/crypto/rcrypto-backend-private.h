@@ -270,11 +270,19 @@ R_API_HIDDEN const REccOps * r_ecc_openssl_ops (void);
 R_API_HIDDEN const REccOps * r_ecc_builtin_ops (void);
 #endif
 
-/* RSA primitives (RFC 8017 RSAEP / RSADP); padding stays in the front-end.
- * d is NULL for a public key; a private key's absent CRT values are zero.
- * The pointers stay valid for the lifetime of the state. in and out are
- * size bytes, the front-end's modulus width, and in is in [1, n-1]. The
- * private op may ignore prng, which otherwise draws the blinding factor.
+/* RSA (RFC 8017). d is NULL for a public key; a private key's absent CRT
+ * values are zero. The pointers stay valid for the lifetime of the state.
+ * size is the front-end's modulus width, which may exceed the modulus
+ * length by leading zero bytes; an input representative is in [1, n-1].
+ * public_op and private_op are RSAEP / RSADP on size bytes. The PKCS#1
+ * v1.5 ops pad a message m or DigestInfo-or-hash t that the front-end has
+ * checked fits, and m or t may alias the output. decrypt reports bad
+ * padding as INVALID_PADDING and a short out as BUFFER_TOO_SMALL, leaving
+ * no plaintext in out; recover writes t to the start of its size-byte
+ * buffer and reports a bad encoding as VERIFY_FAILED. Any op may also
+ * fail with the primitive's error. PSS uses MGF1 with mdtype and a salt
+ * of hlen bytes.
+ * Every op may ignore prng, which otherwise draws blinding and padding.
  * generate makes a key of exactly bits with public exponent e into the
  * initialised k; it may ignore prng, and FALSE means no key. */
 typedef struct {
@@ -307,6 +315,19 @@ typedef struct {
       ruint8 * out, rsize size);
   RCryptoResult (*private_op) (rconstpointer state, RPrng * prng,
       const ruint8 * in, ruint8 * out, rsize size);
+  RCryptoResult (*pkcs1_encrypt) (rconstpointer state, RPrng * prng,
+      const ruint8 * m, rsize msize, ruint8 * out, rsize size);
+  RCryptoResult (*pkcs1_decrypt) (rconstpointer state, const ruint8 * in,
+      rsize size, ruint8 * out, rsize * outsize);
+  RCryptoResult (*pkcs1_sign) (rconstpointer state, RPrng * prng,
+      const ruint8 * t, rsize tsize, ruint8 * sig, rsize size);
+  RCryptoResult (*pkcs1_recover) (rconstpointer state, const ruint8 * sig,
+      rsize size, ruint8 * t, rsize * tsize);
+  RCryptoResult (*pss_sign) (rconstpointer state, RPrng * prng,
+      RMsgDigestType mdtype, const ruint8 * hash, rsize hlen,
+      ruint8 * sig, rsize size);
+  RCryptoResult (*pss_verify) (rconstpointer state, RMsgDigestType mdtype,
+      const ruint8 * hash, rsize hlen, const ruint8 * sig, rsize size);
 } RRsaOps;
 
 #ifdef R_CRYPTO_BACKEND_OPENSSL

@@ -27,7 +27,6 @@
 #include <rlib/format/roid.h>
 #include <rlib/rmem.h>
 
-#define R_RSA_EMSA_PKCS1        0x01
 #define R_RSA_EME_PKCS1         0x02
 
 typedef struct {
@@ -636,14 +635,9 @@ r_rsa_raw_encrypt_internal (const RRsaPubKey * key,
   return R_RSA_KEY_OPS (&key->key)->public_op (key->key.state, data, out, size);
 }
 
-/* RFC 8017 RSAVP1: a signature that is no valid representative is an
- * invalid signature. */
 static RCryptoResult
-r_rsa_verify_primitive (const RRsaPubKey * key, rconstpointer sig,
-    ruint8 * out, rsize size)
+r_rsa_verify_result (RCryptoResult ret)
 {
-  RCryptoResult ret = r_rsa_raw_encrypt_internal (key, sig, out, size);
-
   switch (ret) {
     case R_CRYPTO_OK:
     case R_CRYPTO_NOT_AVAILABLE:
@@ -652,6 +646,23 @@ r_rsa_verify_primitive (const RRsaPubKey * key, rconstpointer sig,
     default:
       return R_CRYPTO_VERIFY_FAILED;
   }
+}
+
+/* RFC 8017 RSAVP1: a signature that is no valid representative is an
+ * invalid signature. On success t holds the EMSA-PKCS1-v1_5 payload. */
+static RCryptoResult
+r_rsa_pkcs1v1_5_recover (const RCryptoKey * key, rconstpointer sig,
+    rsize sigsize, ruint8 * t, rsize * tsize)
+{
+  RCryptoResult ret;
+
+  if ((ret = r_rsa_check_representative ((const RRsaPubKey *)key, sig, sigsize)) == R_CRYPTO_OK) {
+    if (key->backend == NULL)
+      ret = R_CRYPTO_NOT_AVAILABLE;
+    else
+      ret = R_RSA_KEY_OPS (key)->pkcs1_recover (key->state, sig, sigsize, t, tsize);
+  }
+  return r_rsa_verify_result (ret);
 }
 
 RCryptoResult
@@ -714,14 +725,10 @@ r_rsa_pkcs1v1_5_encrypt (const RCryptoKey * key, RPrng * prng,
 {
   RCryptoResult ret;
   rsize k;
-  ruint8 * ptr;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
-  /* RSA encryption is a public-key operation: accept a public key (e.g. one
-   * pulled from a peer certificate) as well as a private one. RRsaPrivKey
-   * embeds RRsaPubKey as its first member, so (RRsaPubKey *) is valid for
-   * both and r_rsa_raw_encrypt_internal uses the public exponent regardless. */
+  /* Encryption is a public-key operation, so a private key works too. */
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY &&
         key->type != R_CRYPTO_PUBLIC_KEY)) return R_CRYPTO_WRONG_TYPE;
 
@@ -732,16 +739,10 @@ r_rsa_pkcs1v1_5_encrypt (const RCryptoKey * key, RPrng * prng,
   k = r_mpint_digits_used (&((const RRsaPubKey*)key)->n) * sizeof (rmpint_digit);
   if (size > k - 11 || *outsize < k)
     return R_CRYPTO_WRONG_SIZE;
+  if (key->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
 
-  ptr = out;
-  *ptr++ = 0x00;
-  *ptr++ = R_RSA_EME_PKCS1;
-  r_prng_fill_nonzero (prng, ptr, k - size - 3);
-  ptr += k - size - 3;
-  *ptr++ = 0x00;
-  r_memcpy (ptr, data, size);
-
-  if ((ret = r_rsa_raw_encrypt_internal ((const RRsaPubKey *)key, out, out, k)) == R_CRYPTO_OK)
+  if ((ret = R_RSA_KEY_OPS (key)->pkcs1_encrypt (key->state, prng, data, size, out, k)) == R_CRYPTO_OK)
     *outsize = k;
 
   return ret;
@@ -752,8 +753,6 @@ r_rsa_pkcs1v1_5_decrypt (const RCryptoKey * key,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize)
 {
   RCryptoResult ret;
-  ruint8 * buffer;
-  rboolean scratch;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
@@ -764,45 +763,11 @@ r_rsa_pkcs1v1_5_decrypt (const RCryptoKey * key,
   if (size != r_mpint_digits_used (&((const RRsaPrivKey*)key)->pub.n) * sizeof (rmpint_digit))
     return R_CRYPTO_WRONG_SIZE;
 
-  /* When out is big enough we decrypt straight into it; otherwise a
-   * scratch alloca holds the padded plaintext until we strip the
-   * PS / 0x00 separator and copy the message out. The scratch case
-   * gets a secure wipe at the end - it's a full RSA plaintext (TLS
-   * premaster secrets in particular) and shouldn't linger on the
-   * popped stack frame. */
-  scratch = (*outsize < size);
-  buffer = scratch ? r_alloca (size) : out;
-
-  if ((ret = r_rsa_raw_decrypt_internal ((const RRsaPrivKey*)key, NULL, data, buffer, size)) == R_CRYPTO_OK) {
-    ruint8 * ptr;
-
-    if (size < 11 || buffer[0] != 0x00 || buffer[1] != R_RSA_EME_PKCS1) {
-      ret = R_CRYPTO_INVALID_PADDING;
-      goto out_wipe;
-    }
-
-    ptr = buffer + 2;
-    while (ptr < buffer + size && *ptr != 0) ptr++;
-
-    if (ptr - buffer < 10 || ptr >= buffer + size) {
-      ret = R_CRYPTO_INVALID_PADDING;
-      goto out_wipe;
-    }
-    ptr++;
-
-    if (*outsize < size - (ptr - buffer)) {
-      ret = R_CRYPTO_BUFFER_TOO_SMALL;
-      goto out_wipe;
-    }
-
-    *outsize = size - (ptr - buffer);
-    r_memmove (out, ptr, *outsize);
-  }
-
-out_wipe:
-  if (scratch)
-    r_memclear_secure (buffer, size);
-  return ret;
+  if ((ret = r_rsa_check_representative ((const RRsaPubKey *)key, data, size)) != R_CRYPTO_OK)
+    return ret;
+  if (key->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
+  return R_RSA_KEY_OPS (key)->pkcs1_decrypt (key->state, data, size, out, outsize);
 }
 
 /* Branchless u32 equality: 0xFFFFFFFF if a == b, 0 otherwise.
@@ -1027,6 +992,29 @@ r_rsa_oid_from_msg_digest (RMsgDigestType mdtype, ruint8 oid[16])
   return 0;
 }
 
+/* A backend's refusal keeps its own code; other failures are SIGN_FAILED. */
+static RCryptoResult
+r_rsa_sign_result (RCryptoResult ret)
+{
+  switch (ret) {
+    case R_CRYPTO_OK:
+    case R_CRYPTO_NOT_AVAILABLE:
+    case R_CRYPTO_ERROR:
+      return ret;
+    default:
+      return R_CRYPTO_SIGN_FAILED;
+  }
+}
+
+static RCryptoResult
+r_rsa_pkcs1v1_5_sign_payload (const RCryptoKey * key, RPrng * prng,
+    const ruint8 * t, rsize tsize, ruint8 * sig, rsize k)
+{
+  if (key->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
+  return r_rsa_sign_result (R_RSA_KEY_OPS (key)->pkcs1_sign (key->state, prng, t, tsize, sig, k));
+}
+
 RCryptoResult
 r_rsa_pkcs1v1_5_sign_msg_hash (const RCryptoKey * key, RPrng * prng,
     RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
@@ -1034,7 +1022,7 @@ r_rsa_pkcs1v1_5_sign_msg_hash (const RCryptoKey * key, RPrng * prng,
 {
   RAsn1BinEncoder * enc;
   rsize k, oidsize, di_size;
-  ruint8 * ptr, * di, oidbuf[16];
+  ruint8 * di, oidbuf[16];
   RCryptoResult ret;
 
   (void) prng;
@@ -1087,19 +1075,8 @@ r_rsa_pkcs1v1_5_sign_msg_hash (const RCryptoKey * key, RPrng * prng,
   }
 
   *sigsize = k;
-  ptr = sig;
-  *ptr++ = 0x00;
-  *ptr++ = R_RSA_EMSA_PKCS1;
-  r_memset (ptr, 0xff, k - 3 - di_size);
-  ptr += k - 3 - di_size;
-  *ptr++ = 0x00;
-  r_memcpy (ptr, di, di_size);
+  ret = r_rsa_pkcs1v1_5_sign_payload (key, prng, di, di_size, sig, k);
   r_free (di);
-
-  if (r_rsa_raw_decrypt_internal ((const RRsaPrivKey *)key, prng, sig, sig, k) != R_CRYPTO_OK)
-    ret = R_CRYPTO_SIGN_FAILED;
-  else
-    ret = R_CRYPTO_OK;
   return ret;
 }
 
@@ -1108,7 +1085,6 @@ r_rsa_pkcs1v1_5_sign_hash (const RCryptoKey * key, RPrng * prng,
     rconstpointer hash, rsize hashsize, rpointer sig, rsize * sigsize)
 {
   rsize k;
-  ruint8 * ptr;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
@@ -1118,22 +1094,11 @@ r_rsa_pkcs1v1_5_sign_hash (const RCryptoKey * key, RPrng * prng,
 
   if (*sigsize < (k = r_crypto_key_get_bitsize (key) / 8))
     return R_CRYPTO_BUFFER_TOO_SMALL;
-  if (R_UNLIKELY (hashsize + 3 > k))
+  if (R_UNLIKELY (hashsize + 11 > k))
     return R_CRYPTO_BUFFER_TOO_SMALL;
 
   *sigsize = k;
-  ptr = sig;
-  *ptr++ = 0x00;
-  *ptr++ = R_RSA_EMSA_PKCS1;
-  r_memset (ptr, 0xff, k - 3 - hashsize);
-  ptr += k - 3 - hashsize;
-  *ptr++ = 0x00;
-
-  r_memcpy (ptr, hash, hashsize);
-
-  if (r_rsa_raw_decrypt_internal ((const RRsaPrivKey *)key, prng, sig, sig, k) != R_CRYPTO_OK)
-    return R_CRYPTO_SIGN_FAILED;
-  return R_CRYPTO_OK;
+  return r_rsa_pkcs1v1_5_sign_payload (key, prng, hash, hashsize, sig, k);
 }
 
 RCryptoResult
@@ -1142,24 +1107,17 @@ r_rsa_pkcs1v1_5_verify_msg (const RCryptoKey * key,
 {
   RCryptoResult ret;
   ruint8 * buffer;
+  rsize tsize;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
 
   buffer = r_alloca (sigsize);
 
-  if ((ret = r_rsa_verify_primitive ((const RRsaPubKey*)key, sig, buffer, sigsize)) == R_CRYPTO_OK) {
-    ruint8 * ptr = buffer;
+  if ((ret = r_rsa_pkcs1v1_5_recover (key, sig, sigsize, buffer, &tsize)) == R_CRYPTO_OK) {
     RAsn1BinDecoder * dec;
 
-    if (sigsize < 11 || *ptr++ != 0x00 || *ptr++ != R_RSA_EMSA_PKCS1)
-      return R_CRYPTO_VERIFY_FAILED;
-
-    while (ptr < buffer + sigsize && *ptr == 0xff) ptr++;
-    if (ptr - buffer < 10 || ptr >= buffer + sigsize || *ptr++ != 0x00)
-      return R_CRYPTO_VERIFY_FAILED;
-
-    if ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, ptr, buffer + sigsize - ptr)) != NULL) {
+    if ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, buffer, tsize)) != NULL) {
       RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
       RMsgDigestType mdtype;
 
@@ -1203,24 +1161,17 @@ r_rsa_pkcs1v1_5_verify_msg_with_hash (const RCryptoKey * key,
 {
   RCryptoResult ret;
   ruint8 * buffer;
+  rsize tsize;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
 
   buffer = r_alloca (sigsize);
 
-  if ((ret = r_rsa_verify_primitive ((const RRsaPubKey*)key, sig, buffer, sigsize)) == R_CRYPTO_OK) {
-    ruint8 * ptr = buffer;
+  if ((ret = r_rsa_pkcs1v1_5_recover (key, sig, sigsize, buffer, &tsize)) == R_CRYPTO_OK) {
     RAsn1BinDecoder * dec;
 
-    if (sigsize < 11 || *ptr++ != 0x00 || *ptr++ != R_RSA_EMSA_PKCS1)
-      return R_CRYPTO_VERIFY_FAILED;
-
-    while (ptr < buffer + sigsize && *ptr == 0xff) ptr++;
-    if (ptr - buffer < 10 || ptr >= buffer + sigsize || *ptr++ != 0x00)
-      return R_CRYPTO_VERIFY_FAILED;
-
-    if ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, ptr, buffer + sigsize - ptr)) != NULL) {
+    if ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, buffer, tsize)) != NULL) {
       RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
       RMsgDigestType md;
 
@@ -1255,189 +1206,19 @@ r_rsa_pkcs1v1_5_verify_hash (const RCryptoKey * key,
 {
   RCryptoResult ret;
   ruint8 * buffer;
+  rsize tsize;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
 
   buffer = r_alloca (sigsize);
 
-  if ((ret = r_rsa_verify_primitive ((const RRsaPubKey*)key, sig, buffer, sigsize)) == R_CRYPTO_OK) {
-    ruint8 * ptr = buffer;
-
-    if (sigsize < 11 || *ptr++ != 0x00 || *ptr++ != R_RSA_EMSA_PKCS1)
-      return R_CRYPTO_VERIFY_FAILED;
-
-    while (ptr < buffer + sigsize && *ptr == 0xff) ptr++;
-    if (ptr - buffer < 10 || ptr >= buffer + sigsize || *ptr++ != 0x00)
-      return R_CRYPTO_VERIFY_FAILED;
-
-    if ((rsize) (buffer + sigsize - ptr) != hashsize)
-      return R_CRYPTO_VERIFY_FAILED;
-    ret = (r_memcmp (ptr, hash, hashsize) == 0) ? R_CRYPTO_OK : R_CRYPTO_VERIFY_FAILED;
+  if ((ret = r_rsa_pkcs1v1_5_recover (key, sig, sigsize, buffer, &tsize)) == R_CRYPTO_OK) {
+    if (tsize != hashsize || r_memcmp (buffer, hash, hashsize) != 0)
+      ret = R_CRYPTO_VERIFY_FAILED;
   }
 
   return ret;
-}
-
-/* MGF1 (RFC 8017, B.2.1): mask = T_0 || T_1 || ... where
- * T_i = Hash(seed || I2OSP(i, 4)), truncated to @masklen octets. */
-static rboolean
-r_rsa_mgf1 (RMsgDigestType mdtype, const ruint8 * seed, rsize seedlen,
-    ruint8 * mask, rsize masklen)
-{
-  RMsgDigest * md;
-  rsize hlen = r_msg_digest_type_size (mdtype);
-  rsize done = 0;
-  ruint32 counter;
-  ruint8 * digest;
-
-  if (R_UNLIKELY (hlen == 0))
-    return FALSE;
-
-  digest = r_alloca (hlen);
-  for (counter = 0; done < masklen; counter++) {
-    ruint8 cbuf[4];
-    rboolean ok;
-    rsize n;
-
-    cbuf[0] = (ruint8) (counter >> 24);
-    cbuf[1] = (ruint8) (counter >> 16);
-    cbuf[2] = (ruint8) (counter >> 8);
-    cbuf[3] = (ruint8) counter;
-
-    if ((md = r_msg_digest_new (mdtype)) == NULL)
-      return FALSE;
-    ok = r_msg_digest_update (md, seed, seedlen) &&
-         r_msg_digest_update (md, cbuf, sizeof (cbuf)) &&
-         r_msg_digest_get_data (md, digest, hlen, NULL);
-    r_msg_digest_free (md);
-    if (!ok)
-      return FALSE;
-
-    n = MIN (hlen, masklen - done);
-    r_memcpy (mask + done, digest, n);
-    done += n;
-  }
-
-  return TRUE;
-}
-
-/* EMSA-PSS-ENCODE (RFC 8017, 9.1.1) with sLen = hLen and MGF1(@mdtype).
- * @mhash is the message digest; @em receives @emlen octets (the encoded
- * message for an @embits-bit representative). */
-static RCryptoResult
-r_rsa_emsa_pss_encode (RPrng * prng, RMsgDigestType mdtype,
-    const ruint8 * mhash, rsize hlen, rsize embits, ruint8 * em, rsize emlen)
-{
-  static const ruint8 zeros8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-  rsize slen = hlen, dblen, nbits;
-  ruint8 * salt, * db, * dbmask, * h;
-  RMsgDigest * md;
-  rboolean ok;
-  rsize i;
-
-  /* emLen must hold maskedDB(dblen) || H(hlen) || 0xbc, and DB must hold
-   * PS || 0x01 || salt. */
-  if (R_UNLIKELY (emlen < hlen + slen + 2))
-    return R_CRYPTO_BUFFER_TOO_SMALL;
-  dblen = emlen - hlen - 1;
-
-  salt = r_alloca (slen);
-  if (R_UNLIKELY (!r_prng_fill (prng, salt, slen)))
-    return R_CRYPTO_ERROR;
-
-  /* H = Hash(0x00^8 || mHash || salt), written in place at em + dblen. */
-  h = em + dblen;
-  if ((md = r_msg_digest_new (mdtype)) == NULL)
-    return R_CRYPTO_NOT_AVAILABLE;
-  ok = r_msg_digest_update (md, zeros8, sizeof (zeros8)) &&
-       r_msg_digest_update (md, mhash, hlen) &&
-       r_msg_digest_update (md, salt, slen) &&
-       r_msg_digest_get_data (md, h, hlen, NULL);
-  r_msg_digest_free (md);
-  if (R_UNLIKELY (!ok))
-    return R_CRYPTO_SIGN_FAILED;
-
-  /* DB = 0x00^(dblen-slen-1) || 0x01 || salt. */
-  db = r_alloca (dblen);
-  r_memset (db, 0, dblen - slen - 1);
-  db[dblen - slen - 1] = 0x01;
-  r_memcpy (db + dblen - slen, salt, slen);
-
-  /* maskedDB = DB xor MGF1(H, dblen), written to em[0..dblen). */
-  dbmask = r_alloca (dblen);
-  if (R_UNLIKELY (!r_rsa_mgf1 (mdtype, h, hlen, dbmask, dblen)))
-    return R_CRYPTO_SIGN_FAILED;
-  for (i = 0; i < dblen; i++)
-    em[i] = db[i] ^ dbmask[i];
-
-  /* Clear the leftmost 8*emLen - emBits bits of the leftmost octet. */
-  nbits = 8 * emlen - embits;
-  if (nbits > 0)
-    em[0] &= (ruint8) (0xff >> nbits);
-
-  em[emlen - 1] = 0xbc;
-  return R_CRYPTO_OK;
-}
-
-/* EMSA-PSS-VERIFY (RFC 8017, 9.1.2), counterpart of the encode above. */
-static RCryptoResult
-r_rsa_emsa_pss_verify (RMsgDigestType mdtype, const ruint8 * mhash, rsize hlen,
-    rsize embits, const ruint8 * em, rsize emlen)
-{
-  static const ruint8 zeros8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-  rsize slen = hlen, dblen, nbits;
-  const ruint8 * maskeddb, * h, * salt;
-  ruint8 * db, * dbmask, * hprime;
-  RMsgDigest * md;
-  rboolean ok;
-  rsize i;
-
-  if (R_UNLIKELY (emlen < hlen + slen + 2))
-    return R_CRYPTO_VERIFY_FAILED;
-  if (em[emlen - 1] != 0xbc)
-    return R_CRYPTO_VERIFY_FAILED;
-
-  dblen = emlen - hlen - 1;
-  maskeddb = em;
-  h = em + dblen;
-
-  /* The leftmost 8*emLen - emBits bits of maskedDB must be zero. */
-  nbits = 8 * emlen - embits;
-  if (nbits > 0 && (maskeddb[0] & (ruint8) (0xff << (8 - nbits))) != 0)
-    return R_CRYPTO_VERIFY_FAILED;
-
-  /* DB = maskedDB xor MGF1(H, dblen), then clear the same leftmost bits. */
-  dbmask = r_alloca (dblen);
-  if (R_UNLIKELY (!r_rsa_mgf1 (mdtype, h, hlen, dbmask, dblen)))
-    return R_CRYPTO_VERIFY_FAILED;
-  db = r_alloca (dblen);
-  for (i = 0; i < dblen; i++)
-    db[i] = maskeddb[i] ^ dbmask[i];
-  if (nbits > 0)
-    db[0] &= (ruint8) (0xff >> nbits);
-
-  /* DB must be 0x00^(dblen-slen-1) || 0x01 || salt. */
-  for (i = 0; i < dblen - slen - 1; i++)
-    if (db[i] != 0)
-      return R_CRYPTO_VERIFY_FAILED;
-  if (db[dblen - slen - 1] != 0x01)
-    return R_CRYPTO_VERIFY_FAILED;
-  salt = db + dblen - slen;
-
-  /* H' = Hash(0x00^8 || mHash || salt) must equal H. */
-  hprime = r_alloca (hlen);
-  if ((md = r_msg_digest_new (mdtype)) == NULL)
-    return R_CRYPTO_NOT_AVAILABLE;
-  ok = r_msg_digest_update (md, zeros8, sizeof (zeros8)) &&
-       r_msg_digest_update (md, mhash, hlen) &&
-       r_msg_digest_update (md, salt, slen) &&
-       r_msg_digest_get_data (md, hprime, hlen, NULL);
-  r_msg_digest_free (md);
-  if (R_UNLIKELY (!ok))
-    return R_CRYPTO_VERIFY_FAILED;
-
-  return (r_memcmp (hprime, h, hlen) == 0) ? R_CRYPTO_OK : R_CRYPTO_VERIFY_FAILED;
 }
 
 RCryptoResult
@@ -1446,7 +1227,7 @@ r_rsa_pss_sign_hash (const RCryptoKey * key, RPrng * prng,
     rpointer sig, rsize * sigsize)
 {
   rsize k, modbits, embits, emlen, hlen;
-  ruint8 * em;
+  RCryptoResult ret;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
@@ -1467,20 +1248,12 @@ r_rsa_pss_sign_hash (const RCryptoKey * key, RPrng * prng,
   if (R_UNLIKELY (emlen > k || emlen < hlen + hlen + 2))
     return R_CRYPTO_BUFFER_TOO_SMALL;
 
-  /* Build EM right-aligned in a k-octet buffer (leading zeros when
-   * emLen < k), then apply the RSA private-key primitive. */
-  em = r_alloca (k);
-  r_memset (em, 0, k - emlen);
-  if (r_rsa_emsa_pss_encode (prng, mdtype, hash, hlen, embits,
-          em + (k - emlen), emlen) != R_CRYPTO_OK)
-    return R_CRYPTO_SIGN_FAILED;
-
-  if (r_rsa_raw_decrypt_internal ((const RRsaPrivKey *) key, prng, em, sig, k)
-        != R_CRYPTO_OK)
-    return R_CRYPTO_SIGN_FAILED;
-
-  *sigsize = k;
-  return R_CRYPTO_OK;
+  if (key->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
+  if ((ret = r_rsa_sign_result (R_RSA_KEY_OPS (key)->pss_sign (key->state,
+            prng, mdtype, hash, hlen, sig, k))) == R_CRYPTO_OK)
+    *sigsize = k;
+  return ret;
 }
 
 RCryptoResult
@@ -1489,7 +1262,6 @@ r_rsa_pss_verify_hash (const RCryptoKey * key,
     rconstpointer sig, rsize sigsize)
 {
   rsize k, modbits, embits, emlen, hlen;
-  ruint8 * em;
   RCryptoResult ret;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
@@ -1507,10 +1279,12 @@ r_rsa_pss_verify_hash (const RCryptoKey * key,
   if (R_UNLIKELY (sigsize != k || emlen > k))
     return R_CRYPTO_VERIFY_FAILED;
 
-  em = r_alloca (k);
-  if ((ret = r_rsa_verify_primitive ((const RRsaPubKey *) key, sig, em, k)) != R_CRYPTO_OK)
-    return ret;
-
-  return r_rsa_emsa_pss_verify (mdtype, hash, hlen, embits, em + (k - emlen), emlen);
+  if ((ret = r_rsa_check_representative ((const RRsaPubKey *) key, sig, k)) == R_CRYPTO_OK) {
+    if (key->backend == NULL)
+      ret = R_CRYPTO_NOT_AVAILABLE;
+    else
+      ret = R_RSA_KEY_OPS (key)->pss_verify (key->state, mdtype, hash, hlen, sig, k);
+  }
+  return r_rsa_verify_result (ret);
 }
 

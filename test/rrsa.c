@@ -1,3 +1,4 @@
+#include "config.h"
 #include <rlib/rcrypto.h>
 
 #include "wycheproof_rsa_pkcs1.h"
@@ -1109,3 +1110,110 @@ RTEST_LOOP (rrsa, wycheproof_pkcs1_decrypt_implicit, RTEST_SLOW,
 }
 RTEST_END;
 
+
+RTEST (rrsa, pkcs1v1_5_buffers, RTEST_FAST)
+{
+  static const ruint8 msg[] = "in place";
+  ruint8 buf[1024 / 8], out[1024 / 8] = { 0 }, fives[1024 / 8], hash[1024 / 8 - 10];
+  rmpint n, e, d;
+  RCryptoKey * key;
+  RPrng * prng;
+  rsize size;
+
+  r_mpint_init_str (&n,
+      "0x00aa18aba43b50deef38598faf87d2ab634e4571c130a9bca7b878267414faab8b47"
+      "1bd8965f5c9fc3818485eaf529c26246f3055064a8de19c8c338be5496cbaeb059dc0b"
+      "358143b44a35449eb264113121a455bd7fde3fac919e94b56fb9bb4f651cdb23ead439"
+      "d6cd523eb08191e75b35fd13a7419b3090f24787bd4f4e1967", NULL, 16);
+  r_mpint_init_str (&d,
+      "0x1628e4a39ebea86c8df0cd11572691017cfefb14ea1c12e1dedc7856032dad0f9612"
+      "00a38684f0a36dca30102e2464989d19a805933794c7d329ebc890089d3c4c6f602766"
+      "e5d62add74e82e490bbf92f6a482153853031be2844a700557b97673e727cd1316d3e6"
+      "fa7fc991d4227366ec552cbe90d367ef2e2e79fe66d26311", NULL, 16);
+  r_mpint_init_str (&e, "65537", NULL, 10);
+  r_assert_cmpptr ((key = r_rsa_priv_key_new (&n, &e, &d)), !=, NULL);
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+
+  /* Message and output may alias. */
+  r_memcpy (buf, msg, sizeof (msg));
+  size = sizeof (buf);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_encrypt (key, prng, buf, sizeof (msg), buf, &size), ==, R_CRYPTO_OK);
+  size = sizeof (buf);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_decrypt (key, buf, sizeof (buf), buf, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpuint (size, ==, sizeof (msg));
+  r_assert_cmpmem (buf, ==, msg, sizeof (msg));
+
+  /* Bad padding leaves no plaintext behind. */
+  r_memset (fives, 0x55, sizeof (fives));
+  r_memcpy (buf, fives, sizeof (buf));
+  buf[0] = 0x00;
+  buf[1] = 0x03;
+  size = sizeof (buf);
+  r_assert_cmpint (r_rsa_raw_encrypt (key, prng, buf, sizeof (buf), buf, &size), ==, R_CRYPTO_OK);
+  size = sizeof (out);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_decrypt (key, buf, sizeof (buf), out, &size), ==, R_CRYPTO_INVALID_PADDING);
+  r_assert_cmpmem (out + 2, !=, fives, sizeof (out) - 2);
+
+  /* At least 8 bytes of padding. */
+  r_memset (hash, 0x42, sizeof (hash));
+  size = sizeof (buf);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_sign_hash (key, prng, hash, sizeof (hash), buf, &size), ==, R_CRYPTO_BUFFER_TOO_SMALL);
+  size = sizeof (buf);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_sign_hash (key, prng, hash, sizeof (hash) - 1, buf, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_verify_hash (key, hash, sizeof (hash) - 1, buf, size), ==, R_CRYPTO_OK);
+
+  /* The hash may alias the signature. */
+  r_memset (buf, 0x42, sizeof (hash) - 1);
+  size = sizeof (buf);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_sign_hash (key, prng, buf, sizeof (hash) - 1, buf, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_verify_hash (key, hash, sizeof (hash) - 1, buf, size), ==, R_CRYPTO_OK);
+
+  r_prng_unref (prng);
+  r_crypto_key_unref (key);
+  r_mpint_clear (&n);
+  r_mpint_clear (&d);
+  r_mpint_clear (&e);
+}
+RTEST_END;
+
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+static RCryptoKey *
+r_test_rsa_1024_key_new (void)
+{
+  rmpint n, e, d;
+  RCryptoKey * key;
+
+  r_mpint_init_str (&n,
+      "0x00aa18aba43b50deef38598faf87d2ab634e4571c130a9bca7b878267414faab8b47"
+      "1bd8965f5c9fc3818485eaf529c26246f3055064a8de19c8c338be5496cbaeb059dc0b"
+      "358143b44a35449eb264113121a455bd7fde3fac919e94b56fb9bb4f651cdb23ead439"
+      "d6cd523eb08191e75b35fd13a7419b3090f24787bd4f4e1967", NULL, 16);
+  r_mpint_init_str (&d,
+      "0x1628e4a39ebea86c8df0cd11572691017cfefb14ea1c12e1dedc7856032dad0f9612"
+      "00a38684f0a36dca30102e2464989d19a805933794c7d329ebc890089d3c4c6f602766"
+      "e5d62add74e82e490bbf92f6a482153853031be2844a700557b97673e727cd1316d3e6"
+      "fa7fc991d4227366ec552cbe90d367ef2e2e79fe66d26311", NULL, 16);
+  r_mpint_init_str (&e, "65537", NULL, 10);
+  key = r_rsa_priv_key_new (&n, &e, &d);
+  r_mpint_clear (&n);
+  r_mpint_clear (&d);
+  r_mpint_clear (&e);
+  return key;
+}
+
+RTEST (rrsa, sign_reports_backend_refusal, RTEST_FAST)
+{
+  ruint8 hash[16] = { 0 }, sig[128];
+  RCryptoKey * key;
+  RPrng * prng;
+  rsize size = sizeof (sig);
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert_cmpint (r_rsa_pss_sign_hash (key, prng, R_MSG_DIGEST_TYPE_MD2,
+        hash, sizeof (hash), sig, &size), ==, R_CRYPTO_NOT_AVAILABLE);
+  r_crypto_key_unref (key);
+  r_prng_unref (prng);
+}
+RTEST_END;
+#endif
