@@ -141,8 +141,8 @@ R_API rboolean r_ecc_priv_key_get_scalar (const RCryptoKey * key,
  *
  * @param curve  The curve.
  * @param prng   Randomness source. Pass @c NULL to use a fresh
- *               system PRNG; any PRNG you supply must be
- *               cryptographically secure (@ref r_prng_new_crypto).
+ *               @ref r_prng_new_crypto; any PRNG you supply must be
+ *               cryptographically secure.
  *               May be ignored by the crypto backend.
  */
 R_API RCryptoKey * r_ecdh_priv_key_new_gen (REcurveID curve,

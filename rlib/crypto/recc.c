@@ -750,7 +750,7 @@ r_ecdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
     return NULL;
 
   if (prng == NULL) {
-    if ((prng = r_rand_prng_new ()) == NULL) {
+    if ((prng = r_prng_new_crypto ()) == NULL) {
       r_ecurve_clear (&params);
       return NULL;
     }

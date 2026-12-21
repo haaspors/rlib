@@ -166,7 +166,7 @@ r_xdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
   if ((coord_bytes = r_xdh_coord_bytes_for (curve)) == 0) return NULL;
 
   if (prng == NULL) {
-    if ((prng = r_rand_prng_new ()) == NULL) return NULL;
+    if ((prng = r_prng_new_crypto ()) == NULL) return NULL;
   } else {
     r_prng_ref (prng);
   }
