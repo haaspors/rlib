@@ -272,16 +272,22 @@ r_dtls13_sn_mask (RCryptoCipherAlgorithm aead, const ruint8 * sn_key,
       return TRUE;
     }
     case R_CRYPTO_CIPHER_ALGO_CHACHA20: {
-      ruint8 ks[R_CHACHA20_BLOCK_SIZE];
+      RCryptoCipher * cipher;
+      ruint8 iv[R_CHACHA20_CIPHER_IV_SIZE];
+      RCryptoCipherResult res;
 
       /* Ciphertext[0..3] is the (little-endian) block counter and
-       * Ciphertext[4..15] the nonce (RFC 9147 4.2.3). */
+       * Ciphertext[4..15] the nonce (RFC 9147 4.2.3); the mask is the
+       * keystream, so encrypt zeros. */
       if (R_UNLIKELY (sn_keylen != R_CHACHA20_KEY_SIZE))
         return FALSE;
-      r_chacha20_block (ks, sn_key, r_load_le32 (ciphertext), ciphertext + 4);
-      r_memcpy (mask, ks, masklen);
-      r_memclear (ks, sizeof (ks));
-      return TRUE;
+      if ((cipher = r_cipher_chacha20_new (sn_key)) == NULL)
+        return FALSE;
+      r_memcpy (iv, ciphertext, sizeof (iv));
+      r_memclear (mask, masklen);
+      res = r_crypto_cipher_encrypt (cipher, mask, masklen, mask, iv, sizeof (iv));
+      r_crypto_cipher_unref (cipher);
+      return res == R_CRYPTO_CIPHER_OK;
     }
     default:
       return FALSE;
