@@ -189,7 +189,8 @@ R_API rboolean r_cipher_aes_ecb_decrypt_block (const RCryptoCipher * cipher,
  * @param out     Receives @c R_AES_KEY_WRAP_SIZE(insize) octets; must not overlap @p in.
  * @param in      Plaintext key material.
  * @param insize  Plaintext length; a multiple of 8 and at least 16.
- * @return @c TRUE on success, @c FALSE on a bad argument or length.
+ * @return @c TRUE on success, @c FALSE on a bad argument or length, or when
+ *   the crypto backend fails.
  */
 R_API rboolean r_cipher_aes_key_wrap (const RCryptoCipher * cipher,
     ruint8 * out, const ruint8 * in, rsize insize);
@@ -201,7 +202,7 @@ R_API rboolean r_cipher_aes_key_wrap (const RCryptoCipher * cipher,
  * @param in      Wrapped input.
  * @param insize  Wrapped length; a multiple of 8 and at least 24.
  * @return @c TRUE if the integrity check passes; @c FALSE on a bad argument or
- *   length, or if the check fails.
+ *   length, if the check fails, or when the crypto backend fails.
  */
 R_API rboolean r_cipher_aes_key_unwrap (const RCryptoCipher * cipher,
     ruint8 * out, const ruint8 * in, rsize insize);
@@ -213,7 +214,8 @@ R_API rboolean r_cipher_aes_key_unwrap (const RCryptoCipher * cipher,
  * @param out     Receives @c R_AES_KEY_WRAP_PAD_SIZE(insize) octets; must not overlap @p in.
  * @param in      Plaintext key material.
  * @param insize  Plaintext length; at least 1 and at most @c 0xffffffff.
- * @return @c TRUE on success, @c FALSE on a bad argument or length.
+ * @return @c TRUE on success, @c FALSE on a bad argument or length, or when
+ *   the crypto backend fails.
  */
 R_API rboolean r_cipher_aes_key_wrap_pad (const RCryptoCipher * cipher,
     ruint8 * out, const ruint8 * in, rsize insize);
@@ -231,7 +233,7 @@ R_API rboolean r_cipher_aes_key_wrap_pad (const RCryptoCipher * cipher,
  * @param in       Wrapped input.
  * @param insize   Wrapped length; a multiple of 8 and at least 16.
  * @return @c TRUE if the integrity and padding checks pass; @c FALSE on a bad
- *   argument or length, or if a check fails.
+ *   argument or length, if a check fails, or when the crypto backend fails.
  */
 R_API rboolean r_cipher_aes_key_unwrap_pad (const RCryptoCipher * cipher,
     ruint8 * out, rsize * outsize, const ruint8 * in, rsize insize);

@@ -102,6 +102,13 @@ RTEST (rcryptobackend, error_queue, RTEST_FAST)
         NULL, 0, iv, sizeof (iv), tag, sizeof (tag)), ==, R_CRYPTO_CIPHER_AUTH_FAILED);
   r_crypto_cipher_unref (cipher);
 
+  r_assert_cmpptr ((cipher = r_cipher_aes_128_ecb_new (key)), !=, NULL);
+  r_assert (r_cipher_aes_key_wrap (cipher, out, data, sizeof (data)));
+  out[3] ^= 0x80;
+  r_assert (!r_cipher_aes_key_unwrap (cipher, out + 32, out, 24));
+  r_assert (!r_cipher_aes_key_unwrap_pad (cipher, out + 32, &n, out, 24));
+  r_crypto_cipher_unref (cipher);
+
   r_assert_cmpptr ((a = r_ed25519_priv_key_new_gen (prng)), !=, NULL);
   r_assert (r_ed25519_key_get_pub (a, &pub, &n));
   r_assert_cmpptr ((b = r_ed25519_pub_key_new (pub, n)), !=, NULL);

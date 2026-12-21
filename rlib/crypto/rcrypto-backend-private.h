@@ -115,7 +115,11 @@ R_API_HIDDEN const RKdfOps * r_kdf_builtin_ops (void);
  * a cipher can be shared between threads, so a backend keeps per-call state
  * on the stack or in a per-call copy. Arguments are validated by the
  * front-end. encrypt/decrypt serve the non-AEAD modes, aead_* the AEAD ones,
- * and encrypt_block/decrypt_block a single raw block (AES-ECB only). clear
+ * and encrypt_block/decrypt_block a single raw block (AES-ECB only).
+ * key_wrap/key_unwrap are AES Key Wrap (RFC 3394), or with pad set AES Key
+ * Wrap with Padding (RFC 5649), on an AES-ECB cipher's key; the front-end
+ * has checked the lengths and wipes out on failure. key_unwrap fails on a
+ * failed integrity or padding check, and sets outsize. clear
  * releases what setup acquired, before the front-end wipes; it also runs
  * after a failed setup, on a state that may be partly set up. */
 typedef struct RCryptoCipherOps RCryptoCipherOps;
@@ -135,6 +139,10 @@ struct RCryptoCipherOps {
       ruint8 * iv, rsize ivsize, ruint8 * tag, rsize tagsize);
   rboolean (*encrypt_block) (rconstpointer state, ruint8 * dst, const ruint8 * src);
   rboolean (*decrypt_block) (rconstpointer state, ruint8 * dst, const ruint8 * src);
+  rboolean (*key_wrap) (rconstpointer state, rboolean pad, ruint8 * out,
+      const ruint8 * in, rsize insize);
+  rboolean (*key_unwrap) (rconstpointer state, rboolean pad, ruint8 * out,
+      rsize * outsize, const ruint8 * in, rsize insize);
   void (*clear) (rpointer state);
 };
 

@@ -42,7 +42,7 @@ r_chacha20_builtin_xor (rconstpointer state,
 static const RCryptoCipherOps r_chacha20_builtin = {
   R_CHACHA20_KEY_SIZE, r_chacha20_builtin_setup,
   r_chacha20_builtin_xor, r_chacha20_builtin_xor, NULL, NULL,
-  NULL, NULL, NULL
+  NULL, NULL, NULL, NULL, NULL
 };
 
 const RCryptoCipherOps *

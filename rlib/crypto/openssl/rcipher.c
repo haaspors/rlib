@@ -29,12 +29,14 @@
 
 /* Keyed encrypt and decrypt templates, copied for every call so a cipher can
  * be used from several threads. CCM fixes the nonce and tag lengths at key
- * setup, so it keeps the raw key and keys a fresh context per call. */
+ * setup, so it keeps the raw key and keys a fresh context per call; ECB
+ * keeps it for key wrap, a separate OpenSSL cipher. */
 typedef struct {
   EVP_CIPHER * cipher;
   EVP_CIPHER_CTX * enc;
   EVP_CIPHER_CTX * dec;
   RCryptoCipherMode mode;
+  rsize keysize;
   ruint8 key[32];
 } ROsslCipher;
 
@@ -66,10 +68,11 @@ r_ossl_cipher_init (ROsslCipher * s, const RCryptoCipherInfo * info,
     return FALSE;
 
   s->mode = info->mode;
-  if (info->mode == R_CRYPTO_CIPHER_MODE_CCM) {
-    r_memcpy (s->key, key, info->keybits / 8);
+  s->keysize = info->keybits / 8;
+  if (info->mode == R_CRYPTO_CIPHER_MODE_CCM || info->mode == R_CRYPTO_CIPHER_MODE_ECB)
+    r_memcpy (s->key, key, s->keysize);
+  if (info->mode == R_CRYPTO_CIPHER_MODE_CCM)
     return TRUE;
-  }
 
   return (s->enc = r_ossl_cipher_template (s, key, 1)) != NULL &&
     (s->dec = r_ossl_cipher_template (s, key, 0)) != NULL;
@@ -380,23 +383,70 @@ r_ossl_cipher_ccm_decrypt (rconstpointer state,
   return ret;
 }
 
+static rboolean
+r_ossl_cipher_wrap (const ROsslCipher * s, rboolean pad, int enc, ruint8 * out,
+    rsize * outsize, const ruint8 * in, rsize insize)
+{
+  static const rchar * const names[2][3] = {
+    { "AES-128-WRAP", "AES-192-WRAP", "AES-256-WRAP" },
+    { "AES-128-WRAP-PAD", "AES-192-WRAP-PAD", "AES-256-WRAP-PAD" },
+  };
+  EVP_CIPHER * cipher;
+  EVP_CIPHER_CTX * ctx = NULL;
+  int outl = 0, finl = 0;
+  rboolean ok;
+
+  /* Only ECB keeps the raw key. */
+  if (s->mode != R_CRYPTO_CIPHER_MODE_ECB || insize > RINT_MAX ||
+      (s->keysize != 16 && s->keysize != 24 && s->keysize != 32))
+    return FALSE;
+
+  ERR_set_mark ();
+  ok = (cipher = EVP_CIPHER_fetch (NULL, names[pad ? 1 : 0][(s->keysize - 16) / 8], NULL)) != NULL &&
+    (ctx = EVP_CIPHER_CTX_new ()) != NULL &&
+    EVP_CipherInit_ex2 (ctx, cipher, s->key, NULL, enc, NULL) == 1 &&
+    EVP_CipherUpdate (ctx, out, &outl, in, (int) insize) == 1 && outl > 0 &&
+    EVP_CipherFinal_ex (ctx, out + outl, &finl) == 1;
+  EVP_CIPHER_CTX_free (ctx);
+  EVP_CIPHER_free (cipher);
+  r_ossl_err_discard ();
+
+  if (ok && outsize != NULL)
+    *outsize = (rsize) outl + (rsize) finl;
+  return ok;
+}
+
+static rboolean
+r_ossl_cipher_key_wrap (rconstpointer state, rboolean pad, ruint8 * out,
+    const ruint8 * in, rsize insize)
+{
+  return r_ossl_cipher_wrap (state, pad, 1, out, NULL, in, insize);
+}
+
+static rboolean
+r_ossl_cipher_key_unwrap (rconstpointer state, rboolean pad, ruint8 * out,
+    rsize * outsize, const ruint8 * in, rsize insize)
+{
+  return r_ossl_cipher_wrap (state, pad, 0, out, outsize, in, insize);
+}
+
 static const RCryptoCipherOps r_ossl_cipher_ops = {
   sizeof (ROsslCipher), r_ossl_cipher_setup,
   r_ossl_cipher_encrypt, r_ossl_cipher_decrypt, NULL, NULL,
   r_ossl_cipher_encrypt_block, r_ossl_cipher_decrypt_block,
-  r_ossl_cipher_clear
+  r_ossl_cipher_key_wrap, r_ossl_cipher_key_unwrap, r_ossl_cipher_clear
 };
 
 static const RCryptoCipherOps r_ossl_cipher_aead_ops = {
   sizeof (ROsslCipher), r_ossl_cipher_setup,
   NULL, NULL, r_ossl_cipher_aead_encrypt, r_ossl_cipher_aead_decrypt,
-  NULL, NULL, r_ossl_cipher_clear
+  NULL, NULL, NULL, NULL, r_ossl_cipher_clear
 };
 
 static const RCryptoCipherOps r_ossl_cipher_ccm_ops = {
   sizeof (ROsslCipher), r_ossl_cipher_setup,
   NULL, NULL, r_ossl_cipher_ccm_encrypt, r_ossl_cipher_ccm_decrypt,
-  NULL, NULL, r_ossl_cipher_clear
+  NULL, NULL, NULL, NULL, r_ossl_cipher_clear
 };
 
 const RCryptoCipherOps *

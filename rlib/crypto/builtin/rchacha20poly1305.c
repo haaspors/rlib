@@ -148,7 +148,7 @@ static const RCryptoCipherOps r_chacha20_poly1305_builtin = {
   R_CHACHA20POLY1305_KEY_SIZE, r_chacha20_poly1305_builtin_setup,
   NULL, NULL,
   r_chacha20_poly1305_builtin_encrypt, r_chacha20_poly1305_builtin_decrypt,
-  NULL, NULL, NULL
+  NULL, NULL, NULL, NULL, NULL
 };
 
 const RCryptoCipherOps *
