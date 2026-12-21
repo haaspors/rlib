@@ -66,6 +66,27 @@ R_API_HIDDEN const RMsgDigestOps * r_msg_digest_openssl_ops (RMsgDigestType type
 R_API_HIDDEN const RMsgDigestOps * r_msg_digest_builtin_ops (RMsgDigestType type);
 #endif
 
+/* HMAC (RFC 2104). The front-end allocates statesize bytes zeroed after its
+ * header and calls setup once with the key, then init on creation and every
+ * reset. final writes size bytes, the digest size of type. clear releases
+ * what setup acquired, before the front-end wipes. setup fails for a digest
+ * the backend can't key an HMAC with. */
+typedef struct {
+  rsize statesize;
+  rboolean (*setup)  (rpointer state, RMsgDigestType type, rconstpointer key,
+      rsize keysize);
+  rboolean (*init)   (rpointer state);
+  rboolean (*update) (rpointer state, rconstpointer data, rsize size);
+  rboolean (*final)  (rpointer state, ruint8 * out, rsize size);
+  void     (*clear)  (rpointer state);
+} RHmacOps;
+
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+R_API_HIDDEN const RHmacOps * r_hmac_openssl_ops (void);
+#else
+R_API_HIDDEN const RHmacOps * r_hmac_builtin_ops (void);
+#endif
+
 /* Ciphers. The front-end allocates statesize bytes zeroed after its header
  * and calls setup once with the key. The operations take the state const:
  * a cipher can be shared between threads, so a backend keeps per-call state

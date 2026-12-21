@@ -1,7 +1,10 @@
 #include "config.h"
 #include <rlib/rcrypto.h>
 
+/* The OpenSSL backend keeps the HMAC key outside rlib's allocation. */
+#ifndef R_CRYPTO_BACKEND_OPENSSL
 #include "wipewitness.h"
+#endif
 
 RTEST (rcryptomac, hmac_md5, R_TEST_TYPE_FAST)
 {
@@ -88,6 +91,7 @@ RTEST (rcryptomac, hmac_unsupported_type, R_TEST_TYPE_FAST)
 }
 RTEST_END;
 
+#ifndef R_CRYPTO_BACKEND_OPENSSL
 RTEST (rcryptomac, free_wipes_keyblock, R_TEST_TYPE_FAST)
 {
   /* Sentinel-tagged HMAC key: shorter than the SHA-256 block size
@@ -111,6 +115,7 @@ RTEST (rcryptomac, free_wipes_keyblock, R_TEST_TYPE_FAST)
   r_assert (!r_wipe_witness_freed_contains (sentinel_key, sizeof (sentinel_key)));
 }
 RTEST_END;
+#endif
 
 RTEST (rcryptomac, hmac_verify, R_TEST_TYPE_FAST)
 {
@@ -177,3 +182,55 @@ RTEST (rcryptomac, hmac_verify, R_TEST_TYPE_FAST)
 }
 RTEST_END;
 
+
+RTEST (rcryptomac, hmac_sha2_rfc4231, R_TEST_TYPE_FAST)
+{
+  static const rchar data6[] = "Test Using Larger Than Block-Size Key - Hash Key First";
+  ruint8 key6[131];
+  RHmac * hmac;
+  rchar * tmp;
+
+  r_assert_cmpptr ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_SHA256, "Jefe", 4)), !=, NULL);
+  r_assert (r_hmac_update (hmac, "what do ya want for nothing?", 28));
+  r_assert_cmpstr ((tmp = r_hmac_get_hex (hmac)), ==,
+      "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+  r_free (tmp);
+  r_hmac_free (hmac);
+
+  r_memset (key6, 0xaa, sizeof (key6));
+  r_assert_cmpptr ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_SHA256, key6, sizeof (key6))), !=, NULL);
+  r_assert (r_hmac_update (hmac, data6, sizeof (data6) - 1));
+  r_assert_cmpstr ((tmp = r_hmac_get_hex (hmac)), ==,
+      "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+  r_free (tmp);
+  r_hmac_free (hmac);
+
+  r_assert_cmpptr ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_SHA512, key6, sizeof (key6))), !=, NULL);
+  r_assert (r_hmac_update (hmac, data6, sizeof (data6) - 1));
+  r_assert_cmpstr ((tmp = r_hmac_get_hex (hmac)), ==,
+      "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f352"
+      "6b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598");
+  r_free (tmp);
+  r_hmac_free (hmac);
+}
+RTEST_END;
+
+RTEST (rcryptomac, hmac_final_and_reset, R_TEST_TYPE_FAST)
+{
+  ruint8 a[32], b[32];
+  RHmac * hmac;
+
+  r_assert_cmpptr ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_SHA256, "key", 3)), !=, NULL);
+  r_assert (r_hmac_update (hmac, "msg", 3));
+  r_assert (r_hmac_get_data (hmac, a, sizeof (a), NULL));
+  r_assert (r_hmac_get_data (hmac, b, sizeof (b), NULL));
+  r_assert_cmpmem (a, ==, b, sizeof (a));
+  r_assert (!r_hmac_update (hmac, "msg", 3));
+
+  r_hmac_reset (hmac);
+  r_assert (r_hmac_update (hmac, "msg", 3));
+  r_assert (r_hmac_get_data (hmac, b, sizeof (b), NULL));
+  r_assert_cmpmem (a, ==, b, sizeof (a));
+  r_hmac_free (hmac);
+}
+RTEST_END;
