@@ -298,7 +298,7 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
     return NULL;
 
   if (prng == NULL) {
-    if ((prng = r_rand_prng_new ()) == NULL)
+    if ((prng = r_prng_new_crypto ()) == NULL)
       return NULL;
   } else {
     r_prng_ref (prng);

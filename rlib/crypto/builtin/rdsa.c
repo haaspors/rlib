@@ -106,7 +106,7 @@ r_dsa_builtin_sign (rconstpointer state, RPrng * prng,
   RCryptoResult ret;
 
   if (prng == NULL) {
-    if ((prng = r_rand_prng_new ()) == NULL)
+    if ((prng = r_prng_new_crypto ()) == NULL)
       return R_CRYPTO_ERROR;
     own_prng = TRUE;
   } else {

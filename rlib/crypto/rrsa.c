@@ -474,7 +474,7 @@ r_rsa_priv_key_new_gen (rsize bits, ruint64 e, RPrng * prng)
 
   if (prng != NULL) {
     r_prng_ref (prng);
-  } else if ((prng = r_rand_prng_new ()) == NULL) {
+  } else if ((prng = r_prng_new_crypto ()) == NULL) {
     r_crypto_key_unref ((RCryptoKey *)ret);
     return NULL;
   }

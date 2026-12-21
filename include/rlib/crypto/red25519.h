@@ -107,14 +107,14 @@ R_API RCryptoKey * r_ed25519_priv_key_new (rconstpointer seed,
 /**
  * @brief Generate a fresh Ed25519 private key.
  *
- * Draws 32 random bytes from @p prng (or a fresh system PRNG when
+ * Draws 32 random bytes from @p prng (or a fresh @ref r_prng_new_crypto when
  * @p prng is @c NULL) and feeds them through
  * @c r_ed25519_priv_key_new. The crypto backend may draw the bytes itself and ignore
  * @p prng.
  *
- * @param prng  PRNG to draw from; @c NULL to use the system PRNG. Any
- *              PRNG you supply must be cryptographically secure
- *              (@ref r_prng_new_crypto).
+ * @param prng  PRNG to draw from, or @c NULL for a fresh
+ *              @ref r_prng_new_crypto. Any PRNG you supply must be
+ *              cryptographically secure.
  * @return Owning reference to a new private key, or @c NULL on
  *         PRNG or allocation failure.
  */

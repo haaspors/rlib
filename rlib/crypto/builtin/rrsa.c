@@ -258,7 +258,7 @@ r_rsa_builtin_private_op (rconstpointer state, RPrng * prng,
   r_mpint_init_binary (&c, data, size);
 
   if (prng == NULL) {
-    if ((prng = r_rand_prng_new ()) == NULL) {
+    if ((prng = r_prng_new_crypto ()) == NULL) {
       r_mpint_clear (&c);
       return R_CRYPTO_ERROR;
     }

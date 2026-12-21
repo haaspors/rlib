@@ -209,7 +209,7 @@ r_eddsa_priv_key_new_gen (const REdDsaParams * params, RPrng * prng)
   RCryptoKey * key = NULL;
 
   if (prng == NULL) {
-    if ((prng = r_rand_prng_new ()) == NULL) return NULL;
+    if ((prng = r_prng_new_crypto ()) == NULL) return NULL;
   } else {
     r_prng_ref (prng);
   }

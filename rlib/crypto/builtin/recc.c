@@ -112,7 +112,7 @@ r_ecc_builtin_sign (rconstpointer state, RPrng * prng,
     return R_CRYPTO_NOT_AVAILABLE;
 
   if (prng == NULL) {
-    if ((prng = r_rand_prng_new ()) == NULL)
+    if ((prng = r_prng_new_crypto ()) == NULL)
       return R_CRYPTO_ERROR;
     own_prng = TRUE;
   } else {

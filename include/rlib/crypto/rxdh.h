@@ -103,15 +103,16 @@ R_API RCryptoKey * r_xdh_priv_key_new (REcurveID curve,
 /**
  * @brief Generate a fresh X25519 / X448 private key.
  *
- * Draws @c coord_bytes random bytes from @p prng (or a fresh system
- * PRNG when @p prng is @c NULL), clamps them per RFC 7748 §5, and
- * derives the public u-coordinate as @c ladder(scalar, basepoint).
+ * Draws @c coord_bytes random bytes from @p prng (or a fresh
+ * @ref r_prng_new_crypto when @p prng is @c NULL), clamps them per
+ * RFC 7748 §5, and derives the public u-coordinate as
+ * @c ladder(scalar, basepoint).
  * The crypto backend may draw the bytes itself and ignore @p prng.
  *
  * @param curve  Either @c R_ECURVE_ID_X25519 or @c R_ECURVE_ID_X448.
- * @param prng   PRNG to draw from; @c NULL to use the system PRNG. Any
- *               PRNG you supply must be cryptographically secure
- *               (@ref r_prng_new_crypto).
+ * @param prng   PRNG to draw from, or @c NULL for a fresh
+ *               @ref r_prng_new_crypto. Any PRNG you supply must be
+ *               cryptographically secure.
  * @return Owning reference to a new private key, or @c NULL on
  *         unsupported curve / PRNG failure / allocation failure.
  */
