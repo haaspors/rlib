@@ -83,3 +83,73 @@ RTEST (rchacha20, xor, RTEST_FAST)
   r_assert_cmpmem (out, ==, plaintext, size);
 }
 RTEST_END;
+
+RTEST (rchacha20, cipher, RTEST_FAST)
+{
+  /* RFC 8439 sec 2.4.2 again, through the crypto backend: counter 1,
+   * little-endian, then the nonce. */
+  static const rchar plaintext[] =
+      "Ladies and Gentlemen of the class of '99: If I could offer you "
+      "only one tip for the future, sunscreen would be it.";
+  ruint8 key[R_CHACHA20_KEY_SIZE];
+  ruint8 iv[R_CHACHA20_CIPHER_IV_SIZE];
+  ruint8 expected[114];
+  ruint8 out[114];
+  RCryptoCipher * cipher;
+  rsize size = r_strlen (plaintext);
+
+  r_assert_cmpuint (r_str_hex_to_binary (
+      "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      key, sizeof (key)), ==, sizeof (key));
+  r_assert_cmpuint (r_str_hex_to_binary (
+      "01000000000000000000004a00000000", iv, sizeof (iv)), ==, sizeof (iv));
+  r_assert_cmpuint (r_str_hex_to_binary (
+      "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b"
+      "f91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8"
+      "07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab7793736"
+      "5af90bbf74a35be6b40b8eedf2785e42874d", expected, sizeof (expected)),
+      ==, sizeof (expected));
+
+  r_assert_cmpptr (r_crypto_cipher_find_by_str ("CHACHA20"), !=, NULL);
+  r_assert_cmpptr ((cipher = r_cipher_chacha20_new (key)), !=, NULL);
+  r_assert (!r_crypto_cipher_is_aead (cipher));
+  r_assert_cmpint (r_crypto_cipher_encrypt (cipher, out, size,
+        plaintext, iv, sizeof (iv)), ==, R_CRYPTO_CIPHER_OK);
+  r_assert_cmpmem (out, ==, expected, size);
+  r_assert_cmpmem (iv, ==, "\x01\x00\x00\x00", 4);
+  r_assert_cmpint (r_crypto_cipher_decrypt (cipher, out, size,
+        out, iv, sizeof (iv)), ==, R_CRYPTO_CIPHER_OK);
+  r_assert_cmpmem (out, ==, plaintext, size);
+
+  r_assert_cmpint (r_crypto_cipher_encrypt (cipher, out, size,
+        plaintext, iv, 12), ==, R_CRYPTO_CIPHER_INVAL);
+  r_assert_cmpint (r_crypto_cipher_encrypt (cipher, out, size,
+        plaintext, NULL, sizeof (iv)), ==, R_CRYPTO_CIPHER_INVAL);
+  r_assert_cmpint (r_crypto_cipher_encrypt (cipher, out, 0,
+        NULL, iv, sizeof (iv)), ==, R_CRYPTO_CIPHER_OK);
+  r_crypto_cipher_unref (cipher);
+}
+RTEST_END;
+
+RTEST (rchacha20, cipher_counter_limit, RTEST_FAST)
+{
+  /* The last block, counter 2^32 - 1, is usable; one byte more is not. */
+  static const ruint8 nonce[R_CHACHA20_NONCE_SIZE] = { 1, 2, 3 };
+  ruint8 key[R_CHACHA20_KEY_SIZE] = { 7 };
+  ruint8 iv[R_CHACHA20_CIPHER_IV_SIZE] = { 0xff, 0xff, 0xff, 0xff };
+  ruint8 zero[R_CHACHA20_BLOCK_SIZE + 1] = { 0 };
+  ruint8 out[R_CHACHA20_BLOCK_SIZE + 1], block[R_CHACHA20_BLOCK_SIZE];
+  RCryptoCipher * cipher;
+
+  r_memcpy (iv + 4, nonce, sizeof (nonce));
+  r_chacha20_block (block, key, RUINT32_MAX, nonce);
+
+  r_assert_cmpptr ((cipher = r_cipher_chacha20_new (key)), !=, NULL);
+  r_assert_cmpint (r_crypto_cipher_encrypt (cipher, out, R_CHACHA20_BLOCK_SIZE,
+        zero, iv, sizeof (iv)), ==, R_CRYPTO_CIPHER_OK);
+  r_assert_cmpmem (out, ==, block, R_CHACHA20_BLOCK_SIZE);
+  r_assert_cmpint (r_crypto_cipher_encrypt (cipher, out, R_CHACHA20_BLOCK_SIZE + 1,
+        zero, iv, sizeof (iv)), ==, R_CRYPTO_CIPHER_INVAL);
+  r_crypto_cipher_unref (cipher);
+}
+RTEST_END;

@@ -419,8 +419,14 @@ r_crypto_cipher_openssl_ops (const RCryptoCipherInfo * info)
           return NULL;
       }
     case R_CRYPTO_CIPHER_ALGO_CHACHA20:
-      return info->mode == R_CRYPTO_CIPHER_MODE_POLY1305 ?
-        &r_ossl_cipher_aead_ops : NULL;
+      switch (info->mode) {
+        case R_CRYPTO_CIPHER_MODE_STREAM:
+          return &r_ossl_cipher_ops;
+        case R_CRYPTO_CIPHER_MODE_POLY1305:
+          return &r_ossl_cipher_aead_ops;
+        default:
+          return NULL;
+      }
     default:
       return NULL;
   }

@@ -23,6 +23,7 @@
 #endif
 
 #include <rlib/rtypes.h>
+#include <rlib/crypto/rcipher.h>
 
 /**
  * @defgroup r_crypto_chacha20 ChaCha20 (RFC 8439)
@@ -41,11 +42,12 @@
  * built on it. It uses a 256-bit key, a 96-bit nonce and a 32-bit
  * block counter.
  *
- * This is the low-level cipher core, not an @c RCryptoCipher; it backs
- * @ref r_prng_new_crypto and is exposed so its output can be checked
- * directly against the RFC 8439 test vectors. For Poly1305
- * authentication or the negotiated-cipher interface, layer on top —
- * this header provides confidentiality only.
+ * The block function and XOR helper are rlib's own low-level core, whichever
+ * crypto backend is built; they back @ref r_prng_new_crypto on the builtin
+ * backend and are exposed so their output can be checked directly against
+ * the RFC 8439 test vectors. @ref r_cipher_chacha20_new is the same cipher
+ * as an @c RCryptoCipher on the crypto backend. This header provides
+ * confidentiality only.
  */
 
 R_BEGIN_DECLS
@@ -94,6 +96,28 @@ R_API void r_chacha20_block (ruint8 * out,
  */
 R_API void r_chacha20_xor (ruint8 * dst, const ruint8 * src, rsize size,
     const ruint8 * key, ruint32 counter, const ruint8 * nonce);
+
+/** @brief IV size of @ref r_cipher_chacha20_new, which is a 4-byte block
+ * counter and a 12-byte nonce. */
+#define R_CHACHA20_CIPHER_IV_SIZE   16
+
+/**
+ * @brief Create a ChaCha20 stream cipher (RFC 8439 §2.4) on the crypto
+ * backend.
+ *
+ * Drive it with @ref r_crypto_cipher_encrypt / @ref r_crypto_cipher_decrypt,
+ * which are the same operation. The IV is
+ * @ref R_CHACHA20_CIPHER_IV_SIZE bytes: the initial block counter,
+ * little-endian, followed by the @ref R_CHACHA20_NONCE_SIZE byte nonce.
+ * The IV is not advanced. A call whose keystream would run past block
+ * counter 2³² - 1 fails with @c R_CRYPTO_CIPHER_INVAL rather than wrap.
+ *
+ * @param key  32-byte (@ref R_CHACHA20_KEY_SIZE) key.
+ * @return Cipher instance; release with @c r_crypto_cipher_unref.
+ *         @c NULL on allocation failure, a @c NULL key, or when the
+ *         crypto backend refuses the algorithm.
+ */
+R_API RCryptoCipher * r_cipher_chacha20_new (const ruint8 * key) R_ATTR_MALLOC;
 
 R_END_DECLS
 

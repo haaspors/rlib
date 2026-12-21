@@ -110,6 +110,7 @@ R_API_HIDDEN const RCryptoCipherOps * r_crypto_cipher_openssl_ops (const RCrypto
 #else
 R_API_HIDDEN const RCryptoCipherOps * r_crypto_cipher_builtin_ops (const RCryptoCipherInfo * info);
 R_API_HIDDEN const RCryptoCipherOps * r_aes_builtin_ops (const RCryptoCipherInfo * info);
+R_API_HIDDEN const RCryptoCipherOps * r_chacha20_builtin_ops (const RCryptoCipherInfo * info);
 R_API_HIDDEN const RCryptoCipherOps * r_chacha20_poly1305_builtin_ops (const RCryptoCipherInfo * info);
 #endif
 

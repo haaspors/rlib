@@ -25,7 +25,8 @@ r_crypto_cipher_builtin_ops (const RCryptoCipherInfo * info)
     case R_CRYPTO_CIPHER_ALGO_AES:
       return r_aes_builtin_ops (info);
     case R_CRYPTO_CIPHER_ALGO_CHACHA20:
-      return r_chacha20_poly1305_builtin_ops (info);
+      return info->mode == R_CRYPTO_CIPHER_MODE_STREAM ?
+        r_chacha20_builtin_ops (info) : r_chacha20_poly1305_builtin_ops (info);
     default:
       return NULL;
   }

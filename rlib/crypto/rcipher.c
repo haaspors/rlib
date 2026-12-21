@@ -67,6 +67,7 @@ const RCryptoCipherInfo * g__r_crypto_ciphers[] = {
   &g__r_crypto_cipher_aes_128_ccm,
   &g__r_crypto_cipher_aes_192_ccm,
   &g__r_crypto_cipher_aes_256_ccm,
+  &g__r_crypto_cipher_chacha20,
   &g__r_crypto_cipher_chacha20_poly1305,
 };
 
