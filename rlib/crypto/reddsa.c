@@ -213,7 +213,7 @@ r_eddsa_priv_key_new_gen (const REdDsaParams * params, RPrng * prng)
   } else {
     r_prng_ref (prng);
   }
-  if (r_prng_fill (prng, seed, params->size))
+  if (r_eddsa_ops (params)->generate (prng, seed))
     key = r_eddsa_priv_key_new (params, seed, params->size);
 
   r_memclear_secure (seed, sizeof (seed));

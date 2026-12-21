@@ -95,6 +95,21 @@ r_ossl_param_push_mpint (OSSL_PARAM_BLD * bld, const rchar * key,
     OSSL_PARAM_BLD_push_BN (bld, key, *bn) == 1;
 }
 
+rboolean
+r_ossl_raw_keygen (const rchar * type, ruint8 * priv, rsize size)
+{
+  EVP_PKEY * pkey;
+  size_t len = size;
+  rboolean ok;
+
+  ERR_set_mark ();
+  ok = (pkey = EVP_PKEY_Q_keygen (NULL, NULL, type)) != NULL &&
+    EVP_PKEY_get_raw_private_key (pkey, priv, &len) == 1 && len == size;
+  EVP_PKEY_free (pkey);
+  r_ossl_err_discard ();
+  return ok;
+}
+
 EVP_PKEY *
 r_ossl_pkey_fromdata (const rchar * type, OSSL_PARAM_BLD * bld, int selection)
 {
