@@ -52,7 +52,9 @@
  * @ref RTLSCallbacks deliver outgoing records (@c out) and decrypted
  * application data (@c appdata). The server certificate is checked with the
  * @c verify_cert callback (or inspected afterwards via
- * @ref r_tls_client_get_peer_cert).
+ * @ref r_tls_client_get_peer_cert). A server certificate with an RSA key
+ * shorter than 2048 bits is always refused (RFC 9325, section 4.5), before
+ * @c verify_cert is called.
  *
  * Mirrors @ref r_tls_server with the roles reversed; the initial capability
  * matches it (TLS / DTLS 1.2, RSA key exchange).

@@ -3207,8 +3207,8 @@ r_tls_server_parse_client_certificate (RTLSServer * server,
 
   /* Trust/chain validation is delegated to the caller's verify_cert callback
    * (as on the client side); keep the leaf for the CertificateVerify check. */
-  if (server->cb.verify_cert != NULL &&
-      !server->cb.verify_cert (server->userdata, chain, n)) {
+  if (r_tls_cert_has_weak_key (chain[0]) || (server->cb.verify_cert != NULL &&
+      !server->cb.verify_cert (server->userdata, chain, n))) {
     err = R_TLS_ERROR_CORRUPT_CERTIFICATE;         /* -> bad_certificate */
   } else if ((server->peer_pubkey = r_crypto_cert_get_public_key (chain[0])) == NULL) {
     err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
@@ -4234,8 +4234,8 @@ r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser *
     return R_TLS_ERROR_OK;
   }
 
-  if (server->cb.verify_cert != NULL &&
-      !server->cb.verify_cert (server->userdata, chain, n)) {
+  if (r_tls_cert_has_weak_key (chain[0]) || (server->cb.verify_cert != NULL &&
+      !server->cb.verify_cert (server->userdata, chain, n))) {
     err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
   } else if ((server->peer_pubkey = r_crypto_cert_get_public_key (chain[0])) == NULL) {
     err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
