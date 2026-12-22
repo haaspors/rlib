@@ -97,7 +97,8 @@ R_API rboolean r_ev_udp_recv_stop (REvUDP * evudp);
  *
  * Unlike TCP the datagram socket stays usable: a failed send drops just
  * that datagram and a receive error stops draining until the next
- * event.
+ * event. The exception is failing to allocate a buffer on Windows, after
+ * which receiving has to be started again.
  *
  * The handler may fire more than once (once per failed datagram, or a
  * receive error followed by a separate error event), so it should be
