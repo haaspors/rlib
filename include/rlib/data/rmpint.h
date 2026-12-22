@@ -69,6 +69,13 @@ R_BEGIN_DECLS
 
 /** @brief Default initial digit capacity for @ref r_mpint_init. */
 #define RMPINT_DEF_DIGITS     64
+/**
+ * @brief Most digits an @ref rmpint can hold.
+ *
+ * Operations whose result, or an intermediate, would need more return
+ * @c FALSE.
+ */
+#define RMPINT_MAX_DIGITS     0xffc0
 /** @brief Default Miller-Rabin round count for @ref r_mpint_isprime. */
 #define RMPINT_DEF_ISPRIME_T  8
 
@@ -112,7 +119,10 @@ typedef struct {
 /** @name Initialisation, secure-clear handling and lifecycle
  *  @{ */
 
-/** @brief Initialise @p mpi with a caller-chosen digit capacity. */
+/**
+ * @brief Initialise @p mpi with a caller-chosen digit capacity, capped at
+ * @ref RMPINT_MAX_DIGITS.
+ */
 R_API void r_mpint_init_size (rmpint * mpi, ruint16 digits);
 /**
  * @brief Initialise with the secure-clear flag set.
@@ -162,7 +172,11 @@ R_API void r_mpint_init_from (rmpint * dst, const rmpint * src1, ...)
  */
 R_API void r_mpint_init_size_from (rmpint * dst, ruint16 digits,
     const rmpint * src1, ...) R_ATTR_NULL_TERMINATED;
-/** @brief Initialise from a big-endian byte buffer. */
+/**
+ * @brief Initialise from a big-endian byte buffer.
+ *
+ * A buffer that doesn't fit in @ref RMPINT_MAX_DIGITS digits gives zero.
+ */
 R_API void r_mpint_init_binary (rmpint * mpi, rconstpointer data, rsize size);
 /**
  * @brief Initialise by parsing @p str in @p base.
@@ -306,7 +320,11 @@ R_API RMpintPrimeTest r_mpint_isprime_t (const rmpint * mpi, ruint t);
 R_API void r_mpint_zero (rmpint * mpi);
 /** @brief Copy @p b's value into @p mpi. */
 R_API void r_mpint_set (rmpint * mpi, const rmpint * b);
-/** @brief Set @p mpi from a big-endian byte buffer. */
+/**
+ * @brief Set @p mpi from a big-endian byte buffer.
+ *
+ * A buffer that doesn't fit in @ref RMPINT_MAX_DIGITS digits gives zero.
+ */
 R_API void r_mpint_set_binary (rmpint * mpi, rconstpointer data, rsize size);
 /** @brief Set from a signed 32-bit value. */
 R_API void r_mpint_set_i32 (rmpint * mpi, rint32 value);

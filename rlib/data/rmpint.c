@@ -26,18 +26,21 @@
 
 #include <stdarg.h>
 
-void
-r_mpint_ensure_digits (rmpint * mpi, ruint16 digits)
+rboolean
+r_mpint_ensure_digits (rmpint * mpi, rsize digits)
 {
   ruint16 old_alloc = mpi->dig_alloc;
   rmpint_digit * old_data = mpi->data;
 
-  digits += RMPINT_DEF_DIGITS - 1;
-  digits &= ~(RMPINT_DEF_DIGITS - 1);
-  if (digits <= old_alloc)
-    return;
+  if (R_UNLIKELY (digits > RMPINT_MAX_DIGITS))
+    return FALSE;
 
-  mpi->dig_alloc = digits;
+  digits += RMPINT_DEF_DIGITS - 1;
+  digits &= ~(rsize)(RMPINT_DEF_DIGITS - 1);
+  if (digits <= old_alloc)
+    return TRUE;
+
+  mpi->dig_alloc = (ruint16)digits;
   if (old_data != NULL && (mpi->flags & R_MPINT_FLAG_SECURE_CLEAR) != 0) {
     /* The old buffer might already hold a secret. r_realloc would
      * release it without wiping, leaving the secret behind in freed
@@ -52,13 +55,14 @@ r_mpint_ensure_digits (rmpint * mpi, ruint16 digits)
   }
   r_memset (&mpi->data[mpi->dig_used], 0,
       (digits - mpi->dig_used) * sizeof (rmpint_digit));
+  return TRUE;
 }
 
 void
 r_mpint_init_size (rmpint * mpi, ruint16 digits)
 {
   r_memset (mpi, 0, sizeof (rmpint));
-  r_mpint_ensure_digits (mpi, MAX (digits, RMPINT_DEF_DIGITS));
+  r_mpint_ensure_digits (mpi, CLAMP (digits, RMPINT_DEF_DIGITS, RMPINT_MAX_DIGITS));
 }
 
 void
@@ -524,7 +528,8 @@ rboolean
 r_mpint_gen_prime_full (rmpint * mpi, rsize bits, rboolean safe, RPrng * prng)
 {
   rboolean ret = FALSE;
-  if (R_LIKELY (mpi != NULL && bits > 2 && prng != NULL)) {
+  if (R_LIKELY (mpi != NULL && prng != NULL &&
+        bits > 2 && bits < RMPINT_MAX_DIGITS * sizeof (rmpint_digit) * 8)) {
     rsize size = (bits >> 3) + ((bits & 7) ? 1 : 0);
     ruint8 * tmp = r_alloca (size);
 
@@ -687,13 +692,17 @@ r_mpint_set_binary (rmpint * mpi, rconstpointer data, rsize size)
 {
   const ruint8 * src = data;
   ruint8 * dst;
-  ruint16 digits;
+  rsize digits;
 
   if (size == 0) return;
 
-  digits = (ruint16)((size + sizeof (rmpint_digit) - 1) / sizeof (rmpint_digit));
-  r_mpint_ensure_digits (mpi, MAX (digits, RMPINT_DEF_DIGITS));
-  mpi->dig_used = digits;
+  digits = size / sizeof (rmpint_digit) + (size % sizeof (rmpint_digit) != 0);
+  if (R_UNLIKELY (!r_mpint_ensure_digits (mpi, MAX (digits, RMPINT_DEF_DIGITS)))) {
+    r_mpint_ensure_digits (mpi, RMPINT_DEF_DIGITS);
+    r_mpint_zero (mpi);
+    return;
+  }
+  mpi->dig_used = (ruint16)digits;
   mpi->data[digits - 1] = 0;
 
 #if R_BYTE_ORDER == R_LITTLE_ENDIAN
@@ -929,7 +938,8 @@ r_mpint_add_unsigned (rmpint * dst, const rmpint * a, const rmpint * b)
   ruint16 i, max;
 
   max = MAX (a->dig_used, b->dig_used);
-  r_mpint_ensure_digits (dst, max + 1);
+  if (!r_mpint_ensure_digits (dst, (rsize)max + 1))
+    return FALSE;
 
   if (dst == a) {
     add = b;
@@ -969,7 +979,8 @@ r_mpint_sub_unsigned (rmpint * dst, const rmpint * a, const rmpint * b)
   rmpint_word w;
   ruint16 i;
 
-  r_mpint_ensure_digits (dst, a->dig_used + 1);
+  if (!r_mpint_ensure_digits (dst, a->dig_used))
+    return FALSE;
 
   for (i = 0, w = 0; i < b->dig_used; i++) {
     w = ((rmpint_word)r_mpint_get_digit (a, i)) -
@@ -1081,11 +1092,12 @@ r_mpint_sub_u32 (rmpint * dst, const rmpint * a, ruint32 b)
 rboolean
 r_mpint_shl (rmpint * dst, const rmpint * a, ruint32 bits)
 {
-  ruint16 i, d = (ruint16)(bits / (sizeof (rmpint_digit) * 8));
+  ruint16 i;
+  ruint32 d = bits / (sizeof (rmpint_digit) * 8);
   bits = bits % (sizeof (rmpint_digit) * 8);
 
-  if (bits == 0)
-    return r_mpint_shl_digit (dst, a, d);
+  if (bits == 0 && d <= RUINT16_MAX)
+    return r_mpint_shl_digit (dst, a, (ruint16)d);
 
   if (R_UNLIKELY (dst == NULL || a == NULL)) {
     return FALSE;
@@ -1095,7 +1107,8 @@ r_mpint_shl (rmpint * dst, const rmpint * a, ruint32 bits)
     return TRUE;
   }
 
-  r_mpint_ensure_digits (dst, a->dig_used + d + 1);
+  if (!r_mpint_ensure_digits (dst, (rsize)a->dig_used + d + 1))
+    return FALSE;
   dst->data[a->dig_used + d] =
     a->data[a->dig_used - 1] >> (sizeof (rmpint_digit) * 8 - bits);
   for (i = a->dig_used; i > 1; i--) {
@@ -1106,7 +1119,7 @@ r_mpint_shl (rmpint * dst, const rmpint * a, ruint32 bits)
   dst->data[d] = a->data[0] << bits;
 
   r_memset (dst->data, 0, d * sizeof (rmpint_digit));
-  dst->dig_used = a->dig_used + d + 1;
+  dst->dig_used = (ruint16)(a->dig_used + d + 1);
   r_mpint_clamp (dst);
   return TRUE;
 }
@@ -1151,7 +1164,8 @@ r_mpint_shl_digit (rmpint * dst, const rmpint * a, ruint16 d)
     return TRUE;
   }
 
-  r_mpint_ensure_digits (dst, a->dig_used + d);
+  if (!r_mpint_ensure_digits (dst, (rsize)a->dig_used + d))
+    return FALSE;
 
   if (dst == a) {
     r_memmove (&dst->data[d], a->data, a->dig_used * sizeof (rmpint_digit));
@@ -1234,7 +1248,7 @@ rboolean
 r_mpint_mul (rmpint * dst, const rmpint * a, const rmpint * b)
 {
   rint32 ix, iy, iz, tx, ty;
-  ruint16 used;
+  rint32 used;
   rmpint * tmp, * out;
   rmpint_word w, acc, c;
 
@@ -1242,7 +1256,7 @@ r_mpint_mul (rmpint * dst, const rmpint * a, const rmpint * b)
     return FALSE;
 
   used = a->dig_used + b->dig_used;
-  if (R_UNLIKELY (used < a->dig_used || used < b->dig_used))
+  if (R_UNLIKELY (used > RMPINT_MAX_DIGITS))
     return FALSE;
 
   if (a == dst || b == dst) {
@@ -1251,11 +1265,12 @@ r_mpint_mul (rmpint * dst, const rmpint * a, const rmpint * b)
      * holds the entire a*b product so it leaks bits of both -
      * inherit secure-clear from either. */
     tmp = r_mem_newa (rmpint);
-    r_mpint_init_size_from (tmp, used, a, b, NULL);
+    r_mpint_init_size_from (tmp, (ruint16)used, a, b, NULL);
     out = tmp;
   } else {
     tmp = NULL;
-    r_mpint_ensure_digits (dst, used);
+    if (!r_mpint_ensure_digits (dst, used))
+      return FALSE;
     out = dst;
   }
 
@@ -1282,7 +1297,7 @@ r_mpint_mul (rmpint * dst, const rmpint * a, const rmpint * b)
   }
 
   out->sign = a->sign ^ b->sign;
-  out->dig_used = used;
+  out->dig_used = (ruint16)used;
   r_mpint_clamp (out);
 
   if (tmp != NULL) {
@@ -1314,7 +1329,8 @@ r_mpint_mul_u32 (rmpint * dst, const rmpint * a, ruint32 b)
   rmpint_word w;
   ruint16 i;
 
-  r_mpint_ensure_digits (dst, a->dig_used + 1);
+  if (!r_mpint_ensure_digits (dst, (rsize)a->dig_used + 1))
+    return FALSE;
   for (i = 0, w = 0; i < a->dig_used; i++) {
     w += ((rmpint_word)r_mpint_get_digit (a, i)) * ((rmpint_word)b);
     dst->data[i] = (rmpint_digit)w;
@@ -1343,6 +1359,10 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
     return FALSE;
   if (r_mpint_iszero (d))
     return FALSE;
+  /* Normalising the operands takes up to two more digits, and the steps
+   * below don't check each partial result. */
+  if (R_UNLIKELY (MAX (n->dig_used, d->dig_used) > RMPINT_MAX_DIGITS - 2))
+    return FALSE;
 
   if ((cmp = r_mpint_ucmp (n, d)) < 0) {
     if (q != NULL) r_mpint_zero (q);
@@ -1362,7 +1382,7 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
   r_mpint_init_from (&tmp1, n, d, NULL);
   r_mpint_init_from (&tmp2, n, d, NULL);
   r_mpint_init_copy (&x, n);
-  r_mpint_init_size_from (&y, r_mpint_digits_used (d) * 3, n, d, NULL);
+  r_mpint_init_size_from (&y, r_mpint_digits_used (d) + 1, n, d, NULL);
 
   bits = r_mpint_bits_used (d);
   if ((norm = bits % (sizeof (rmpint_digit) * 8)) < sizeof (rmpint_digit) * 8 - 1) {
@@ -1531,13 +1551,13 @@ r_mpint_exp (rmpint * dst, const rmpint * b, ruint16 e)
   r_mpint_init_copy (&s, b);
   r_mpint_set_u32 (dst, 1);
 
-  for (; e > 1; e >>= 1) {
+  for (ret = TRUE; ret && e > 1; e >>= 1) {
     if (e & 1)
-      r_mpint_mul (dst, &s, dst);
-    r_mpint_mul (&s, &s, &s);
+      ret = r_mpint_mul (dst, &s, dst);
+    ret = ret && r_mpint_mul (&s, &s, &s);
   }
 
-  ret = r_mpint_mul (dst, dst, &s);
+  ret = ret && r_mpint_mul (dst, dst, &s);
   r_mpint_clear (&s);
   return ret;
 }
@@ -1707,7 +1727,10 @@ r_mpint_invmod_odd (rmpint * dst, const rmpint * a, const rmpint * m)
 rboolean
 r_mpint_invmod (rmpint * dst, const rmpint * a, const rmpint * m)
 {
-  if (R_UNLIKELY (m == NULL || m->sign != 0 || r_mpint_iszero (m)))
+  if (R_UNLIKELY (a == NULL || m == NULL || m->sign != 0 || r_mpint_iszero (m)))
+    return FALSE;
+  /* The Bezout coefficients outgrow the operands by a digit. */
+  if (R_UNLIKELY (MAX (a->dig_used, m->dig_used) > RMPINT_MAX_DIGITS - 2))
     return FALSE;
 
   return r_mpint_isodd (m) ?
@@ -1998,6 +2021,9 @@ r_mpint_gcd (rmpint * dst, const rmpint * x, const rmpint * y)
   rboolean ret;
 
   if (R_UNLIKELY (dst == NULL || x == NULL || y == NULL))
+    return FALSE;
+  /* The Bezout coefficients outgrow the operands by a digit. */
+  if (R_UNLIKELY (MAX (x->dig_used, y->dig_used) > RMPINT_MAX_DIGITS - 2))
     return FALSE;
   if (r_mpint_iszero (x) && !r_mpint_iszero (y)) {
     r_mpint_set (dst, y);

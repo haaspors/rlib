@@ -26,9 +26,8 @@
 
 R_BEGIN_DECLS
 
-#define r_mpint_ensure_bits (mpi, bits) \
-  r_mpint_ensure_digits (mpi, (bits + sizeof (rmpint_digit) - 1) / sizeof (rmpint_digit))
-R_API_HIDDEN void r_mpint_ensure_digits (rmpint * mpi, ruint16 digits);
+/* FALSE, with mpi untouched, for more than RMPINT_MAX_DIGITS digits. */
+R_API_HIDDEN rboolean r_mpint_ensure_digits (rmpint * mpi, rsize digits);
 
 R_API_HIDDEN rboolean r_mpint_add_unsigned (rmpint * dst,
     const rmpint * a, const rmpint * b);

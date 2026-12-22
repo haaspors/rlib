@@ -245,6 +245,9 @@ r_asn1_bin_tlv_parse_integer_mpint (const RAsn1BinTLV * tlv, rmpint * value)
   if (R_UNLIKELY (tlv->len == 0))
     return R_ASN1_DECODER_PARSE_ERROR;
   if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER)) {
+    /* One digit of headroom, for the 2^(8 * len) below. */
+    if (R_UNLIKELY (tlv->len > (RMPINT_MAX_DIGITS - 1) * sizeof (rmpint_digit)))
+      return R_ASN1_DECODER_OVERFLOW;
     r_mpint_clear (value);
     r_mpint_init_binary (value, tlv->value, tlv->len);
     if (*tlv->value & 0x80) {
