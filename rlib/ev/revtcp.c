@@ -1021,11 +1021,14 @@ r_ev_tcp_recv_iocb (REvTCP * evtcp)
   RSocketStatus res = R_SOCKET_WOULD_BLOCK;
   rsize size;
 
-  do {
-    if (R_UNLIKELY (r_socket_is_closed (evtcp->socket)))
-      break;
+  /* No recv_iocb_ctx means stopped or closed, possibly by a callback. */
+  while (evtcp->recv_iocb_ctx != NULL) {
     if ((buf = evtcp->alloc (evtcp->recv_data, evtcp)) == NULL) {
       res = R_SOCKET_OOM;
+      break;
+    }
+    if (evtcp->recv_iocb_ctx == NULL) {
+      r_buffer_unref (buf);
       break;
     }
 
@@ -1052,11 +1055,13 @@ r_ev_tcp_recv_iocb (REvTCP * evtcp)
         break;
     }
     r_buffer_unref (buf);
-  } while (res == R_SOCKET_OK);
+    if (res != R_SOCKET_OK)
+      break;
+  }
 
   /* A socket error (anything but a would-block drain) tears the stream
    * down and reports, instead of silently stalling. */
-  if (res != R_SOCKET_WOULD_BLOCK)
+  if (res != R_SOCKET_OK && res != R_SOCKET_WOULD_BLOCK && evtcp->recv_iocb_ctx != NULL)
     r_ev_tcp_recv_teardown (evtcp, res);
 }
 

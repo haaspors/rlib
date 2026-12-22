@@ -163,15 +163,20 @@ static void
 r_ev_udp_recv_iocb (REvUDP * evudp)
 {
   RBuffer * buf;
-  RSocketStatus res;
+  RSocketStatus res = R_SOCKET_WOULD_BLOCK;
   RSocketAddress addr, * copy;
   rsize size;
 
   r_memclear (&addr, sizeof (RSocketAddress));
 
-  do {
+  /* No recv_iocb_ctx means stopped, possibly by a callback. */
+  while (evudp->recv_iocb_ctx != NULL) {
     if ((buf = evudp->alloc (evudp->recv_data, evudp)) == NULL) {
       res = R_SOCKET_OOM;
+      break;
+    }
+    if (evudp->recv_iocb_ctx == NULL) {
+      r_buffer_unref (buf);
       break;
     }
 
@@ -191,11 +196,13 @@ r_ev_udp_recv_iocb (REvUDP * evudp)
         break;
     }
     r_buffer_unref (buf);
-  } while (res == R_SOCKET_OK);
+    if (res != R_SOCKET_OK)
+      break;
+  }
 
   /* A datagram socket stays usable on error: stop draining until the
    * next event and report. */
-  if (res != R_SOCKET_WOULD_BLOCK && evudp->error != NULL)
+  if (res != R_SOCKET_OK && res != R_SOCKET_WOULD_BLOCK && evudp->error != NULL)
     evudp->error (evudp->error_data, evudp, res);
 }
 #endif
