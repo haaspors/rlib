@@ -849,6 +849,39 @@ RTEST (revtcp, send_larger_than_socket_buffer, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 static void
+send_next (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  const rchar ** next = data;
+
+  (void) buf;
+  if (**next != 0)
+    r_assert (r_ev_tcp_send_dup (evtcp, (*next)++, 1, send_next, next, NULL));
+}
+
+/* Sending the next buffer when the last one is done must send each once. */
+RTEST (revtcp, send_from_done_callback, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  const rchar * next = "abcdefgh";
+  ruint8 in[32];
+  rsize got = 0, n;
+
+  r_test_conn_init (&c);
+  send_next (&next, NULL, c.conn);
+  while (*next != 0)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  r_test_conn_run (&c, 4);
+  r_ev_tcp_close (c.conn, NULL, NULL, NULL);
+  r_test_conn_run (&c, 4);
+  while (r_socket_receive (c.peer, in + got, sizeof (in) - got, &n) == R_SOCKET_OK && n > 0)
+    got += n;
+  r_assert_cmpmemsize (in, got, ==, "abcdefgh", 8);
+
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+
+static void
 timer_fired (rpointer data, REvLoop * loop)
 {
   (void) loop;

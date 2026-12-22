@@ -480,6 +480,9 @@ r_ev_tcp_iocp_post_send (REvTCP * evtcp)
   REvTCPSendCtx * ctx;
   int res;
 
+  /* A send from the done callback has already posted the head. */
+  if (evtcp->iocp_send_active)
+    return TRUE;
   if ((ctx = r_queue_peek (&evtcp->qsend)) == NULL)
     return TRUE;
   if (!r_buffer_map (ctx->buf, &evtcp->iocp_send_map, R_MEM_MAP_READ))
