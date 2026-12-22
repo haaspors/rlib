@@ -874,6 +874,38 @@ RTEST (revtcp, recv_stop_after_socket_close, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* Once a blocked send has gone out, the loop must be able to sleep. */
+RTEST (revtcp, idle_after_blocked_send, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RBuffer * sent = NULL;
+  ruint8 * in;
+  rsize n;
+  ruint i;
+  rboolean fired = FALSE;
+
+  r_test_conn_init (&c);
+  r_test_conn_block_send (&c);
+  r_assert (r_ev_tcp_send_dup (c.conn, "x", 1, buffer_sent, &sent, NULL));
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+  r_assert_cmpptr ((in = r_malloc (RTEST_BLOCKING_SEND_SIZE)), !=, NULL);
+  while (sent == NULL) {
+    while (r_socket_receive (c.peer, in, RTEST_BLOCKING_SEND_SIZE, &n) == R_SOCKET_OK);
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_free (in);
+
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, data_counted, &n, NULL));
+  r_assert (r_ev_loop_add_callback_later (c.loop, NULL, 50 * R_MSECOND,
+        timer_fired, &fired, NULL));
+  for (i = 0; !fired && i < 20; i++)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  r_assert (fired);
+
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+
 static void
 abort_on_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
