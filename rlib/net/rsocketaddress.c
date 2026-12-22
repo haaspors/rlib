@@ -266,8 +266,8 @@ r_socket_address_ipv4_new_uint8 (ruint8 a, ruint8 b, ruint8 c, ruint8 d, ruint16
     ret->addrlen = R_SOCKET_ADDRESS_IPV4_SIZE;
     R_SOCKET_ADDRESS_FAMILY (ret) = R_SOCKET_FAMILY_IPV4;
     R_SOCKET_ADDRESS_IPV4_PORT (ret) = r_htons (port);
-    R_SOCKET_ADDRESS_IPV4_ADDR (ret) = ((ruint32)d << 24) | ((ruint32)c << 16) |
-      ((ruint32)b << 8) | (ruint32)a;
+    R_SOCKET_ADDRESS_IPV4_ADDR (ret) = r_htonl (((ruint32)a << 24) |
+        ((ruint32)b << 16) | ((ruint32)c << 8) | (ruint32)d);
   }
 
   return ret;
