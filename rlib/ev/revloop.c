@@ -1164,6 +1164,7 @@ r_ev_io_init (REvIO * evio, REvLoop * loop, RIOHandle handle, RDestroyNotify not
   evio->flags = R_EV_IO_FLAGS_NONE;
   evio->iocbq.head = evio->iocbq.tail = NULL;
   evio->iocbq.size = 0;
+  evio->iocbq.dispatching = 0;
   evio->user = NULL;
   evio->usernotify = NULL;
 
@@ -1236,12 +1237,18 @@ r_ev_io_start (REvIO * evio, REvIOEvents events, REvIOCB io_cb,
 rboolean
 r_ev_io_stop (REvIO * evio, rpointer ctx)
 {
+  REvIOCBNode * node = ctx;
+  RDestroyNotify datanotify;
+  rpointer data;
+
   if (R_UNLIKELY (evio == NULL)) return FALSE;
   if (R_UNLIKELY (ctx == NULL)) return FALSE;
 
   R_LOG_TRACE ("loop %p stop evio "R_EV_IO_FORMAT" %4x - %x",
-      evio->loop, R_EV_IO_ARGS (evio), evio->events, ((REvIOCBNode *)ctx)->events);
-  r_ev_iocb_queue_remove (&evio->iocbq, ctx);
+      evio->loop, R_EV_IO_ARGS (evio), evio->events, node->events);
+  datanotify = node->datanotify;
+  data = node->data;
+  r_ev_iocb_queue_remove (&evio->iocbq, node);
 
   if (R_EV_IO_IS_ACTIVE (evio) || R_EV_IO_IS_INTERNAL (evio)) {
     REvIOEvents events;
@@ -1255,6 +1262,10 @@ r_ev_io_stop (REvIO * evio, rpointer ctx)
     if (!R_EV_IO_IS_CHANGING (evio) && evio->events != events)
       evio->chglnk = r_queue_push (&evio->loop->chg, evio);
   }
+
+  /* Last: it may stop or start watchers, or drop the last reference. */
+  if (datanotify != NULL)
+    datanotify (data);
 
   return TRUE;
 }

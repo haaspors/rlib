@@ -560,12 +560,11 @@ r_ev_udp_recv_stop (REvUDP * evudp)
     CancelIoEx ((HANDLE) evudp->socket->handle, &evudp->iocp_recv.overlapped);
   return TRUE;
 #else
-  rboolean ret;
+  /* Forget the watcher first, as its datanotify may call back in. */
+  rpointer ctx = evudp->recv_iocb_ctx;
 
-  ret = r_ev_io_stop (&evudp->evio, evudp->recv_iocb_ctx);
   evudp->recv_iocb_ctx = NULL;
-
-  return ret;
+  return r_ev_io_stop (&evudp->evio, ctx);
 #endif
 }
 

@@ -77,6 +77,7 @@ typedef struct {
   REvIOCBNode * head;
   REvIOCBNode * tail;
   rsize size;
+  ruint dispatching;  /* nodes removed meanwhile stay linked, without a cb */
 } REvIOCBQueue;
 
 static inline REvIOCBNode * r_ev_iocb_queue_push (REvIOCBQueue * q,
@@ -98,7 +99,7 @@ static inline REvIOCBNode * r_ev_iocb_queue_push (REvIOCBQueue * q,
   return n;
 }
 
-static inline void r_ev_iocb_queue_remove (REvIOCBQueue * q, REvIOCBNode * n)
+static inline void r_ev_iocb_queue_unlink (REvIOCBQueue * q, REvIOCBNode * n)
 {
   if (n->prev != NULL)
     n->prev->next = n->next;
@@ -108,10 +109,20 @@ static inline void r_ev_iocb_queue_remove (REvIOCBQueue * q, REvIOCBNode * n)
     n->next->prev = n->prev;
   else
     q->tail = n->prev;
-  q->size--;
-  if (n->datanotify != NULL)
-    n->datanotify (n->data);
   r_free (n);
+}
+
+/* Leaves the node's datanotify to the caller. */
+static inline void r_ev_iocb_queue_remove (REvIOCBQueue * q, REvIOCBNode * n)
+{
+  q->size--;
+  if (q->dispatching > 0) {
+    n->cb = NULL;
+    n->datanotify = NULL;
+    n->events = 0;
+  } else {
+    r_ev_iocb_queue_unlink (q, n);
+  }
 }
 
 static inline void r_ev_iocb_queue_clear (REvIOCBQueue * q)
@@ -171,21 +182,33 @@ R_API_HIDDEN rboolean r_ev_io_stop (REvIO * evio, rpointer ctx);
 R_API_HIDDEN rboolean r_ev_io_close (REvIO * evio, REvIOFunc close_cb,
     rpointer data, RDestroyNotify datanotify);
 
-/* A callback may tear its own watcher down -- stop the iocb (freeing this node)
- * or abort+unref the evio outright -- so hold a ref across the dispatch and
- * capture the next node before invoking, or the iteration would walk freed
- * memory. */
-#define r_ev_io_invoke_iocb(evio, events)                                     \
-  R_STMT_START {                                                              \
-    REvIOCBNode * it, * itnext;                                               \
-    r_ev_io_ref (evio);                                                       \
-    for (it = (evio)->iocbq.head; it != NULL; it = itnext) {                  \
-      itnext = it->next;                                                      \
-      it->cb (it->data, events, evio);                                        \
-    }                                                                         \
-    r_ev_io_unref (evio);                                                     \
-  } R_STMT_END
+/* A callback may stop any watcher on @evio, start new ones, or drop the last
+ * reference. Stopped ones are kept until the outermost dispatch is done, and
+ * new ones wait for the next event. */
+static inline void
+r_ev_io_invoke_iocb (REvIO * evio, REvIOEvents events)
+{
+  REvIOCBQueue * q = &evio->iocbq;
+  REvIOCBNode * it, * next, * last;
 
+  if ((last = q->tail) == NULL)
+    return;
+
+  r_ev_io_ref (evio);
+  q->dispatching++;
+  for (it = q->head; it != NULL; it = (it != last) ? it->next : NULL) {
+    if (it->cb != NULL)
+      it->cb (it->data, events, evio);
+  }
+  if (--q->dispatching == 0) {
+    for (it = q->head; it != NULL; it = next) {
+      next = it->next;
+      if (it->cb == NULL)
+        r_ev_iocb_queue_unlink (q, it);
+    }
+  }
+  r_ev_io_unref (evio);
+}
 
 struct REvWakeup {
   REvIO evio;
