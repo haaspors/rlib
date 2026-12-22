@@ -1671,3 +1671,116 @@ RTEST (rmpint, shr_past_the_end, RTEST_FAST)
   r_mpint_clear (&dst);
 }
 RTEST_END;
+
+static void
+r_test_mpint_check (rmpint * mpi, rint64 expected)
+{
+  rmpint e;
+
+  r_mpint_init (&e);
+  r_mpint_set_i64 (&e, expected);
+  r_assert_cmpint (r_mpint_cmp (mpi, &e), ==, 0);
+  /* cmp accepts a negative zero, later arithmetic wouldn't. */
+  r_assert_cmpuint (mpi->sign, ==, e.sign);
+  r_assert_cmpuint (mpi->dig_used, ==, e.dig_used);
+  r_assert_cmpuint (mpi->flags, ==, 0);
+  r_mpint_clear (&e);
+}
+
+static rboolean
+r_test_mpint_div_both (rmpint * q, const rmpint * n, const rmpint * d, rint64 mod)
+{
+  rmpint r;
+  rboolean ret;
+
+  r_mpint_init (&r);
+  ret = r_mpint_div (q, &r, n, d);
+  r_test_mpint_check (&r, mod);
+  r_mpint_clear (&r);
+  return ret;
+}
+
+/* Evaluate op with a separate destination holding junk of either sign, then
+ * with the destination aliasing the first operand. */
+#define r_test_mpint_op(expected, op) R_STMT_START {      \
+  rmpint x, dst;                                          \
+  r_mpint_init (&x);                                      \
+  r_mpint_init (&dst);                                    \
+  r_mpint_set_i64 (&x, a);                                \
+  r_mpint_set_i64 (&dst, RINT64_CONSTANT (-0x7777777777));\
+  { rmpint * d = &dst; r_assert (op); }                   \
+  r_test_mpint_check (&dst, expected);                    \
+  r_mpint_set_i64 (&dst, RINT64_CONSTANT (0x7777777777)); \
+  { rmpint * d = &dst; r_assert (op); }                   \
+  r_test_mpint_check (&dst, expected);                    \
+  { rmpint * d = &x; r_assert (op); }                     \
+  r_test_mpint_check (&x, expected);                      \
+  r_mpint_clear (&x);                                     \
+  r_mpint_clear (&dst);                                   \
+} R_STMT_END
+
+RTEST (rmpint, signs_and_zero, RTEST_FAST)
+{
+  static const rint32 values[] = {
+    0, 1, -1, 2, -2, 3, -3, 7, -7, 32, -32, 1000, -1000, RINT32_MAX, -RINT32_MAX, RINT32_MIN
+  };
+  ruint i, j;
+
+  for (i = 0; i < R_N_ELEMENTS (values); i++) {
+    const rint64 a = values[i];
+
+    r_test_mpint_op (a * 2, r_mpint_shl (d, &x, 1));
+    r_test_mpint_op (a * (RINT64_CONSTANT (1) << 32), r_mpint_shl (d, &x, 32));
+    r_test_mpint_op (a * (RINT64_CONSTANT (1) << 32), r_mpint_shl_digit (d, &x, 1));
+    r_test_mpint_op (a / 2, r_mpint_shr (d, &x, 1));
+    r_test_mpint_op (a, r_mpint_shr (d, &x, 0));
+    r_test_mpint_op (a, r_mpint_shr_digit (d, &x, 0));
+    r_test_mpint_op (RINT64_CONSTANT (0), r_mpint_shr_digit (d, &x, 1));
+
+    for (j = 0; j < R_N_ELEMENTS (values); j++) {
+      const rint32 b = values[j];
+      rmpint y;
+
+      r_mpint_init (&y);
+      r_mpint_set_i32 (&y, b);
+
+      r_test_mpint_op (a + b, r_mpint_add (d, &x, &y));
+      r_test_mpint_op (a - b, r_mpint_sub (d, &x, &y));
+      r_test_mpint_op (a * b, r_mpint_mul (d, &x, &y));
+      r_test_mpint_op (a + b, r_mpint_add_i32 (d, &x, b));
+      r_test_mpint_op (a - b, r_mpint_sub_i32 (d, &x, b));
+      r_test_mpint_op (a * b, r_mpint_mul_i32 (d, &x, b));
+      if (b >= 0) {
+        r_test_mpint_op (a + b, r_mpint_add_u32 (d, &x, (ruint32)b));
+        r_test_mpint_op (a - b, r_mpint_sub_u32 (d, &x, (ruint32)b));
+        r_test_mpint_op (a * b, r_mpint_mul_u32 (d, &x, (ruint32)b));
+      }
+      if (b != 0) {
+        r_test_mpint_op (a / b, r_mpint_div (d, NULL, &x, &y));
+        r_test_mpint_op (a % b, r_mpint_mod (d, &x, &y));
+        r_test_mpint_op (a / b, r_mpint_div_i32 (d, NULL, &x, b));
+        r_test_mpint_op (a % b, r_mpint_mod_i32 (d, &x, b));
+        /* Both results at once, the quotient over the dividend. */
+        r_test_mpint_op (a / b, r_test_mpint_div_both (d, &x, &y, a % b));
+      }
+      r_mpint_clear (&y);
+    }
+  }
+}
+RTEST_END;
+
+RTEST (rmpint, set_binary_replaces_value, RTEST_FAST)
+{
+  static const ruint8 one[] = { 0, 0, 0, 0, 1 };
+  rmpint a;
+
+  r_mpint_init_binary (&a, one, 0);
+  r_test_mpint_check (&a, 0);
+  r_mpint_set_i32 (&a, -42);
+  r_mpint_set_binary (&a, one, sizeof (one));
+  r_test_mpint_check (&a, 1);
+  r_mpint_set_binary (&a, one, 0);
+  r_test_mpint_check (&a, 0);
+  r_mpint_clear (&a);
+}
+RTEST_END;
