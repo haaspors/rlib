@@ -291,6 +291,42 @@ RTEST (rasn1der, parse_integer_mpint_negative, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rasn1der, parse_integer_mpint_keeps_secure_flag, RTEST_FAST)
+{
+  static const ruint8 pos[] = { 0x02, 0x02, 0x12, 0x34 };
+  static const ruint8 neg[] = { 0x02, 0x02, 0xff, 0x7f };
+  static const struct { const ruint8 * der; rsize size; rint32 v; } cases[] = {
+    { pos, sizeof (pos), 0x1234 },
+    { neg, sizeof (neg), -129 },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RAsn1BinDecoder * dec;
+    RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+    rmpint plain, secure;
+
+    r_mpint_init (&plain);
+    r_mpint_init_secure (&secure);
+
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER,
+            cases[i].der, cases[i].size)), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_tlv_parse_integer_mpint (&tlv, &plain), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_tlv_parse_integer_mpint (&tlv, &secure), ==, R_ASN1_DECODER_OK);
+
+    r_assert_cmpint (r_mpint_cmp_i32 (&plain, cases[i].v), ==, 0);
+    r_assert_cmpint (r_mpint_cmp_i32 (&secure, cases[i].v), ==, 0);
+    r_assert_cmpuint (plain.flags & R_MPINT_FLAG_SECURE_CLEAR, ==, 0);
+    r_assert_cmpuint (secure.flags & R_MPINT_FLAG_SECURE_CLEAR, !=, 0);
+
+    r_mpint_clear (&plain);
+    r_mpint_clear (&secure);
+    r_asn1_bin_decoder_unref (dec);
+  }
+}
+RTEST_END;
+
 RTEST (rasn1der, parse_integer_mpint_too_large, RTEST_FAST)
 {
   /* 262148 content octets, whose digit count wraps to 1 in 16 bits. */
