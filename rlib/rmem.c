@@ -290,15 +290,13 @@ r_mem_scan_data (rconstpointer mem, rsize size,
     rconstpointer data, rsize datasize)
 {
   if (R_LIKELY (mem != NULL && data != NULL && datasize > 0 && datasize <= size)) {
-    const ruint8 * ptr = mem;
-    const ruint8 * end = RSIZE_TO_POINTER (RPOINTER_TO_SIZE (mem) + size - datasize);
+    const ruint8 * ptr = mem, * end = ptr + (size - datasize) + 1;
     ruint8 byte = *(const ruint8 *)data;
 
-    while (ptr < end) {
-      if ((ptr = (rpointer)r_mem_scan_byte (ptr, size - datasize + 1, byte)) == NULL)
-        break;
+    while ((ptr = r_mem_scan_byte (ptr, end - ptr, byte)) != NULL) {
       if (r_memcmp (ptr, data, datasize) == 0)
         return (rpointer)ptr;
+      ptr++;
     }
   }
 
