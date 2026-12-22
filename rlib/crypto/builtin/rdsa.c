@@ -420,7 +420,7 @@ r_dsa_builtin_generate (rsize L, rsize N, RPrng * prng, const RDsaKeyGen * k)
       break;
   }
   r_memclear_secure (xbuf, xbytes);
-  return ok && r_mpint_expmod (k->y, k->g, k->x, k->p);
+  return ok && r_mpint_expmod_ct (k->y, k->g, k->x, k->p, (ruint)N);
 }
 
 static const RDsaOps g__r_dsa_builtin_ops = {
