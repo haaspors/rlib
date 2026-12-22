@@ -447,14 +447,14 @@ r_rsa_mgf1 (RMsgDigestType mdtype, const ruint8 * seed, rsize seedlen,
   rsize done = 0;
   ruint32 counter;
   ruint8 * digest;
+  rboolean ok = TRUE;
 
   if (R_UNLIKELY (hlen == 0))
     return FALSE;
 
   digest = r_alloca (hlen);
-  for (counter = 0; done < masklen; counter++) {
+  for (counter = 0; ok && done < masklen; counter++) {
     ruint8 cbuf[4];
-    rboolean ok;
     rsize n;
 
     cbuf[0] = (ruint8) (counter >> 24);
@@ -462,21 +462,23 @@ r_rsa_mgf1 (RMsgDigestType mdtype, const ruint8 * seed, rsize seedlen,
     cbuf[2] = (ruint8) (counter >> 8);
     cbuf[3] = (ruint8) counter;
 
-    if ((md = r_msg_digest_new (mdtype)) == NULL)
-      return FALSE;
+    if ((md = r_msg_digest_new (mdtype)) == NULL) {
+      ok = FALSE;
+      break;
+    }
     ok = r_msg_digest_update (md, seed, seedlen) &&
          r_msg_digest_update (md, cbuf, sizeof (cbuf)) &&
          r_msg_digest_get_data (md, digest, hlen, NULL);
     r_msg_digest_free (md);
-    if (!ok)
-      return FALSE;
-
-    n = MIN (hlen, masklen - done);
-    r_memcpy (mask + done, digest, n);
-    done += n;
+    if (ok) {
+      n = MIN (hlen, masklen - done);
+      r_memcpy (mask + done, digest, n);
+      done += n;
+    }
   }
 
-  return TRUE;
+  r_memclear_secure (digest, hlen);
+  return ok;
 }
 
 /* EMSA-PSS-ENCODE (RFC 8017, 9.1.1) with sLen = hLen and MGF1(@mdtype).
@@ -643,6 +645,126 @@ r_rsa_builtin_pss_verify (rconstpointer state, RMsgDigestType mdtype,
   return r_rsa_emsa_pss_verify (mdtype, hash, hlen, embits, em + (size - emlen), emlen);
 }
 
+/* data ^= MGF1 (seed) */
+static rboolean
+r_rsa_mgf1_xor (RMsgDigestType mdtype, const ruint8 * seed, rsize seedlen,
+    ruint8 * data, rsize size)
+{
+  ruint8 * mask = r_alloca (size);
+  rboolean ok;
+  rsize i;
+
+  if ((ok = r_rsa_mgf1 (mdtype, seed, seedlen, mask, size))) {
+    for (i = 0; i < size; i++)
+      data[i] ^= mask[i];
+  }
+
+  r_memclear_secure (mask, size);
+  return ok;
+}
+
+static rboolean
+r_rsa_oaep_label_hash (const RRsaOaepParams * oaep, ruint8 * hash, rsize hlen)
+{
+  RMsgDigest * md;
+  rboolean ok;
+
+  if ((md = r_msg_digest_new (oaep->mdtype)) == NULL)
+    return FALSE;
+  ok = (oaep->labelsize == 0 ||
+      r_msg_digest_update (md, oaep->label, oaep->labelsize)) &&
+    r_msg_digest_get_data (md, hash, hlen, NULL);
+  r_msg_digest_free (md);
+  return ok;
+}
+
+/* RFC 8017, 7.1.1: EM = 0x00 || maskedSeed || maskedDB, where
+ * DB = lHash || PS || 0x01 || M. */
+static RCryptoResult
+r_rsa_builtin_oaep_encrypt (rconstpointer state, RPrng * prng,
+    const RRsaOaepParams * oaep, const ruint8 * m, rsize msize,
+    ruint8 * out, rsize size)
+{
+  rsize hlen = r_msg_digest_type_size (oaep->mdtype);
+  rsize dblen = size - hlen - 1;
+  ruint8 * seed = out + 1, * db = seed + hlen;
+  ruint8 * lhash = r_alloca (hlen);
+  RCryptoResult ret = R_CRYPTO_ENCRYPT_FAILED;
+
+  /* The label and the message may alias out, so nothing is written there
+   * until both have been read. */
+  if (!r_rsa_oaep_label_hash (oaep, lhash, hlen))
+    return R_CRYPTO_HASH_FAILED;
+  if (msize > 0)
+    r_memmove (db + dblen - msize, m, msize);
+  out[0] = 0x00;
+  r_memcpy (db, lhash, hlen);
+  r_memset (db + hlen, 0, dblen - hlen - msize - 1);
+  db[dblen - msize - 1] = 0x01;
+
+  if (r_prng_fill (prng, seed, hlen)) {
+    if (!r_rsa_mgf1_xor (oaep->mgf1, seed, hlen, db, dblen) ||
+        !r_rsa_mgf1_xor (oaep->mgf1, db, dblen, seed, hlen))
+      ret = R_CRYPTO_HASH_FAILED;
+    else if ((ret = r_rsa_builtin_check_em (state, out, size)) == R_CRYPTO_OK)
+      ret = r_rsa_builtin_public_op (state, out, out, size);
+  }
+  if (ret != R_CRYPTO_OK)
+    r_memclear_secure (out, size);
+  return ret;
+}
+
+/* RFC 8017, 7.1.2. Telling a non-zero first octet from any other bad encoding
+ * is enough to recover the plaintext of any ciphertext, so the whole block is
+ * always decoded and checked, and there is one branch on the outcome. */
+static RCryptoResult
+r_rsa_builtin_oaep_decrypt (rconstpointer state, const RRsaOaepParams * oaep,
+    const ruint8 * in, rsize size, ruint8 * out, rsize * outsize)
+{
+  rsize hlen = r_msg_digest_type_size (oaep->mdtype);
+  rsize dblen = size - hlen - 1, msize, i;
+  ruint8 * em = r_alloca (size), * lhash = r_alloca (hlen);
+  ruint8 * seed = em + 1, * db = seed + hlen;
+  ruint32 valid, found = 0, pos = 0;
+  RCryptoResult ret;
+
+  if (!r_rsa_oaep_label_hash (oaep, lhash, hlen))
+    return R_CRYPTO_HASH_FAILED;
+
+  if ((ret = r_rsa_builtin_private_op (state, NULL, in, em, size)) != R_CRYPTO_OK)
+    goto done;
+  if (!r_rsa_mgf1_xor (oaep->mgf1, db, dblen, seed, hlen) ||
+      !r_rsa_mgf1_xor (oaep->mgf1, seed, hlen, db, dblen)) {
+    ret = R_CRYPTO_HASH_FAILED;
+    goto done;
+  }
+
+  valid = r_ct_byte_eq (em[0], 0x00);
+  for (i = 0; i < hlen; i++)
+    valid &= r_ct_byte_eq (db[i], lhash[i]);
+  for (i = hlen; i < dblen; i++) {
+    ruint32 is_one = r_ct_byte_eq (db[i], 0x01);
+
+    pos = r_ct_u32_select (is_one & ~found, (ruint32) i, pos);
+    found |= is_one;
+    valid &= found | r_ct_byte_eq (db[i], 0x00);
+  }
+  valid &= found;
+
+  if (valid == 0) {
+    ret = R_CRYPTO_INVALID_PADDING;
+  } else if ((msize = dblen - pos - 1) > *outsize) {
+    ret = R_CRYPTO_BUFFER_TOO_SMALL;
+  } else {
+    r_memcpy (out, db + pos + 1, msize);
+    *outsize = msize;
+  }
+
+done:
+  r_memclear_secure (em, size);
+  return ret;
+}
+
 /* Find primes p and q with n = pq of exactly bits and
  * GCD (e, (p - 1) * (q - 1)) == 1, then derive d and the CRT values. */
 static rboolean
@@ -704,6 +826,8 @@ static const RRsaOps g__r_rsa_builtin_ops = {
   r_rsa_builtin_pkcs1_recover,
   r_rsa_builtin_pss_sign,
   r_rsa_builtin_pss_verify,
+  r_rsa_builtin_oaep_encrypt,
+  r_rsa_builtin_oaep_decrypt,
 };
 
 const RRsaOps *

@@ -59,7 +59,7 @@ r_rsa_encrypt (const RCryptoKey * key, RPrng * prng,
     case R_RSA_PADDING_PKCS1_V15:
       return r_rsa_pkcs1v1_5_encrypt (key, prng, data, size, out, outsize);
     case R_RSA_PADDING_PKCS1_V21:
-      /*return r_rsa_oaep_encrypt (key, prng, data, size, out, outsize);*/
+      return r_rsa_oaep_encrypt (key, prng, data, size, out, outsize);
     default:
       return R_CRYPTO_NOT_AVAILABLE;
   }
@@ -75,7 +75,7 @@ r_rsa_decrypt (const RCryptoKey * key, RPrng * prng,
     case R_RSA_PADDING_PKCS1_V15:
       return r_rsa_pkcs1v1_5_decrypt (key, data, size, out, outsize);
     case R_RSA_PADDING_PKCS1_V21:
-      /*return r_rsa_oaep_decrypt (key, data, size, out, outsize);*/
+      return r_rsa_oaep_decrypt (key, data, size, out, outsize);
     default:
       return R_CRYPTO_NOT_AVAILABLE;
   }
@@ -727,6 +727,90 @@ r_rsa_raw_decrypt (const RCryptoKey * key,
 }
 
 RCryptoResult
+r_rsa_oaep_encrypt (const RCryptoKey * key, RPrng * prng,
+    rconstpointer data, rsize size, ruint8 * out, rsize * outsize)
+{
+  return r_rsa_oaep_encrypt_full (key, prng, R_MSG_DIGEST_TYPE_SHA1,
+      R_MSG_DIGEST_TYPE_SHA1, NULL, 0, data, size, out, outsize);
+}
+
+RCryptoResult
+r_rsa_oaep_decrypt (const RCryptoKey * key,
+    rconstpointer data, rsize size, ruint8 * out, rsize * outsize)
+{
+  return r_rsa_oaep_decrypt_full (key, R_MSG_DIGEST_TYPE_SHA1,
+      R_MSG_DIGEST_TYPE_SHA1, NULL, 0, data, size, out, outsize);
+}
+
+RCryptoResult
+r_rsa_oaep_encrypt_full (const RCryptoKey * key, RPrng * prng,
+    RMsgDigestType mdtype, RMsgDigestType mgf1,
+    rconstpointer label, rsize labelsize,
+    rconstpointer data, rsize size, ruint8 * out, rsize * outsize)
+{
+  RRsaOaepParams oaep = { mdtype, mgf1, label, labelsize };
+  RCryptoResult ret;
+  rsize k, hlen;
+
+  if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
+  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY &&
+        key->type != R_CRYPTO_PUBLIC_KEY)) return R_CRYPTO_WRONG_TYPE;
+
+  if (R_UNLIKELY (prng == NULL || out == NULL || outsize == NULL))
+    return R_CRYPTO_INVAL;
+  if (R_UNLIKELY ((data == NULL && size > 0) || (label == NULL && labelsize > 0)))
+    return R_CRYPTO_INVAL;
+  if (R_UNLIKELY ((hlen = r_msg_digest_type_size (mdtype)) == 0 ||
+        r_msg_digest_type_size (mgf1) == 0))
+    return R_CRYPTO_INVAL;
+
+  k = r_rsa_modulus_size ((const RRsaPubKey *)key);
+  if (k < 2 * hlen + 2 || size > k - 2 * hlen - 2)
+    return R_CRYPTO_WRONG_SIZE;
+  if (*outsize < k)
+    return R_CRYPTO_BUFFER_TOO_SMALL;
+  if (key->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
+
+  if ((ret = R_RSA_KEY_OPS (key)->oaep_encrypt (key->state, prng, &oaep,
+          data, size, out, k)) == R_CRYPTO_OK)
+    *outsize = k;
+
+  return ret;
+}
+
+RCryptoResult
+r_rsa_oaep_decrypt_full (const RCryptoKey * key,
+    RMsgDigestType mdtype, RMsgDigestType mgf1,
+    rconstpointer label, rsize labelsize,
+    rconstpointer data, rsize size, ruint8 * out, rsize * outsize)
+{
+  RRsaOaepParams oaep = { mdtype, mgf1, label, labelsize };
+  rsize hlen;
+
+  if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
+  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return R_CRYPTO_WRONG_TYPE;
+
+  if (R_UNLIKELY (data == NULL || out == NULL || outsize == NULL))
+    return R_CRYPTO_INVAL;
+  if (R_UNLIKELY (label == NULL && labelsize > 0))
+    return R_CRYPTO_INVAL;
+  if (R_UNLIKELY ((hlen = r_msg_digest_type_size (mdtype)) == 0 ||
+        r_msg_digest_type_size (mgf1) == 0))
+    return R_CRYPTO_INVAL;
+  if (size != r_rsa_modulus_size ((const RRsaPubKey *)key) || size < 2 * hlen + 2)
+    return R_CRYPTO_WRONG_SIZE;
+
+  if (r_rsa_check_representative ((const RRsaPubKey *)key, data, size) != R_CRYPTO_OK)
+    return R_CRYPTO_INVALID_PADDING;
+  if (key->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
+  return R_RSA_KEY_OPS (key)->oaep_decrypt (key->state, &oaep, data, size, out, outsize);
+}
+
+RCryptoResult
 r_rsa_pkcs1v1_5_encrypt (const RCryptoKey * key, RPrng * prng,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize)
 {
@@ -775,38 +859,6 @@ r_rsa_pkcs1v1_5_decrypt (const RCryptoKey * key,
   if (key->backend == NULL)
     return R_CRYPTO_NOT_AVAILABLE;
   return R_RSA_KEY_OPS (key)->pkcs1_decrypt (key->state, data, size, out, outsize);
-}
-
-/* Branchless u32 equality: 0xFFFFFFFF if a == b, 0 otherwise.
- *
- *   x = a ^ b           is zero iff a == b
- *   y = x | (-x)        top bit set iff x != 0 (one of x or -x is non-zero
- *                       and has bit 31 set when interpreted as unsigned)
- *   d = y >> 31         maps to 0 (equal) or 1 (different)
- *   d - 1               wraps unsigned: 0xFFFFFFFF for equal, 0 for different
- *
- * No branches, no data-dependent timing. */
-static inline ruint32
-r_ct_u32_eq (ruint32 a, ruint32 b)
-{
-  ruint32 x = a ^ b;
-  return (((x | ((~x) + 1u)) >> 31) - 1u);
-}
-
-/* Same shape, treating a single byte as a 32-bit value for mask
- * width. Returns 0xFFFFFFFF if a == b, 0 otherwise. */
-static inline ruint32
-r_ct_byte_eq (ruint8 a, ruint8 b)
-{
-  return r_ct_u32_eq ((ruint32)a, (ruint32)b);
-}
-
-/* Branchless u32 select: mask is the all-ones / all-zeros output of
- * one of the r_ct_*_eq helpers. */
-static inline ruint32
-r_ct_u32_select (ruint32 mask, ruint32 t, ruint32 f)
-{
-  return (mask & t) | ((~mask) & f);
 }
 
 /* HKDF-Expand-style stretching of HMAC-SHA256 (private exponent,

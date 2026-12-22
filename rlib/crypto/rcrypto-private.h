@@ -114,6 +114,38 @@ R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_aes_256_ccm;
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_chacha20;
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_chacha20_poly1305;
 
+/* Branchless u32 equality: 0xFFFFFFFF if a == b, 0 otherwise.
+ *
+ *   x = a ^ b           is zero iff a == b
+ *   y = x | (-x)        top bit set iff x != 0 (one of x or -x is non-zero
+ *                       and has bit 31 set when interpreted as unsigned)
+ *   d = y >> 31         maps to 0 (equal) or 1 (different)
+ *   d - 1               wraps unsigned: 0xFFFFFFFF for equal, 0 for different
+ *
+ * No branches, no data-dependent timing. */
+static inline ruint32
+r_ct_u32_eq (ruint32 a, ruint32 b)
+{
+  ruint32 x = a ^ b;
+  return (((x | ((~x) + 1u)) >> 31) - 1u);
+}
+
+/* Same shape, treating a single byte as a 32-bit value for mask
+ * width. Returns 0xFFFFFFFF if a == b, 0 otherwise. */
+static inline ruint32
+r_ct_byte_eq (ruint8 a, ruint8 b)
+{
+  return r_ct_u32_eq ((ruint32)a, (ruint32)b);
+}
+
+/* Branchless u32 select: mask is the all-ones / all-zeros output of
+ * one of the r_ct_*_eq helpers. */
+static inline ruint32
+r_ct_u32_select (ruint32 mask, ruint32 t, ruint32 f)
+{
+  return (mask & t) | ((~mask) & f);
+}
+
 R_END_DECLS
 
 #endif /* __R_CRYPTO_PRIVATE_H__ */

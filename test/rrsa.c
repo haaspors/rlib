@@ -1,6 +1,7 @@
 #include "config.h"
 #include <rlib/rcrypto.h>
 
+#include "wycheproof_rsa_oaep.h"
 #include "wycheproof_rsa_pkcs1.h"
 
 RTEST (rrsa, pub_key_init, RTEST_FAST)
@@ -1212,6 +1213,14 @@ RTEST (rrsa, odd_modulus_sizes, RTEST_SLOW)
     r_assert_cmpint (r_rsa_pkcs1v1_5_decrypt (key, ct, k, pt, &size), ==, R_CRYPTO_OK);
     r_assert_cmpmem (pt, ==, msg, sizeof (msg));
 
+    size = sizeof (ct);
+    r_assert_cmpint (r_rsa_oaep_encrypt (key, prng, msg, sizeof (msg), ct, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpuint (size, ==, k);
+    size = sizeof (pt);
+    r_assert_cmpint (r_rsa_oaep_decrypt (key, ct, k, pt, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpuint (size, ==, sizeof (msg));
+    r_assert_cmpmem (pt, ==, msg, sizeof (msg));
+
     size = sizeof (sig);
     r_assert_cmpint (r_rsa_pkcs1v1_5_sign_msg (key, prng, R_MSG_DIGEST_TYPE_SHA256,
           msg, sizeof (msg), sig, &size), ==, R_CRYPTO_OK);
@@ -1378,6 +1387,270 @@ RTEST (rrsa, md5_digest_info, RTEST_FAST)
 }
 RTEST_END;
 
+static RCryptoKey *
+r_test_rsa_1024_pub_key_new (const RCryptoKey * priv)
+{
+  RCryptoKey * pub;
+  rmpint n, e;
+
+  r_mpint_init (&n);
+  r_mpint_init (&e);
+  r_assert (r_rsa_pub_key_get_n (priv, &n));
+  r_assert (r_rsa_pub_key_get_e (priv, &e));
+  pub = r_rsa_pub_key_new (&n, &e);
+  r_mpint_clear (&n);
+  r_mpint_clear (&e);
+  return pub;
+}
+
+RTEST (rrsa, oaep_roundtrip, RTEST_FAST)
+{
+  static const struct {
+    RMsgDigestType mdtype, mgf1;
+    const rchar * label;
+  } params[] = {
+    { R_MSG_DIGEST_TYPE_SHA1,   R_MSG_DIGEST_TYPE_SHA1,   NULL },
+    { R_MSG_DIGEST_TYPE_SHA1,   R_MSG_DIGEST_TYPE_SHA256, "a label" },
+    { R_MSG_DIGEST_TYPE_SHA224, R_MSG_DIGEST_TYPE_SHA224, "" },
+    { R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_SHA1,   NULL },
+    { R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_SHA512, "a label" },
+    { R_MSG_DIGEST_TYPE_SHA384, R_MSG_DIGEST_TYPE_SHA384, "a label" },
+  };
+  ruint8 msg[128], ct[128], ct2[128], pt[128];
+  RCryptoKey * priv, * pub;
+  RPrng * prng;
+  rsize i, j, size;
+
+  for (i = 0; i < sizeof (msg); i++)
+    msg[i] = (ruint8) (i % 3);
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((priv = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert_cmpptr ((pub = r_test_rsa_1024_pub_key_new (priv)), !=, NULL);
+
+  for (i = 0; i < R_N_ELEMENTS (params); i++) {
+    RMsgDigestType md = params[i].mdtype, mgf1 = params[i].mgf1;
+    const rchar * label = params[i].label;
+    rsize labelsize = label != NULL ? r_strlen (label) : 0;
+    rsize max = 128 - 2 * r_msg_digest_type_size (md) - 2;
+    const rsize sizes[] = { 0, 1, max - 1, max };
+
+    for (j = 0; j < R_N_ELEMENTS (sizes); j++) {
+      size = sizeof (ct);
+      r_assert_cmpint (r_rsa_oaep_encrypt_full (pub, prng, md, mgf1, label, labelsize,
+            sizes[j] > 0 ? msg : NULL, sizes[j], ct, &size), ==, R_CRYPTO_OK);
+      r_assert_cmpuint (size, ==, sizeof (ct));
+
+      r_memset (pt, 0xa5, sizeof (pt));
+      size = sizeof (pt);
+      r_assert_cmpint (r_rsa_oaep_decrypt_full (priv, md, mgf1, label, labelsize,
+            ct, sizeof (ct), pt, &size), ==, R_CRYPTO_OK);
+      r_assert_cmpuint (size, ==, sizes[j]);
+      r_assert_cmpmem (pt, ==, msg, size);
+      r_assert_cmpuint (pt[size], ==, 0xa5);
+
+      /* The seed is fresh every time. */
+      size = sizeof (ct2);
+      r_assert_cmpint (r_rsa_oaep_encrypt_full (priv, prng, md, mgf1, label, labelsize,
+            msg, sizes[j], ct2, &size), ==, R_CRYPTO_OK);
+      r_assert_cmpmem (ct, !=, ct2, sizeof (ct));
+
+      /* Every parameter has to match. */
+      size = sizeof (pt);
+      r_assert_cmpint (r_rsa_oaep_decrypt_full (priv, md, mgf1, "other", 5,
+            ct, sizeof (ct), pt, &size), ==, R_CRYPTO_INVALID_PADDING);
+      r_assert_cmpint (r_rsa_oaep_decrypt_full (priv, md, R_MSG_DIGEST_TYPE_MD5, label, labelsize,
+            ct, sizeof (ct), pt, &size), ==, R_CRYPTO_INVALID_PADDING);
+      r_assert_cmpint (r_rsa_oaep_decrypt_full (priv, R_MSG_DIGEST_TYPE_MD5, mgf1, label, labelsize,
+            ct, sizeof (ct), pt, &size), ==, R_CRYPTO_INVALID_PADDING);
+      r_assert_cmpuint (size, ==, sizeof (pt));
+    }
+    size = sizeof (ct);
+    r_assert_cmpint (r_rsa_oaep_encrypt_full (pub, prng, md, mgf1, label, labelsize,
+          msg, max + 1, ct, &size), ==, R_CRYPTO_WRONG_SIZE);
+  }
+
+  r_crypto_key_unref (pub);
+  r_crypto_key_unref (priv);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+RTEST (rrsa, oaep_defaults, RTEST_FAST)
+{
+  static const ruint8 msg[] = "sha1, mgf1 with sha1 and no label";
+  ruint8 ct[128], pt[128];
+  RCryptoKey * priv, * pub;
+  RPrng * prng;
+  rsize size;
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((priv = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert_cmpptr ((pub = r_test_rsa_1024_pub_key_new (priv)), !=, NULL);
+
+  size = sizeof (ct);
+  r_assert_cmpint (r_rsa_oaep_encrypt (pub, prng, msg, sizeof (msg), ct, &size), ==, R_CRYPTO_OK);
+  size = sizeof (pt);
+  r_assert_cmpint (r_rsa_oaep_decrypt_full (priv, R_MSG_DIGEST_TYPE_SHA1, R_MSG_DIGEST_TYPE_SHA1,
+        NULL, 0, ct, sizeof (ct), pt, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpuint (size, ==, sizeof (msg));
+  r_assert_cmpmem (pt, ==, msg, sizeof (msg));
+
+  /* The generic calls use OAEP once the key asks for PKCS#1 v2. */
+  r_assert (r_rsa_pub_key_set_padding (pub, R_RSA_PADDING_PKCS1_V21));
+  r_assert (r_rsa_priv_key_set_padding (priv, R_RSA_PADDING_PKCS1_V21));
+  size = sizeof (ct);
+  r_assert_cmpint (r_crypto_key_encrypt (pub, prng, msg, sizeof (msg), ct, &size), ==, R_CRYPTO_OK);
+  size = sizeof (pt);
+  r_assert_cmpint (r_rsa_oaep_decrypt (priv, ct, sizeof (ct), pt, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpuint (size, ==, sizeof (msg));
+  r_assert_cmpmem (pt, ==, msg, sizeof (msg));
+  size = sizeof (pt);
+  r_assert_cmpint (r_crypto_key_decrypt (priv, prng, ct, sizeof (ct), pt, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpuint (size, ==, sizeof (msg));
+  r_assert_cmpmem (pt, ==, msg, sizeof (msg));
+
+  r_crypto_key_unref (pub);
+  r_crypto_key_unref (priv);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+RTEST (rrsa, oaep_buffers, RTEST_FAST)
+{
+  static const ruint8 msg[] = "in place", label[] = "label";
+  const RMsgDigestType md = R_MSG_DIGEST_TYPE_SHA256;
+  ruint8 buf[128], out[128], filled[128];
+  RCryptoKey * key;
+  RPrng * prng;
+  rsize size;
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_memset (filled, 0xa5, sizeof (filled));
+
+  /* Message, label and output may alias. */
+  r_memcpy (buf, msg, sizeof (msg));
+  r_memcpy (buf + sizeof (buf) - sizeof (label), label, sizeof (label));
+  size = sizeof (buf);
+  r_assert_cmpint (r_rsa_oaep_encrypt_full (key, prng, md, md,
+        buf + sizeof (buf) - sizeof (label), sizeof (label), buf, sizeof (msg), buf, &size), ==, R_CRYPTO_OK);
+  r_memcpy (out, buf, sizeof (out));
+  size = sizeof (out);
+  r_assert_cmpint (r_rsa_oaep_decrypt_full (key, md, md, label, sizeof (label),
+        out, sizeof (out), out, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpuint (size, ==, sizeof (msg));
+  r_assert_cmpmem (out, ==, msg, sizeof (msg));
+
+  /* The message has to fit, and only it. */
+  r_memcpy (out, filled, sizeof (out));
+  size = sizeof (msg) - 1;
+  r_assert_cmpint (r_rsa_oaep_decrypt_full (key, md, md, label, sizeof (label),
+        buf, sizeof (buf), out, &size), ==, R_CRYPTO_BUFFER_TOO_SMALL);
+  r_assert_cmpmem (out, ==, filled, sizeof (out));
+  size = sizeof (msg);
+  r_assert_cmpint (r_rsa_oaep_decrypt_full (key, md, md, label, sizeof (label),
+        buf, sizeof (buf), out, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpmem (out, ==, msg, sizeof (msg));
+  r_assert_cmpmem (out + size, ==, filled, sizeof (out) - size);
+
+  /* A short buffer doesn't tell a bad encoding from a good one's length. */
+  buf[7] ^= 0x01;
+  size = 0;
+  r_assert_cmpint (r_rsa_oaep_decrypt_full (key, md, md, label, sizeof (label),
+        buf, sizeof (buf), out, &size), ==, R_CRYPTO_INVALID_PADDING);
+
+  size = sizeof (buf) - 1;
+  r_assert_cmpint (r_rsa_oaep_encrypt (key, prng, msg, sizeof (msg), buf, &size), ==, R_CRYPTO_BUFFER_TOO_SMALL);
+
+  /* Two SHA-512 digests don't fit in a 1024-bit block. */
+  size = sizeof (buf);
+  r_assert_cmpint (r_rsa_oaep_encrypt_full (key, prng, R_MSG_DIGEST_TYPE_SHA512, md, NULL, 0,
+        NULL, 0, buf, &size), ==, R_CRYPTO_WRONG_SIZE);
+  r_assert_cmpint (r_rsa_oaep_decrypt_full (key, R_MSG_DIGEST_TYPE_SHA512, md, NULL, 0,
+        buf, sizeof (buf), out, &size), ==, R_CRYPTO_WRONG_SIZE);
+
+  r_crypto_key_unref (key);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+RTEST (rrsa, oaep_arg_validation, RTEST_FAST)
+{
+  const RMsgDigestType md = R_MSG_DIGEST_TYPE_SHA256, none = R_MSG_DIGEST_TYPE_NONE;
+  ruint8 ct[128] = { 1 }, out[128];
+  RCryptoKey * priv, * pub, * other;
+  RPrng * prng;
+  rsize size = sizeof (out);
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((priv = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert_cmpptr ((pub = r_test_rsa_1024_pub_key_new (priv)), !=, NULL);
+  r_assert_cmpptr ((other = r_ed25519_priv_key_new_gen (prng)), !=, NULL);
+
+  r_assert_cmpint (r_rsa_oaep_encrypt (NULL, prng, ct, 1, out, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_encrypt (other, prng, ct, 1, out, &size), ==, R_CRYPTO_WRONG_TYPE);
+  r_assert_cmpint (r_rsa_oaep_encrypt (pub, NULL, ct, 1, out, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_encrypt (pub, prng, NULL, 1, out, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_encrypt (pub, prng, ct, 1, NULL, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_encrypt (pub, prng, ct, 1, out, NULL), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_encrypt_full (pub, prng, md, md, NULL, 1, ct, 1, out, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_encrypt_full (pub, prng, none, md, NULL, 0, ct, 1, out, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_encrypt_full (pub, prng, md, none, NULL, 0, ct, 1, out, &size), ==, R_CRYPTO_INVAL);
+
+  r_assert_cmpint (r_rsa_oaep_decrypt (NULL, ct, sizeof (ct), out, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_decrypt (other, ct, sizeof (ct), out, &size), ==, R_CRYPTO_WRONG_TYPE);
+  r_assert_cmpint (r_rsa_oaep_decrypt (pub, ct, sizeof (ct), out, &size), ==, R_CRYPTO_WRONG_TYPE);
+  r_assert_cmpint (r_rsa_oaep_decrypt (priv, NULL, sizeof (ct), out, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_decrypt (priv, ct, sizeof (ct), NULL, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_decrypt (priv, ct, sizeof (ct), out, NULL), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_decrypt_full (priv, md, md, NULL, 1, ct, sizeof (ct), out, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_decrypt_full (priv, none, md, NULL, 0, ct, sizeof (ct), out, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_decrypt_full (priv, md, none, NULL, 0, ct, sizeof (ct), out, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_oaep_decrypt (priv, ct, sizeof (ct) - 1, out, &size), ==, R_CRYPTO_WRONG_SIZE);
+
+  r_crypto_key_unref (other);
+  r_crypto_key_unref (pub);
+  r_crypto_key_unref (priv);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+/* The invalid vectors alter the first octet, the label hash and the padding;
+ * all of them have to look the same to the caller. */
+RTEST_LOOP (rrsa, wycheproof_oaep_decrypt, RTEST_SLOW,
+    0, R_N_ELEMENTS (wp_rsa_oaep_tests))
+{
+  const WycheproofRsaOaepTest * t = &wp_rsa_oaep_tests[__i];
+  const WycheproofRsaOaepKey * k = &wp_rsa_oaep_keys[t->key_idx];
+  RCryptoKey * key;
+  ruint8 pt[512], filled[512];
+  rsize ptsize = sizeof (pt);
+  RCryptoResult res;
+
+  r_memset (filled, 0xa5, sizeof (filled));
+  r_memcpy (pt, filled, sizeof (pt));
+  r_assert_cmpptr ((key = r_rsa_priv_key_new_binary (k->n, k->n_len,
+          k->e, k->e_len, k->d, k->d_len)), !=, NULL);
+
+  res = r_rsa_oaep_decrypt_full (key, k->mdtype, k->mgf1, t->label, t->label_len,
+      t->ct, t->ct_len, pt, &ptsize);
+
+  if (t->valid) {
+    r_assert_cmpint (res, ==, R_CRYPTO_OK);
+    r_assert_cmpuint (ptsize, ==, t->msg_len);
+    r_assert_cmpmem (pt, ==, t->msg, ptsize);
+  } else {
+    r_assert_cmpint (res, ==, t->ct_len == k->n_len ?
+        R_CRYPTO_INVALID_PADDING : R_CRYPTO_WRONG_SIZE);
+    r_assert_cmpuint (ptsize, ==, sizeof (pt));
+    r_assert_cmpmem (pt, ==, filled, sizeof (pt));
+  }
+
+  r_crypto_key_unref (key);
+}
+RTEST_END;
+
 #ifdef R_CRYPTO_BACKEND_OPENSSL
 RTEST (rrsa, sign_reports_backend_refusal, RTEST_FAST)
 {
@@ -1390,6 +1663,25 @@ RTEST (rrsa, sign_reports_backend_refusal, RTEST_FAST)
   r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
   r_assert_cmpint (r_rsa_pss_sign_hash (key, prng, R_MSG_DIGEST_TYPE_MD2,
         hash, sizeof (hash), sig, &size), ==, R_CRYPTO_NOT_AVAILABLE);
+  r_crypto_key_unref (key);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+RTEST (rrsa, oaep_reports_backend_refusal, RTEST_FAST)
+{
+  const RMsgDigestType md = R_MSG_DIGEST_TYPE_SHA1, md2 = R_MSG_DIGEST_TYPE_MD2;
+  ruint8 ct[128] = { 1 }, out[128];
+  RCryptoKey * key;
+  RPrng * prng;
+  rsize size = sizeof (out);
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert_cmpint (r_rsa_oaep_encrypt_full (key, prng, md2, md, NULL, 0,
+        ct, 1, out, &size), ==, R_CRYPTO_NOT_AVAILABLE);
+  r_assert_cmpint (r_rsa_oaep_decrypt_full (key, md, md2, NULL, 0,
+        ct, sizeof (ct), out, &size), ==, R_CRYPTO_NOT_AVAILABLE);
   r_crypto_key_unref (key);
   r_prng_unref (prng);
 }
