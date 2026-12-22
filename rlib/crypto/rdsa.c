@@ -372,6 +372,26 @@ r_dsa_priv_key_new (const rmpint * p, const rmpint * q,
 }
 
 RCryptoKey *
+r_dsa_priv_key_new_from_x (const rmpint * p, const rmpint * q,
+    const rmpint * g, const rmpint * x)
+{
+  RCryptoKey * ret = NULL;
+  rmpint y;
+
+  if (r_mpint_cmp_i32 (x, 1) < 0 || r_mpint_cmp (x, q) >= 0 ||
+      r_mpint_cmp (q, p) >= 0 ||
+      r_mpint_cmp_i32 (g, 1) <= 0 || r_mpint_cmp (g, p) >= 0)
+    return NULL;
+
+  r_mpint_init (&y);
+  if (r_dsa_ops ()->public_from_private (p, q, g, x, &y))
+    ret = r_dsa_priv_key_new (p, q, g, &y, x);
+  r_mpint_clear (&y);
+
+  return ret;
+}
+
+RCryptoKey *
 r_dsa_priv_key_new_binary (rconstpointer p, rsize psize,
     rconstpointer q, rsize qsize, rconstpointer g, rsize gsize,
     rconstpointer y, rsize ysize, rconstpointer x, rsize xsize)

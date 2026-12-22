@@ -379,6 +379,14 @@ out:
   return ok;
 }
 
+/* The iteration count depends on q only, not on x's bit length. */
+static rboolean
+r_dsa_builtin_public_from_private (const rmpint * p, const rmpint * q,
+    const rmpint * g, const rmpint * x, rmpint * y)
+{
+  return r_mpint_expmod_ct (y, g, x, p, r_mpint_bits_used (q));
+}
+
 static rboolean
 r_dsa_builtin_generate (rsize L, rsize N, RPrng * prng, const RDsaKeyGen * k)
 {
@@ -424,12 +432,13 @@ r_dsa_builtin_generate (rsize L, rsize N, RPrng * prng, const RDsaKeyGen * k)
       break;
   }
   r_memclear_secure (xbuf, xbytes);
-  return ok && r_mpint_expmod_ct (k->y, k->g, k->x, k->p, (ruint)N);
+  return ok && r_dsa_builtin_public_from_private (k->p, k->q, k->g, k->x, k->y);
 }
 
 static const RDsaOps g__r_dsa_builtin_ops = {
   { sizeof (RDsaBuiltin), NULL },
   r_dsa_builtin_generate,
+  r_dsa_builtin_public_from_private,
   r_dsa_builtin_setup,
   r_dsa_builtin_sign,
   r_dsa_builtin_verify,

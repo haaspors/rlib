@@ -86,6 +86,10 @@ struct RCryptoCert {
 };
 
 R_API_HIDDEN void r_crypto_key_destroy (RCryptoKey * key);
+/* A DSA private key from its domain parameters and x alone; y is computed.
+ * Returns NULL unless x is in [1, q-1]. */
+R_API_HIDDEN RCryptoKey * r_dsa_priv_key_new_from_x (const rmpint * p,
+    const rmpint * q, const rmpint * g, const rmpint * x);
 R_API_HIDDEN void r_crypto_cert_destroy (RCryptoCert * cert);
 
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_null_cipher;

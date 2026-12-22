@@ -434,6 +434,51 @@ r_ecc_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
   return ret;
 }
 
+/* A DSA PrivateKeyInfo keeps p, q and g in the algorithm parameters, and x
+ * alone as the private key (RFC 5958 section 2, RFC 3279 section 2.3.2).
+ * One that wraps a whole DSAPrivateKey is accepted as well. The decoder is
+ * at the algorithm's OID, and is left at the end of the private key. */
+static RCryptoKey *
+r_dsa_priv_key_new_from_pkcs8 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
+{
+  RCryptoKey * ret = NULL;
+  rmpint p, q, g, x;
+  rboolean params = FALSE;
+
+  r_mpint_init (&p);
+  r_mpint_init (&q);
+  r_mpint_init (&g);
+  r_mpint_init_secure (&x);
+
+  if (r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
+      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) &&
+      r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
+    params =
+      r_asn1_bin_tlv_parse_integer_mpint (tlv, &p) == R_ASN1_DECODER_OK &&
+      r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
+      r_asn1_bin_tlv_parse_integer_mpint (tlv, &q) == R_ASN1_DECODER_OK &&
+      r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
+      r_asn1_bin_tlv_parse_integer_mpint (tlv, &g) == R_ASN1_DECODER_OK;
+    r_asn1_bin_decoder_out (dec, tlv);
+  }
+
+  if (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
+      r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
+    if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER))
+      ret = r_dsa_priv_key_new_from_asn1 (dec, tlv);
+    else if (params &&
+        r_asn1_bin_tlv_parse_integer_mpint (tlv, &x) == R_ASN1_DECODER_OK)
+      ret = r_dsa_priv_key_new_from_x (&p, &q, &g, &x);
+    r_asn1_bin_decoder_out (dec, tlv);
+  }
+
+  r_mpint_clear (&p);
+  r_mpint_clear (&q);
+  r_mpint_clear (&g);
+  r_mpint_clear (&x);
+  return ret;
+}
+
 RCryptoKey *
 r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 {
@@ -465,11 +510,7 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
           r_asn1_bin_decoder_out (dec, tlv);
         }
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_X9CM_OID_DSA)) {
-        if (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
-            r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-          ret = r_dsa_priv_key_new_from_asn1 (dec, tlv);
-          r_asn1_bin_decoder_out (dec, tlv);
-        }
+        ret = r_dsa_priv_key_new_from_pkcs8 (dec, tlv);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_X9_62_OID_EC_PUB_KEY) ||
           r_asn1_oid_bin_equals (tlv->value, tlv->len, R_CERTICOM_OID_ECDH_PUB_KEY)) {
         rboolean is_ecdh = r_asn1_oid_bin_equals (tlv->value, tlv->len,

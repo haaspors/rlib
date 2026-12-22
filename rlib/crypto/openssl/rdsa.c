@@ -130,9 +130,42 @@ r_ossl_dsa_generate (rsize L, rsize N, RPrng * prng, const RDsaKeyGen * k)
   return ok;
 }
 
+/* y = g^x mod p for an odd p, constant time in x. Unlike DH, DSA has no
+ * operation that gives this in a provider. */
+static rboolean
+r_ossl_dsa_public_from_private (const rmpint * p, const rmpint * q,
+    const rmpint * g, const rmpint * x, rmpint * y)
+{
+  BIGNUM * bp, * bg, * bx, * by = NULL;
+  BN_CTX * ctx = NULL;
+  rboolean ok;
+
+  (void) q;
+  if (r_mpint_bits_used (p) > OPENSSL_DSA_MAX_MODULUS_BITS)
+    return FALSE;
+
+  ERR_set_mark ();
+  bp = r_ossl_bn_from_mpint (p, FALSE);
+  bg = r_ossl_bn_from_mpint (g, FALSE);
+  bx = r_ossl_bn_from_mpint (x, TRUE);
+  ok = bp != NULL && bg != NULL && bx != NULL &&
+    (by = BN_new ()) != NULL && (ctx = BN_CTX_secure_new ()) != NULL &&
+    BN_mod_exp_mont_consttime (by, bg, bx, bp, ctx, NULL) == 1 &&
+    r_ossl_bn_to_mpint (by, y);
+
+  BN_CTX_free (ctx);
+  BN_free (by);
+  BN_clear_free (bx);
+  BN_free (bg);
+  BN_free (bp);
+  r_ossl_err_discard ();
+  return ok;
+}
+
 static const RDsaOps r_ossl_dsa = {
   { sizeof (ROsslDsa), r_ossl_dsa_clear },
   r_ossl_dsa_generate,
+  r_ossl_dsa_public_from_private,
   r_ossl_dsa_setup,
   r_ossl_dsa_sign,
   r_ossl_dsa_verify,

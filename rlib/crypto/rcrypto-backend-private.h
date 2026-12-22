@@ -422,7 +422,8 @@ R_API_HIDDEN const RDhOps * r_dh_builtin_ops (void);
  * the state. Signatures are DER Dss-Sig-Value; verify also gets the
  * decoded r and s, both in [1, q-1]. generate makes fresh domain
  * parameters for an approved (L, N) pair, an x in [1, q-1] and its y into
- * the initialised k; it may ignore prng. */
+ * the initialised k; it may ignore prng. public_from_private computes
+ * y = g^x mod p for x in [1, q-1], in constant time. */
 typedef struct {
   rmpint * p;
   rmpint * q;
@@ -442,6 +443,8 @@ typedef struct {
 typedef struct {
   RCryptoKeyBackend base;
   rboolean (*generate) (rsize L, rsize N, RPrng * prng, const RDsaKeyGen * k);
+  rboolean (*public_from_private) (const rmpint * p, const rmpint * q,
+      const rmpint * g, const rmpint * x, rmpint * y);
   rboolean (*setup) (rpointer state, const RDsaKeyParams * params);
   RCryptoResult (*sign) (rconstpointer state, RPrng * prng,
       const ruint8 * hash, rsize hashsize, ruint8 * sig, rsize * sigsize);
