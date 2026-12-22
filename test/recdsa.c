@@ -160,6 +160,39 @@ RTEST (recdsa, verify_rejects_tampered_hash, RTEST_FAST)
 }
 RTEST_END;
 
+/* The right tag numbers in another class or form are not the DER encoding, and
+ * accepting them would give one signature several valid encodings. */
+RTEST (recdsa, verify_rejects_wrong_tag_class, RTEST_FAST)
+{
+  static const struct { rsize off; ruint8 bits; } alt[] = {
+    { 0, 0x40 }, { 0, 0x80 }, { 0, 0x20 }, { 2, 0x40 }, { 2, 0x80 }, { 2, 0x20 }
+  };
+  RCryptoKey * priv, * pub;
+  RPrng * prng;
+  ruint8 sig[128];
+  rsize sigsize = sizeof (sig), i;
+
+  r_assert (make_ecdsa_keypair_from_d_hex (R_ECURVE_ID_SECP256R1,
+        test_curves[2].d_hex, &priv, &pub));
+  r_assert_cmpptr ((prng = r_rand_prng_new ()), !=, NULL);
+  r_assert_cmpint (r_crypto_key_sign (priv, prng, R_MSG_DIGEST_TYPE_SHA256,
+        hash_a, sizeof (hash_a), sig, &sigsize), ==, R_CRYPTO_OK);
+
+  for (i = 0; i < R_N_ELEMENTS (alt); i++) {
+    sig[alt[i].off] ^= alt[i].bits;
+    r_assert_cmpint (r_crypto_key_verify (pub, R_MSG_DIGEST_TYPE_SHA256,
+          hash_a, sizeof (hash_a), sig, sigsize), ==, R_CRYPTO_VERIFY_FAILED);
+    sig[alt[i].off] ^= alt[i].bits;
+  }
+  r_assert_cmpint (r_crypto_key_verify (pub, R_MSG_DIGEST_TYPE_SHA256,
+        hash_a, sizeof (hash_a), sig, sigsize), ==, R_CRYPTO_OK);
+
+  r_prng_unref (prng);
+  r_crypto_key_unref (priv);
+  r_crypto_key_unref (pub);
+}
+RTEST_END;
+
 RTEST (recdsa, verify_rejects_malformed_signature, RTEST_FAST)
 {
   /* Garbage bytes that aren't a valid Ecdsa-Sig-Value SEQUENCE must

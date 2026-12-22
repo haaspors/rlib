@@ -444,6 +444,40 @@ RTEST (rdsa, verify_rejects_malformed_signature, RTEST_FAST)
 }
 RTEST_END;
 
+/* The right tag numbers in another class or form are not the DER encoding, and
+ * accepting them would give one signature several valid encodings. */
+RTEST (rdsa, verify_rejects_wrong_tag_class, RTEST_FAST)
+{
+  static const struct { rsize off; ruint8 bits; } alt[] = {
+    { 0, 0x40 }, { 0, 0x80 }, { 0, 0x20 }, { 2, 0x40 }, { 2, 0x80 }, { 2, 0x20 }
+  };
+  rmpint p, q, g, y, x;
+  RCryptoKey * priv;
+  RPrng * prng;
+  ruint8 sig[128];
+  rsize sigsize = sizeof (sig), i;
+
+  init_dsa_mpints (&p, &q, &g, &y, &x);
+  r_assert_cmpptr ((priv = r_dsa_priv_key_new (&p, &q, &g, &y, &x)), !=, NULL);
+  r_assert_cmpptr ((prng = r_rand_prng_new ()), !=, NULL);
+  r_assert_cmpint (r_crypto_key_sign (priv, prng, R_MSG_DIGEST_TYPE_SHA1,
+        dsa_hash_a, sizeof (dsa_hash_a), sig, &sigsize), ==, R_CRYPTO_OK);
+
+  for (i = 0; i < R_N_ELEMENTS (alt); i++) {
+    sig[alt[i].off] ^= alt[i].bits;
+    r_assert_cmpint (r_crypto_key_verify (priv, R_MSG_DIGEST_TYPE_SHA1,
+          dsa_hash_a, sizeof (dsa_hash_a), sig, sigsize), ==, R_CRYPTO_VERIFY_FAILED);
+    sig[alt[i].off] ^= alt[i].bits;
+  }
+  r_assert_cmpint (r_crypto_key_verify (priv, R_MSG_DIGEST_TYPE_SHA1,
+        dsa_hash_a, sizeof (dsa_hash_a), sig, sigsize), ==, R_CRYPTO_OK);
+
+  r_prng_unref (prng);
+  r_crypto_key_unref (priv);
+  clear_dsa_mpints (&p, &q, &g, &y, &x);
+}
+RTEST_END;
+
 RTEST (rdsa, sign_fresh_k_each_call, RTEST_FAST)
 {
   /* Signing the same hash twice must yield different (r, s) pairs —
