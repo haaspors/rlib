@@ -145,6 +145,7 @@ r_mpint_init_str (rmpint * mpi, const rchar * str, const rchar ** endptr,
     ruint base)
 {
   const rchar * ptr;
+  ruint32 sign;
 
   r_mpint_init (mpi);
 
@@ -155,7 +156,7 @@ r_mpint_init_str (rmpint * mpi, const rchar * str, const rchar ** endptr,
   if (R_UNLIKELY (*ptr == 0))
     goto beach;
 
-  if ((mpi->sign = (*ptr == '-')) || *ptr == '+')
+  if ((sign = (*ptr == '-')) || *ptr == '+')
     ptr++;
 
   if (*ptr == '0') {
@@ -190,6 +191,8 @@ r_mpint_init_str (rmpint * mpi, const rchar * str, const rchar ** endptr,
       break;
     ptr++;
   }
+  if (!r_mpint_iszero (mpi))
+    mpi->sign = sign;
 
 beach:
   if (endptr != NULL)
@@ -694,14 +697,16 @@ r_mpint_set_binary (rmpint * mpi, rconstpointer data, rsize size)
   ruint8 * dst;
   rsize digits;
 
-  if (size == 0) return;
-
   digits = size / sizeof (rmpint_digit) + (size % sizeof (rmpint_digit) != 0);
   if (R_UNLIKELY (!r_mpint_ensure_digits (mpi, MAX (digits, RMPINT_DEF_DIGITS)))) {
     r_mpint_ensure_digits (mpi, RMPINT_DEF_DIGITS);
+    digits = 0;
+  }
+  if (digits == 0) {
     r_mpint_zero (mpi);
     return;
   }
+  mpi->sign = 0;
   mpi->dig_used = (ruint16)digits;
   mpi->data[digits - 1] = 0;
 
@@ -742,7 +747,7 @@ r_mpint_set_i32 (rmpint * mpi, rint32 value)
   if ((mpi->sign = (value < 0)) == 0)
     mpi->data[0] = (ruint32)value;
   else
-    mpi->data[0] = (ruint32)-value;
+    mpi->data[0] = 0u - (ruint32)value;
 }
 
 void
@@ -760,7 +765,7 @@ r_mpint_set_i64 (rmpint * mpi, rint64 value)
   if (value >= 0) {
     r_mpint_set_u64 (mpi, (ruint64)value);
   } else {
-    r_mpint_set_u64 (mpi, (ruint64)-value);
+    r_mpint_set_u64 (mpi, RUINT64_CONSTANT (0) - (ruint64)value);
     mpi->sign = 1;
   }
 }
@@ -904,7 +909,7 @@ r_mpint_cmp_i32 (const rmpint * a, rint32 b)
   } else if (b < 0) {
     mpi.sign = 1;
     mpi.dig_used = 1;
-    digit = (rmpint_digit)-b;
+    digit = 0u - (rmpint_digit)b;
   } else {
     mpi.sign = 0;
     mpi.dig_used = 0;
@@ -1029,7 +1034,7 @@ rboolean
 r_mpint_add_i32 (rmpint * dst, const rmpint * a, rint32 b)
 {
   if (b < 0)
-    return r_mpint_sub_u32 (dst, a, (ruint32)-b);
+    return r_mpint_sub_u32 (dst, a, 0u - (ruint32)b);
   return r_mpint_add_u32 (dst, a, (ruint32)b);
 }
 
@@ -1038,11 +1043,12 @@ r_mpint_add_u32 (rmpint * dst, const rmpint * a, ruint32 b)
 {
   rmpint mpi;
   mpi.dig_alloc = 0;
-  mpi.dig_used = 1;
+  mpi.dig_used = b != 0 ? 1 : 0;
   mpi.sign = 0;
+  mpi.flags = 0;
   mpi.data = &b;
 
-  return r_mpint_add_unsigned (dst, a, &mpi);
+  return r_mpint_add (dst, a, &mpi);
 }
 
 rboolean
@@ -1054,8 +1060,11 @@ r_mpint_sub (rmpint * dst, const rmpint * a, const rmpint * b)
   if (a->sign != b->sign) {
     /* -a - +b = -(a + b) */
     /* +a - -b = +(a + b) */
-    dst->sign = a->sign;
-    return r_mpint_add_unsigned (dst, a, b);
+    ruint32 sign = a->sign;
+    if (!r_mpint_add_unsigned (dst, a, b))
+      return FALSE;
+    dst->sign = dst->dig_used > 0 ? sign : 0;
+    return TRUE;
   } else if (r_mpint_ucmp (a, b) > 0) {
     /* -a - -b = -(a - b) === -2 - -1 = -1 */
     /* +a - +b = +(a - b) === +2 - +1 = +1 */
@@ -1073,7 +1082,7 @@ rboolean
 r_mpint_sub_i32 (rmpint * dst, const rmpint * a, rint32 b)
 {
   if (b < 0)
-    return r_mpint_add_u32 (dst, a, (ruint32)-b);
+    return r_mpint_add_u32 (dst, a, 0u - (ruint32)b);
   return r_mpint_sub_u32 (dst, a, (ruint32)b);
 }
 
@@ -1082,8 +1091,9 @@ r_mpint_sub_u32 (rmpint * dst, const rmpint * a, ruint32 b)
 {
   rmpint mpi;
   mpi.dig_alloc = 0;
-  mpi.dig_used = 1;
+  mpi.dig_used = b != 0 ? 1 : 0;
   mpi.sign = 0;
+  mpi.flags = 0;
   mpi.data = &b;
 
   return r_mpint_sub (dst, a, &mpi);
@@ -1120,6 +1130,7 @@ r_mpint_shl (rmpint * dst, const rmpint * a, ruint32 bits)
 
   r_memset (dst->data, 0, d * sizeof (rmpint_digit));
   dst->dig_used = (ruint16)(a->dig_used + d + 1);
+  dst->sign = a->sign;
   r_mpint_clamp (dst);
   return TRUE;
 }
@@ -1150,6 +1161,7 @@ r_mpint_shr (rmpint * dst, const rmpint * a, ruint32 bits)
   dst->data[i] = a->data[i + d] >> bits;
 
   dst->dig_used = used;
+  dst->sign = a->sign;
   r_mpint_clamp (dst);
   return TRUE;
 }
@@ -1178,6 +1190,7 @@ r_mpint_shl_digit (rmpint * dst, const rmpint * a, ruint16 d)
 
   r_memset (dst->data, 0, d * sizeof (rmpint_digit));
   dst->dig_used = a->dig_used + d;
+  dst->sign = a->sign;
   return TRUE;
 }
 
@@ -1197,6 +1210,7 @@ r_mpint_shr_digit (rmpint * dst, const rmpint * a, ruint16 d)
 
   r_mpint_ensure_digits (dst, a->dig_used - d);
   dst->dig_used = a->dig_used - d;
+  dst->sign = a->sign;
 
   if (dst == a)
     r_memmove (a->data, &dst->data[d], dst->dig_used * sizeof (rmpint_digit));
@@ -1312,16 +1326,12 @@ r_mpint_mul (rmpint * dst, const rmpint * a, const rmpint * b)
 rboolean
 r_mpint_mul_i32 (rmpint * dst, const rmpint * a, rint32 b)
 {
-  if (dst != a)
-    r_mpint_set (dst, a);
-  if (b == 0) {
-    return TRUE;
-  } else if (b < 0) {
-    dst->sign = (dst->sign == 0);
-    return r_mpint_mul_u32 (dst, dst, (ruint32)-b);
-  } else {
-    return r_mpint_mul_u32 (dst, dst, (ruint32)b);
-  }
+  if (b >= 0)
+    return r_mpint_mul_u32 (dst, a, (ruint32)b);
+  if (!r_mpint_mul_u32 (dst, a, 0u - (ruint32)b))
+    return FALSE;
+  dst->sign = dst->dig_used > 0 && dst->sign == 0;
+  return TRUE;
 }
 
 rboolean
@@ -1341,6 +1351,7 @@ r_mpint_mul_u32 (rmpint * dst, const rmpint * a, ruint32 b)
   r_memset (&dst->data[i], 0, (dst->dig_alloc - i) * sizeof (rmpint_digit));
   dst->dig_used = i;
   dst->sign = a->sign;
+  r_mpint_clamp (dst);
 
   return TRUE;
 }
@@ -1352,6 +1363,7 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
   rmpint x, y, qtmp, *qp, tmp1, tmp2;
   int cmp;
   ruint norm, bits;
+  ruint32 qsign, rsign;
   ruint16 i, nn, tt;
 
   if (R_UNLIKELY (n == NULL || d == NULL))
@@ -1365,12 +1377,19 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
   if (R_UNLIKELY (MAX (n->dig_used, d->dig_used) > RMPINT_MAX_DIGITS - 2))
     return FALSE;
 
+  /* q and r may alias n or d. */
+  qsign = n->sign ^ d->sign;
+  rsign = n->sign;
+
   if ((cmp = r_mpint_ucmp (n, d)) < 0) {
-    if (q != NULL) r_mpint_zero (q);
     if (r != NULL) r_mpint_set (r, n);
+    if (q != NULL) r_mpint_zero (q);
     return TRUE;
   } else if (cmp == 0) {
-    if (q != NULL) r_mpint_set_u32 (q, 1);
+    if (q != NULL) {
+      r_mpint_set_u32 (q, 1);
+      q->sign = qsign;
+    }
     if (r != NULL) r_mpint_zero (r);
     return TRUE;
   }
@@ -1411,7 +1430,7 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
     qp = &qtmp;
   }
   qp->dig_used = nn - tt + 1;
-  qp->sign = n->sign ^ d->sign;
+  qp->sign = qsign;
   /* Zero the quotient digits before the algorithm runs. The top digit
    * is built up by `qp->data[nn - tt]++` below and the lower digits
    * are filled in via `*qit` writes during Step 3, but neither path
@@ -1483,7 +1502,7 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
   if (r != NULL) {
     r_mpint_clamp (&x);
     r_mpint_shr (r, &x, norm);
-    r->sign = n->sign;
+    r->sign = r->dig_used > 0 ? rsign : 0;
   }
 
   r_mpint_clear (&tmp1);
@@ -1507,13 +1526,14 @@ r_mpint_div_i32 (rmpint * q, rmpint * r, const rmpint * n, rint32 d)
 
   mpi.dig_alloc = 0;
   mpi.dig_used = 1;
+  mpi.flags = 0;
   mpi.data = &digit;
   if (d >= 0) {
     mpi.sign = 0;
     digit = d;
   } else {
     mpi.sign = 1;
-    digit = -d;
+    digit = 0u - (rmpint_digit)d;
   }
 
   return r_mpint_div (q, r, n, &mpi);
@@ -1529,6 +1549,7 @@ r_mpint_div_u32 (rmpint * q, rmpint * r, const rmpint * n, ruint32 d)
 
   mpi.dig_alloc = 0;
   mpi.dig_used = 1;
+  mpi.flags = 0;
   mpi.sign = 0;
   mpi.data = &d;
 
