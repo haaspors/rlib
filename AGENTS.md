@@ -36,7 +36,7 @@ The mingw-w64 cross build and the Android ARM ABIs are **build-only** in CI.
 So a green local Linux build is not enough for code that touches platform-specific paths:
 
 ```sh
-meson setup _build_asan  -Db_sanitize=address,undefined -Db_lundef=false -Dc_args=-fno-sanitize=function
+meson setup _build_asan  -Db_sanitize=address,undefined -Db_lundef=false -Dc_args=-fno-sanitize=function   # clang; leave out -Dc_args with gcc
 meson setup _build_mingw --cross-file cross/mingw-w64-x86_64.ini
 meson setup _build_android_aarch64 --cross-file cross/android-aarch64.ini   # NDK clang on PATH
 meson setup _build_openssl -Dcrypto_backend=openssl                         # libcrypto >= 3.5
