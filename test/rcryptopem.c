@@ -1111,6 +1111,114 @@ RTEST (rcryptopem, dsa_pkcs8_private_key, RTEST_FAST)
 }
 RTEST_END;
 
+/* PKCS#8 DH key: p and g are algorithm parameters and the private key is x
+ * alone. Generated with openssl genpkey, pkey -pubout and
+ * pkcs8 -topk8 -v2 aes-256-cbc -passout pass:test123 */
+static const rchar pem_dh_pkcs8[] =
+  "-----BEGIN PRIVATE KEY-----\n"
+  "MIGcAgEAMFMGCSqGSIb3DQEDATBGAkEAs0/pgxvLLizWGdClzrt4F6OtnMyvN35d\n"
+  "G1QDsGdEN6apEdrhsaOKTX8WTbFpLm1oYwhqSF5wiG3yphmjujcuhwIBAgRCAkAx\n"
+  "I/uOK+Oi26XrDnVdot637JERnymaYps1iMlGQZjYUb1pQv7PrbcFWhVrAxLklLXY\n"
+  "JCRfKlJRhCd8SS9KgK2z\n"
+  "-----END PRIVATE KEY-----\n";
+static const rchar pem_dh_pkcs8_pub[] =
+  "-----BEGIN PUBLIC KEY-----\n"
+  "MIGaMFMGCSqGSIb3DQEDATBGAkEAs0/pgxvLLizWGdClzrt4F6OtnMyvN35dG1QD\n"
+  "sGdEN6apEdrhsaOKTX8WTbFpLm1oYwhqSF5wiG3yphmjujcuhwIBAgNDAAJAIqy8\n"
+  "7AT9PvWOWV9dmeKVCt4lvY1KTpFNBL2+jMqo6mKEqS8ZfBV9piKq9tc7e+ad8seP\n"
+  "NeKhbOP2V+qsL46uVQ==\n"
+  "-----END PUBLIC KEY-----\n";
+static const rchar pem_dh_pkcs8_enc[] =
+  "-----BEGIN ENCRYPTED PRIVATE KEY-----\n"
+  "MIIBBDBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQScCwaqMtEpmrUjL+\n"
+  "hersqQICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEBx/mF9fy1HpkS0s\n"
+  "S7JkZ4IEgaC/t9ksF5M48iBNdwd7sP3JrZby8Ora9eepmIGMV1ujCD3ZQzdA682u\n"
+  "l9XNJ4IFlrX/HmkC5s2kkBrx/zk7jgyWrIHZz1fqY5/7cNpNssbSziC+wN5gXYg5\n"
+  "UZIPatu8LIn0n4Y+n+tkX4okRE2ZWYNowTptcYV/HJgbRwtX+9HyIbSIrNuiFoYg\n"
+  "N/OFMp4rwNSA9TCjDX12OiYAC6q/gmw8\n"
+  "-----END ENCRYPTED PRIVATE KEY-----\n";
+static const rchar pem_dh_peer_pub[] =
+  "-----BEGIN PUBLIC KEY-----\n"
+  "MIGaMFMGCSqGSIb3DQEDATBGAkEAs0/pgxvLLizWGdClzrt4F6OtnMyvN35dG1QD\n"
+  "sGdEN6apEdrhsaOKTX8WTbFpLm1oYwhqSF5wiG3yphmjujcuhwIBAgNDAAJALKos\n"
+  "v7Bw/rmfLdzWxV9/PGYGyhjfNEEUWpV4m862j8IF5WuyG4K+8SmQuwBvYMuxub6g\n"
+  "xPwL39IDeQ2ct527yA==\n"
+  "-----END PUBLIC KEY-----\n";
+
+static void
+assert_dh_keypair (const RCryptoKey * key, const RCryptoKey * pub)
+{
+  rmpint a, b;
+
+  r_mpint_init (&a);
+  r_mpint_init (&b);
+  r_assert_cmpuint (r_crypto_key_get_type (key), ==, R_CRYPTO_PRIVATE_KEY);
+  r_assert_cmpuint (r_crypto_key_get_algo (key), ==, R_CRYPTO_ALGO_DH);
+  r_assert (r_dh_pub_key_get_p (key, &a) && r_dh_pub_key_get_p (pub, &b));
+  r_assert_cmpint (r_mpint_cmp (&a, &b), ==, 0);
+  r_assert (r_dh_pub_key_get_g (key, &a) && r_dh_pub_key_get_g (pub, &b));
+  r_assert_cmpint (r_mpint_cmp (&a, &b), ==, 0);
+  r_assert (r_dh_pub_key_get_y (key, &a) && r_dh_pub_key_get_y (pub, &b));
+  r_assert_cmpint (r_mpint_cmp (&a, &b), ==, 0);
+  r_mpint_clear (&a);
+  r_mpint_clear (&b);
+}
+
+RTEST (rcryptopem, dh_pkcs8_private_key, RTEST_FAST)
+{
+  static const struct { const rchar * pem; rsize size; const rchar * pass; } cases[] = {
+    { pem_dh_pkcs8, sizeof (pem_dh_pkcs8), NULL },
+    { pem_dh_pkcs8_enc, sizeof (pem_dh_pkcs8_enc), "test123" },
+  };
+  /* openssl pkeyutl -derive */
+  static const ruint8 secret[] = {
+    0x5a, 0xb2, 0xd3, 0x92, 0x49, 0xe6, 0xde, 0xb0, 0x5b, 0x08, 0xe1, 0xef,
+    0x39, 0xf3, 0x69, 0xc4, 0x29, 0x2a, 0xc6, 0xbc, 0xd5, 0x16, 0x7a, 0x05,
+    0x6b, 0xf9, 0x74, 0xaa, 0xe5, 0x07, 0xe6, 0xbc, 0xd7, 0x64, 0x36, 0x5f,
+    0x3d, 0x40, 0x18, 0x46, 0x04, 0x9b, 0xa1, 0xe3, 0xee, 0x11, 0xae, 0x9f,
+    0xb6, 0x2f, 0xef, 0xcf, 0x74, 0xf3, 0xd5, 0xb4, 0xb7, 0x21, 0x88, 0x76,
+    0x95, 0x8d, 0x46, 0x23,
+  };
+  RCryptoKey * pub, * peer;
+  rsize i;
+
+  r_assert_cmpptr ((pub = read_pem_key (pem_dh_pkcs8_pub,
+          sizeof (pem_dh_pkcs8_pub), NULL)), !=, NULL);
+  r_assert_cmpptr ((peer = read_pem_key (pem_dh_peer_pub,
+          sizeof (pem_dh_peer_pub), NULL)), !=, NULL);
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RCryptoKey * key;
+    ruint8 out[64];
+    rsize outsize = sizeof (out);
+    rchar * pem;
+    rmpint x;
+
+    r_assert_cmpptr ((key = read_pem_key (cases[i].pem, cases[i].size,
+            cases[i].pass)), !=, NULL);
+    assert_dh_keypair (key, pub);
+
+    r_mpint_init (&x);
+    r_assert (r_dh_priv_key_get_x (key, &x));
+    r_assert_cmpuint (x.flags & R_MPINT_FLAG_SECURE_CLEAR, !=, 0);
+    r_mpint_clear (&x);
+
+    r_assert_cmpint (r_dh_compute_shared (key, peer, out, &outsize), ==, R_CRYPTO_OK);
+    r_assert_cmpmemsize (out, outsize, ==, secret, sizeof (secret));
+
+    /* Written out again it is what others read. */
+    r_assert_cmpptr ((pem = r_pem_write_private_key_dup (key, 64, NULL)), !=, NULL);
+    r_assert_cmpstr (pem, ==, pem_dh_pkcs8);
+    r_free (pem);
+
+    r_crypto_key_unref (key);
+  }
+
+  r_crypto_key_unref (pub);
+  r_crypto_key_unref (peer);
+}
+RTEST_END;
+
 /* PKCS#8 EC private key (P-256), generated with:
  *   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
  *     | openssl pkcs8 -topk8 -nocrypt

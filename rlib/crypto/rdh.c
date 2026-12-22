@@ -258,6 +258,27 @@ r_dh_priv_key_new (const rmpint * p, const rmpint * g,
 }
 
 RCryptoKey *
+r_dh_priv_key_new_from_x (const rmpint * p, const rmpint * g, const rmpint * x)
+{
+  RCryptoKey * ret = NULL;
+  rmpint y, p_1;
+
+  if (r_mpint_cmp_i32 (g, 1) <= 0 || r_mpint_cmp (g, p) >= 0)
+    return NULL;
+
+  r_mpint_init (&y);
+  r_mpint_init (&p_1);
+  if (r_mpint_sub_i32 (&p_1, p, 1) &&
+      r_mpint_cmp_i32 (x, 1) >= 0 && r_mpint_cmp (x, &p_1) < 0 &&
+      r_dh_ops ()->public_from_private (p, g, x, &y))
+    ret = r_dh_priv_key_new (p, g, &y, x);
+  r_mpint_clear (&y);
+  r_mpint_clear (&p_1);
+
+  return ret;
+}
+
+RCryptoKey *
 r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
     rconstpointer g, rsize gsize,
     rconstpointer y, rsize ysize,

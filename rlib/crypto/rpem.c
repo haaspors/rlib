@@ -74,69 +74,45 @@ r_pem_priv_key_label (const RCryptoKey * key)
  *   SEQUENCE {
  *     INTEGER version,
  *     AlgorithmIdentifier { dhKeyAgreement, DHParameter { p, g } },
- *     OCTET STRING containing DHPrivateKey
- *   }
- * The inner DHPrivateKey SEQUENCE { ver, p, g, x } comes from the
- * existing r_dh_priv_key_export (via r_crypto_key_to_asn1) so the
- * matching r_dh_priv_key_new_from_asn1 reader path already handles it
- * once r_crypto_key_from_asn1_private_key dispatches on the OID. */
+ *     OCTET STRING containing INTEGER x
+ *   } */
 static ruint8 *
 r_pem_encode_dh_priv_pkcs8 (const RCryptoKey * key, rsize * outsize)
 {
-  ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
-  ruint8 octet_id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_PRIMITIVE, R_ASN1_ID_OCTET_STRING);
-  RAsn1BinEncoder * inner_enc = NULL, * outer_enc = NULL;
-  ruint8 * inner_buf = NULL, * outer_buf = NULL;
-  rsize inner_size;
-  rmpint p, g;
-  rboolean params_ok = FALSE;
+  const ruint8 seq = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
+  const ruint8 octet = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_PRIMITIVE, R_ASN1_ID_OCTET_STRING);
+  RAsn1BinEncoder * enc;
+  ruint8 * ret = NULL;
+  rmpint p, g, x;
 
-  if ((inner_enc = r_asn1_bin_encoder_new (R_ASN1_DER)) == NULL)
+  if ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)) == NULL)
     return NULL;
-  if (r_crypto_key_to_asn1 (key, inner_enc) != R_CRYPTO_OK)
-    goto out;
-  if ((inner_buf = r_asn1_bin_encoder_get_data (inner_enc, &inner_size)) == NULL)
-    goto out;
 
   r_mpint_init (&p);
   r_mpint_init (&g);
-  if (!r_dh_pub_key_get_p (key, &p) || !r_dh_pub_key_get_g (key, &g))
-    goto cleanup_mpints;
-  params_ok = TRUE;
+  r_mpint_init_secure (&x);
+  if (r_dh_pub_key_get_p (key, &p) && r_dh_pub_key_get_g (key, &g) &&
+      r_dh_priv_key_get_x (key, &x) &&
+      r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_integer_i32 (enc, 0) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_oid_rawsz (enc, R_RSA_OID_DH_KEY_AGREEMENT) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_integer_mpint (enc, &p) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_integer_mpint (enc, &g) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_begin_constructed (enc, octet, 0) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_integer_mpint (enc, &x) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK)
+    ret = r_asn1_bin_encoder_get_data (enc, outsize);
 
-  if ((outer_enc = r_asn1_bin_encoder_new (R_ASN1_DER)) == NULL)
-    goto cleanup_mpints;
-
-  if (r_asn1_bin_encoder_begin_constructed (outer_enc, id, 0) != R_ASN1_ENCODER_OK ||
-      r_asn1_bin_encoder_add_integer_i32 (outer_enc, 0) != R_ASN1_ENCODER_OK)
-    goto cleanup_outer;
-  if (r_asn1_bin_encoder_begin_constructed (outer_enc, id, 0) != R_ASN1_ENCODER_OK)
-    goto cleanup_outer;
-  r_asn1_bin_encoder_add_oid_rawsz (outer_enc, R_RSA_OID_DH_KEY_AGREEMENT);
-  if (r_asn1_bin_encoder_begin_constructed (outer_enc, id, 0) == R_ASN1_ENCODER_OK) {
-    r_asn1_bin_encoder_add_integer_mpint (outer_enc, &p);
-    r_asn1_bin_encoder_add_integer_mpint (outer_enc, &g);
-    r_asn1_bin_encoder_end_constructed (outer_enc);
-  }
-  r_asn1_bin_encoder_end_constructed (outer_enc);
-  r_asn1_bin_encoder_add_raw (outer_enc, octet_id, inner_buf, inner_size);
-  r_asn1_bin_encoder_end_constructed (outer_enc);
-
-  outer_buf = r_asn1_bin_encoder_get_data (outer_enc, outsize);
-
-cleanup_outer:
-  if (outer_enc != NULL)
-    r_asn1_bin_encoder_unref (outer_enc);
-cleanup_mpints:
-  if (params_ok) {
-    r_mpint_clear (&p);
-    r_mpint_clear (&g);
-  }
-out:
-  r_free (inner_buf);
-  if (inner_enc != NULL)
-    r_asn1_bin_encoder_unref (inner_enc);
-  return outer_buf;
+  r_mpint_clear (&p);
+  r_mpint_clear (&g);
+  r_mpint_clear (&x);
+  r_asn1_bin_encoder_unref (enc);
+  return ret;
 }
 
 /* Marshal the private key to its over-the-wire DER form, applying the
@@ -1097,10 +1073,9 @@ r_pem_write_private_key_dup (const RCryptoKey * key, rsize linesize, rsize * out
   if ((label = r_pem_priv_key_label (key)) == NULL) return NULL;
 
   /* Generous upper bound on the worst-case private-key serialisation:
-   * RSA's PKCS#1 RSAPrivateKey carries ~6 modulus-sized integers; the
-   * DH PKCS#8 wrap repeats (p, g) in the algorithm identifier. 12x of
-   * the key bit length plus a kilobyte of OID / tag / length overhead
-   * comfortably covers any of the supported algorithms. */
+   * RSA's PKCS#1 RSAPrivateKey carries ~6 modulus-sized integers, the
+   * most of any algorithm. 12x of the key bit length plus a kilobyte of
+   * OID / tag / length overhead comfortably covers them all. */
   asn1_size = (rsize) (r_crypto_key_get_bitsize (key) / 8) * 12 + 1024;
   b64_size = ((asn1_size + 2) / 3) * 4;
   if (linesize > 0)
