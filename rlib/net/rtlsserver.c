@@ -635,7 +635,8 @@ r_tls_server_cipher_encrypt (RTLSServer * server, RBuffer * buf)
           server->server.cipher, server->server.fixediv);
   } else {
     ruint8 * iv = r_alloca (server->server.cipher->info->ivsize);
-    r_prng_fill (server->prng, iv, server->server.cipher->info->ivsize);
+    if (!r_prng_fill (server->prng, iv, server->server.cipher->info->ivsize))
+      return NULL;
     if (r_tls_version_is_dtls (server->version)) {
       ret = r_dtls_encrypt_buffer (buf,
           server->server.cipher, iv, server->server.hmac, server->encrypt_then_mac);
@@ -940,6 +941,19 @@ r_tls_server_write_hello (RTLSServer * server)
 
   R_LOG_DEBUG ("%p - server hello", server);
 
+  if (!server->servrandompinned) {
+    if ((ret = r_tls_generate_hello_random (server->servrandom, server->prng)) != R_TLS_ERROR_OK)
+      return ret;
+    /* This path only writes a <= 1.2 ServerHello. Stamp the downgrade
+     * sentinel (RFC 8446 4.1.3) only when the server is actually 1.3-capable;
+     * a range-capped 1.2 server is a genuine 1.2 peer and must not. DTLS is
+     * excluded -- the stack has no DTLS 1.3 to be downgraded from. */
+    if (!r_tls_version_is_dtls (server->version) &&
+        server->max_version >= R_TLS_VERSION_TLS_1_3)
+      r_tls13_downgrade_random (server->servrandom, server->version);
+    server->servrandompinned = TRUE;
+  }
+
   if ((buf = r_tls_server_alloc_buffer (server)) == NULL)
     return R_TLS_ERROR_OOM;
 
@@ -947,18 +961,6 @@ r_tls_server_write_hello (RTLSServer * server)
     ruint8 * ptr;
     rsize hssize, size;
     ruint16 extsize;
-
-    if (!server->servrandompinned) {
-      r_tls_generate_hello_random (server->servrandom, server->prng);
-      /* This path only writes a <= 1.2 ServerHello. Stamp the downgrade
-       * sentinel (RFC 8446 4.1.3) only when the server is actually 1.3-capable;
-       * a range-capped 1.2 server is a genuine 1.2 peer and must not. DTLS is
-       * excluded -- the stack has no DTLS 1.3 to be downgraded from. */
-      if (!r_tls_version_is_dtls (server->version) &&
-          server->max_version >= R_TLS_VERSION_TLS_1_3)
-        r_tls13_downgrade_random (server->servrandom, server->version);
-      server->servrandompinned = TRUE;
-    }
 
     if (r_tls_version_is_dtls (server->version)) {
       ret = r_dtls_write_handshake (info.data, info.size, &hssize,
@@ -2264,6 +2266,12 @@ r_tls_server_write_hello13 (RTLSServer * server)
   RTLSError ret;
   RMemMapInfo info;
 
+  if (!server->servrandompinned) {
+    if ((ret = r_tls_generate_hello_random (server->servrandom, server->prng)) != R_TLS_ERROR_OK)
+      return ret;
+    server->servrandompinned = TRUE;
+  }
+
   if ((buf = r_tls_server_alloc_buffer (server)) == NULL)
     return R_TLS_ERROR_OOM;
 
@@ -2278,11 +2286,6 @@ r_tls_server_write_hello13 (RTLSServer * server)
     rboolean dtls = server->dtls13;
     RTLSVersion wire = dtls ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_TLS_1_2;
     rsize hdrsize = dtls ? R_DTLS_RECORD_HDR_SIZE : R_TLS_RECORD_HDR_SIZE;
-
-    if (!server->servrandompinned) {
-      r_tls_generate_hello_random (server->servrandom, server->prng);
-      server->servrandompinned = TRUE;
-    }
 
     if (dtls)
       ret = r_dtls_write_handshake (info.data, info.size, &hssize,
@@ -3297,7 +3300,10 @@ r_tls_server_parse_client_key_exchange (RTLSServer * server,
       return R_TLS_ERROR_CORRUPT_RECORD;
     out = r_alloca (size);
 
-    r_prng_fill (server->prng, pms, 48);
+    /* Stands in for the decrypted secret if that turns out bad, so it must
+     * be unpredictable. */
+    if (!r_prng_fill (server->prng, pms, 48))
+      return R_TLS_ERROR_HANDSHAKE_FAILURE;
     if (r_crypto_key_decrypt (server->privkey, server->prng, encpms, size, out, &size) == R_CRYPTO_OK) {
       if (size == 48) {
         r_memcpy (pms, out, size);
@@ -3677,9 +3683,11 @@ r_tls_server_try_resume (RTLSServer * server)
    * server random now: key expansion below and the ServerHello both consume it,
    * and they must agree. */
   server->session_id_len = (ruint8) sizeof (server->session_id);
-  r_prng_fill (server->prng, server->session_id, server->session_id_len);
+  if (!r_prng_fill (server->prng, server->session_id, server->session_id_len))
+    return R_TLS_ERROR_HANDSHAKE_FAILURE;
   if (!server->servrandompinned) {
-    r_tls_generate_hello_random (server->servrandom, server->prng);
+    if ((r = r_tls_generate_hello_random (server->servrandom, server->prng)) != R_TLS_ERROR_OK)
+      return r;
     /* Resuming a <= 1.2 session still warrants the downgrade sentinel when the
      * server is 1.3-capable (RFC 8446 4.1.3), matching r_tls_server_write_hello. */
     if (!r_tls_version_is_dtls (server->version) &&
