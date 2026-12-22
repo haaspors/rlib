@@ -340,18 +340,20 @@ static RCryptoResult
 r_rsa_builtin_pkcs1_encrypt (rconstpointer state, RPrng * prng,
     const ruint8 * m, rsize msize, ruint8 * out, rsize size)
 {
-  RCryptoResult ret;
+  RCryptoResult ret = R_CRYPTO_ENCRYPT_FAILED;
 
   /* The message goes in first: it may alias out. */
   r_memmove (out + size - msize, m, msize);
   out[0] = 0x00;
   out[1] = R_RSA_EME_PKCS1;
-  r_prng_fill_nonzero (prng, out + 2, size - msize - 3);
   out[size - msize - 1] = 0x00;
 
-  if ((ret = r_rsa_builtin_check_em (state, out, size)) != R_CRYPTO_OK)
-    return ret;
-  return r_rsa_builtin_public_op (state, out, out, size);
+  if (r_prng_fill_nonzero (prng, out + 2, size - msize - 3) &&
+      (ret = r_rsa_builtin_check_em (state, out, size)) == R_CRYPTO_OK)
+    ret = r_rsa_builtin_public_op (state, out, out, size);
+  if (ret != R_CRYPTO_OK)
+    r_memclear_secure (out, size);
+  return ret;
 }
 
 static RCryptoResult
