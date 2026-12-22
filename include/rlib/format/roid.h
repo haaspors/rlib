@@ -211,6 +211,7 @@ R_API rboolean r_asn1_oid_has_dot_prefix (const ruint32 * oid, rsize oidlen,
 #define R_RSA_OID_PBMAC1                        R_RSA_OID_PKCS_5"\x0e"
 
 /* PBKDF2 PRFs: rsadsi digestAlgorithm (1.2.840.113549.2.x). */
+#define R_RSA_OID_MD5                           R_RSA_OID_RSADSI"\x02\x05"
 #define R_RSA_OID_HMAC_WITH_SHA1                R_RSA_OID_RSADSI"\x02\x07"
 #define R_RSA_OID_HMAC_WITH_SHA224              R_RSA_OID_RSADSI"\x02\x08"
 #define R_RSA_OID_HMAC_WITH_SHA256              R_RSA_OID_RSADSI"\x02\x09"

@@ -424,6 +424,8 @@ r_asn1_bin_tlv_parse_oid_to_msg_digest_type (const RAsn1BinTLV * tlv, RMsgDigest
 
   if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_MD5_WITH_RSA))
     *mdtype = R_MSG_DIGEST_TYPE_MD5;
+  else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_MD5))
+    *mdtype = R_MSG_DIGEST_TYPE_MD5;
   else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_SHA1_WITH_RSA))
     *mdtype = R_MSG_DIGEST_TYPE_SHA1;
   else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_OID_DIGEST_ALG_SHA256))
