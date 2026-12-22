@@ -1,5 +1,13 @@
 #include <rlib/rlib.h>
 
+#if !defined (R_OS_WIN32)
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined (__linux__)
+#include <sys/syscall.h>
+#endif
+#endif
+
 RTEST (rrand, prng, RTEST_FAST)
 {
   RPrng * prng;
@@ -128,3 +136,55 @@ RTEST (rrand, fill_base64, RTEST_FAST)
 }
 RTEST_END;
 
+#if !defined (R_OS_WIN32)
+static pid_t
+fork_plain (void)
+{
+  return fork ();
+}
+
+/* A fork that runs no atfork handlers. */
+#if defined (__linux__) && defined (SYS_fork)
+static pid_t
+fork_raw (void)
+{
+  return (pid_t)syscall (SYS_fork);
+}
+#endif
+
+RTEST (rrand, prng_crypto_fork, RTEST_FAST)
+{
+  static pid_t (* const forks[]) (void) = {
+    fork_plain,
+#if defined (__linux__) && defined (SYS_fork)
+    fork_raw,
+#endif
+  };
+  ruint i;
+
+  for (i = 0; i < R_N_ELEMENTS (forks); i++) {
+    RPrng * prng;
+    ruint64 parent, child = 0;
+    int fds[2], status;
+    pid_t pid;
+
+    r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+    r_prng_get_u64 (prng);
+    r_assert_cmpint (pipe (fds), ==, 0);
+    r_assert_cmpint ((pid = forks[i] ()), >=, 0);
+    if (pid == 0) {
+      child = r_prng_get_u64 (prng);
+      _exit (write (fds[1], &child, sizeof (child)) == sizeof (child) ? 0 : 1);
+    }
+
+    close (fds[1]);
+    parent = r_prng_get_u64 (prng);
+    r_assert_cmpint (read (fds[0], &child, sizeof (child)), ==, sizeof (child));
+    r_assert_cmpint (waitpid (pid, &status, 0), ==, pid);
+    r_assert_cmpuint (parent, !=, child);
+    close (fds[0]);
+    r_prng_unref (prng);
+  }
+}
+RTEST_END;
+#endif
