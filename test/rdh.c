@@ -437,6 +437,202 @@ RTEST (rdh, asn1_priv_roundtrip, RTEST_FAST)
 }
 RTEST_END;
 
+/* What the algorithm parameters hold. */
+typedef enum {
+  DH_PKCS8_PARAMS,
+  DH_PKCS8_PARAMS_LENGTH,
+  DH_PKCS8_PARAMS_NO_G,
+  DH_PKCS8_NULL_PARAMS,
+  DH_PKCS8_NO_PARAMS,
+} DhPkcs8Params;
+
+/* PrivateKeyInfo with the given parameters. The private key is the INTEGER x
+ * or, when wrapped, the { version, p, g, x } that rlib used to write. */
+static ruint8 *
+dh_pkcs8 (DhPkcs8Params params, rboolean wrapped, const rmpint * p,
+    const rmpint * g, const rmpint * x, rsize * size)
+{
+  const ruint8 seq = R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE;
+  RAsn1BinEncoder * enc;
+  ruint8 * ret;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+  r_asn1_bin_encoder_add_integer_i32 (enc, 0);
+  r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+  r_asn1_bin_encoder_add_oid_rawsz (enc, R_RSA_OID_DH_KEY_AGREEMENT);
+  if (params == DH_PKCS8_NULL_PARAMS) {
+    r_asn1_bin_encoder_add_null (enc);
+  } else if (params != DH_PKCS8_NO_PARAMS) {
+    r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+    r_asn1_bin_encoder_add_integer_mpint (enc, p);
+    if (params != DH_PKCS8_PARAMS_NO_G)
+      r_asn1_bin_encoder_add_integer_mpint (enc, g);
+    if (params == DH_PKCS8_PARAMS_LENGTH)
+      r_asn1_bin_encoder_add_integer_u32 (enc, r_mpint_bits_used (x));
+    r_asn1_bin_encoder_end_constructed (enc);
+  }
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_asn1_bin_encoder_begin_constructed (enc, R_ASN1_ID_OCTET_STRING, 0);
+  if (wrapped) {
+    r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+    r_asn1_bin_encoder_add_integer_i32 (enc, 0);
+    r_asn1_bin_encoder_add_integer_mpint (enc, p);
+    r_asn1_bin_encoder_add_integer_mpint (enc, g);
+    r_asn1_bin_encoder_add_integer_mpint (enc, x);
+    r_asn1_bin_encoder_end_constructed (enc);
+  } else {
+    r_asn1_bin_encoder_add_integer_mpint (enc, x);
+  }
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_assert_cmpptr ((ret = r_asn1_bin_encoder_get_data (enc, size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  return ret;
+}
+
+static RCryptoKey *
+dh_pkcs8_read (const ruint8 * der, rsize size)
+{
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RCryptoKey * ret = NULL;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
+  if (r_asn1_bin_decoder_next (dec, &tlv) == R_ASN1_DECODER_OK)
+    ret = r_crypto_key_from_asn1_private_key (dec, &tlv);
+  r_asn1_bin_decoder_unref (dec);
+  return ret;
+}
+
+static RCryptoKey *
+dh_pkcs8_import (DhPkcs8Params params, rboolean wrapped, const rmpint * p,
+    const rmpint * g, const rmpint * x)
+{
+  RCryptoKey * ret;
+  ruint8 * der;
+  rsize size;
+
+  der = dh_pkcs8 (params, wrapped, p, g, x, &size);
+  ret = dh_pkcs8_read (der, size);
+  r_free (der);
+  return ret;
+}
+
+RTEST (rdh, pkcs8_priv_key, RTEST_FAST)
+{
+  static const struct { DhPkcs8Params params; rboolean wrapped; } cases[] = {
+    { DH_PKCS8_PARAMS, FALSE }, { DH_PKCS8_PARAMS_LENGTH, FALSE },
+    { DH_PKCS8_PARAMS, TRUE }, { DH_PKCS8_NULL_PARAMS, TRUE },
+  };
+  rmpint p, g, y, x, got;
+  RCryptoKey * key;
+  rsize i;
+
+  r_mpint_init_str (&p, dh_safe_p, NULL, 16);
+  r_mpint_init_str (&g, "0x05", NULL, 16);
+  r_mpint_init_str (&x, "0x8a0b0c0d0e0f10", NULL, 16);
+  r_mpint_init (&y);
+  r_mpint_init (&got);
+  r_assert (r_mpint_expmod (&y, &g, &x, &p));
+
+  /* y is not in the encoding, so it must be computed. */
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    r_assert_cmpptr ((key = dh_pkcs8_import (cases[i].params, cases[i].wrapped,
+            &p, &g, &x)), !=, NULL);
+    r_assert_cmpuint (r_crypto_key_get_type (key), ==, R_CRYPTO_PRIVATE_KEY);
+    r_assert (r_dh_pub_key_get_p (key, &got));
+    r_assert_cmpint (r_mpint_cmp (&got, &p), ==, 0);
+    r_assert (r_dh_pub_key_get_g (key, &got));
+    r_assert_cmpint (r_mpint_cmp (&got, &g), ==, 0);
+    r_assert (r_dh_pub_key_get_y (key, &got));
+    r_assert_cmpint (r_mpint_cmp (&got, &y), ==, 0);
+    r_assert (r_dh_priv_key_get_x (key, &got));
+    r_assert_cmpint (r_mpint_cmp (&got, &x), ==, 0);
+    r_crypto_key_unref (key);
+  }
+
+  /* The smallest and largest x (PKCS#3 section 7.1: 0 < x < p-1). */
+  r_mpint_set_i32 (&x, 1);
+  r_assert_cmpptr ((key = dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &g, &x)), !=, NULL);
+  r_assert (r_dh_pub_key_get_y (key, &got));
+  r_assert_cmpint (r_mpint_cmp (&got, &g), ==, 0);
+  r_crypto_key_unref (key);
+  r_mpint_sub_i32 (&x, &p, 2);
+  r_assert (r_mpint_expmod (&y, &g, &x, &p));
+  r_assert_cmpptr ((key = dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &g, &x)), !=, NULL);
+  r_assert (r_dh_pub_key_get_y (key, &got));
+  r_assert_cmpint (r_mpint_cmp (&got, &y), ==, 0);
+  r_crypto_key_unref (key);
+
+  r_mpint_clear (&p);
+  r_mpint_clear (&g);
+  r_mpint_clear (&y);
+  r_mpint_clear (&x);
+  r_mpint_clear (&got);
+}
+RTEST_END;
+
+RTEST (rdh, pkcs8_priv_key_malformed, RTEST_FAST)
+{
+  rmpint p, g, x, bad;
+  ruint8 * der;
+  rsize size, i;
+
+  r_mpint_init_str (&p, "0xFEDCBA9876543210FEDCBA9876543211", NULL, 16);
+  r_mpint_init_str (&g, "0x05", NULL, 16);
+  r_mpint_init_str (&x, "0x0a0b0c0d0e0f10", NULL, 16);
+  r_mpint_init (&bad);
+
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_NO_PARAMS, FALSE, &p, &g, &x), ==, NULL);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_NULL_PARAMS, FALSE, &p, &g, &x), ==, NULL);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS_NO_G, FALSE, &p, &g, &x), ==, NULL);
+
+  /* x outside [1, p-2] */
+  r_mpint_set_i32 (&bad, 0);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &g, &bad), ==, NULL);
+  r_mpint_set_i32 (&bad, -1);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &g, &bad), ==, NULL);
+  r_mpint_sub_i32 (&bad, &p, 1);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &g, &bad), ==, NULL);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &g, &p), ==, NULL);
+
+  /* Parameters that define no group. */
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &bad, &g, &x), ==, NULL);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &p, &x), ==, NULL);
+  r_mpint_set_i32 (&bad, 0);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &bad, &g, &x), ==, NULL);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &bad, &x), ==, NULL);
+  r_mpint_set_i32 (&bad, 1);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &bad, &x), ==, NULL);
+  r_mpint_set_i32 (&bad, -5);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &bad, &g, &x), ==, NULL);
+  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &bad, &x), ==, NULL);
+
+  /* Cut short anywhere; the copy is exactly as long, so an over-read shows. */
+  der = dh_pkcs8 (DH_PKCS8_PARAMS, FALSE, &p, &g, &x, &size);
+  for (i = 1; i < size; i++) {
+    ruint8 * cut = r_memdup (der, i);
+    r_assert_cmpptr (dh_pkcs8_read (cut, i), ==, NULL);
+    r_free (cut);
+  }
+  /* A damaged tag or length must not crash; a value byte may still parse. */
+  for (i = 0; i < size; i++) {
+    RCryptoKey * key;
+    der[i] ^= 0xff;
+    if ((key = dh_pkcs8_read (der, size)) != NULL)
+      r_crypto_key_unref (key);
+    der[i] ^= 0xff;
+  }
+  r_free (der);
+
+  r_mpint_clear (&p);
+  r_mpint_clear (&g);
+  r_mpint_clear (&x);
+  r_mpint_clear (&bad);
+}
+RTEST_END;
+
 RTEST (rdh, compute_shared_rejects_degenerate_secret, RTEST_FAST)
 {
   RCryptoKey * priv, * peer;

@@ -128,8 +128,9 @@ R_API RCryptoKey * r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
  * @brief Decode a DH private key from an ASN.1 @c SEQUENCE
  * (version, p, g, x).
  *
- * Used by the PEM and X.509 import paths to materialise an
- * @ref RCryptoKey from a DER blob.
+ * This is what @ref r_crypto_key_to_asn1 writes for a DH private key, and is
+ * particular to rlib. Use @ref r_crypto_key_from_asn1_private_key for a
+ * PKCS#8 @c PrivateKeyInfo.
  *
  * @return The private key, or @c NULL on a malformed encoding, or when the
  *         crypto backend refuses the group (OpenSSL takes an odd @c p of 512
