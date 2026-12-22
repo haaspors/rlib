@@ -2191,8 +2191,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
       }
       if (n == 0)
         return R_TLS_ERROR_NO_CERTIFICATE;
-      if (client->cb.verify_cert != NULL &&
-          !client->cb.verify_cert (client->userdata, chain, n))
+      if (r_tls_cert_has_weak_key (chain[0]) || (client->cb.verify_cert != NULL &&
+            !client->cb.verify_cert (client->userdata, chain, n)))
         err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
       else {
         client->peer_cert = r_crypto_cert_ref (chain[0]);
@@ -3030,8 +3030,8 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
 
       if (n == 0) {
         err = R_TLS_ERROR_NO_CERTIFICATE;
-      } else if (client->cb.verify_cert != NULL &&
-          !client->cb.verify_cert (client->userdata, chain, n)) {
+      } else if (r_tls_cert_has_weak_key (chain[0]) || (client->cb.verify_cert != NULL &&
+            !client->cb.verify_cert (client->userdata, chain, n))) {
         err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
       } else {
         client->peer_cert = r_crypto_cert_ref (chain[0]);

@@ -205,6 +205,9 @@ R_API RTLSError r_tls_server_set_version_range (RTLSServer * server,
 /**
  * @brief Set the client-certificate (mutual-TLS) policy; defaults to
  * @ref R_TLS_CLIENT_CERT_MODE_NONE. Must be set before the handshake starts.
+ *
+ * A client certificate with an RSA key shorter than 2048 bits is always refused
+ * (RFC 9325, section 4.5), before @c verify_cert is called.
  */
 R_API RTLSError r_tls_server_set_client_cert_mode (RTLSServer * server,
     RTLSClientCertMode mode);

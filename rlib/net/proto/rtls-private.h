@@ -301,6 +301,12 @@ R_API_HIDDEN RCryptoKey * r_tls_ke_pub_read (RTLSSupportedGroup group,
 R_API_HIDDEN rboolean r_tls_ke_compute (const RCryptoKey * priv,
     const RCryptoKey * peer, ruint8 * out, rsize cap, rsize * len);
 
+/* Smallest RSA modulus accepted in a peer's certificate (RFC 9325 section 4.5). */
+#define R_TLS_MIN_RSA_BITS    2048
+
+/* Whether @cert holds an RSA key shorter than R_TLS_MIN_RSA_BITS. */
+R_API_HIDDEN rboolean r_tls_cert_has_weak_key (const RCryptoCert * cert);
+
 R_END_DECLS
 
 #endif /* __R_NET_PROTO_TLS_PRIV_H__ */

@@ -167,6 +167,40 @@ static const rchar testpkpem_ed448[] =
   "dLpCuWG+OY9CEHXZFz+l0DOgJkvQiK+drg==\n"
   "-----END PRIVATE KEY-----\n";
 
+/* Self-signed certificate with a 1024-bit RSA key. */
+static const rchar testcertpem_rsa1024[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIB9zCCAWCgAwIBAgIUbJMID86KmPCr2QMnA+cx497zvCkwDQYJKoZIhvcNAQEL\n"
+  "BQAwHTEbMBkGA1UEAwwScmxpYiB3ZWFrIHJzYSB0ZXN0MCAXDTE1MDEwMTAwMDAw\n"
+  "MFoYDzIxMjUwMTAxMDAwMDAwWjAdMRswGQYDVQQDDBJybGliIHdlYWsgcnNhIHRl\n"
+  "c3QwgZ8wDQYJKoZIhvcNAQEBBQADgY0AMIGJAoGBAKlLgUQbrVZM5A5Fy0pFp/QJ\n"
+  "WiqHPHB5wd6YjrIVKkmRCmx1u2G37Kdr1UG5FwE730hJKXS/iWaSd/i6uo1GWM3u\n"
+  "d73WxJ7JkRh0PyeuVuPW+cszpP3HH6mKB5aCEIgcCSl4QtKGubeoeBmb1FlVcuHd\n"
+  "Uif9jLEhksKC9NLySTcZAgMBAAGjMjAwMB0GA1UdDgQWBBSIdCkSTN4oCkPI/JlL\n"
+  "7gD9WCOlATAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4GBACHE9PVp\n"
+  "P1IIOOe3OJda3oFq6sodHvudc27HfLbMm+tcsHDOT6rMBfKFTI5+0kC+a+tbOPnJ\n"
+  "VuoWrMST4d9I6+7wXDoWp+I3rf5I1ogtqRn/PpTsVzwCF0n1BKdqs9aQPGj/rHaL\n"
+  "/K9eBydNgullcjtYEqDTuv2BkmTvzHf3+R9d\n"
+  "-----END CERTIFICATE-----\n";
+
+static const rchar testpkpem_rsa1024[] =
+  "-----BEGIN PRIVATE KEY-----\n"
+  "MIICdgIBADANBgkqhkiG9w0BAQEFAASCAmAwggJcAgEAAoGBAKlLgUQbrVZM5A5F\n"
+  "y0pFp/QJWiqHPHB5wd6YjrIVKkmRCmx1u2G37Kdr1UG5FwE730hJKXS/iWaSd/i6\n"
+  "uo1GWM3ud73WxJ7JkRh0PyeuVuPW+cszpP3HH6mKB5aCEIgcCSl4QtKGubeoeBmb\n"
+  "1FlVcuHdUif9jLEhksKC9NLySTcZAgMBAAECgYAPWsHGo5v9D8w/XyUo/1hUUeTT\n"
+  "pqBcsy5aOgv3KuRC99yyKZttKXlVVfppk5f6jKubqscPx692liI7dPQmjBLRtNaP\n"
+  "bHGmM0YAv1GnT7DNwIyWI3+C2nbJUj3QheOApm3Jhw+vratjpfwk/gMQCATiPhrX\n"
+  "AqOmxXWnkjvv54pUAQJBANtcqvOSlBA6EBY56Lt4YaX5GU4BokWqJSj6Y1WsFmhc\n"
+  "EqcHVU9xtsvtscaufZwXgubz8ZSq/HRw0LR5d9TsmykCQQDFkhquxx4mub6/xN/L\n"
+  "les4e2kxika/aELe2WYB1uW7UtGy3BpxuPVuo23xDdL6Q9gdbX831078iGdNeCmx\n"
+  "xCpxAkEAlvutXoDhEFomgGXTXlV5QHe3hw1w12pIsW/Ft03/Dk1xOS2+9jNakfpE\n"
+  "hm/LXQiBvNzixmT55ltQCygf5poEIQJAakHU5fEjTzKQ23SX5FeCBYOiJMm4mRMK\n"
+  "++2yRgT8002MiISGGGmgXlu5Mm777Ct23QTZ6f97dKgr3udkjT3ykQJAGF4ML3aI\n"
+  "1TEwZyiBhIMbOIA+HxvU3YV4+u0PNbVpdD+Y69CX5EggJeU5YHjA/cIvpZbADDhW\n"
+  "S/xh+apnEDv2nQ==\n"
+  "-----END PRIVATE KEY-----\n";
+
 RTEST_FIXTURE_STRUCT (rtlsclient)
 {
   RTLSServer * server;
@@ -329,7 +363,7 @@ static const RTLSCallbacks srvcbs = {
   r_tlsclient_test_srv_out,
   r_tlsclient_test_srv_app,
   r_tlsclient_test_srv_error,
-  NULL,
+  r_tlsclient_test_verify_cert,
   r_tlsclient_test_srv_closed,
   r_tlsclient_test_srv_ph_auth,
 };
@@ -693,6 +727,60 @@ r_test_tls13_loopback (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
 RTEST_F (rtlsclient, tls_loopback, RTEST_FAST)
 {
   r_test_tls_loopback (fixture, R_TLS_VERSION_TLS_1_2);
+}
+RTEST_END;
+
+static void
+r_test_tls_weak_rsa_refused (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTLSVersion version, RTLSCipherSuite suite)
+{
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem_rsa1024, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem_rsa1024, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_cert (fixture->server, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  fixture->force_suite = suite;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
+  r_assert (!fixture->cli_hs_done);
+  r_assert (!fixture->srv_hs_done);
+  r_assert_cmpuint (fixture->verify_calls, ==, 0);
+  r_assert_cmpptr (r_tls_client_get_peer_cert (fixture->client), ==, NULL);
+}
+
+RTEST_F (rtlsclient, tls_weak_rsa_key_transport_refused, RTEST_FAST)
+{
+  r_test_tls_weak_rsa_refused (fixture, R_TLS_VERSION_TLS_1_2,
+      R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, tls_weak_rsa_ecdhe_refused, RTEST_FAST)
+{
+  r_test_tls_weak_rsa_refused (fixture, R_TLS_VERSION_TLS_1_2,
+      R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, dtls_weak_rsa_refused, RTEST_FAST)
+{
+  r_test_tls_weak_rsa_refused (fixture, R_TLS_VERSION_DTLS_1_2, R_TLS_CS_NONE);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, tls13_weak_rsa_refused, RTEST_FAST)
+{
+  r_test_tls_weak_rsa_refused (fixture, R_TLS_VERSION_TLS_1_3, R_TLS_CS_NONE);
 }
 RTEST_END;
 
@@ -3337,6 +3425,54 @@ RTEST_F (rtlsclient, dtls_mtls_loopback, RTEST_FAST)
 }
 RTEST_END;
 
+/* The server refuses a client certificate with a short RSA key before asking
+ * its verify_cert, so the only call is the client's own. */
+static void
+r_test_tls_set_weak_client_cert (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
+{
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem_rsa1024, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem_rsa1024, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_cert (fixture->client, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+}
+
+static void
+r_test_tls_mtls_weak_rsa_refused (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion version)
+{
+  r_test_tls_set_weak_client_cert (fixture);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUEST), ==, R_TLS_ERROR_OK);
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+
+  r_assert (fixture->srv_error);
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
+  r_assert (!fixture->srv_hs_done);
+  r_assert (!fixture->cli_hs_done);
+  r_assert_cmpuint (fixture->verify_calls, ==, 1);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), ==, NULL);
+}
+
+RTEST_F (rtlsclient, tls_mtls_weak_rsa_refused, RTEST_FAST)
+{
+  r_test_tls_mtls_weak_rsa_refused (fixture, R_TLS_VERSION_TLS_1_2);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, dtls_mtls_weak_rsa_refused, RTEST_FAST)
+{
+  r_test_tls_mtls_weak_rsa_refused (fixture, R_TLS_VERSION_DTLS_1_2);
+}
+RTEST_END;
+
 /* The server requires a client certificate but the client has none: it answers
  * with an empty Certificate and the server aborts the handshake. */
 RTEST_F (rtlsclient, tls_mtls_require_no_client_cert, RTEST_FAST)
@@ -3957,6 +4093,20 @@ RTEST_F (rtlsclient, tls13_post_handshake_auth, RTEST_FAST)
   r_assert (fixture->srv_ph_auth_called);
   r_assert (fixture->srv_ph_auth_ok);
   r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), !=, NULL);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, tls13_post_handshake_auth_weak_rsa_refused, RTEST_FAST)
+{
+  r_test_tls_set_weak_client_cert (fixture);
+
+  r_test_tls13_post_handshake_auth (fixture, R_TLS_CLIENT_CERT_MODE_REQUEST);
+
+  r_assert (fixture->srv_error);
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
+  r_assert (!fixture->srv_ph_auth_called);
+  r_assert_cmpuint (fixture->verify_calls, ==, 1);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), ==, NULL);
 }
 RTEST_END;
 
