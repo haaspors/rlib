@@ -802,6 +802,8 @@ RTEST_F (rtlsclient, tls_failing_prng, RTEST_FAST)
 {
   r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_2,
       R_TLS_CS_NONE, FALSE);
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_2,
+      R_TLS_CS_NONE, TRUE);
 }
 RTEST_END;
 
@@ -809,6 +811,8 @@ RTEST_F (rtlsclient, tls_failing_prng_cbc, RTEST_FAST)
 {
   r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_2,
       R_TLS_CS_ECDHE_RSA_WITH_AES_128_CBC_SHA256, FALSE);
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_2,
+      R_TLS_CS_ECDHE_RSA_WITH_AES_128_CBC_SHA256, TRUE);
 }
 RTEST_END;
 
@@ -816,6 +820,8 @@ RTEST_F (rtlsclient, tls_failing_prng_rsa_key_transport, RTEST_FAST)
 {
   r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_2,
       R_TLS_CS_RSA_WITH_AES_128_CBC_SHA256, FALSE);
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_2,
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA256, TRUE);
 }
 RTEST_END;
 
@@ -832,6 +838,8 @@ RTEST_F (rtlsclient, dtls_failing_prng, RTEST_FAST)
 {
   r_test_tls_failing_prng (fixture, R_TLS_VERSION_DTLS_1_2,
       R_TLS_CS_NONE, FALSE);
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_DTLS_1_2,
+      R_TLS_CS_NONE, TRUE);
 }
 RTEST_END;
 
