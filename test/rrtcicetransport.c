@@ -596,6 +596,7 @@ RTEST (rrtcicetransport, gather_srflx_candidates, RTEST_FAST | RTEST_SYSTEM)
 
   r_socket_address_unref (obs.addr);
   r_socket_address_unref (hostaddr);
+  r_socket_address_unref (stunaddr);
   r_rtc_ice_transport_close (ice);
   r_ev_udp_recv_stop (stun);
   for (i = 0; i < 8; i++)
@@ -986,6 +987,7 @@ RTEST (rrtcicetransport, gather_relay_candidates, RTEST_FAST | RTEST_SYSTEM)
   r_assert (r_socket_address_is_equal (obs.addr, relayed));
 
   r_socket_address_unref (obs.addr);
+  r_socket_address_unref (turnaddr);
   r_rtc_ice_transport_close (ice);
   r_ev_udp_recv_stop (turn);
   for (i = 0; i < 8; i++)

@@ -103,8 +103,10 @@ RTEST (rtty, override_concurrent, RTEST_FAST)
       r_override_print_handler (tty_expect_b, RUINT_TO_POINTER (0xBu), NULL, NULL);
   }
 
-  for (i = 0; i < R_N_ELEMENTS (t); i++)
+  for (i = 0; i < R_N_ELEMENTS (t); i++) {
     r_thread_join (t[i]);
+    r_thread_unref (t[i]);
+  }
 
   r_override_print_handler (oldf, olddata, NULL, NULL);
 }
