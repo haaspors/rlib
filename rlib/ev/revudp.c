@@ -280,7 +280,7 @@ r_ev_udp_iocb (rpointer data, REvIOEvents events, REvIO * evio)
  * revtcp.c. */
 #define R_EV_UDP_IOCP_SOCKET(evudp)  R_IO_HANDLE_TO_SOCKET_HANDLE ((evudp)->socket->handle)
 
-static rboolean r_ev_udp_iocp_post_recv (REvUDP * evudp);
+static RSocketStatus r_ev_udp_iocp_post_recv (REvUDP * evudp);
 static rboolean r_ev_udp_iocp_post_send (REvUDP * evudp);
 
 static RSocketStatus
@@ -312,15 +312,29 @@ r_ev_udp_iocp_result (REvUDP * evudp, REvIOCPOp * op, rsize * bytes)
   return (DWORD) WSAGetLastError ();
 }
 
+/* Nothing else would tell that receiving has stopped. An earlier datagram which
+ * bounced doesn't stop it. */
+static void
+r_ev_udp_iocp_recv_next (REvUDP * evudp)
+{
+  RSocketStatus res;
+
+  while (evudp->iocp_recv_active && evudp->iocp_recv_buf == NULL &&
+      (res = r_ev_udp_iocp_post_recv (evudp)) != R_SOCKET_OK) {
+    if (res != R_SOCKET_CONN_RESET && res != R_SOCKET_CONN_REFUSED)
+      evudp->iocp_recv_active = FALSE;
+    if (evudp->error != NULL)
+      evudp->error (evudp->error_data, evudp, res);
+  }
+}
+
 static void
 r_ev_udp_iocp_recv_deliver (REvUDP * evudp, RBuffer * buf, RSocketAddress * addr)
 {
   evudp->recv (evudp->recv_data, buf, addr, evudp);
   r_socket_address_unref (addr);
   r_buffer_unref (buf);
-  /* The callback may have stopped, or stopped and already restarted. */
-  if (evudp->iocp_recv_active && evudp->iocp_recv_buf == NULL)
-    r_ev_udp_iocp_post_recv (evudp);
+  r_ev_udp_iocp_recv_next (evudp);
 }
 
 static void
@@ -344,7 +358,7 @@ r_ev_udp_iocp_recv_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   } else if (err == ERROR_OPERATION_ABORTED) {
     /* Restarted before the cancelled op completed. */
     r_buffer_unref (buf);
-    r_ev_udp_iocp_post_recv (evudp);
+    r_ev_udp_iocp_recv_next (evudp);
   } else if (err == 0) {
     /* A zero-length datagram is valid: deliver an empty buffer, not EOS. */
     RSocketAddress * addr = r_socket_address_new_from_native (
@@ -358,30 +372,34 @@ r_ev_udp_iocp_recv_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
     if (evudp->error != NULL)
       evudp->error (evudp->error_data, evudp, r_ev_udp_iocp_status (err));
     /* The socket stays usable on a datagram error; keep receiving. */
-    if (evudp->iocp_recv_active && evudp->iocp_recv_buf == NULL)
-      r_ev_udp_iocp_post_recv (evudp);
+    r_ev_udp_iocp_recv_next (evudp);
   }
 
   r_ev_udp_unref (evudp);
 }
 
-static rboolean
+static RSocketStatus
 r_ev_udp_iocp_post_recv (REvUDP * evudp)
 {
   RBuffer * buf;
-  int res;
+  DWORD err;
 
   if (!evudp->iocp_associated) {
     if (!r_ev_loop_iocp_associate (evudp->evio.loop, (RIOHandle) evudp->socket->handle))
-      return FALSE;
+      return R_SOCKET_ERROR;
     evudp->iocp_associated = TRUE;
   }
 
   if ((buf = evudp->alloc (evudp->recv_data, evudp)) == NULL)
-    return FALSE;
+    return R_SOCKET_OOM;
+  /* The callback may have stopped, or stopped and already restarted. */
+  if (!evudp->iocp_recv_active || evudp->iocp_recv_buf != NULL) {
+    r_buffer_unref (buf);
+    return R_SOCKET_OK;
+  }
   if (!r_buffer_map (buf, &evudp->iocp_recv_map, R_MEM_MAP_WRITE)) {
     r_buffer_unref (buf);
-    return FALSE;
+    return R_SOCKET_OOM;
   }
   evudp->iocp_recv_buf = buf;
   evudp->iocp_recv_flags = 0;
@@ -392,20 +410,20 @@ r_ev_udp_iocp_post_recv (REvUDP * evudp)
   evudp->iocp_recv.wbuf.len = r_ev_iocp_wsabuf_len (evudp->iocp_recv_map.size);
   r_ev_udp_ref (evudp);
   r_ev_loop_iocp_submit (evudp->evio.loop);
-  res = WSARecvFrom (R_EV_UDP_IOCP_SOCKET (evudp), &evudp->iocp_recv.wbuf, 1, NULL,
-      &evudp->iocp_recv_flags, (struct sockaddr *) &evudp->iocp_recv_addr,
-      &evudp->iocp_recv_addrlen, &evudp->iocp_recv.overlapped, NULL);
-  if (res == 0 || WSAGetLastError () == WSA_IO_PENDING)
-    return TRUE;
+  if (WSARecvFrom (R_EV_UDP_IOCP_SOCKET (evudp), &evudp->iocp_recv.wbuf, 1, NULL,
+        &evudp->iocp_recv_flags, (struct sockaddr *) &evudp->iocp_recv_addr,
+        &evudp->iocp_recv_addrlen, &evudp->iocp_recv.overlapped, NULL) == 0 ||
+      (err = (DWORD) WSAGetLastError ()) == WSA_IO_PENDING)
+    return R_SOCKET_OK;
 
-  R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" WSARecvFrom failed %d",
-      evudp->evio.loop, R_EV_IO_ARGS (evudp), WSAGetLastError ());
+  R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" WSARecvFrom failed %lu",
+      evudp->evio.loop, R_EV_IO_ARGS (evudp), (unsigned long) err);
   r_ev_loop_iocp_unsubmit (evudp->evio.loop);
   r_buffer_unmap (buf, &evudp->iocp_recv_map);
   r_buffer_unref (buf);
   evudp->iocp_recv_buf = NULL;
   r_ev_udp_unref (evudp);
-  return FALSE;
+  return r_ev_udp_iocp_status (err);
 }
 
 static void
@@ -528,7 +546,7 @@ r_ev_udp_recv_start (REvUDP * evudp,
   /* A cancelled receive is still in flight: its completion carries on for us. */
   if (evudp->iocp_recv_buf != NULL)
     return TRUE;
-  if (R_UNLIKELY (!r_ev_udp_iocp_post_recv (evudp))) {
+  if (R_UNLIKELY (r_ev_udp_iocp_post_recv (evudp) != R_SOCKET_OK)) {
     evudp->iocp_recv_active = FALSE;
     evudp->recv = NULL;
     evudp->recv_datanotify = NULL;

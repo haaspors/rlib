@@ -881,6 +881,46 @@ RTEST (revtcp, send_from_done_callback, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+typedef struct {
+  RTestRecvCount rc;
+  RSocketStatus err;
+} RTestAllocOnce;
+
+static RBuffer *
+alloc_once (rpointer data, REvTCP * evtcp)
+{
+  RTestAllocOnce * a = data;
+  (void) evtcp;
+  return a->rc.bytes == 0 ? r_buffer_new_alloc (NULL, 3, NULL) : NULL;
+}
+
+static void
+alloc_error (rpointer data, REvTCP * evtcp, RSocketStatus error)
+{
+  (void) evtcp;
+  ((RTestAllocOnce *)data)->err = error;
+}
+
+/* Running out of buffers must be reported, not stop the stream in silence. */
+RTEST (revtcp, recv_alloc_fails, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestAllocOnce a = { { 0, FALSE }, R_SOCKET_OK };
+  rsize sent;
+
+  r_test_conn_init (&c);
+  r_ev_tcp_set_error_handler (c.conn, alloc_error, &a, NULL);
+  r_assert (r_ev_tcp_recv_start (c.conn, alloc_once, data_count_eos, &a, NULL));
+  r_assert_cmpint (r_socket_send (c.peer, (const ruint8 *)"foobar", 6, &sent), ==, R_SOCKET_OK);
+  while (a.err == R_SOCKET_OK)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (a.err, ==, R_SOCKET_OOM);
+  r_assert_cmpuint (a.rc.bytes, ==, 3);
+  r_assert (!a.rc.eos);
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+
 static void
 timer_fired (rpointer data, REvLoop * loop)
 {

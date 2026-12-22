@@ -305,7 +305,7 @@ r_ev_tcp_iocp_result (REvTCP * evtcp, REvIOCPOp * op, rsize * bytes)
   return (DWORD) WSAGetLastError ();
 }
 
-static rboolean r_ev_tcp_iocp_post_recv (REvTCP * evtcp);
+static RSocketStatus r_ev_tcp_iocp_post_recv (REvTCP * evtcp);
 static rboolean r_ev_tcp_iocp_post_send (REvTCP * evtcp);
 static rboolean r_ev_tcp_iocp_post_accept (REvTCP * ltcp, REvTCPAccept * a);
 
@@ -319,6 +319,16 @@ r_ev_tcp_iocp_recv_teardown (REvTCP * evtcp, RSocketStatus res)
     evtcp->recv (evtcp->recv_data, NULL, evtcp);
 }
 
+/* Nothing else would tell that receiving has stopped. */
+static void
+r_ev_tcp_iocp_recv_next (REvTCP * evtcp)
+{
+  RSocketStatus res = r_ev_tcp_iocp_post_recv (evtcp);
+
+  if (res != R_SOCKET_OK)
+    r_ev_tcp_iocp_recv_teardown (evtcp, res);
+}
+
 static void
 r_ev_tcp_iocp_recv_deliver (REvTCP * evtcp, RBuffer * buf)
 {
@@ -326,7 +336,7 @@ r_ev_tcp_iocp_recv_deliver (REvTCP * evtcp, RBuffer * buf)
   r_buffer_unref (buf);
   /* The callback may have stopped, or stopped and already restarted. */
   if (evtcp->iocp_recv_active && evtcp->iocp_recv_buf == NULL)
-    r_ev_tcp_iocp_post_recv (evtcp);
+    r_ev_tcp_iocp_recv_next (evtcp);
 }
 
 static void
@@ -377,7 +387,7 @@ r_ev_tcp_iocp_recv_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   } else if (err == ERROR_OPERATION_ABORTED) {
     /* Restarted before the cancelled op completed. */
     r_buffer_unref (buf);
-    r_ev_tcp_iocp_post_recv (evtcp);
+    r_ev_tcp_iocp_recv_next (evtcp);
   } else if (err != 0) {
     R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT" recv err %lu",
         evtcp->evio.loop, R_EV_IO_ARGS (evtcp), (unsigned long) err);
@@ -396,18 +406,22 @@ r_ev_tcp_iocp_recv_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   r_ev_tcp_unref (evtcp);
 }
 
-static rboolean
+static RSocketStatus
 r_ev_tcp_iocp_post_recv (REvTCP * evtcp)
 {
   RBuffer * buf;
-  DWORD flags = 0;
-  int res;
+  DWORD flags = 0, err;
 
   if ((buf = evtcp->alloc (evtcp->recv_data, evtcp)) == NULL)
-    return FALSE;
+    return R_SOCKET_OOM;
+  /* The callback may have stopped, or stopped and already restarted. */
+  if (!evtcp->iocp_recv_active || evtcp->iocp_recv_buf != NULL) {
+    r_buffer_unref (buf);
+    return R_SOCKET_OK;
+  }
   if (!r_buffer_map (buf, &evtcp->iocp_recv_map, R_MEM_MAP_WRITE)) {
     r_buffer_unref (buf);
-    return FALSE;
+    return R_SOCKET_OOM;
   }
   evtcp->iocp_recv_buf = buf;
 
@@ -416,19 +430,19 @@ r_ev_tcp_iocp_post_recv (REvTCP * evtcp)
   evtcp->iocp_recv.wbuf.len = r_ev_iocp_wsabuf_len (evtcp->iocp_recv_map.size);
   r_ev_tcp_ref (evtcp);
   r_ev_loop_iocp_submit (evtcp->evio.loop);
-  res = WSARecv (R_EV_TCP_IOCP_SOCKET (evtcp), &evtcp->iocp_recv.wbuf, 1, NULL, &flags,
-      &evtcp->iocp_recv.overlapped, NULL);
-  if (res == 0 || WSAGetLastError () == WSA_IO_PENDING)
-    return TRUE;
+  if (WSARecv (R_EV_TCP_IOCP_SOCKET (evtcp), &evtcp->iocp_recv.wbuf, 1, NULL, &flags,
+        &evtcp->iocp_recv.overlapped, NULL) == 0 ||
+      (err = (DWORD) WSAGetLastError ()) == WSA_IO_PENDING)
+    return R_SOCKET_OK;
 
-  R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" WSARecv failed %d",
-      evtcp->evio.loop, R_EV_IO_ARGS (evtcp), WSAGetLastError ());
+  R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" WSARecv failed %lu",
+      evtcp->evio.loop, R_EV_IO_ARGS (evtcp), (unsigned long) err);
   r_ev_loop_iocp_unsubmit (evtcp->evio.loop);
   r_buffer_unmap (buf, &evtcp->iocp_recv_map);
   r_buffer_unref (buf);
   evtcp->iocp_recv_buf = NULL;
   r_ev_tcp_unref (evtcp);
-  return FALSE;
+  return r_ev_tcp_iocp_status (err);
 }
 
 static void
@@ -1223,18 +1237,12 @@ r_ev_tcp_recv_start (REvTCP * evtcp,
   /* A cancelled receive is still in flight: its completion carries on for us. */
   if (evtcp->iocp_recv_buf != NULL)
     return TRUE;
-  if (evtcp->iocp_recv_held != NULL || evtcp->iocp_recv_held_err != R_SOCKET_OK)
-    return r_ev_loop_add_callback (evtcp->evio.loop, FALSE,
-        r_ev_tcp_iocp_recv_resume, r_ev_tcp_ref (evtcp), r_ev_tcp_unref);
-  if (R_UNLIKELY (!r_ev_tcp_iocp_post_recv (evtcp))) {
-    evtcp->iocp_recv_active = FALSE;
-    evtcp->recv = NULL;
-    evtcp->recv_datanotify = NULL;
-    if (datanotify != NULL)
-      datanotify (data);
-    return FALSE;
-  }
-  return TRUE;
+  if (evtcp->iocp_recv_held == NULL && evtcp->iocp_recv_held_err == R_SOCKET_OK)
+    evtcp->iocp_recv_held_err = r_ev_tcp_iocp_post_recv (evtcp);
+  if (evtcp->iocp_recv_held == NULL && evtcp->iocp_recv_held_err == R_SOCKET_OK)
+    return TRUE;
+  return r_ev_loop_add_callback (evtcp->evio.loop, FALSE,
+      r_ev_tcp_iocp_recv_resume, r_ev_tcp_ref (evtcp), r_ev_tcp_unref);
 #else
   if ((evtcp->recv_iocb_ctx = r_ev_io_start (&evtcp->evio, R_EV_IO_READABLE,
       r_ev_tcp_iocb, data, datanotify))) {
