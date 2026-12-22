@@ -218,13 +218,12 @@ static RCryptoKey *
 r_tls_dh_value_read (RDhNamedGroup dh, const ruint8 * data, rsize len)
 {
   rmpint p, g, y;
-  RCryptoKey * key = NULL;
+  RCryptoKey * key;
 
-  r_mpint_init (&p);
-  r_mpint_init (&g);
+  if (!r_dh_named_group_get_params (dh, &p, &g))
+    return NULL;
   r_mpint_init_binary (&y, data, len);
-  if (r_dh_named_group_get_params (dh, &p, &g))
-    key = r_dh_pub_key_new (&p, &g, &y);
+  key = r_dh_pub_key_new (&p, &g, &y);
   r_mpint_clear (&p);
   r_mpint_clear (&g);
   r_mpint_clear (&y);
