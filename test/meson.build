@@ -26,6 +26,7 @@ rlibtest_sources = [
   'rcryptohmac.c',
   'rcryptokey.c',
   'rcryptopem.c',
+  'rcryptoprng.c',
   'rcryptosrtpciphersuite.c',
   'rcryptotlsciphersuite.c',
   'rdh.c',
