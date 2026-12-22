@@ -837,7 +837,6 @@ r_ecurve_edwards_point_decode (REcurveEdwardsPoint * out,
   sign_bit = (y_bytes[curve->encoding_bytes - 1] & 0x80u) != 0;
   y_bytes[curve->encoding_bytes - 1] &= 0x7fu;
 
-  r_mpint_init (&y_mp);
   r_edwards_mpint_init_from_le (&y_mp, y_bytes, curve->coord_bytes);
   /* Reject non-canonical y >= p. */
   if (r_mpint_ucmp (&y_mp, &curve->p) >= 0) {
