@@ -97,13 +97,13 @@ typedef struct {
   ruint64 process;
 } RPrngCryptoState;
 
-static ruint64
-r_prng_crypto_get (RPrng * prng)
+static rboolean
+r_prng_crypto_get (RPrng * prng, ruint64 * out)
 {
   RPrngCryptoState * st = (RPrngCryptoState *) prng->data;
-  ruint64 ret = 0, process = r_prng_crypto_process ();
+  ruint64 process = r_prng_crypto_process ();
 
-  if (st->outpos + sizeof (ret) > R_PRNG_CRYPTO_OUT_SIZE ||
+  if (st->outpos + sizeof (*out) > R_PRNG_CRYPTO_OUT_SIZE ||
       st->process != process) {
     if (R_UNLIKELY (RAND_priv_bytes (st->out, sizeof (st->out)) != 1))
       abort ();
@@ -111,11 +111,11 @@ r_prng_crypto_get (RPrng * prng)
     st->process = process;
   }
 
-  r_memcpy (&ret, st->out + st->outpos, sizeof (ret));
-  r_memclear_secure (st->out + st->outpos, sizeof (ret));
-  st->outpos += sizeof (ret);
+  r_memcpy (out, st->out + st->outpos, sizeof (*out));
+  r_memclear_secure (st->out + st->outpos, sizeof (*out));
+  st->outpos += sizeof (*out);
 
-  return ret;
+  return TRUE;
 }
 
 static void
@@ -207,11 +207,11 @@ r_prng_crypto_refill (RPrngCryptoState * st)
   st->since_reseed += R_PRNG_CRYPTO_OUT_SIZE;
 }
 
-static ruint64
-r_prng_crypto_get (RPrng * prng)
+static rboolean
+r_prng_crypto_get (RPrng * prng, ruint64 * out)
 {
   RPrngCryptoState * st = (RPrngCryptoState *) prng->data;
-  ruint64 ret = 0, process = r_prng_crypto_process ();
+  ruint64 process = r_prng_crypto_process ();
 
   /* A forked child reseeds rather than repeat its parent's stream. */
   if (st->process != process) {
@@ -219,14 +219,14 @@ r_prng_crypto_get (RPrng * prng)
     st->since_reseed = R_PRNG_CRYPTO_RESEED;
     st->outpos = R_PRNG_CRYPTO_OUT_SIZE;
   }
-  if (st->outpos + sizeof (ret) > R_PRNG_CRYPTO_OUT_SIZE)
+  if (st->outpos + sizeof (*out) > R_PRNG_CRYPTO_OUT_SIZE)
     r_prng_crypto_refill (st);
 
-  r_memcpy (&ret, st->out + st->outpos, sizeof (ret));
-  r_memclear_secure (st->out + st->outpos, sizeof (ret));
-  st->outpos += sizeof (ret);
+  r_memcpy (out, st->out + st->outpos, sizeof (*out));
+  r_memclear_secure (st->out + st->outpos, sizeof (*out));
+  st->outpos += sizeof (*out);
 
-  return ret;
+  return TRUE;
 }
 
 static void

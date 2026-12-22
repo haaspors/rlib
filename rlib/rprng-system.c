@@ -25,17 +25,15 @@
  * There is deliberately no fallback: if the OS cannot deliver entropy
  * we abort rather than hand back a predictable value, since the whole
  * point of this PRNG is that its output is unguessable. */
-static ruint64
-r_prng_system_get (RPrng * prng)
+static rboolean
+r_prng_system_get (RPrng * prng, ruint64 * out)
 {
-  ruint64 ret;
-
   (void) prng;
 
-  if (R_UNLIKELY (!r_rand_entropy_fill ((ruint8 *)&ret, sizeof (ret))))
+  if (R_UNLIKELY (!r_rand_entropy_fill ((ruint8 *)out, sizeof (*out))))
     abort ();
 
-  return ret;
+  return TRUE;
 }
 
 RPrng *

@@ -24,8 +24,8 @@
 #define R_PRNG_KISS_Z(prng) (prng)->data[2]
 #define R_PRNG_KISS_C(prng) (prng)->data[3]
 
-static ruint64
-r_prng_kiss_get (RPrng * prng)
+static rboolean
+r_prng_kiss_get (RPrng * prng, ruint64 * out)
 {
   ruint64 t;
 
@@ -50,7 +50,8 @@ r_prng_kiss_get (RPrng * prng)
   R_PRNG_KISS_Z (prng) = RUINT64_CONSTANT (6906969069) * R_PRNG_KISS_Z (prng) + 1234567;
 
   /* #define KISS = (MWC + XSH + CNG) */
-  return R_PRNG_KISS_X (prng) + R_PRNG_KISS_Y (prng) + R_PRNG_KISS_Z (prng);
+  *out = R_PRNG_KISS_X (prng) + R_PRNG_KISS_Y (prng) + R_PRNG_KISS_Z (prng);
+  return TRUE;
 }
 
 RPrng *

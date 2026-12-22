@@ -26,7 +26,8 @@
 
 R_BEGIN_DECLS
 
-typedef ruint64 (*RPrngGetFunc) (RPrng * prng);
+/* Returns FALSE, leaving *out alone, if there is no output to give. */
+typedef rboolean (*RPrngGetFunc) (RPrng * prng, ruint64 * out);
 
 struct RPrng {
   RRef ref;
