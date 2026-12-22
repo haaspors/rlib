@@ -1483,6 +1483,10 @@ r_keccakf1600 (ruint64 * a)
   ruint64 b[5], t;
   ruint i, j;
 
+  /* The sponge accesses the state as bytes, and lanes are little-endian. */
+  for (i = 0; i < 25; i++)
+    a[i] = RUINT64_FROM_LE (a[i]);
+
   for (round = 0; round < 24; round++) {
     /* theta */
     for (i = 0; i < 5; i++)
@@ -1514,6 +1518,9 @@ r_keccakf1600 (ruint64 * a)
     /* iota */
     a[0] ^= r_keccakf_rc[round];
   }
+
+  for (i = 0; i < 25; i++)
+    a[i] = RUINT64_TO_LE (a[i]);
 }
 
 /* Absorb @size bytes into the sponge, XORing into the rate portion
