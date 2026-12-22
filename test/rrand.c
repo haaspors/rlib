@@ -1,5 +1,7 @@
 #include <rlib/rlib.h>
 
+#include "failprng.h"
+
 #if !defined (R_OS_WIN32)
 #include <sys/wait.h>
 #include <unistd.h>
@@ -188,3 +190,116 @@ RTEST (rrand, prng_crypto_fork, RTEST_FAST)
 }
 RTEST_END;
 #endif
+
+typedef struct {
+  ruint64 next;
+  rsize freed;
+} CountingPrng;
+
+static rboolean
+counting_prng_draw (ruint64 * out, rpointer user)
+{
+  *out = ((CountingPrng *) user)->next++;
+  return TRUE;
+}
+
+static void
+counting_prng_freed (rpointer user)
+{
+  ((CountingPrng *) user)->freed++;
+}
+
+RTEST (rrand, prng_custom, RTEST_FAST)
+{
+  CountingPrng c = { RUINT64_CONSTANT (0x0706050403020100), 0 };
+  ruint64 expected[3], got[3] = { 0, };
+  RPrng * prng;
+
+  r_assert_cmpptr (r_prng_new_custom (NULL, &c, counting_prng_freed), ==, NULL);
+  r_assert_cmpuint (c.freed, ==, 0);
+
+  r_assert_cmpptr ((prng = r_prng_new_custom (counting_prng_draw, &c, counting_prng_freed)), !=, NULL);
+  r_assert_cmpuint (r_prng_get_u64 (prng), ==, RUINT64_CONSTANT (0x0706050403020100));
+
+  /* A partial draw at the end takes a whole one from the source. */
+  expected[0] = c.next;
+  expected[1] = c.next + 1;
+  expected[2] = c.next + 2;
+  r_assert (r_prng_fill (prng, (ruint8 *) got, 17));
+  r_assert_cmpmem (got, ==, expected, 17);
+  r_assert_cmpuint (c.next, ==, expected[2] + 1);
+
+  r_prng_ref (prng);
+  r_prng_unref (prng);
+  r_assert_cmpuint (c.freed, ==, 0);
+  r_prng_unref (prng);
+  r_assert_cmpuint (c.freed, ==, 1);
+
+  /* notify is optional. */
+  r_assert_cmpptr ((prng = r_prng_new_custom (counting_prng_draw, &c, NULL)), !=, NULL);
+  r_prng_unref (prng);
+  r_assert_cmpuint (c.freed, ==, 1);
+}
+RTEST_END;
+
+RTEST (rrand, prng_fill_reports_failure, RTEST_FAST)
+{
+  static const struct {
+    rsize size;
+    rsize draws;
+    rsize draws64;
+  } cases[] = {
+    {  1, 1, 3 }, {  8, 1, 3 }, {  9, 2, 3 }, { 24, 3, 3 },
+    { 32, 4, 3 }, { 33, 5, 6 }, { 64, 8, 6 },
+  };
+  RFailPrng f;
+  RPrng * prng;
+  ruint8 buf[64];
+  rchar str[64];
+  rboolean ok;
+  rsize i, j;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    for (j = 0; j <= cases[i].draws; j++) {
+      r_assert_cmpptr ((prng = r_fail_prng_new (&f, j, FALSE)), !=, NULL);
+      r_assert_cmpint (r_prng_fill (prng, buf, cases[i].size), ==, j == cases[i].draws);
+      r_assert_cmpuint (f.failed, ==, j == cases[i].draws ? 0 : 1);
+      r_prng_unref (prng);
+
+      /* Zero bytes may take more draws, never fewer. */
+      r_assert_cmpptr ((prng = r_fail_prng_new (&f, j, FALSE)), !=, NULL);
+      ok = r_prng_fill_nonzero (prng, buf, cases[i].size);
+      r_assert_cmpint (ok, ==, f.failed == 0);
+      r_assert (j == cases[i].draws || f.failed == 1);
+      r_prng_unref (prng);
+    }
+    for (j = 0; j <= cases[i].draws64; j++) {
+      r_assert_cmpptr ((prng = r_fail_prng_new (&f, j, FALSE)), !=, NULL);
+      r_assert_cmpint (r_prng_fill_base64 (prng, str, cases[i].size), ==, j == cases[i].draws64);
+      r_prng_unref (prng);
+    }
+  }
+}
+RTEST_END;
+
+static rboolean
+zeros_then_fail_draw (ruint64 * out, rpointer user)
+{
+  rsize * left = user;
+
+  *out = 0;
+  return (*left)-- > 0;
+}
+
+RTEST (rrand, prng_fill_nonzero_reports_late_failure, RTEST_FAST)
+{
+  ruint8 buf[8];
+  rsize left = 4;
+  RPrng * prng;
+
+  /* The fill itself works; replacing the zero bytes runs dry. */
+  r_assert_cmpptr ((prng = r_prng_new_custom (zeros_then_fail_draw, &left, NULL)), !=, NULL);
+  r_assert (!r_prng_fill_nonzero (prng, buf, sizeof (buf)));
+  r_prng_unref (prng);
+}
+RTEST_END;

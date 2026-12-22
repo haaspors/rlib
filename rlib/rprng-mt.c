@@ -25,8 +25,8 @@
 #define RPRNG_MT_DATA(prng)   (prng)->data
 #define RPRNG_MT_INDEX(prng)  (prng)->data[RPRNG_MT_SIZE]
 
-static ruint64
-r_prng_mt_get (RPrng * prng)
+static rboolean
+r_prng_mt_get (RPrng * prng, ruint64 * out)
 {
   ruint64 ret;
 
@@ -54,7 +54,8 @@ r_prng_mt_get (RPrng * prng)
   ret ^= (ret << 17) & RUINT64_CONSTANT (0x71D67FFFEDA60000);
   ret ^= (ret << 37) & RUINT64_CONSTANT (0xFFF7EEE000000000);
   ret ^= (ret >> 43);
-  return ret;
+  *out = ret;
+  return TRUE;
 }
 
 RPrng *

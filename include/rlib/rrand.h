@@ -112,15 +112,30 @@ typedef struct RPrng RPrng;
 /** @brief Drop a reference (alias for @ref r_ref_unref). */
 #define r_prng_unref              r_ref_unref
 
-/** @brief Draw a 64-bit sample from @p prng. */
+/**
+ * @brief Draw a 64-bit sample from @p prng.
+ *
+ * Aborts the process if @p prng fails, as there is no way to tell the
+ * caller. Only a generator from @ref r_prng_new_custom can fail; use
+ * @ref r_prng_fill to handle it.
+ */
 R_API ruint64 r_prng_get_u64 (RPrng * prng);
-/** @brief Fill @p buf with @p size pseudo-random bytes from @p prng. */
+/**
+ * @brief Fill @p buf with @p size pseudo-random bytes from @p prng.
+ *
+ * @return @c TRUE if all of @p buf was filled. On @c FALSE, for a @c NULL or
+ * empty argument or a generator that failed, don't use what is in @p buf.
+ */
 R_API rboolean r_prng_fill (RPrng * prng, ruint8 * buf, rsize size);
-/** @brief Like @ref r_prng_fill, but every byte is guaranteed non-zero. */
+/**
+ * @brief Like @ref r_prng_fill, but every byte is guaranteed non-zero.
+ * @return As for @ref r_prng_fill.
+ */
 R_API rboolean r_prng_fill_nonzero (RPrng * prng, ruint8 * buf, rsize size);
 /**
  * @brief Fill @p buf with @p size base64-alphabet characters; useful
- * for token / nonce generation.
+ * for token / nonce generation. No terminating NUL is added.
+ * @return As for @ref r_prng_fill.
  */
 R_API rboolean r_prng_fill_base64 (RPrng * prng, rchar * buf, rsize size);
 
@@ -174,6 +189,33 @@ R_API RPrng * r_prng_new_mt_with_seed (ruint64 seed) R_ATTR_MALLOC;
  */
 R_API RPrng * r_prng_new_mt_with_seed_array (const ruint64 * array,
     rsize size) R_ATTR_MALLOC;
+/**
+ * @brief Generator function for @ref r_prng_new_custom.
+ *
+ * @param out   Receives the next 64 bits of output.
+ * @param user  The pointer given to @ref r_prng_new_custom.
+ * @return @c FALSE if there is no output to give. @p out is then ignored.
+ */
+typedef rboolean (*RPrngFunc) (ruint64 * out, rpointer user);
+/**
+ * @brief PRNG that takes its output from a function of the caller's, such as
+ * a hardware source, or a fixed sequence for a known-answer test.
+ *
+ * Unlike the other generators, which always deliver or abort, this one can
+ * fail: whatever draws from it then reports an error. The OpenSSL crypto
+ * backend has its own random source and may not draw from the generator it
+ * is given.
+ *
+ * @warning Keys and nonces are only as unpredictable as @p func is.
+ *
+ * @param func    Called for every 64 bits of output.
+ * @param user    Passed to @p func.
+ * @param notify  Called with @p user when the PRNG is freed, or @c NULL.
+ * @return A new PRNG, or @c NULL if @p func is @c NULL or on allocation
+ * failure, in which case @p notify isn't called.
+ */
+R_API RPrng * r_prng_new_custom (RPrngFunc func, rpointer user,
+    RDestroyNotify notify) R_ATTR_MALLOC;
 /** @} */
 
 R_END_DECLS

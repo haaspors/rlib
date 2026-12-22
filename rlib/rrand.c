@@ -23,6 +23,8 @@
 #include <rlib/rmem.h>
 #include <rlib/rtime.h>
 
+#include <stdlib.h>
+
 #if defined (HAVE_GETRANDOM) || defined (HAVE_GETENTROPY)
 #include <sys/random.h>
 #include <errno.h>
@@ -162,27 +164,80 @@ r_prng_new (RPrngGetFunc func, rsize size)
   return ret;
 }
 
+typedef struct {
+  RPrngFunc func;
+  rpointer user;
+  RDestroyNotify notify;
+} RPrngCustomState;
+
+static rboolean
+r_prng_custom_get (RPrng * prng, ruint64 * out)
+{
+  RPrngCustomState * st = (RPrngCustomState *) prng->data;
+
+  return st->func (out, st->user);
+}
+
+static void
+r_prng_custom_free (rpointer data)
+{
+  RPrng * prng = data;
+  RPrngCustomState * st = (RPrngCustomState *) prng->data;
+
+  if (st->notify != NULL)
+    st->notify (st->user);
+  r_free (prng);
+}
+
+RPrng *
+r_prng_new_custom (RPrngFunc func, rpointer user, RDestroyNotify notify)
+{
+  RPrng * ret;
+
+  if (R_UNLIKELY (func == NULL)) return NULL;
+
+  if ((ret = r_prng_new (r_prng_custom_get, sizeof (RPrngCustomState))) != NULL) {
+    RPrngCustomState * st = (RPrngCustomState *) ret->data;
+
+    st->func = func;
+    st->user = user;
+    st->notify = notify;
+    r_ref_init (ret, r_prng_custom_free);
+  }
+
+  return ret;
+}
+
 ruint64
 r_prng_get_u64 (RPrng * prng)
 {
-  return prng->get (prng);
+  ruint64 ret;
+
+  /* Any value returned here would pass for a random one. */
+  if (R_UNLIKELY (!prng->get (prng, &ret)))
+    abort ();
+
+  return ret;
 }
 
 rboolean
 r_prng_fill (RPrng * prng, ruint8 * buf, rsize size)
 {
   static const rsize inc = sizeof (ruint64);
+  ruint64 v;
 
   if (R_UNLIKELY (prng == NULL)) return FALSE;
   if (R_UNLIKELY (buf == NULL)) return FALSE;
   if (R_UNLIKELY (size == 0)) return FALSE;
 
   for (; size >= inc; buf += inc, size -= inc) {
-    ruint64 v = r_prng_get_u64 (prng);
+    if (R_UNLIKELY (!prng->get (prng, &v)))
+      return FALSE;
     r_memcpy (buf, &v, sizeof (v));
   }
   if (size > 0) {
-    ruint64 v = r_prng_get_u64 (prng);
+    if (R_UNLIKELY (!prng->get (prng, &v)))
+      return FALSE;
     r_memcpy (buf, &v, size);
   }
 
@@ -192,17 +247,21 @@ r_prng_fill (RPrng * prng, ruint8 * buf, rsize size)
 rboolean
 r_prng_fill_nonzero (RPrng * prng, ruint8 * buf, rsize size)
 {
-  rboolean ret;
+  rsize i;
 
-  if ((ret = r_prng_fill (prng, buf, size))) {
-    rsize i;
-    for (i = 0; i < size; i++) {
-      while (R_UNLIKELY (buf[i] == 0))
-        buf[i] = (ruint8)r_prng_get_u64 (prng);
+  if (!r_prng_fill (prng, buf, size))
+    return FALSE;
+
+  for (i = 0; i < size; i++) {
+    while (R_UNLIKELY (buf[i] == 0)) {
+      ruint64 v;
+      if (R_UNLIKELY (!prng->get (prng, &v)))
+        return FALSE;
+      buf[i] = (ruint8)v;
     }
   }
 
-  return ret;
+  return TRUE;
 }
 
 rboolean
@@ -215,9 +274,8 @@ r_prng_fill_base64 (RPrng * prng, rchar * buf, rsize size)
   if (R_UNLIKELY (size == 0)) return FALSE;
 
   while (size >= sizeof (ruint64) * 4) {
-    scratch[0] = r_prng_get_u64 (prng);
-    scratch[1] = r_prng_get_u64 (prng);
-    scratch[2] = r_prng_get_u64 (prng);
+    if (R_UNLIKELY (!r_prng_fill (prng, (ruint8 *)scratch, sizeof (scratch))))
+      return FALSE;
 
     if (r_base64_encode (buf, size, scratch, sizeof (scratch)) != sizeof (ruint64) * 4)
       return FALSE;
@@ -228,9 +286,9 @@ r_prng_fill_base64 (RPrng * prng, rchar * buf, rsize size)
 
   if (size > 0) {
     rchar tmp[sizeof (ruint64) * 4];
-    scratch[0] = r_prng_get_u64 (prng);
-    scratch[1] = r_prng_get_u64 (prng);
-    scratch[2] = r_prng_get_u64 (prng);
+
+    if (R_UNLIKELY (!r_prng_fill (prng, (ruint8 *)scratch, sizeof (scratch))))
+      return FALSE;
 
     if (r_base64_encode (tmp, sizeof (tmp), scratch, sizeof (scratch)) != sizeof (tmp))
       return FALSE;
@@ -239,4 +297,3 @@ r_prng_fill_base64 (RPrng * prng, rchar * buf, rsize size)
 
   return TRUE;
 }
-
