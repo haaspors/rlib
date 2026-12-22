@@ -104,7 +104,6 @@ r_ecc_builtin_sign (rconstpointer state, RPrng * prng,
   ruint8 * sigbuf = NULL;
   rsize nbytes, kbytes, sigbufsize;
   ruint8 * kbuf;
-  rboolean own_prng = FALSE;
   rboolean ok = FALSE;
   RCryptoResult ret;
 
@@ -114,7 +113,6 @@ r_ecc_builtin_sign (rconstpointer state, RPrng * prng,
   if (prng == NULL) {
     if ((prng = r_prng_new_crypto ()) == NULL)
       return R_CRYPTO_ERROR;
-    own_prng = TRUE;
   } else {
     r_prng_ref (prng);
   }
@@ -213,6 +211,7 @@ cleanup_with_ret:
   /* Inline-storage FE temporaries derived from k live on the stack
    * and would survive the function frame until overwritten; wipe
    * them explicitly. The cached fields are wiped with the key state. */
+  r_memclear_secure (kbuf, kbytes);
   r_memclear_secure (&k_fe, sizeof (k_fe));
   r_memclear_secure (&k_M, sizeof (k_M));
   r_memclear_secure (&kinv_M, sizeof (kinv_M));
@@ -225,7 +224,6 @@ cleanup_with_ret:
   r_memclear_secure (&s_M, sizeof (s_M));
   r_memclear_secure (&s_fe, sizeof (s_fe));
   r_prng_unref (prng);
-  (void) own_prng;
   return ret;
 }
 
@@ -286,6 +284,8 @@ r_ecc_builtin_derive (rconstpointer state, const REcurveAffinePoint * peer,
   RCryptoResult ret = R_CRYPTO_ERROR;
 
   r_ecurve_point_init (&shared);
+  r_mpint_set_secure_clear (&shared.x);
+  r_mpint_set_secure_clear (&shared.y);
   if (!r_ecurve_point_scalar_mul (&shared, pk->d, peer, pk->curve))
     goto cleanup;
   /* d * Q == infinity means peer chose a point of order dividing d -
