@@ -209,6 +209,33 @@ RTEST (rmem, scan_data, RTEST_FAST)
   r_assert_cmpptr (r_mem_scan_data (foo, sizeof (foo), data + 1, sizeof (data) - 1), ==, &foo[8]);
   r_assert_cmpptr (r_mem_scan_data (foo, sizeof (foo) - 2, data, sizeof (data)), ==, NULL);
   r_assert_cmpptr (r_mem_scan_data (foo, sizeof (foo) - 1, data, sizeof (data)), ==, &foo[7]);
+  r_assert_cmpptr (r_mem_scan_data (foo, sizeof (foo), foo, sizeof (foo)), ==, foo);
+}
+RTEST_END;
+
+/* The first byte of the data turning up on its own must neither stop the
+ * search nor take it past the end. */
+RTEST (rmem, scan_data_partial_match, RTEST_FAST)
+{
+  const ruint8 foo[]  = { 7, 0, 7, 7, 8, 7 };
+  const ruint8 data[] = { 7, 8 }, twice[] = { 7, 7 }, last[] = { 8, 7 };
+  const ruint8 none[] = { 7, 9 };
+  ruint8 * heap;
+  rsize i;
+
+  r_assert_cmpptr (r_mem_scan_data (foo, sizeof (foo), data, sizeof (data)), ==, &foo[3]);
+  r_assert_cmpptr (r_mem_scan_data (foo, 5, data, sizeof (data)), ==, &foo[3]);
+  r_assert_cmpptr (r_mem_scan_data (foo, 4, data, sizeof (data)), ==, NULL);
+  r_assert_cmpptr (r_mem_scan_data (foo, sizeof (foo), twice, sizeof (twice)), ==, &foo[2]);
+  r_assert_cmpptr (r_mem_scan_data (foo, sizeof (foo), last, sizeof (last)), ==, &foo[4]);
+  r_assert_cmpptr (r_mem_scan_data (foo, sizeof (foo), none, sizeof (none)), ==, NULL);
+
+  /* On the heap, for a sanitizer to see a read past the end. */
+  for (i = 1; i <= sizeof (foo); i++) {
+    r_assert_cmpptr ((heap = r_memdup (foo, i)), !=, NULL);
+    r_assert_cmpptr (r_mem_scan_data (heap, i, none, sizeof (none)), ==, NULL);
+    r_free (heap);
+  }
 }
 RTEST_END;
 
