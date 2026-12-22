@@ -793,6 +793,62 @@ r_test_conn_block_send (RTestConn * c)
 }
 
 static void
+buffer_sent (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  (void) evtcp;
+  *((RBuffer **)data) = buf;
+}
+
+/* A socket takes as much of a buffer as it has room for. The rest must follow
+ * once the peer has read, for a buffer of several segments too. */
+RTEST (revtcp, send_larger_than_socket_buffer, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RBuffer * buf, * sent = NULL;
+  RMem * mem;
+  ruint8 * data, * in;
+  rsize i, got, n;
+  const rsize segsize = 1024 * 1024 + 7, total = segsize * 8;
+
+  r_test_conn_init (&c);
+  r_assert_cmpptr ((data = r_malloc (total)), !=, NULL);
+  for (i = 0; i < total; i++)
+    data[i] = (ruint8)(i * 31 + (i >> 12));
+  r_assert_cmpptr ((buf = r_buffer_new ()), !=, NULL);
+  for (i = 0; i < 8; i++) {
+    r_assert_cmpptr ((mem = r_mem_new_wrapped (R_MEM_FLAG_READONLY,
+            data + i * segsize, segsize, segsize, 0, NULL, NULL)), !=, NULL);
+    r_assert (r_buffer_mem_append (buf, mem));
+    r_mem_unref (mem);
+  }
+
+  r_assert (r_ev_tcp_send (c.conn, buf, buffer_sent, &sent, NULL));
+  r_test_conn_run (&c, 4);
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+  r_assert_cmpptr ((in = r_malloc (total)), !=, NULL);
+  for (got = 0; got < total; ) {
+    RSocketStatus res = r_socket_receive (c.peer, in + got, total - got, &n);
+    if (res == R_SOCKET_OK)
+      got += n;
+    else
+      r_assert_cmpint (res, ==, R_SOCKET_WOULD_BLOCK);
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_assert_cmpmem (in, ==, data, total);
+  while (sent == NULL)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpptr (sent, ==, buf);
+
+  r_assert_cmpuint (r_buffer_get_size (buf), ==, total);
+
+  r_buffer_unref (buf);
+  r_free (data);
+  r_free (in);
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+
+static void
 timer_fired (rpointer data, REvLoop * loop)
 {
   (void) loop;

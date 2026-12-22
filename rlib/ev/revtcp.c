@@ -30,6 +30,7 @@
 
 typedef struct {
   RBuffer * buf;
+  rsize sent;   /* bytes of buf already written */
   REvTCPBufferFunc done;
   rpointer data;
   RDestroyNotify datanotify;
@@ -1085,18 +1086,41 @@ r_ev_tcp_io_stop_after (rpointer data, rpointer ctx)
   r_ev_io_stop (data, ctx);
 }
 
+static RSocketStatus
+r_ev_tcp_send_rest (REvTCP * evtcp, REvTCPSendCtx * ctx)
+{
+  RSocketStatus ret;
+  RBuffer * rest;
+  rsize size = r_buffer_get_size (ctx->buf), sent = 0;
+
+  if (ctx->sent == 0)
+    rest = r_buffer_ref (ctx->buf);
+  else if ((rest = r_buffer_view (ctx->buf, ctx->sent, -1)) == NULL)
+    return R_SOCKET_OOM;
+
+  ret = r_socket_send_message (evtcp->socket, NULL, rest, &sent);
+  r_buffer_unref (rest);
+  if (ret == R_SOCKET_OK) {
+    if (R_UNLIKELY (sent == 0 && ctx->sent < size))
+      return R_SOCKET_ERROR;
+    ctx->sent += sent;
+  }
+  return ret;
+}
+
 static void
 r_ev_tcp_send_iocb (REvTCP * evtcp)
 {
   REvTCPSendCtx * ctx;
   RSocketStatus res = R_SOCKET_OK;
-  rsize sent;
 
   while ((ctx = r_queue_peek (&evtcp->qsend)) != NULL) {
-    res = r_socket_send_message (evtcp->socket, NULL, ctx->buf, &sent);
+    res = r_ev_tcp_send_rest (evtcp, ctx);
     R_LOG_TRACE ("loop %p evio "R_EV_IO_FORMAT" res %d sent %"RSIZE_FMT,
-        evtcp->evio.loop, R_EV_IO_ARGS (evtcp), res, sent);
+        evtcp->evio.loop, R_EV_IO_ARGS (evtcp), res, ctx->sent);
     if (res == R_SOCKET_OK) {
+      if (ctx->sent < r_buffer_get_size (ctx->buf))
+        continue;
       r_queue_pop (&evtcp->qsend);
       if (ctx->done != NULL)
         ctx->done (ctx->data, ctx->buf, evtcp);
@@ -1259,6 +1283,7 @@ r_ev_tcp_send (REvTCP * evtcp, RBuffer * buf,
 
   if ((ret = (ctx = r_mem_new (REvTCPSendCtx)) != NULL)) {
     ctx->buf = r_buffer_ref (buf);
+    ctx->sent = 0;
     ctx->done = done;
     ctx->data = data;
     ctx->datanotify = datanotify;
