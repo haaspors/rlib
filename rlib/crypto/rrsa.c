@@ -975,9 +975,9 @@ static rsize
 r_rsa_oid_from_msg_digest (RMsgDigestType mdtype, ruint8 oid[16])
 {
   switch (mdtype) {
-    case R_MSG_DIGEST_TYPE_MD5: /* 1.2.840.113549.1.1.4  */
-      r_memcpy (oid, "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x04", 9);
-      return 9;
+    case R_MSG_DIGEST_TYPE_MD5: /* 1.2.840.113549.2.5  */
+      r_memcpy (oid, "\x2a\x86\x48\x86\xf7\x0d\x02\x05", 8);
+      return 8;
     case R_MSG_DIGEST_TYPE_SHA1: /* 1.3.14.3.2.26  */
       r_memcpy (oid, "\x2b\x0e\x03\x02\x1a", 5);
       return 5;

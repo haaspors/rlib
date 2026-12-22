@@ -1345,6 +1345,25 @@ RTEST (rrsa, verify_requires_exact_digest_info, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrsa, md5_digest_info, RTEST_FAST)
+{
+  static const ruint8 prefix[] = { 0x00, 0x30, 0x20, 0x30, 0x0c, 0x06, 0x08, 0x2a, 0x86,
+    0x48, 0x86, 0xf7, 0x0d, 0x02, 0x05, 0x05, 0x00, 0x04, 0x10 };
+  ruint8 hash[16] = { 1, 2, 3 }, sig[128], em[128];
+  RCryptoKey * key;
+  rsize size = sizeof (sig);
+
+  r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_sign_msg_hash (key, NULL, R_MSG_DIGEST_TYPE_MD5,
+        hash, sizeof (hash), sig, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpint (r_rsa_raw_encrypt (key, NULL, sig, sizeof (sig), em, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpmem (em + sizeof (em) - sizeof (hash) - sizeof (prefix), ==, prefix, sizeof (prefix));
+  r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg_with_hash (key, R_MSG_DIGEST_TYPE_MD5,
+        hash, sizeof (hash), sig, sizeof (sig)), ==, R_CRYPTO_OK);
+  r_crypto_key_unref (key);
+}
+RTEST_END;
+
 #ifdef R_CRYPTO_BACKEND_OPENSSL
 RTEST (rrsa, sign_reports_backend_refusal, RTEST_FAST)
 {
