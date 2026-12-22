@@ -1127,28 +1127,29 @@ r_mpint_shl (rmpint * dst, const rmpint * a, ruint32 bits)
 rboolean
 r_mpint_shr (rmpint * dst, const rmpint * a, ruint32 bits)
 {
-  ruint16 i, d = (ruint16)(bits / (sizeof (rmpint_digit) * 8));
+  ruint16 i, used;
+  ruint32 d = bits / (sizeof (rmpint_digit) * 8);
   bits = bits % (sizeof (rmpint_digit) * 8);
-
-  if (bits == 0)
-    return r_mpint_shr_digit (dst, a, d);
 
   if (R_UNLIKELY (dst == NULL || a == NULL)) {
     return FALSE;
-  } else if (a->dig_used == 0) {
-    if (dst != a)
-      r_mpint_zero (dst);
+  } else if (d >= a->dig_used) {
+    r_mpint_zero (dst);
     return TRUE;
   }
 
-  r_mpint_ensure_digits (dst, a->dig_used - d);
-  for (i = 0; i < a->dig_used - 1; i++) {
+  if (bits == 0)
+    return r_mpint_shr_digit (dst, a, (ruint16)d);
+
+  used = (ruint16)(a->dig_used - d);
+  r_mpint_ensure_digits (dst, used);
+  for (i = 0; i < used - 1; i++) {
     dst->data[i] = a->data[i + d] >> bits |
       a->data[i + d + 1] << (sizeof (rmpint_digit) * 8 - bits);
   }
   dst->data[i] = a->data[i + d] >> bits;
 
-  dst->dig_used = a->dig_used - d;
+  dst->dig_used = used;
   r_mpint_clamp (dst);
   return TRUE;
 }
