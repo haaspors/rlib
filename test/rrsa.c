@@ -1244,7 +1244,6 @@ RTEST (rrsa, pss_rejects_leading_octet, RTEST_SLOW)
 }
 RTEST_END;
 
-#ifdef R_CRYPTO_BACKEND_OPENSSL
 static RCryptoKey *
 r_test_rsa_1024_key_new (void)
 {
@@ -1269,6 +1268,34 @@ r_test_rsa_1024_key_new (void)
   return key;
 }
 
+RTEST (rrsa, tiny_modulus_and_oversized_signature, RTEST_FAST)
+{
+  ruint8 buf[48] = { 1 }, out[64], n[8] = { 0xc0, 0, 0, 0, 0, 0, 0, 0x0b }, e[1] = { 3 };
+  ruint8 * big;
+  const rsize bigsize = 64 * 1024 * 1024;
+  RCryptoKey * key;
+  RPrng * prng;
+  rsize size = sizeof (out);
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((key = r_rsa_pub_key_new_binary (n, sizeof (n), e, sizeof (e))), !=, NULL);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_encrypt (key, prng, buf, sizeof (buf), out, &size), ==, R_CRYPTO_WRONG_SIZE);
+  r_crypto_key_unref (key);
+
+  /* Larger than any stack: refused before it sizes a buffer. */
+  r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert_cmpptr ((big = r_malloc0 (bigsize)), !=, NULL);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg (key, "msg", 3, big, bigsize), ==, R_CRYPTO_VERIFY_FAILED);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_verify_hash (key, buf, 32, big, bigsize), ==, R_CRYPTO_VERIFY_FAILED);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg_with_hash (key, R_MSG_DIGEST_TYPE_SHA256,
+        buf, 32, big, bigsize), ==, R_CRYPTO_VERIFY_FAILED);
+  r_free (big);
+  r_crypto_key_unref (key);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+#ifdef R_CRYPTO_BACKEND_OPENSSL
 RTEST (rrsa, sign_reports_backend_refusal, RTEST_FAST)
 {
   ruint8 hash[16] = { 0 }, sig[128];

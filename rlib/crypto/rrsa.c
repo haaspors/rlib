@@ -744,7 +744,7 @@ r_rsa_pkcs1v1_5_encrypt (const RCryptoKey * key, RPrng * prng,
   if (R_UNLIKELY (out == NULL || outsize == NULL)) return R_CRYPTO_INVAL;
 
   k = r_rsa_modulus_size ((const RRsaPubKey *)key);
-  if (size > k - 11 || *outsize < k)
+  if (k < 11 || size > k - 11 || *outsize < k)
     return R_CRYPTO_WRONG_SIZE;
   if (key->backend == NULL)
     return R_CRYPTO_NOT_AVAILABLE;
@@ -883,7 +883,7 @@ r_rsa_pkcs1v1_5_decrypt_implicit (const RCryptoKey * key,
   if (R_UNLIKELY (size != k)) return R_CRYPTO_WRONG_SIZE;
   /* PKCS#1 v1.5 requires |PS| >= 8 plus the 0x00 0x02 prefix and the
    * 0x00 separator, so the message can be at most k - 11 bytes. */
-  if (R_UNLIKELY (out_size == 0 || out_size > k - 11))
+  if (R_UNLIKELY (k < 11 || out_size == 0 || out_size > k - 11))
     return R_CRYPTO_WRONG_SIZE;
 
   em = r_alloca (size);
@@ -1119,6 +1119,8 @@ r_rsa_pkcs1v1_5_verify_msg (const RCryptoKey * key,
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
 
+  if (sigsize != r_rsa_modulus_size ((const RRsaPubKey *)key))
+    return R_CRYPTO_VERIFY_FAILED;
   buffer = r_alloca (sigsize);
 
   if ((ret = r_rsa_pkcs1v1_5_recover (key, sig, sigsize, buffer, &tsize)) == R_CRYPTO_OK) {
@@ -1173,6 +1175,8 @@ r_rsa_pkcs1v1_5_verify_msg_with_hash (const RCryptoKey * key,
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
 
+  if (sigsize != r_rsa_modulus_size ((const RRsaPubKey *)key))
+    return R_CRYPTO_VERIFY_FAILED;
   buffer = r_alloca (sigsize);
 
   if ((ret = r_rsa_pkcs1v1_5_recover (key, sig, sigsize, buffer, &tsize)) == R_CRYPTO_OK) {
@@ -1218,6 +1222,8 @@ r_rsa_pkcs1v1_5_verify_hash (const RCryptoKey * key,
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
 
+  if (sigsize != r_rsa_modulus_size ((const RRsaPubKey *)key))
+    return R_CRYPTO_VERIFY_FAILED;
   buffer = r_alloca (sigsize);
 
   if ((ret = r_rsa_pkcs1v1_5_recover (key, sig, sigsize, buffer, &tsize)) == R_CRYPTO_OK) {
