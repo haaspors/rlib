@@ -249,6 +249,69 @@ RTEST (revudp, send_recv, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+typedef struct {
+  RSocketAddress * addr;
+  ruint8 next;
+} REvUDPTestSendNext;
+
+static void
+send_next (rpointer user, RBuffer * buf, RSocketAddress * addr, REvUDP * evudp)
+{
+  REvUDPTestSendNext * ctx = user;
+  RBuffer * out;
+
+  (void) buf;
+  (void) addr;
+  if (ctx->next >= 8)
+    return;
+  r_assert_cmpptr ((out = r_buffer_new_dup (&ctx->next, 1)), !=, NULL);
+  ctx->next++;
+  r_assert (r_ev_udp_send (evudp, out, ctx->addr, send_next, ctx, NULL));
+  r_buffer_unref (out);
+}
+
+/* Sending the next datagram when the last one is done must send each once. */
+RTEST (revudp, send_from_done_callback, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  REvUDP * evudp;
+  REvUDPTestRecvCtx rctx;
+  REvUDPTestSendNext sctx = { NULL, 0 };
+  RList * it;
+  ruint8 i, b;
+
+  r_memclear (&rctx, sizeof (rctx));
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((evudp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_ev_udp_bind (evudp, addr, TRUE));
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((sctx.addr = r_ev_udp_get_local_address (evudp)), !=, NULL);
+
+  r_assert (r_ev_udp_recv_start (evudp, NULL, buffer_recv, &rctx, NULL));
+  send_next (&sctx, NULL, NULL, evudp);
+  while (r_list_len (rctx.buffers) < 8)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  for (i = 0; i < 4; i++)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+
+  r_assert_cmpuint (r_list_len (rctx.buffers), ==, 8);
+  for (it = rctx.buffers, i = 0; it != NULL; it = it->next, i++) {
+    r_assert_cmpuint (r_buffer_extract (it->data, 0, &b, 1), ==, 1);
+    r_assert_cmpuint (b, ==, i);
+  }
+
+  r_assert (r_ev_udp_recv_stop (evudp));
+  r_list_destroy_full (rctx.buffers, r_buffer_unref);
+  r_list_destroy_full (rctx.addrs, r_socket_address_unref);
+  r_socket_address_unref (sctx.addr);
+  r_ev_udp_unref (evudp);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* Several datagrams in flight at once, exercising the re-armed receive (a
  * completion backend posts the next WSARecvFrom from each completion). */
 RTEST (revudp, send_recv_multi, RTEST_FAST | RTEST_SYSTEM)

@@ -447,6 +447,10 @@ r_ev_udp_iocp_post_send (REvUDP * evudp)
   int res;
   DWORD err;
 
+  /* A send from the done callback has already posted the head. */
+  if (evudp->iocp_send_active)
+    return TRUE;
+
   /* Drive the send queue. A datagram that cannot be sent is dropped (after
    * reporting) rather than left to stall the queue -- datagrams are
    * independent, unlike a TCP stream. */
