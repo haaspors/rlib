@@ -26,6 +26,14 @@
 
 #include <stdarg.h>
 
+/* Digits above dig_used are zero, for code that widens dig_used in place. */
+static inline void
+r_mpint_clear_tail (rmpint * mpi)
+{
+  r_memset (&mpi->data[mpi->dig_used], 0,
+      (mpi->dig_alloc - mpi->dig_used) * sizeof (rmpint_digit));
+}
+
 rboolean
 r_mpint_ensure_digits (rmpint * mpi, rsize digits)
 {
@@ -688,6 +696,7 @@ r_mpint_set (rmpint * mpi, const rmpint * b)
    * secure stays that way. */
   mpi->flags |= (b->flags & R_MPINT_FLAG_SECURE_CLEAR);
   r_memcpy (mpi->data, b->data, mpi->dig_used * sizeof (rmpint_digit));
+  r_mpint_clear_tail (mpi);
 }
 
 void
@@ -709,6 +718,7 @@ r_mpint_set_binary (rmpint * mpi, rconstpointer data, rsize size)
   mpi->sign = 0;
   mpi->dig_used = (ruint16)digits;
   mpi->data[digits - 1] = 0;
+  r_mpint_clear_tail (mpi);
 
 #if R_BYTE_ORDER == R_LITTLE_ENDIAN
   dst = (ruint8 *)(rpointer)mpi->data;
@@ -1131,6 +1141,7 @@ r_mpint_shl (rmpint * dst, const rmpint * a, ruint32 bits)
   r_memset (dst->data, 0, d * sizeof (rmpint_digit));
   dst->dig_used = (ruint16)(a->dig_used + d + 1);
   dst->sign = a->sign;
+  r_mpint_clear_tail (dst);
   r_mpint_clamp (dst);
   return TRUE;
 }
@@ -1162,6 +1173,7 @@ r_mpint_shr (rmpint * dst, const rmpint * a, ruint32 bits)
 
   dst->dig_used = used;
   dst->sign = a->sign;
+  r_mpint_clear_tail (dst);
   r_mpint_clamp (dst);
   return TRUE;
 }
@@ -1313,6 +1325,7 @@ r_mpint_mul (rmpint * dst, const rmpint * a, const rmpint * b)
 
   out->sign = a->sign ^ b->sign;
   out->dig_used = (ruint16)used;
+  r_mpint_clear_tail (out);
   r_mpint_clamp (out);
 
   if (tmp != NULL) {
@@ -1435,10 +1448,10 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
    * is built up by `qp->data[nn - tt]++` below and the lower digits
    * are filled in via `*qit` writes during Step 3, but neither path
    * initialises the buffer first. r_mpint_ensure_digits only clears
-   * digits past the prior dig_used, so any stale content in [0..nn-tt]
+   * digits past the prior dig_used, so any stale content
    * (notably when q aliases n and inherits n's representation) would
    * leak into the result. */
-  r_memset (qp->data, 0, (nn - tt + 1) * sizeof (rmpint_digit));
+  r_memset (qp->data, 0, qp->dig_alloc * sizeof (rmpint_digit));
 
   /* step 2 */
   r_mpint_shl_digit (&tmp1, &y, nn - tt);
