@@ -460,6 +460,7 @@ r_dsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   RDsaPrivKey * ret;
 
   if ((ret = r_mem_new0 (RDsaPrivKey)) != NULL) {
+    r_dsa_priv_key_init (&ret->pub.key, 0);
     r_mpint_init (&ret->pub.p);
     r_mpint_init (&ret->pub.q);
     r_mpint_init (&ret->pub.g);
@@ -481,7 +482,7 @@ r_dsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
       r_crypto_key_unref ((RCryptoKey *)ret);
       ret = NULL;
     } else {
-      r_dsa_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.y));
+      ret->pub.key.bits = r_mpint_bits_used (&ret->pub.y);
       if (!r_dsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         ret = NULL;

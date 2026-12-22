@@ -129,6 +129,20 @@ RTEST (rdsa, asn1_priv_roundtrip, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rdsa, asn1_priv_truncated, RTEST_FAST)
+{
+  /* SEQUENCE { INTEGER 0 } */
+  static const ruint8 der[] = { 0x30, 0x03, 0x02, 0x01, 0x00 };
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, sizeof (der))), !=, NULL);
+  r_assert_cmpuint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpptr (r_dsa_priv_key_new_from_asn1 (dec, &tlv), ==, NULL);
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;
+
 RTEST (rdsa, pub_key_new_full_rejects_null_y, RTEST_FAST)
 {
   rmpint p, q, g;

@@ -405,7 +405,7 @@ r_rsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   RRsaPrivKey * ret;
 
   if ((ret = r_mem_new0 (RRsaPrivKey)) != NULL) {
-
+    r_rsa_priv_key_init (&ret->pub.key, 0);
     r_mpint_init (&ret->pub.n);
     r_mpint_init (&ret->pub.e);
     r_mpint_init_secure (&ret->d);
@@ -437,7 +437,7 @@ r_rsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
       ret = NULL;
     } else {
       ret->pub.padding = R_RSA_PADDING_PKCS1_V15;
-      r_rsa_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.n));
+      ret->pub.key.bits = r_mpint_bits_used (&ret->pub.n);
       if (!r_rsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         ret = NULL;
