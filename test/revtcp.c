@@ -967,6 +967,37 @@ RTEST (revtcp, abort_in_recv_with_send_blocked, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static void
+count_released (rpointer data)
+{
+  (*(ruint *)data)++;
+}
+
+/* An abort releases the buffers waiting to be sent, but not the one which a
+ * completion backend has handed to the system. */
+RTEST (revtcp, abort_releases_blocked_sends, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  ruint i, released = 0;
+
+  r_test_conn_init (&c);
+  for (i = 0; i < 8; i++)
+    r_assert (r_ev_tcp_send_take (c.conn, r_malloc0 (RTEST_BLOCKING_SEND_SIZE),
+          RTEST_BLOCKING_SEND_SIZE, NULL, &released, count_released));
+  r_test_conn_run (&c, 4);
+  r_assert_cmpuint (released, <, 8);
+
+  r_assert (r_ev_tcp_abort (c.conn, NULL, NULL, NULL));
+#if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
+  r_assert_cmpuint (released, ==, 7);
+#endif
+  r_assert_cmpuint (r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (released, ==, 8);
+
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+
 RTEST (revtcp, recv_start_after_close, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestConn c;
