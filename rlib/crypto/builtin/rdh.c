@@ -27,6 +27,15 @@ typedef struct {
   const rmpint * x;
 } RDhBuiltin;
 
+/* g^x mod p, constant time in x but for its length in whole digits. */
+static rboolean
+r_dh_builtin_modexp (rmpint * dst, const rmpint * g, const rmpint * x,
+    const rmpint * p)
+{
+  return r_mpint_expmod_ct (dst, g, x, p,
+      r_mpint_digits_used (x) * (ruint)sizeof (rmpint_digit) * 8);
+}
+
 static rboolean
 r_dh_builtin_setup (rpointer state, const RDhKeyParams * params)
 {
@@ -46,7 +55,7 @@ r_dh_builtin_derive (rconstpointer state, const rmpint * peer_y,
   rmpint shared;
 
   r_mpint_init_secure (&shared);
-  if (r_mpint_expmod (&shared, peer_y, s->x, s->p) &&
+  if (r_dh_builtin_modexp (&shared, peer_y, s->x, s->p) &&
       r_mpint_to_binary_with_size (&shared, out, size))
     ret = R_CRYPTO_OK;
   r_mpint_clear (&shared);
@@ -57,7 +66,7 @@ static rboolean
 r_dh_builtin_public_from_private (const rmpint * p, const rmpint * g,
     const rmpint * x, rmpint * y)
 {
-  return r_mpint_expmod (y, g, x, p);
+  return r_dh_builtin_modexp (y, g, x, p);
 }
 
 static rboolean
