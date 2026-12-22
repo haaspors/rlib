@@ -1041,6 +1041,30 @@ RTEST (rmpint, shift_and_set_clear_tail, RTEST_FAST)
   r_mpint_set_u64 (&dst, RUINT64_CONSTANT (0x123456789));
   r_assert (tail_is_clear (&dst));
 
+  dirty_digits (&dst);
+  r_assert (r_mpint_shl (&dst, &a, 33));
+  r_assert (tail_is_clear (&dst));
+
+  dirty_digits (&dst);
+  r_assert (r_mpint_shr (&dst, &a, 33));
+  r_assert (tail_is_clear (&dst));
+
+  dirty_digits (&dst);
+  r_assert (r_mpint_mul (&dst, &a, &a));
+  r_assert (tail_is_clear (&dst));
+
+  dirty_digits (&dst);
+  r_assert (r_mpint_div_u32 (&dst, NULL, &a, 3));
+  r_assert (tail_is_clear (&dst));
+
+  dirty_digits (&dst);
+  r_mpint_set (&dst, &a);
+  r_assert (tail_is_clear (&dst));
+
+  dirty_digits (&dst);
+  r_mpint_set_binary (&dst, "\x01\x02\x03", 3);
+  r_assert (tail_is_clear (&dst));
+
   r_mpint_clear (&a);
   r_mpint_clear (&dst);
 }
