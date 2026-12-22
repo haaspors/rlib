@@ -225,27 +225,11 @@ r_mpint_clear (rmpint * mpi)
 
 
 static void
-r_mpint_to_binary_copy (ruint8 * dst, ruint8 * src, ruint8 b, rsize d)
+r_mpint_to_binary_copy (ruint8 * dst, const rmpint * mpi, rsize size)
 {
-#if R_BYTE_ORDER == R_LITTLE_ENDIAN
-  while (b-- > 0)
-    *dst++ = src[d * sizeof (rmpint_digit) + b];
-  while (d-- > 0) {
-    *dst++ = src[d * sizeof (rmpint_digit) + 3];
-    *dst++ = src[d * sizeof (rmpint_digit) + 2];
-    *dst++ = src[d * sizeof (rmpint_digit) + 1];
-    *dst++ = src[d * sizeof (rmpint_digit) + 0];
-  }
-#else
-  while (b > 0)
-    *dst++ = src[(d+1) * sizeof (rmpint_digit) - b--];
-  while (d-- > 0) {
-    *dst++ = src[d * sizeof (rmpint_digit) + 0];
-    *dst++ = src[d * sizeof (rmpint_digit) + 1];
-    *dst++ = src[d * sizeof (rmpint_digit) + 2];
-    *dst++ = src[d * sizeof (rmpint_digit) + 3];
-  }
-#endif
+  while (size-- > 0)
+    *dst++ = (ruint8)(mpi->data[size / sizeof (rmpint_digit)] >>
+        (size % sizeof (rmpint_digit) * 8));
 }
 
 ruint8 *
@@ -272,28 +256,8 @@ rboolean
 r_mpint_to_binary (const rmpint * mpi, ruint8 * bin, rsize * size)
 {
   if (R_LIKELY (mpi != NULL && bin != NULL && size != NULL)) {
-    ruint8 * src = (ruint8 *)(rpointer)mpi->data;
-    rsize len = r_mpint_digits_used (mpi);
-    if (len > 0) {
-      ruint8 b = sizeof (rmpint_digit);
-
-#if R_BYTE_ORDER == R_LITTLE_ENDIAN
-      len--;
-      while (b > 0 && src[len * sizeof (rmpint_digit) + b - 1] == 0)
-        b--;
-#else
-      while (b > 0 && src[len * sizeof (rmpint_digit) - b] == 0)
-        b--;
-      len--;
-#endif
-
-      r_mpint_to_binary_copy (bin, src, b, len);
-      if (size != NULL)
-        *size = len * sizeof (rmpint_digit) + b;
-    } else if (size != NULL) {
-      *size = 0;
-    }
-
+    *size = r_mpint_bytes_used (mpi);
+    r_mpint_to_binary_copy (bin, mpi, *size);
     return TRUE;
   }
 
@@ -309,8 +273,7 @@ r_mpint_to_binary_with_size (const rmpint * mpi, ruint8 * bin, rsize size)
       rsize prefix = size - used;
 
       r_memset (bin, 0, prefix);
-      r_mpint_to_binary_copy (bin + prefix, (ruint8 *)(rpointer)mpi->data,
-          used % sizeof (rmpint_digit), used / sizeof (rmpint_digit));
+      r_mpint_to_binary_copy (bin + prefix, mpi, used);
       return TRUE;
     }
   }
@@ -703,7 +666,6 @@ void
 r_mpint_set_binary (rmpint * mpi, rconstpointer data, rsize size)
 {
   const ruint8 * src = data;
-  ruint8 * dst;
   rsize digits;
 
   digits = size / sizeof (rmpint_digit) + (size % sizeof (rmpint_digit) != 0);
@@ -717,35 +679,10 @@ r_mpint_set_binary (rmpint * mpi, rconstpointer data, rsize size)
   }
   mpi->sign = 0;
   mpi->dig_used = (ruint16)digits;
-  mpi->data[digits - 1] = 0;
-  r_mpint_clear_tail (mpi);
-
-#if R_BYTE_ORDER == R_LITTLE_ENDIAN
-  dst = (ruint8 *)(rpointer)mpi->data;
+  r_memset (mpi->data, 0, mpi->dig_alloc * sizeof (rmpint_digit));
   while (size-- > 0)
-    dst[size] = *src++;
-#else
-  dst = (ruint8 *)(rpointer)&mpi->data[digits - 1];
-  switch (size % sizeof (rmpint_digit)) {
-#if 0 /*sizeof (rmpint_digit) >= 8*/
-    case 7: dst[sizeof (rmpint_digit) - 7] = *src++;
-    case 6: dst[sizeof (rmpint_digit) - 6] = *src++;
-    case 5: dst[sizeof (rmpint_digit) - 5] = *src++;
-    case 4: dst[sizeof (rmpint_digit) - 4] = *src++;
-#endif
-#if 1 /*sizeof (rmpint_digit) >= 4*/
-    case 3: dst[sizeof (rmpint_digit) - 3] = *src++;
-    case 2: dst[sizeof (rmpint_digit) - 2] = *src++;
-#endif
-    case 1: dst[sizeof (rmpint_digit) - 1] = *src++;
-  };
-  dst -= sizeof (rmpint_digit);
-  while (dst >= (ruint8 *)(rpointer)mpi->data) {
-    r_memcpy (dst, src, sizeof (rmpint_digit));
-    src -= sizeof (rmpint_digit);
-    dst -= sizeof (rmpint_digit);
-  }
-#endif
+    mpi->data[size / sizeof (rmpint_digit)] |=
+      (rmpint_digit)*src++ << (size % sizeof (rmpint_digit) * 8);
   r_mpint_clamp (mpi);
 }
 
