@@ -311,6 +311,9 @@ r_ev_udp_iocp_recv_deliver (REvUDP * evudp, RBuffer * buf, RSocketAddress * addr
   evudp->recv (evudp->recv_data, buf, addr, evudp);
   r_socket_address_unref (addr);
   r_buffer_unref (buf);
+  /* The callback may have stopped, or stopped and already restarted. */
+  if (evudp->iocp_recv_active && evudp->iocp_recv_buf == NULL)
+    r_ev_udp_iocp_post_recv (evudp);
 }
 
 static void
@@ -327,25 +330,29 @@ r_ev_udp_iocp_recv_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   r_buffer_unmap (buf, &evudp->iocp_recv_map);
   evudp->iocp_recv_buf = NULL;
 
-  if (err == 0) {
+  if (!evudp->iocp_recv_active) {
+    /* Stopped, but the op completed before the cancel took effect. The user data
+     * may be gone, so drop the datagram rather than call back. */
+    r_buffer_unref (buf);
+  } else if (err == ERROR_OPERATION_ABORTED) {
+    /* Restarted before the cancelled op completed. */
+    r_buffer_unref (buf);
+    r_ev_udp_iocp_post_recv (evudp);
+  } else if (err == 0) {
     /* A zero-length datagram is valid: deliver an empty buffer, not EOS. */
     RSocketAddress * addr = r_socket_address_new_from_native (
         &evudp->iocp_recv_addr, (rsize) evudp->iocp_recv_addrlen);
     r_buffer_set_size (buf, got);
     r_ev_udp_iocp_recv_deliver (evudp, buf, addr);
-    if (evudp->iocp_recv_active && !r_socket_is_closed (evudp->socket))
-      r_ev_udp_iocp_post_recv (evudp);
   } else {
     r_buffer_unref (buf);
-    if (err != ERROR_OPERATION_ABORTED) {
-      R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" recv err %lu",
-          evudp->evio.loop, R_EV_IO_ARGS (evudp), (unsigned long) err);
-      if (evudp->error != NULL)
-        evudp->error (evudp->error_data, evudp, r_ev_udp_iocp_status (err));
-      /* The socket stays usable on a datagram error; keep receiving. */
-      if (evudp->iocp_recv_active && !r_socket_is_closed (evudp->socket))
-        r_ev_udp_iocp_post_recv (evudp);
-    }
+    R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" recv err %lu",
+        evudp->evio.loop, R_EV_IO_ARGS (evudp), (unsigned long) err);
+    if (evudp->error != NULL)
+      evudp->error (evudp->error_data, evudp, r_ev_udp_iocp_status (err));
+    /* The socket stays usable on a datagram error; keep receiving. */
+    if (evudp->iocp_recv_active && evudp->iocp_recv_buf == NULL)
+      r_ev_udp_iocp_post_recv (evudp);
   }
 
   r_ev_udp_unref (evudp);
@@ -507,6 +514,9 @@ r_ev_udp_recv_start (REvUDP * evudp,
   evudp->recv_data = data;
   evudp->recv_datanotify = datanotify;
   evudp->iocp_recv_active = TRUE;
+  /* A cancelled receive is still in flight: its completion carries on for us. */
+  if (evudp->iocp_recv_buf != NULL)
+    return TRUE;
   if (R_UNLIKELY (!r_ev_udp_iocp_post_recv (evudp))) {
     evudp->iocp_recv_active = FALSE;
     evudp->recv = NULL;
@@ -536,8 +546,8 @@ rboolean
 r_ev_udp_recv_stop (REvUDP * evudp)
 {
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
-  /* Stop re-arming and cancel any in-flight WSARecvFrom; its completion
-   * arrives with ERROR_OPERATION_ABORTED and drops the op ref. */
+  /* Stop re-arming and cancel any in-flight WSARecvFrom. It may already have
+   * completed; the completion checks iocp_recv_active before calling back. */
   evudp->iocp_recv_active = FALSE;
   if (evudp->iocp_recv_buf != NULL)
     CancelIoEx ((HANDLE) evudp->socket->handle, &evudp->iocp_recv.overlapped);
