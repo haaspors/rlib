@@ -98,6 +98,8 @@ struct REvTCP {
   RBuffer * iocp_recv_buf;     /* buffer backing the in-flight WSARecv */
   RMemMapInfo iocp_recv_map;
   rboolean iocp_recv_active;   /* receiving (recv_start, not yet stopped) */
+  RBuffer * iocp_recv_held;    /* data that arrived while stopping, for the next start */
+  RSocketStatus iocp_recv_held_err;   /* likewise for an error */
 
   REvIOCPOp iocp_send;
   RMemMapInfo iocp_send_map;
@@ -131,6 +133,8 @@ r_ev_tcp_free (REvTCP * evtcp)
    * the completion paths did not get to free. */
   if (evtcp->iocp_recv_buf != NULL)
     r_buffer_unref (evtcp->iocp_recv_buf);
+  if (evtcp->iocp_recv_held != NULL)
+    r_buffer_unref (evtcp->iocp_recv_held);
   if (evtcp->iocp_accept != NULL) {
     ruint i;
     for (i = 0; i < evtcp->iocp_naccept; i++) {
@@ -309,6 +313,28 @@ r_ev_tcp_iocp_recv_deliver (REvTCP * evtcp, RBuffer * buf)
 {
   evtcp->recv (evtcp->recv_data, buf, evtcp);
   r_buffer_unref (buf);
+  /* The callback may have stopped, or stopped and already restarted. */
+  if (evtcp->iocp_recv_active && evtcp->iocp_recv_buf == NULL)
+    r_ev_tcp_iocp_post_recv (evtcp);
+}
+
+static void
+r_ev_tcp_iocp_recv_resume (rpointer data, REvLoop * loop)
+{
+  REvTCP * evtcp = data;
+  RBuffer * buf;
+  RSocketStatus err;
+  (void) loop;
+
+  if (!evtcp->iocp_recv_active)
+    return;
+  if ((buf = evtcp->iocp_recv_held) != NULL) {
+    evtcp->iocp_recv_held = NULL;
+    r_ev_tcp_iocp_recv_deliver (evtcp, buf);
+  } else if ((err = evtcp->iocp_recv_held_err) != R_SOCKET_OK) {
+    evtcp->iocp_recv_held_err = R_SOCKET_OK;
+    r_ev_tcp_iocp_recv_teardown (evtcp, err);
+  }
 }
 
 static void
@@ -325,12 +351,27 @@ r_ev_tcp_iocp_recv_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   r_buffer_unmap (buf, &evtcp->iocp_recv_map);
   evtcp->iocp_recv_buf = NULL;
 
-  if (err != 0) {
+  if (!evtcp->iocp_recv_active) {
+    /* Stopped, but the op completed before the cancel took effect. The user data
+     * may be gone, so don't call back. Keep any bytes or error for a later start;
+     * an end of stream is reported again by the next receive. */
+    if (err == 0 && got > 0) {
+      r_buffer_set_size (buf, got);
+      evtcp->iocp_recv_held = buf;
+    } else {
+      if (err != 0 && err != ERROR_OPERATION_ABORTED)
+        evtcp->iocp_recv_held_err = r_ev_tcp_iocp_status (err);
+      r_buffer_unref (buf);
+    }
+  } else if (err == ERROR_OPERATION_ABORTED) {
+    /* Restarted before the cancelled op completed. */
+    r_buffer_unref (buf);
+    r_ev_tcp_iocp_post_recv (evtcp);
+  } else if (err != 0) {
     R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT" recv err %lu",
         evtcp->evio.loop, R_EV_IO_ARGS (evtcp), (unsigned long) err);
     r_buffer_unref (buf);
-    if (err != ERROR_OPERATION_ABORTED)
-      r_ev_tcp_iocp_recv_teardown (evtcp, r_ev_tcp_iocp_status (err));
+    r_ev_tcp_iocp_recv_teardown (evtcp, r_ev_tcp_iocp_status (err));
   } else if (got == 0) {
     R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT" EOS",
         evtcp->evio.loop, R_EV_IO_ARGS (evtcp));
@@ -339,8 +380,6 @@ r_ev_tcp_iocp_recv_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   } else {
     r_buffer_set_size (buf, got);
     r_ev_tcp_iocp_recv_deliver (evtcp, buf);
-    if (evtcp->iocp_recv_active && !r_socket_is_closed (evtcp->socket))
-      r_ev_tcp_iocp_post_recv (evtcp);
   }
 
   r_ev_tcp_unref (evtcp);
@@ -403,13 +442,13 @@ r_ev_tcp_iocp_send_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
     r_free (ctx);
     /* Re-arm the next queued send; if it cannot be posted (e.g. the buffer
      * cannot be mapped), report rather than silently stalling the queue. */
-    if (!r_socket_is_closed (evtcp->socket) &&
+    if (!(evtcp->evio.flags & R_EV_IO_CLOSED) &&
         !r_ev_tcp_iocp_post_send (evtcp) && evtcp->error != NULL)
       evtcp->error (evtcp->error_data, evtcp, R_SOCKET_ERROR);
   } else if (err != 0 && err != ERROR_OPERATION_ABORTED) {
     R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" send err %lu",
         evtcp->evio.loop, R_EV_IO_ARGS (evtcp), (unsigned long) err);
-    if (evtcp->error != NULL)
+    if (evtcp->error != NULL && !(evtcp->evio.flags & R_EV_IO_CLOSED))
       evtcp->error (evtcp->error_data, evtcp, r_ev_tcp_iocp_status (err));
   }
 
@@ -473,7 +512,9 @@ r_ev_tcp_iocp_accept_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   a->sock = NULL;
   err = r_ev_tcp_iocp_result (ltcp, op, NULL);
 
-  if (err == 0) {
+  if (ltcp->evio.flags & R_EV_IO_CLOSED) {
+    r_socket_unref (s);
+  } else if (err == 0) {
     REvTCP * newtcp;
     SOCKET ls = R_EV_TCP_IOCP_SOCKET (ltcp);
 
@@ -489,11 +530,11 @@ r_ev_tcp_iocp_accept_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
     } else {
       r_socket_unref (s);
     }
-    if (!r_socket_is_closed (ltcp->socket))
+    if (!(ltcp->evio.flags & R_EV_IO_CLOSED))
       r_ev_tcp_iocp_post_accept (ltcp, a);
   } else {
     r_socket_unref (s);
-    if (err != ERROR_OPERATION_ABORTED && !r_socket_is_closed (ltcp->socket))
+    if (err != ERROR_OPERATION_ABORTED)
       r_ev_tcp_iocp_post_accept (ltcp, a);
   }
 
@@ -563,8 +604,9 @@ r_ev_tcp_iocp_connect_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   }
   R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT" connect err %lu",
       evtcp->evio.loop, R_EV_IO_ARGS (evtcp), (unsigned long) err);
-  evtcp->connected (evtcp->connect_data, evtcp,
-      err == 0 ? R_SOCKET_OK : r_ev_tcp_iocp_status (err));
+  if (!(evtcp->evio.flags & R_EV_IO_CLOSED))
+    evtcp->connected (evtcp->connect_data, evtcp,
+        err == 0 ? R_SOCKET_OK : r_ev_tcp_iocp_status (err));
 
   if (evtcp->connect_datanotify != NULL) {
     evtcp->connect_datanotify (evtcp->connect_data);
@@ -1114,6 +1156,7 @@ r_ev_tcp_recv_start (REvTCP * evtcp,
     rpointer data, RDestroyNotify datanotify)
 {
   if (R_UNLIKELY (recv == NULL)) return FALSE;
+  if (R_UNLIKELY (evtcp->evio.flags & R_EV_IO_CLOSED)) return FALSE;
   if (R_UNLIKELY (evtcp->recv_iocb_ctx != NULL)) return FALSE;
 
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
@@ -1127,6 +1170,12 @@ r_ev_tcp_recv_start (REvTCP * evtcp,
   evtcp->recv_data = data;
   evtcp->recv_datanotify = datanotify;
   evtcp->iocp_recv_active = TRUE;
+  /* A cancelled receive is still in flight: its completion carries on for us. */
+  if (evtcp->iocp_recv_buf != NULL)
+    return TRUE;
+  if (evtcp->iocp_recv_held != NULL || evtcp->iocp_recv_held_err != R_SOCKET_OK)
+    return r_ev_loop_add_callback (evtcp->evio.loop, FALSE,
+        r_ev_tcp_iocp_recv_resume, r_ev_tcp_ref (evtcp), r_ev_tcp_unref);
   if (R_UNLIKELY (!r_ev_tcp_iocp_post_recv (evtcp))) {
     evtcp->iocp_recv_active = FALSE;
     evtcp->recv = NULL;
@@ -1156,10 +1205,8 @@ rboolean
 r_ev_tcp_recv_stop (REvTCP * evtcp)
 {
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
-  /* Stop re-arming and cancel any in-flight WSARecv; its completion arrives
-   * with ERROR_OPERATION_ABORTED and simply drops the op ref. The recv user
-   * data is released when the evtcp is freed (any pending completion may still
-   * reference it). */
+  /* Stop re-arming and cancel any in-flight WSARecv. It may already have
+   * completed; the completion checks iocp_recv_active before calling back. */
   evtcp->iocp_recv_active = FALSE;
   if (evtcp->iocp_recv_buf != NULL)
     CancelIoEx ((HANDLE) evtcp->socket->handle, &evtcp->iocp_recv.overlapped);
