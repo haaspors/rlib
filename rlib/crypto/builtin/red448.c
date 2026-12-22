@@ -59,7 +59,7 @@ r_ed448_le_to_mpint (rmpint * mp, const ruint8 * le, rsize n)
   rsize i;
   for (i = 0; i < n; i++)
     be[i] = le[n - 1 - i];
-  r_mpint_init_binary (mp, be, n);
+  r_mpint_init_binary_secure (mp, be, n);
   r_memclear_secure (be, sizeof (be));
 }
 
@@ -190,12 +190,12 @@ r_ed448_builtin_sign (rconstpointer state, const ruint8 * msg, rsize msgsize,
   priv = state;
 
   r_mpint_init_binary (&L, ed448_L_be, sizeof (ed448_L_be));
-  r_mpint_init (&r_mp);
+  r_mpint_init_secure (&r_mp);
   r_mpint_init (&k_mp);
   /* s_mp is initialised by r_ed448_le_to_mpint below; just keep it
    * clear-safe here so an early error path can r_mpint_clear it. */
   r_memclear (&s_mp, sizeof (s_mp));
-  r_mpint_init (&S_mp);
+  r_mpint_init_secure (&S_mp);
 
   /* r = SHAKE256(dom4(0,"") || prefix || msg, 114) mod L. */
   parts[0].data = ed448_dom4_empty; parts[0].size = sizeof (ed448_dom4_empty);

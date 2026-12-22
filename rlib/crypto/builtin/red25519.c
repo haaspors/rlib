@@ -49,7 +49,7 @@ r_ed25519_le_to_mpint (rmpint * mp, const ruint8 * le, rsize n)
   rsize i;
   for (i = 0; i < n; i++)
     be[i] = le[n - 1 - i];
-  r_mpint_init_binary (mp, be, n);
+  r_mpint_init_binary_secure (mp, be, n);
   r_memclear_secure (be, sizeof (be));
 }
 
@@ -178,12 +178,12 @@ r_ed25519_builtin_sign (rconstpointer state, const ruint8 * msg, rsize msgsize,
   priv = state;
 
   r_mpint_init_binary (&L, ed25519_L_be, sizeof (ed25519_L_be));
-  r_mpint_init (&r_mp);
+  r_mpint_init_secure (&r_mp);
   r_mpint_init (&k_mp);
   /* s_mp is initialised by r_ed25519_le_to_mpint below; just keep it
    * clear-safe here so an early error path can r_mpint_clear it. */
   r_memclear (&s_mp, sizeof (s_mp));
-  r_mpint_init (&S_mp);
+  r_mpint_init_secure (&S_mp);
 
   /* r = SHA-512(prefix || msg) mod L. */
   parts[0].data = priv->prefix; parts[0].size = 32;

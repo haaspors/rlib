@@ -213,10 +213,10 @@ r_rsa_modexp_private (const RRsaBuiltin * pk, const rmpint * c, rmpint * m)
       rmpint m1, m2, m2_p, h;
       rboolean ok;
 
-      r_mpint_init (&m1);
-      r_mpint_init (&m2);
-      r_mpint_init (&m2_p);
-      r_mpint_init (&h);
+      r_mpint_init_secure (&m1);
+      r_mpint_init_secure (&m2);
+      r_mpint_init_secure (&m2_p);
+      r_mpint_init_secure (&h);
 
       ok = r_mpint_fe_big_expmod_ct (&m1, c, pk->dp, pk->p,
               &pk->ctx_p, &pk->r2_p, r_mpint_bits_used (pk->p))
