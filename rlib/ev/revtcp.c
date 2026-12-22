@@ -158,7 +158,6 @@ r_ev_tcp_free (REvTCP * evtcp)
   r_free (evtcp);
 }
 
-#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
 /* Forget the watcher before stopping it, as its datanotify may call back in. */
 static rboolean
 r_ev_tcp_stop_iocb (REvTCP * evtcp, rpointer * iocb_ctx)
@@ -168,7 +167,6 @@ r_ev_tcp_stop_iocb (REvTCP * evtcp, rpointer * iocb_ctx)
   *iocb_ctx = NULL;
   return r_ev_io_stop (&evtcp->evio, ctx);
 }
-#endif
 
 /* Finish a graceful close once its send queue has drained (defined with the
  * close API below; called from the send-completion paths above it). */
@@ -1147,6 +1145,11 @@ r_ev_tcp_send_iocb (REvTCP * evtcp)
       break;
     }
   }
+
+  /* Nothing left to wait for; a socket which stays writable would wake a
+   * level-triggered loop over and over. */
+  if (ctx == NULL)
+    r_ev_tcp_stop_iocb (evtcp, &evtcp->send_iocb_ctx);
 
   /* Graceful close waiting on this queue (r_ev_tcp_close): once it has fully
    * drained -- or a send failed and the tail can never go out -- half-close
