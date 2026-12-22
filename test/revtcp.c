@@ -579,6 +579,179 @@ RTEST (revtcp, abort_drops_pending_send, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* Long enough for loopback data to complete an already posted receive. */
+#define RTEST_LOOPBACK_SETTLE_US    (50 * 1000)
+
+static void
+connection_counted (rpointer data, REvTCP * newtcp, REvTCP * listening)
+{
+  (void) newtcp;
+  (void) listening;
+  (*(ruint *)data)++;
+}
+
+static RSocket *
+r_test_connect_socket (const RSocketAddress * addr)
+{
+  RSocket * ret;
+
+  r_assert_cmpptr ((ret = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert (r_socket_set_blocking (ret, TRUE));
+  r_assert_cmpint (r_socket_connect (ret, addr), ==, R_SOCKET_OK);
+  return ret;
+}
+
+/* Data can arrive between the last loop iteration and recv_stop. It must not be
+ * delivered after the stop, and must not be lost to a later recv_start. */
+RTEST (revtcp, recv_stop_with_data_pending, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RClock * clock;
+  RSocketAddress * addr;
+  REvTCP * server, * servcli = NULL;
+  RSocket * peer;
+  RTestRecvCount stopped = { 0, FALSE }, restarted = { 0, FALSE };
+  rsize sent;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_clock_unref (clock);
+
+  r_assert_cmpptr ((server = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_bind (server, addr, TRUE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (server)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (server, 1, new_connection_ready, &servcli, NULL), ==, R_SOCKET_OK);
+  peer = r_test_connect_socket (addr);
+  r_socket_address_unref (addr);
+  while (servcli == NULL)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+
+  r_assert (r_ev_tcp_recv_start (servcli, NULL, data_count_eos, &stopped, NULL));
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpint (r_socket_send (peer, (const ruint8 *)"foo", 3, &sent), ==, R_SOCKET_OK);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  r_assert (r_ev_tcp_recv_stop (servcli));
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (stopped.bytes, ==, 0);
+
+  r_assert (r_ev_tcp_recv_start (servcli, NULL, data_count_eos, &restarted, NULL));
+  /* Stop and start again without letting the loop run in between. */
+  r_assert (r_ev_tcp_recv_stop (servcli));
+  r_assert (r_ev_tcp_recv_start (servcli, NULL, data_count_eos, &restarted, NULL));
+  r_assert_cmpint (r_socket_send (peer, (const ruint8 *)"quux", 4, &sent), ==, R_SOCKET_OK);
+  while (restarted.bytes < 7)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (restarted.bytes, ==, 7);
+  r_assert_cmpuint (stopped.bytes, ==, 0);
+
+  /* The same for an end of stream that arrives just before the close. */
+  r_socket_close (peer);
+  r_socket_unref (peer);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  r_ev_tcp_close (servcli, NULL, NULL, NULL);
+  r_ev_tcp_close (server, NULL, NULL, NULL);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert (!restarted.eos);
+  r_assert (!stopped.eos);
+
+  r_ev_tcp_unref (servcli);
+  r_ev_tcp_unref (server);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+/* An accepted connection whose peer is a plain blocking socket. */
+typedef struct {
+  REvLoop * loop;
+  REvTCP * conn;
+  RSocket * peer;
+} RTestConn;
+
+static void
+r_test_conn_init (RTestConn * c)
+{
+  RSocketAddress * addr;
+  REvTCP * server;
+
+  c->conn = NULL;
+  r_assert_cmpptr ((c->loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((server = r_ev_tcp_new_bind (addr, c->loop)), !=, NULL);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (server)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (server, 1, new_connection_ready, &c->conn, NULL), ==, R_SOCKET_OK);
+  c->peer = r_test_connect_socket (addr);
+  r_socket_address_unref (addr);
+  while (c->conn == NULL)
+    r_ev_loop_run (c->loop, R_EV_LOOP_RUN_ONCE);
+  r_ev_tcp_abort (server, NULL, NULL, NULL);
+  r_ev_tcp_unref (server);
+  r_ev_loop_run (c->loop, R_EV_LOOP_RUN_NOWAIT);
+}
+
+static void
+r_test_conn_clear (RTestConn * c)
+{
+  r_socket_close (c->peer);
+  r_socket_unref (c->peer);
+  r_ev_tcp_abort (c->conn, NULL, NULL, NULL);
+  r_ev_tcp_unref (c->conn);
+  r_assert_cmpuint (r_ev_loop_run (c->loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (c->loop);
+}
+
+RTEST (revtcp, recv_start_after_close, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestRecvCount rc = { 0, FALSE };
+
+  r_test_conn_init (&c);
+  r_assert (r_ev_tcp_abort (c.conn, NULL, NULL, NULL));
+  r_assert (!r_ev_tcp_recv_start (c.conn, NULL, data_count_eos, &rc, NULL));
+  r_test_conn_clear (&c);
+  r_assert (!rc.eos);
+}
+RTEST_END;
+
+/* A connection that arrives just before the listener closes must not reach the
+ * callback, nor keep the loop alive. */
+RTEST (revtcp, close_listener_with_connection_pending, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RClock * clock;
+  RSocketAddress * addr;
+  REvTCP * server;
+  RSocket * peer;
+  ruint count = 0;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_clock_unref (clock);
+
+  r_assert_cmpptr ((server = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_bind (server, addr, TRUE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (server)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (server, 1, connection_counted, &count, NULL), ==, R_SOCKET_OK);
+  peer = r_test_connect_socket (addr);
+  r_socket_address_unref (addr);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+
+  r_ev_tcp_close (server, NULL, NULL, NULL);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (count, ==, 0);
+
+  r_socket_close (peer);
+  r_socket_unref (peer);
+  r_ev_tcp_unref (server);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* Connect, exchange, and tear down repeatedly on one loop. Each round releases
  * the client and accepted fds, which the OS recycles into the next round --
  * exercising synchronous pollset removal and the recycled-handle guard. */

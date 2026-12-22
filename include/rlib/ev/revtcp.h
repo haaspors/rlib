@@ -165,7 +165,13 @@ R_API RSocketStatus r_ev_tcp_listen (REvTCP * evtcp, ruint8 backlog,
 R_API rboolean r_ev_tcp_recv_start (REvTCP * evtcp,
     REvTCPBufferAllocFunc alloc, REvTCPBufferFunc recv,
     rpointer data, RDestroyNotify datanotify);
-/** @brief Stop receiving. */
+/**
+ * @brief Stop receiving. The callbacks aren't called again, and data which has
+ * arrived in the meantime is kept for the next @ref r_ev_tcp_recv_start.
+ *
+ * The @c datanotify given at the start runs here or, on Windows, at the latest
+ * with the next start or when the connection is freed.
+ */
 R_API rboolean r_ev_tcp_recv_stop (REvTCP * evtcp);
 /**
  * @brief Install a handler for asynchronous socket errors (a failed
