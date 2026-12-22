@@ -1185,7 +1185,13 @@ r_ev_tcp_send_iocb (REvTCP * evtcp)
 static void
 r_ev_tcp_error_iocb (REvTCP * evtcp)
 {
-  RSocketStatus err = r_socket_get_error (evtcp->socket);
+  RSocketStatus err;
+
+  /* Aborted by a callback for this same event. */
+  if (evtcp->evio.flags & R_EV_IO_CLOSED)
+    return;
+
+  err = r_socket_get_error (evtcp->socket);
   R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" err: %d",
       evtcp->evio.loop, R_EV_IO_ARGS (evtcp), err);
   /* The error may already have been consumed (and reported) by the

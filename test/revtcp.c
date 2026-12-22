@@ -1052,6 +1052,35 @@ RTEST (revtcp, recv_start_after_close, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 #if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))
+static void
+abort_on_error (rpointer data, REvTCP * evtcp, RSocketStatus error)
+{
+  (void) error;
+  (*(ruint *)data)++;
+  r_ev_tcp_abort (evtcp, NULL, NULL, NULL);
+}
+
+/* An error handler that aborts must not hear about the same error again. */
+RTEST (revtcp, abort_in_error_handler, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestRecvCount rc = { 0, FALSE };
+  ruint errors = 0;
+
+  r_test_conn_init (&c);
+  r_ev_tcp_set_error_handler (c.conn, abort_on_error, &errors, NULL);
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, data_count_eos, &rc, NULL));
+  r_test_conn_run (&c, 1);
+  r_assert (r_socket_set_linger (c.peer, TRUE, 0));
+  r_socket_close (c.peer);
+  while (errors == 0)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  r_test_conn_clear (&c);
+  r_assert_cmpuint (errors, ==, 1);
+  r_assert (!rc.eos);
+}
+RTEST_END;
+
 /* A reset that arrives just before a stop must be reported by the next start. */
 RTEST (revtcp, recv_reset_while_stopped, RTEST_FAST | RTEST_SYSTEM)
 {
