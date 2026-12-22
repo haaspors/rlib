@@ -599,7 +599,8 @@ r_tls_client_cipher_encrypt (RTLSClient * client, RBuffer * buf)
           client->client.cipher, client->client.fixediv);
   } else {
     ruint8 * iv = r_alloca (client->client.cipher->info->ivsize);
-    r_prng_fill (client->prng, iv, client->client.cipher->info->ivsize);
+    if (!r_prng_fill (client->prng, iv, client->client.cipher->info->ivsize))
+      return NULL;
     if (r_tls_version_is_dtls (client->version)) {
       ret = r_dtls_encrypt_buffer (buf,
           client->client.cipher, iv, client->client.hmac, client->encrypt_then_mac);
@@ -1278,7 +1279,8 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
   R_LOG_DEBUG ("%p - client hello", client);
 
   if (!client->clirandompinned) {
-    r_tls_generate_hello_random (client->clirandom, client->prng);
+    if ((ret = r_tls_generate_hello_random (client->clirandom, client->prng)) != R_TLS_ERROR_OK)
+      return ret;
     client->clirandompinned = TRUE;
   }
 
@@ -2690,9 +2692,9 @@ r_tls_client_send_key_exchange (RTLSClient * client,
 
   pms[0] = (((ruint16)client->version) >> 8) & 0xff;
   pms[1] = (((ruint16)client->version)     ) & 0xff;
-  r_prng_fill (client->prng, pms + 2, 48 - 2);
 
-  if (r_crypto_key_encrypt (pub, client->prng, pms, 48, enc, &enclen) != R_CRYPTO_OK) {
+  if (!r_prng_fill (client->prng, pms + 2, 48 - 2) ||
+      r_crypto_key_encrypt (pub, client->prng, pms, 48, enc, &enclen) != R_CRYPTO_OK) {
     r_crypto_key_unref (pub);
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
   }

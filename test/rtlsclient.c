@@ -1,6 +1,7 @@
 #include <rlib/rnet.h>
 #include <rlib/rcrypto.h>
 
+#include "failprng.h"
 #include "rtlstestcerts.h"
 
 /* Self-signed test certificate + matching RSA private key (CN=rlib). */
@@ -224,6 +225,7 @@ RTEST_FIXTURE_STRUCT (rtlsclient)
   RClock * clock;
   REvLoop * evloop;
   RPrng * prng;
+  RFailPrng fail;                /* for r_test_tls_failing_prng */
 
   RQueue srv_out, cli_out;       /* records each side emits */
   RQueue srv_app, cli_app;       /* decrypted application data each side received */
@@ -723,6 +725,124 @@ r_test_tls13_loopback (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
 {
   r_test_tls13_loopback_version (fixture, R_TLS_VERSION_TLS_1_3);
 }
+
+/* Handshake with one side's generator failing after @draws draws, for good
+ * or just @once. TRUE if it completed; fixture->fail tells whether the
+ * generator got to fail. */
+static rboolean
+r_test_tls_handshake_failing_prng (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTLSVersion version, rboolean server, rsize draws, rboolean once)
+{
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RPrng * prng;
+
+  r_tls_client_unref (fixture->client);
+  r_tls_server_unref (fixture->server);
+  r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  fixture->srv_hs_done = fixture->cli_hs_done = FALSE;
+  fixture->srv_error = fixture->cli_error = FALSE;
+
+  r_assert_cmpptr ((fixture->server = r_tls_server_new (&srvcbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_cert (fixture->server, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+
+  prng = r_fail_prng_new (&fixture->fail, draws, once);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop,
+        server ? prng : fixture->prng), ==, R_TLS_ERROR_OK);
+  if (r_tls_client_start (fixture->client, fixture->evloop,
+        server ? fixture->prng : prng, version) == R_TLS_ERROR_OK)
+    r_test_tls_loopback_pump (fixture);
+  else
+    fixture->cli_error = TRUE;
+  r_prng_unref (prng);
+
+  return fixture->srv_hs_done && fixture->cli_hs_done;
+}
+
+/* Move the point of failure through a handshake: it must not complete,
+ * whichever draw it is that fails, and somebody must be told. */
+static void
+r_test_tls_failing_prng (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTLSVersion version, RTLSCipherSuite suite, rboolean server)
+{
+  static const ruint8 payload[] = { 'x' };
+  RFailPrng * f = &fixture->fail;
+  rboolean done;
+  RBuffer * buf;
+  rsize draws;
+  int once;
+
+  fixture->force_suite = suite;
+  for (once = 1; once >= 0; once--) {
+    for (draws = 0, done = FALSE; !done; draws++) {
+      done = r_test_tls_handshake_failing_prng (fixture, version, server, draws, once);
+      r_assert_cmpint (done, ==, f->failed == 0);
+      r_assert (done || fixture->cli_error || fixture->srv_error);
+    }
+    r_assert_cmpuint (draws, >, 1);
+  }
+
+  /* A CBC record needs a random IV, so it can't be sent either. */
+  r_assert_cmpptr ((buf = r_buffer_new_wrapped (R_MEM_FLAG_NONE,
+          (rpointer) payload, sizeof (payload), sizeof (payload), 0, NULL, NULL)), !=, NULL);
+  f->left = 0;
+  done = server ? r_tls_server_send_appdata (fixture->server, buf) :
+    r_tls_client_send_appdata (fixture->client, buf);
+  r_assert_cmpint (done, ==, f->failed == 0);
+  r_buffer_unref (buf);
+}
+
+RTEST_F (rtlsclient, tls_failing_prng, RTEST_FAST)
+{
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_2,
+      R_TLS_CS_NONE, FALSE);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, tls_failing_prng_cbc, RTEST_FAST)
+{
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_2,
+      R_TLS_CS_ECDHE_RSA_WITH_AES_128_CBC_SHA256, FALSE);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, tls_failing_prng_rsa_key_transport, RTEST_FAST)
+{
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_2,
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA256, FALSE);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, tls13_failing_prng, RTEST_FAST)
+{
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_3,
+      R_TLS_CS_NONE, FALSE);
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_3,
+      R_TLS_CS_NONE, TRUE);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, dtls_failing_prng, RTEST_FAST)
+{
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_DTLS_1_2,
+      R_TLS_CS_NONE, FALSE);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, dtls13_failing_prng, RTEST_FAST)
+{
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_DTLS_1_3,
+      R_TLS_CS_NONE, FALSE);
+  r_test_tls_failing_prng (fixture, R_TLS_VERSION_DTLS_1_3,
+      R_TLS_CS_NONE, TRUE);
+}
+RTEST_END;
 
 RTEST_F (rtlsclient, tls_loopback, RTEST_FAST)
 {

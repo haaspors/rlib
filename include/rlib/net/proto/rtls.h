@@ -1198,7 +1198,11 @@ R_API RTLSError r_tls_update_handshake_len (rpointer data, rsize size, ruint16 l
 R_API RTLSError r_dtls_update_handshake_len (rpointer data, rsize size, ruint16 len,
     ruint32 foff, ruint32 flen);
 
-/** @brief Generate a Hello @c random field using @c RPrng @p prng. */
+/**
+ * @brief Generate a Hello @c random field using @c RPrng @p prng.
+ * @return @c R_TLS_ERROR_OK, @c R_TLS_ERROR_INVAL on a @c NULL argument, or
+ *  @c R_TLS_ERROR_HANDSHAKE_FAILURE if @p prng fails.
+ */
 R_API RTLSError r_tls_generate_hello_random (ruint8 random[R_TLS_HELLO_RANDOM_BYTES], RPrng * prng);
 /**
  * @brief Write a ServerHello handshake message into @p data.

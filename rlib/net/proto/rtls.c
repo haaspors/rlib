@@ -3012,7 +3012,8 @@ r_tls_generate_hello_random (ruint8 random[R_TLS_HELLO_RANDOM_BYTES],
   *p++ = (ts      >> 16) & 0xff;
   *p++ = (ts      >>  8) & 0xff;
   *p++ = (ts           ) & 0xff;
-  r_prng_fill (prng, p, 28);
+  if (!r_prng_fill (prng, p, 28))
+    return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
   return R_TLS_ERROR_OK;
 }
