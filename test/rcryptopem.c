@@ -999,6 +999,118 @@ RTEST (rcryptopem, unencrypted_privkey_der_wiped, RTEST_FAST)
 }
 RTEST_END;
 
+/* PKCS#8 DSA key: p, q and g are algorithm parameters and the private key is
+ * x alone. Generated with openssl genpkey, pkey -pubout and
+ * pkcs8 -topk8 -v2 aes-256-cbc -passout pass:test123 */
+static const rchar pem_dsa_pkcs8[] =
+  "-----BEGIN PRIVATE KEY-----\n"
+  "MIIBSwIBADCCASsGByqGSM44BAEwggEeAoGBAKtwCNhRnVebZgB27lwlqlboQTLJ\n"
+  "rCj9flJmCTz4+bkI+i+ud7cPSP4UWfTrGZtSh9cPMhiOQK01LsGvF9hniwYYiNNs\n"
+  "O0rivCQGAgmdcjHIx+BmKX2Fgcyv4u5lulaOPCOM1bSX1oFSBhaNUxnRuRiEnu20\n"
+  "Nrd8Dvf+ueiyvTgbAhUAkYGBgJQmL3OWgnugdovDJ0SypuMCgYAJVNHcD4WWZJ/H\n"
+  "RrzcWQ2ucWH/yb4OnYOVtPepB2ScpJN6iMFitOEdJMDx+r5fyUFt8UaU5jsF9/zK\n"
+  "D2ancDwYGDOsb5cKcMJhyQe3Jep/IKEz+cNloGKBc+mqVlmYnArm+7N9I9k4T1Bh\n"
+  "JAcRk78pjLfsv93m//q3gPQ4/mugvwQXAhUAjvErC+cOKVJGTUS2IKIxmOzAjn8=\n"
+  "-----END PRIVATE KEY-----\n";
+static const rchar pem_dsa_pkcs8_pub[] =
+  "-----BEGIN PUBLIC KEY-----\n"
+  "MIIBtzCCASsGByqGSM44BAEwggEeAoGBAKtwCNhRnVebZgB27lwlqlboQTLJrCj9\n"
+  "flJmCTz4+bkI+i+ud7cPSP4UWfTrGZtSh9cPMhiOQK01LsGvF9hniwYYiNNsO0ri\n"
+  "vCQGAgmdcjHIx+BmKX2Fgcyv4u5lulaOPCOM1bSX1oFSBhaNUxnRuRiEnu20Nrd8\n"
+  "Dvf+ueiyvTgbAhUAkYGBgJQmL3OWgnugdovDJ0SypuMCgYAJVNHcD4WWZJ/HRrzc\n"
+  "WQ2ucWH/yb4OnYOVtPepB2ScpJN6iMFitOEdJMDx+r5fyUFt8UaU5jsF9/zKD2an\n"
+  "cDwYGDOsb5cKcMJhyQe3Jep/IKEz+cNloGKBc+mqVlmYnArm+7N9I9k4T1BhJAcR\n"
+  "k78pjLfsv93m//q3gPQ4/mugvwOBhQACgYEAm27PHis32Bqf+DZWfPh3uTIwwxd9\n"
+  "zcNPeUaWGY5D3oijCDSEOTGjGnSD0D8oHVEXr4DVVYwm6KVVHYg1XVsp6IhOBdD0\n"
+  "MnV5ZNh0qeKe25TT6uPjdPWvv4ESzWiTQRZrMnHrwu1l7jvlFcJ6ssFCC0fJyKuP\n"
+  "3bbBn4El8yi9RP8=\n"
+  "-----END PUBLIC KEY-----\n";
+static const rchar pem_dsa_pkcs8_enc[] =
+  "-----BEGIN ENCRYPTED PRIVATE KEY-----\n"
+  "MIIBtTBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQWaqGkRVx8UBYt5f/\n"
+  "q+Z+kwICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEGnmjrLtbGk8cd2Y\n"
+  "WBopXkQEggFQj06r1apuYs5+KINuQUaTvCt665/7WD1pbxjhjU3fX+44OInvMNBP\n"
+  "VoX1gztrppQz64Cf1Znn6fNjdH0xBFjWZQrwiclq+18nVtK1O1JOqDl+GASxgKcF\n"
+  "XugwKcqP4Nwl0t3NO6TZ5ziNz7SdXArSPCm6dDazhPV5bPa5VFNGkufq0EIFxgIS\n"
+  "AjBVntAy2xyZs13Qgcr9GGTGZSErBssu+vxDo/f1CSvnTYNs3s5JbyyR7nsSr8cR\n"
+  "mt4WDG9zZpV2k51tAhxUgDcsEZ/FGgbNYOfuJX92BJMg1ZCrNzp19TbWgP0/98Tx\n"
+  "cbCkZiUralRS9UgSixxO+xfswTpj7Fx5MrPg3j+36G2VEQ4NjS9BLbYMaJrmVEO1\n"
+  "Cg0tuxsQ49jzmbjo7c+UoIO/L7LAf9RO62ZmbSc6BqrcQTsgYRcHpZ5qzxT757Ym\n"
+  "n24589dcfTZ8\n"
+  "-----END ENCRYPTED PRIVATE KEY-----\n";
+
+static RCryptoKey *
+read_pem_key (const rchar * pem, rsize size, const rchar * pass)
+{
+  RPemParser * parser;
+  RPemBlock * block;
+  RCryptoKey * key;
+
+  r_assert_cmpptr ((parser = r_pem_parser_new (pem, size)), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  key = r_pem_block_get_key (block, pass, pass != NULL ? r_strlen (pass) : 0);
+  r_pem_block_unref (block);
+  r_pem_parser_unref (parser);
+  return key;
+}
+
+RTEST (rcryptopem, dsa_pkcs8_private_key, RTEST_FAST)
+{
+  static const struct { const rchar * pem; rsize size; const rchar * pass; } cases[] = {
+    { pem_dsa_pkcs8, sizeof (pem_dsa_pkcs8), NULL },
+    { pem_dsa_pkcs8_enc, sizeof (pem_dsa_pkcs8_enc), "test123" },
+  };
+  static const ruint8 hash[20] = { 0x5a, 0x01, 0x02, 0x03 };
+  RCryptoKey * pub;
+  RPrng * prng;
+  rmpint a, b, x;
+  rsize i;
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_mpint_init (&a);
+  r_mpint_init (&b);
+  r_mpint_init_str (&x, "0x8ef12b0be70e2952464d44b620a23198ecc08e7f", NULL, 16);
+  r_assert_cmpptr ((pub = read_pem_key (pem_dsa_pkcs8_pub,
+          sizeof (pem_dsa_pkcs8_pub), NULL)), !=, NULL);
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RCryptoKey * key;
+    ruint8 sig[128];
+    rsize sigsize = sizeof (sig);
+
+    r_assert_cmpptr ((key = read_pem_key (cases[i].pem, cases[i].size,
+            cases[i].pass)), !=, NULL);
+    r_assert_cmpuint (r_crypto_key_get_type (key), ==, R_CRYPTO_PRIVATE_KEY);
+    r_assert_cmpuint (r_crypto_key_get_algo (key), ==, R_CRYPTO_ALGO_DSA);
+
+    r_assert (r_dsa_pub_key_get_p (key, &a) && r_dsa_pub_key_get_p (pub, &b));
+    r_assert_cmpint (r_mpint_cmp (&a, &b), ==, 0);
+    r_assert (r_dsa_pub_key_get_q (key, &a) && r_dsa_pub_key_get_q (pub, &b));
+    r_assert_cmpint (r_mpint_cmp (&a, &b), ==, 0);
+    r_assert (r_dsa_pub_key_get_g (key, &a) && r_dsa_pub_key_get_g (pub, &b));
+    r_assert_cmpint (r_mpint_cmp (&a, &b), ==, 0);
+    r_assert (r_dsa_pub_key_get_y (key, &a) && r_dsa_pub_key_get_y (pub, &b));
+    r_assert_cmpint (r_mpint_cmp (&a, &b), ==, 0);
+    r_assert (r_dsa_priv_key_get_x (key, &a));
+    r_assert_cmpint (r_mpint_cmp (&a, &x), ==, 0);
+    r_assert_cmpuint (a.flags & R_MPINT_FLAG_SECURE_CLEAR, !=, 0);
+
+    r_assert_cmpint (r_crypto_key_sign (key, prng, R_MSG_DIGEST_TYPE_SHA1,
+          hash, sizeof (hash), sig, &sigsize), ==, R_CRYPTO_OK);
+    r_assert_cmpint (r_crypto_key_verify (pub, R_MSG_DIGEST_TYPE_SHA1,
+          hash, sizeof (hash), sig, sigsize), ==, R_CRYPTO_OK);
+
+    r_crypto_key_unref (key);
+  }
+
+  r_crypto_key_unref (pub);
+  r_prng_unref (prng);
+  r_mpint_clear (&a);
+  r_mpint_clear (&b);
+  r_mpint_clear (&x);
+}
+RTEST_END;
+
 /* PKCS#8 EC private key (P-256), generated with:
  *   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
  *     | openssl pkcs8 -topk8 -nocrypt
