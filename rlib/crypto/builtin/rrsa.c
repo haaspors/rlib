@@ -39,7 +39,7 @@ typedef struct {
    * exponentiation in r_rsa_modexp_private, so each private op pays
    * one r_mpint_fe_big_expmod_ct call instead of a per-call setup
    * chain. ctx_p / r2_p / ctx_q / r2_q are only valid when p and q
-   * are present (CRT path); have_pq tracks that. */
+   * are usable (CRT path); have_pq tracks that. */
   RMpintFE_BigMontCtx ctx_n;
   RMpintFE_Big        r2_n;
   RMpintFE_BigMontCtx ctx_p;
@@ -68,7 +68,11 @@ r_rsa_priv_key_precompute_cache (RRsaBuiltin * pk)
         pk->ctx_n.n_digits))
     return FALSE;
 
-  pk->have_pq = !r_mpint_iszero (pk->p) && !r_mpint_iszero (pk->q);
+  /* The recombination needs room for h * q, which valid primes of a modulus
+   * close to the maximum, or any made-up ones, may exceed. */
+  pk->have_pq = !r_mpint_iszero (pk->p) && !r_mpint_iszero (pk->q) &&
+    (ruint)r_mpint_digits_used (pk->p) + r_mpint_digits_used (pk->q) <=
+        R_MPINT_FE_BIG_MAX_DIGITS;
   if (pk->have_pq) {
     if (!r_mpint_fe_big_mont_ctx_init (&pk->ctx_p, pk->p))
       return FALSE;
@@ -151,7 +155,7 @@ r_rsa_builtin_public_op (rconstpointer state, const ruint8 * data,
 static rboolean
 r_rsa_modexp_private (const RRsaBuiltin * pk, const rmpint * c, rmpint * m)
 {
-  if (!r_mpint_iszero (pk->p) && !r_mpint_iszero (pk->q) &&
+  if (pk->have_pq &&
       !r_mpint_iszero (pk->dp) && !r_mpint_iszero (pk->dq) &&
       !r_mpint_iszero (pk->qp)) {
     /* CRT path: ~4x faster than computing c^d mod n directly.
