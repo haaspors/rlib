@@ -104,7 +104,7 @@ struct REvTCP {
 
   REvIOCPOp iocp_send;
   RMemMapInfo iocp_send_map;
-  rboolean iocp_send_active;   /* a WSASend is in flight for the queue head */
+  REvTCPSendCtx * iocp_send_ctx; /* in flight: the queue head, or its own if aborted */
 
   REvIOCPOp iocp_connect;
   rpointer connect_data;       /* user data for the connected callback */
@@ -435,17 +435,18 @@ static void
 r_ev_tcp_iocp_send_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
 {
   REvTCP * evtcp = op->data;
-  REvTCPSendCtx * ctx = r_queue_peek (&evtcp->qsend);
+  REvTCPSendCtx * ctx = evtcp->iocp_send_ctx;
   DWORD err;
   (void) loop;
   (void) bytes;
 
-  evtcp->iocp_send_active = FALSE;
+  evtcp->iocp_send_ctx = NULL;
   err = r_ev_tcp_iocp_result (evtcp, op, NULL);
-  if (ctx != NULL)
-    r_buffer_unmap (ctx->buf, &evtcp->iocp_send_map);
+  r_buffer_unmap (ctx->buf, &evtcp->iocp_send_map);
 
-  if (err == 0 && ctx != NULL) {
+  if (r_queue_peek (&evtcp->qsend) != ctx) {
+    r_ev_tcp_send_ctx_free (ctx);
+  } else if (err == 0) {
     r_queue_pop (&evtcp->qsend);
     if (ctx->done != NULL)
       ctx->done (ctx->data, ctx->buf, evtcp);
@@ -481,7 +482,7 @@ r_ev_tcp_iocp_post_send (REvTCP * evtcp)
   int res;
 
   /* A send from the done callback has already posted the head. */
-  if (evtcp->iocp_send_active)
+  if (evtcp->iocp_send_ctx != NULL)
     return TRUE;
   if ((ctx = r_queue_peek (&evtcp->qsend)) == NULL)
     return TRUE;
@@ -496,7 +497,7 @@ r_ev_tcp_iocp_post_send (REvTCP * evtcp)
   r_ev_iocp_op_init (&evtcp->iocp_send, r_ev_tcp_iocp_send_complete, evtcp);
   evtcp->iocp_send.wbuf.buf = (CHAR *) evtcp->iocp_send_map.data;
   evtcp->iocp_send.wbuf.len = (ULONG) evtcp->iocp_send_map.size;
-  evtcp->iocp_send_active = TRUE;
+  evtcp->iocp_send_ctx = ctx;
   r_ev_tcp_ref (evtcp);
   r_ev_loop_iocp_submit (evtcp->evio.loop);
   res = WSASend (R_EV_TCP_IOCP_SOCKET (evtcp), &evtcp->iocp_send.wbuf, 1, NULL, 0,
@@ -508,7 +509,7 @@ r_ev_tcp_iocp_post_send (REvTCP * evtcp)
       evtcp->evio.loop, R_EV_IO_ARGS (evtcp), WSAGetLastError ());
   r_ev_loop_iocp_unsubmit (evtcp->evio.loop);
   r_buffer_unmap (ctx->buf, &evtcp->iocp_send_map);
-  evtcp->iocp_send_active = FALSE;
+  evtcp->iocp_send_ctx = NULL;
   r_ev_tcp_unref (evtcp);
   return FALSE;
 }
@@ -750,6 +751,12 @@ r_ev_tcp_abort (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
   evtcp->close_cb = NULL;
   evtcp->close_data = NULL;
   evtcp->close_datanotify = NULL;
+
+#if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
+  /* The system reads the buffer in flight until its completion, which frees it. */
+  if (evtcp->iocp_send_ctx != NULL)
+    r_queue_pop (&evtcp->qsend);
+#endif
 
   /* Discard anything still queued -- abort does not wait to deliver it. */
   r_queue_clear (&evtcp->qsend, r_ev_tcp_send_ctx_free);
