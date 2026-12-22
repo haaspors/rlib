@@ -999,6 +999,58 @@ r_rsa_oid_from_msg_digest (RMsgDigestType mdtype, ruint8 oid[16])
   return 0;
 }
 
+/* The DER DigestInfo of hash (RFC 8017 section 9.2), to be freed, or NULL.
+ *   DigestInfo ::= SEQUENCE { algorithm AlgorithmIdentifier, digest OCTET STRING }
+ *   AlgorithmIdentifier ::= SEQUENCE { algorithm OID, parameters NULL } */
+static ruint8 *
+r_rsa_pkcs1v1_5_digest_info (RMsgDigestType mdtype, rconstpointer hash,
+    rsize hashsize, rsize * size)
+{
+  static const ruint8 seq = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
+  RAsn1BinEncoder * enc;
+  ruint8 * di = NULL, oid[16];
+  rsize oidsize;
+
+  if ((oidsize = r_rsa_oid_from_msg_digest (mdtype, oid)) == 0 ||
+      (enc = r_asn1_bin_encoder_new (R_ASN1_DER)) == NULL)
+    return NULL;
+
+  if (r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_raw (enc,
+          R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_PRIMITIVE, R_ASN1_ID_OBJECT_IDENTIFIER),
+          oid, oidsize) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_null (enc) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_raw (enc,
+          R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_PRIMITIVE, R_ASN1_ID_OCTET_STRING),
+          hash, hashsize) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK)
+    di = r_asn1_bin_encoder_get_data (enc, size);
+
+  r_asn1_bin_encoder_unref (enc);
+  return di;
+}
+
+/* Whether t is exactly the DigestInfo of hash. Parsing t and comparing only
+ * the digest would leave bytes a forger can choose: with e = 3 a cube root
+ * then makes a valid signature without the private key. */
+static RCryptoResult
+r_rsa_pkcs1v1_5_check_digest_info (const ruint8 * t, rsize tsize,
+    RMsgDigestType mdtype, rconstpointer hash, rsize hashsize)
+{
+  RCryptoResult ret;
+  rsize size;
+  ruint8 * di;
+
+  if ((di = r_rsa_pkcs1v1_5_digest_info (mdtype, hash, hashsize, &size)) == NULL)
+    return R_CRYPTO_ERROR;
+  ret = size == tsize && r_memcmp (di, t, size) == 0 ?
+    R_CRYPTO_OK : R_CRYPTO_VERIFY_FAILED;
+  r_free (di);
+  return ret;
+}
+
 /* A backend's refusal keeps its own code; other failures are SIGN_FAILED. */
 static RCryptoResult
 r_rsa_sign_result (RCryptoResult ret)
@@ -1027,8 +1079,7 @@ r_rsa_pkcs1v1_5_sign_msg_hash (const RCryptoKey * key, RPrng * prng,
     RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
     rpointer sig, rsize * sigsize)
 {
-  RAsn1BinEncoder * enc;
-  rsize k, oidsize, di_size;
+  rsize k, di_size;
   ruint8 * di, oidbuf[16];
   RCryptoResult ret;
 
@@ -1042,38 +1093,10 @@ r_rsa_pkcs1v1_5_sign_msg_hash (const RCryptoKey * key, RPrng * prng,
 
   if (*sigsize < (k = r_rsa_modulus_size ((const RRsaPubKey *)key)))
     return R_CRYPTO_BUFFER_TOO_SMALL;
-  if ((oidsize = r_rsa_oid_from_msg_digest (mdtype, oidbuf)) == 0)
+  if (r_rsa_oid_from_msg_digest (mdtype, oidbuf) == 0)
     return R_CRYPTO_HASH_FAILED;
 
-  /* Build the DER-encoded DigestInfo via the encoder so that we don't
-   * silently break when hashsize+oidsize requires long-form lengths.
-   *   DigestInfo ::= SEQUENCE { algorithm AlgorithmIdentifier, digest OCTET STRING }
-   *   AlgorithmIdentifier ::= SEQUENCE { algorithm OID, parameters NULL } */
-  if ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)) == NULL)
-    return R_CRYPTO_SIGN_FAILED;
-
-  if (r_asn1_bin_encoder_begin_constructed (enc,
-          R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE),
-          0) != R_ASN1_ENCODER_OK ||
-      r_asn1_bin_encoder_begin_constructed (enc,
-          R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE),
-          0) != R_ASN1_ENCODER_OK ||
-      r_asn1_bin_encoder_add_raw (enc,
-          R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_PRIMITIVE, R_ASN1_ID_OBJECT_IDENTIFIER),
-          oidbuf, oidsize) != R_ASN1_ENCODER_OK ||
-      r_asn1_bin_encoder_add_null (enc) != R_ASN1_ENCODER_OK ||
-      r_asn1_bin_encoder_end_constructed (enc) != R_ASN1_ENCODER_OK ||
-      r_asn1_bin_encoder_add_raw (enc,
-          R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_PRIMITIVE, R_ASN1_ID_OCTET_STRING),
-          hash, hashsize) != R_ASN1_ENCODER_OK ||
-      r_asn1_bin_encoder_end_constructed (enc) != R_ASN1_ENCODER_OK) {
-    r_asn1_bin_encoder_unref (enc);
-    return R_CRYPTO_SIGN_FAILED;
-  }
-
-  di = r_asn1_bin_encoder_get_data (enc, &di_size);
-  r_asn1_bin_encoder_unref (enc);
-  if (di == NULL)
+  if ((di = r_rsa_pkcs1v1_5_digest_info (mdtype, hash, hashsize, &di_size)) == NULL)
     return R_CRYPTO_SIGN_FAILED;
 
   if (R_UNLIKELY (di_size + 11 > k)) {
@@ -1142,9 +1165,10 @@ r_rsa_pkcs1v1_5_verify_msg (const RCryptoKey * key,
           ret = R_CRYPTO_NOT_AVAILABLE;
         } else if ((hashsize = r_msg_digest_size (md)) == tlv.len) {
           ruint8 * hash = r_alloca (hashsize);
-          ret = (r_msg_digest_update (md, msg, msgsize) &&
-            r_msg_digest_get_data (md, hash, hashsize, NULL) &&
-            r_memcmp (tlv.value, hash, hashsize) == 0) ? R_CRYPTO_OK : R_CRYPTO_VERIFY_FAILED;
+          ret = r_msg_digest_update (md, msg, msgsize) &&
+            r_msg_digest_get_data (md, hash, hashsize, NULL) ?
+            r_rsa_pkcs1v1_5_check_digest_info (buffer, tsize, mdtype, hash, hashsize) :
+            R_CRYPTO_VERIFY_FAILED;
         } else {
           ret = R_CRYPTO_WRONG_SIZE;
         }
@@ -1195,10 +1219,8 @@ r_rsa_pkcs1v1_5_verify_msg_with_hash (const RCryptoKey * key,
           ret = R_CRYPTO_WRONG_TYPE;
         else if (hashsize != tlv.len)
           ret = R_CRYPTO_WRONG_SIZE;
-        else if (r_memcmp (tlv.value, hash, hashsize) == 0)
-          ret = R_CRYPTO_OK;
         else
-          ret = R_CRYPTO_VERIFY_FAILED;
+          ret = r_rsa_pkcs1v1_5_check_digest_info (buffer, tsize, md, hash, hashsize);
       } else {
         ret = R_CRYPTO_VERIFY_FAILED;
       }
