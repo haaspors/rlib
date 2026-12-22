@@ -158,6 +158,7 @@ r_prng_crypto_get (RPrng * prng)
     r_prng_crypto_refill (st);
 
   r_memcpy (&ret, st->out + st->outpos, sizeof (ret));
+  r_memclear_secure (st->out + st->outpos, sizeof (ret));
   st->outpos += sizeof (ret);
 
   return ret;
