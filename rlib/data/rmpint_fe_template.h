@@ -127,8 +127,7 @@ rboolean
 FE_FN (to_mpint) (rmpint * mpi, const FE_TYPE * fe, ruint16 n)
 {
   ruint16 i;
-  r_mpint_ensure_digits (mpi, n);
-  if (R_UNLIKELY (mpi->dig_alloc < n)) return FALSE;
+  if (R_UNLIKELY (!r_mpint_ensure_digits (mpi, n))) return FALSE;
   for (i = 0; i < n; i++)
     mpi->data[i] = fe->d[i];
   for (i = n; i < mpi->dig_alloc; i++)

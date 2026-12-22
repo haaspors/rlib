@@ -1582,3 +1582,62 @@ RTEST (rmpint, swap_ct_double_swap_is_identity, RTEST_FAST)
   r_mpint_clear (&orig_b);
 }
 RTEST_END;
+
+RTEST (rmpint, digit_limit, RTEST_FAST)
+{
+  const rsize max = RMPINT_MAX_DIGITS * sizeof (rmpint_digit);
+  /* Sizes whose digit count wraps a 16 bit counter to a small one. */
+  const rsize over[] = { max + 1, 0xffff * sizeof (rmpint_digit), 262148 };
+  rmpint a, b;
+  ruint8 * buf;
+  rsize i;
+
+  r_assert_cmpptr ((buf = r_malloc (262148)), !=, NULL);
+  r_memset (buf, 0xff, 262148);
+
+  for (i = 0; i < R_N_ELEMENTS (over); i++) {
+    r_mpint_init_binary (&a, buf, over[i]);
+    r_assert (r_mpint_iszero (&a));
+    /* Still usable. */
+    r_mpint_set_u32 (&a, 42);
+    r_assert_cmpint (r_mpint_ucmp_u32 (&a, 42), ==, 0);
+    r_mpint_set_binary (&a, buf, over[i]);
+    r_assert (r_mpint_iszero (&a));
+    r_mpint_clear (&a);
+  }
+
+  r_mpint_init_size (&a, RUINT16_MAX);
+  r_assert_cmpuint (a.dig_alloc, ==, RMPINT_MAX_DIGITS);
+  r_mpint_clear (&a);
+
+  r_mpint_init (&b);
+  r_mpint_init_binary (&a, buf, max);
+  r_assert_cmpuint (r_mpint_digits_used (&a), ==, RMPINT_MAX_DIGITS);
+  r_assert (!r_mpint_add_u32 (&b, &a, 1));
+  r_assert (!r_mpint_mul_u32 (&b, &a, 2));
+  r_assert (!r_mpint_mul (&b, &a, &a));
+  r_assert (!r_mpint_mul (&a, &a, &a));
+  r_assert (!r_mpint_shl (&b, &a, 1));
+  r_assert (!r_mpint_shl (&b, &a, 32));
+  r_assert (!r_mpint_shl (&b, &a, RUINT32_MAX));
+  r_assert (!r_mpint_shl_digit (&b, &a, 1));
+  r_assert (!r_mpint_shl_digit (&b, &a, RUINT16_MAX));
+  r_assert (!r_mpint_mod_u32 (&b, &a, 3));
+  r_assert (!r_mpint_gcd (&b, &a, &a));
+  r_assert (!r_mpint_invmod (&b, &a, &a));
+  r_mpint_set_u32 (&b, 3);
+  r_assert (!r_mpint_expmod (&b, &b, &b, &a));
+  r_assert (!r_mpint_expmod_ct (&b, &b, &b, &a, 2));
+  r_assert (!r_mpint_exp (&a, &a, 3));
+  r_mpint_clear (&a);
+
+  /* The product fits a modulus this wide, the reduction doesn't. */
+  r_mpint_init_binary (&a, buf, 0x8001 * sizeof (rmpint_digit));
+  r_assert (!r_mpint_expmod (&b, &b, &b, &a));
+  r_assert (!r_mpint_expmod_ct (&b, &b, &b, &a, 2));
+
+  r_mpint_clear (&a);
+  r_mpint_clear (&b);
+  r_free (buf);
+}
+RTEST_END;

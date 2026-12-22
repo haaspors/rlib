@@ -44,12 +44,15 @@ r_mpint_montgomery_reduce (rmpint * a, const rmpint * m, rmpint_digit mp)
 {
   rmpint_digit * cptr, mu;
   rmpint c;
-  int x, y;
+  int x, y, used = 2*r_mpint_digits_used (m)+1;
 
-  r_mpint_init_size (&c, 2*r_mpint_digits_used (m)+1);
+  if (R_UNLIKELY (used > RMPINT_MAX_DIGITS))
+    return FALSE;
+
+  r_mpint_init_size (&c, (ruint16)used);
   r_mpint_set (&c, a);
   /* Carries land above a's top digit; get_digit would read them as 0. */
-  c.dig_used = MAX (c.dig_used, 2*r_mpint_digits_used (m)+1);
+  c.dig_used = (ruint16)MAX (c.dig_used, used);
 
   for (x = 0; x < r_mpint_digits_used (m); x++) {
     rmpint_digit carry = 0;
@@ -149,7 +152,8 @@ r_mpint_montgomery_reduce_ct_into (rmpint * a, const rmpint * m,
    * holds a value v in [0, 2m). Move it down without going through
    * r_mpint_shr_digit (which clamps and so reports a value-dependent
    * dig_used). */
-  r_mpint_ensure_digits (a, n + 1);
+  if (!r_mpint_ensure_digits (a, n + 1))
+    return FALSE;
   for (x = 0; x < n + 1; x++)
     a->data[x] = c->data[n + x];
   for (x = n + 1; x < a->dig_alloc; x++)
@@ -211,10 +215,10 @@ r_mpint_montgomery_reduce_ct (rmpint * a, const rmpint * m, rmpint_digit mp)
   if (R_UNLIKELY (a == NULL || m == NULL))
     return FALSE;
   n = r_mpint_digits_used (m);
-  if (R_UNLIKELY (n == 0))
+  if (R_UNLIKELY (n == 0 || 2 * n + 1 > RMPINT_MAX_DIGITS))
     return FALSE;
 
-  r_mpint_init_size (&c, 2 * n + 1);
+  r_mpint_init_size (&c, (ruint16)(2 * n + 1));
   ok = r_mpint_montgomery_reduce_ct_into (a, m, mp, &c);
   r_mpint_clear (&c);
   return ok;
@@ -228,7 +232,8 @@ r_mpint_montgomery_normalize (rmpint * a, const rmpint * m)
   r_mpint_set_u32 (a, 1);
   if (r_mpint_digits_used (m) > 1) {
     bits = r_mpint_bits_used (m);
-    r_mpint_shl (a, a, bits - 1);
+    if (!r_mpint_shl (a, a, bits - 1))
+      return FALSE;
 
     bits %= (sizeof (rmpint_digit) * 8);
     if (!bits) bits = (sizeof (rmpint_digit) * 8);
@@ -238,7 +243,8 @@ r_mpint_montgomery_normalize (rmpint * a, const rmpint * m)
   }
 
   for (; bits < (int)(sizeof (rmpint_digit) * 8); bits++) {
-    r_mpint_shl (a, a, 1);
+    if (!r_mpint_shl (a, a, 1))
+      return FALSE;
     if (r_mpint_ucmp (a, m) >= 0)
       r_mpint_sub_unsigned (a, a, m);
   }

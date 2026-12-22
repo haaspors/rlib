@@ -291,6 +291,33 @@ RTEST (rasn1der, parse_integer_mpint_negative, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rasn1der, parse_integer_mpint_too_large, RTEST_FAST)
+{
+  /* 262148 content octets, whose digit count wraps to 1 in 16 bits. */
+  static const ruint8 hdr[] = { 0x02, 0x83, 0x04, 0x00, 0x04 };
+  const rsize size = sizeof (hdr) + 262148;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  ruint8 * data;
+  rmpint v;
+
+  r_assert_cmpptr ((data = r_malloc (size)), !=, NULL);
+  r_memset (data, 0x7f, size);
+  r_memcpy (data, hdr, sizeof (hdr));
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, data, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpuint (tlv.len, ==, 262148);
+
+  r_mpint_init (&v);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_integer_mpint (&tlv, &v), ==, R_ASN1_DECODER_OVERFLOW);
+  r_mpint_clear (&v);
+
+  r_asn1_bin_decoder_unref (dec);
+  r_free (data);
+}
+RTEST_END;
+
 RTEST (rasn1der, parse_time_out_of_range, RTEST_FAST)
 {
   /* Hour, minute, second, and timezone offset components have spec
