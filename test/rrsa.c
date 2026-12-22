@@ -1291,6 +1291,54 @@ r_test_rsa_1024_key_new (void)
   return key;
 }
 
+RTEST (rrsa, crt_primes_too_wide, RTEST_FAST)
+{
+  /* Each prime fits a field element, but the product doesn't. */
+  static const rsize sizes[] = { 516, 1028 };
+  ruint8 * wide, out[sizeof (rsa_encrypted)], expected[sizeof (rsa_encrypted)];
+  RCryptoKey * plain, * key;
+  rmpint n, e, d, x;
+  rsize i, size;
+
+  r_mpint_init (&n);
+  r_mpint_init (&e);
+  r_mpint_init (&d);
+  r_assert_cmpptr ((plain = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert (r_rsa_pub_key_get_n (plain, &n));
+  r_assert (r_rsa_pub_key_get_e (plain, &e));
+  r_assert (r_rsa_priv_key_get_d (plain, &d));
+  size = sizeof (expected);
+  r_assert_cmpint (r_rsa_raw_decrypt (plain, rsa_encrypted, sizeof (rsa_encrypted),
+        expected, &size), ==, R_CRYPTO_OK);
+
+  for (i = 0; i < R_N_ELEMENTS (sizes); i++) {
+    r_assert_cmpptr ((wide = r_malloc (sizes[i])), !=, NULL);
+    r_memset (wide, 0xff, sizes[i]);
+    r_mpint_init_binary (&x, wide, sizes[i]);
+    r_free (wide);
+
+    r_assert_cmpptr ((key = r_rsa_priv_key_new_full (0, &n, &e, &d,
+            &x, &x, &x, &x, &x)), !=, NULL);
+    size = sizeof (out);
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+    r_assert_cmpint (r_rsa_raw_decrypt (key, rsa_encrypted, sizeof (rsa_encrypted),
+          out, &size), !=, R_CRYPTO_OK);
+#else
+    r_assert_cmpint (r_rsa_raw_decrypt (key, rsa_encrypted, sizeof (rsa_encrypted),
+          out, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpmem (out, ==, expected, sizeof (expected));
+#endif
+    r_crypto_key_unref (key);
+    r_mpint_clear (&x);
+  }
+
+  r_crypto_key_unref (plain);
+  r_mpint_clear (&n);
+  r_mpint_clear (&e);
+  r_mpint_clear (&d);
+}
+RTEST_END;
+
 RTEST (rrsa, tiny_modulus_and_oversized_signature, RTEST_FAST)
 {
   ruint8 buf[48] = { 1 }, out[64], n[8] = { 0xc0, 0, 0, 0, 0, 0, 0, 0x0b }, e[1] = { 3 };
