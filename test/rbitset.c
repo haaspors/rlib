@@ -89,6 +89,27 @@ RTEST (rbitset, new_from_binary, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rbitset, new_from_binary_multiple_words, RTEST_FAST)
+{
+  static const ruint8 data[] = {
+    0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+    0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01
+  };
+  RBitset * bitset;
+
+  r_assert_cmpptr ((bitset = r_bitset_new_from_binary (data, sizeof (data))), !=, NULL);
+  r_assert_cmpuint (bitset->bits, ==, sizeof (data) * 8);
+  r_assert_cmpuint (r_bitset_popcount (bitset), ==, 5);
+  r_assert (r_bitset_is_bit_set (bitset,   0));
+  r_assert (r_bitset_is_bit_set (bitset,  62));
+  r_assert (r_bitset_is_bit_set (bitset,  65));
+  r_assert (r_bitset_is_bit_set (bitset, 128));
+  r_assert (r_bitset_is_bit_set (bitset, 135));
+
+  r_free (bitset);
+}
+RTEST_END;
+
 RTEST (rbitset, copy, RTEST_FAST)
 {
   RBitset * a, * b, * c;

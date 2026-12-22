@@ -46,24 +46,10 @@ r_bitset_new_from_binary (rconstpointer data, rsize size)
 
   if (r_bitset_init_heap (ret, size * 8)) {
     const ruint8 * src = data;
-    ruint8 * dst;
 
-#if R_BYTE_ORDER == R_LITTLE_ENDIAN
-    dst = (ruint8 *)(rpointer)ret->data;
     while (size-- > 0)
-      dst[size] = *src++;
-#else
-    dst = (ruint8 *)(rpointer)&ret->data[ret->words - 1];
-    size %= R_BSWORD_BYTES;
-    while (size > 0)
-      dst[R_BSWORD_BYTES - 1 - size--] = *src++;
-    dst -= R_BSWORD_BYTES;
-    while (dst >= (ruint8 *)(rpointer)ret->data) {
-      r_memcpy (dst, src, R_BSWORD_BYTES);
-      src -= R_BSWORD_BYTES;
-      dst -= R_BSWORD_BYTES;
-    }
-#endif
+      ret->data[size / R_BSWORD_BYTES] |=
+        (rbsword)*src++ << (size % R_BSWORD_BYTES * 8);
   }
 
   return ret;
