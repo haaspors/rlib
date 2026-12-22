@@ -214,6 +214,10 @@ R_API rboolean r_rsa_priv_key_get_qp (const RCryptoKey * key, rmpint * qp);
  * Use OAEP (@ref r_rsa_oaep_encrypt) or PKCS#1 v1.5
  * (@ref r_rsa_pkcs1v1_5_encrypt) unless you're building padding
  * yourself.
+ *
+ * @p size must be the length of the modulus in bytes, rounded up, and
+ * @p data a big-endian integer in [1, n-1]; larger values are refused with
+ * @c R_CRYPTO_INVAL, not reduced.
  */
 R_API RCryptoResult r_rsa_raw_encrypt (const RCryptoKey * key, RPrng * prng,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize);
@@ -221,7 +225,8 @@ R_API RCryptoResult r_rsa_raw_encrypt (const RCryptoKey * key, RPrng * prng,
 /**
  * @brief Textbook RSA decryption: @c out = c^d mod n.
  *
- * @warning No padding-check. See the warning on @ref r_rsa_raw_encrypt.
+ * @warning No padding-check. See the warning on @ref r_rsa_raw_encrypt,
+ * which also describes the operand.
  */
 R_API RCryptoResult r_rsa_raw_decrypt (const RCryptoKey * key,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize);
