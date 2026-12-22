@@ -313,6 +313,10 @@ R_API_HIDDEN const REccOps * r_ecc_builtin_ops (void);
  * buffer and reports a bad encoding as VERIFY_FAILED. Any op may also
  * fail with the primitive's error. PSS uses MGF1 with mdtype and a salt
  * of hlen bytes.
+ * For OAEP the front-end has checked that m, or any message at all, fits
+ * with the digest, and m or the label may alias the output. decrypt
+ * reports every bad encoding as INVALID_PADDING, with nothing to tell
+ * them apart, and otherwise behaves as for PKCS#1 v1.5.
  * Every op may ignore prng, which otherwise draws blinding and padding.
  * generate makes a key of exactly bits with public exponent e into the
  * initialised k; it may ignore prng, and FALSE means no key. */
@@ -337,6 +341,14 @@ typedef struct {
   rmpint * qp;
 } RRsaKeyGen;
 
+/* mdtype and mgf1 are valid digest types; label may be NULL when empty. */
+typedef struct {
+  RMsgDigestType mdtype;
+  RMsgDigestType mgf1;
+  const ruint8 * label;
+  rsize labelsize;
+} RRsaOaepParams;
+
 typedef struct {
   RCryptoKeyBackend base;
   rboolean (*generate) (rsize bits, const rmpint * e, RPrng * prng,
@@ -359,6 +371,12 @@ typedef struct {
       ruint8 * sig, rsize size);
   RCryptoResult (*pss_verify) (rconstpointer state, RMsgDigestType mdtype,
       const ruint8 * hash, rsize hlen, const ruint8 * sig, rsize size);
+  RCryptoResult (*oaep_encrypt) (rconstpointer state, RPrng * prng,
+      const RRsaOaepParams * oaep, const ruint8 * m, rsize msize,
+      ruint8 * out, rsize size);
+  RCryptoResult (*oaep_decrypt) (rconstpointer state,
+      const RRsaOaepParams * oaep, const ruint8 * in, rsize size,
+      ruint8 * out, rsize * outsize);
 } RRsaOps;
 
 #ifdef R_CRYPTO_BACKEND_OPENSSL

@@ -83,7 +83,7 @@ R_BEGIN_DECLS
 typedef enum {
   R_RSA_PADDING_UNKNOWN       = -1,
   R_RSA_PADDING_PKCS1_V15     = 0, /**< RSAES-PKCS1-v1_5 + RSASSA-PKCS1-v1_5. */
-  R_RSA_PADDING_PKCS1_V21     = 1, /**< RSAES-OAEP + RSASSA-PSS. */
+  R_RSA_PADDING_PKCS1_V21     = 1, /**< RSAES-OAEP (see @ref r_rsa_oaep_encrypt) + RSASSA-PSS. */
 } RRsaPadding;
 
 /**
@@ -232,18 +232,124 @@ R_API RCryptoResult r_rsa_raw_decrypt (const RCryptoKey * key,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize);
 
 /**
- * @brief RSAES-OAEP encryption (PKCS#1 v2.x).
+ * @brief RSAES-OAEP encryption with the default parameters (RFC 8017,
+ * section 7.1.1).
  *
- * Authenticated, randomised padding. Preferred over PKCS#1 v1.5 for
- * any new protocol that needs RSA-based encryption.
+ * Randomised padding, preferred over PKCS#1 v1.5 for any new protocol
+ * that needs RSA-based encryption. It doesn't authenticate the sender:
+ * anyone with the public key can encrypt.
+ *
+ * The defaults are those of RFC 8017, appendix A.2.1: SHA-1 for both
+ * the label digest and MGF1, and an empty label. OAEP doesn't depend on
+ * the collision resistance SHA-1 has lost, but a peer that expects
+ * another digest can't decrypt the result; use
+ * @ref r_rsa_oaep_encrypt_full to choose the parameters.
+ *
+ * @param key Public or private RSA key.
+ * @param prng Cryptographically secure PRNG for the seed.
+ * @param data Message; may be @c NULL if @p size is 0, and may alias
+ * @p out.
+ * @param size Length of @p data, at most the modulus length less 42.
+ * @param out Destination for the ciphertext.
+ * @param outsize In: capacity of @p out, at least the modulus length;
+ * out: bytes written.
+ * @return As for @ref r_rsa_oaep_encrypt_full.
+ *
+ * @note The OpenSSL crypto backend draws the seed from its own generator
+ * and ignores @p prng.
  */
 R_API RCryptoResult r_rsa_oaep_encrypt (const RCryptoKey * key, RPrng * prng,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize);
 
 /**
- * @brief RSAES-OAEP decryption (PKCS#1 v2.x).
+ * @brief RSAES-OAEP decryption with the default parameters (RFC 8017,
+ * section 7.1.2).
+ *
+ * Counterpart to @ref r_rsa_oaep_encrypt with the same defaults. Bad
+ * ciphertexts are treated as in @ref r_rsa_oaep_decrypt_full.
+ *
+ * @param key Private RSA key.
+ * @param data Ciphertext bytes; may alias @p out.
+ * @param size Length of @p data, must equal the modulus byte length.
+ * @param out Destination for the message.
+ * @param outsize In: capacity of @p out; out: bytes written, which is 0
+ * for an empty message.
+ * @return As for @ref r_rsa_oaep_decrypt_full.
  */
 R_API RCryptoResult r_rsa_oaep_decrypt (const RCryptoKey * key,
+    rconstpointer data, rsize size, ruint8 * out, rsize * outsize);
+
+/**
+ * @brief RSAES-OAEP encryption with chosen parameters (RFC 8017,
+ * section 7.1.1).
+ *
+ * Both sides must use the same @p mdtype, @p mgf1 and label. The two
+ * digests are usually the same; some implementations keep SHA-1 for MGF1
+ * when the digest is SHA-256, so they are separate here.
+ *
+ * @param key Public or private RSA key.
+ * @param prng Cryptographically secure PRNG for the seed.
+ * @param mdtype Digest for the label.
+ * @param mgf1 Digest for the MGF1 mask-generation function.
+ * @param label Label to bind to the message; not secret and not sent.
+ * May be @c NULL if @p labelsize is 0.
+ * @param labelsize Length of @p label.
+ * @param data Message; may be @c NULL if @p size is 0, and may alias
+ * @p out.
+ * @param size Length of @p data, at most <tt>k - 2 * hLen - 2</tt> for a
+ * modulus of @c k bytes and an @p mdtype digest of @c hLen bytes.
+ * @param out Destination for the ciphertext.
+ * @param outsize In: capacity of @p out, at least the modulus length;
+ * out: bytes written.
+ *
+ * @retval R_CRYPTO_WRONG_SIZE The message is too long for the key and
+ * digest, or the key is too short for the digest.
+ * @retval R_CRYPTO_BUFFER_TOO_SMALL @p out can't hold the ciphertext.
+ * @retval R_CRYPTO_NOT_AVAILABLE The crypto backend doesn't support the
+ * key or a digest.
+ *
+ * @note The OpenSSL crypto backend draws the seed from its own generator
+ * and ignores @p prng.
+ */
+R_API RCryptoResult r_rsa_oaep_encrypt_full (const RCryptoKey * key, RPrng * prng,
+    RMsgDigestType mdtype, RMsgDigestType mgf1,
+    rconstpointer label, rsize labelsize,
+    rconstpointer data, rsize size, ruint8 * out, rsize * outsize);
+
+/**
+ * @brief RSAES-OAEP decryption with chosen parameters (RFC 8017,
+ * section 7.1.2).
+ *
+ * A ciphertext that doesn't decrypt, whether it has been altered, was made
+ * for another key or has another label, gives
+ * @c R_CRYPTO_INVALID_PADDING with no hint of the reason: an attacker who
+ * can tell the reasons apart can recover the message of any ciphertext.
+ * @p out holds no plaintext unless the result is @c R_CRYPTO_OK.
+ *
+ * @param key Private RSA key.
+ * @param mdtype Digest for the label.
+ * @param mgf1 Digest for the MGF1 mask-generation function.
+ * @param label Label the message was encrypted with. May be @c NULL if
+ * @p labelsize is 0.
+ * @param labelsize Length of @p label.
+ * @param data Ciphertext bytes; may alias @p out.
+ * @param size Length of @p data, must equal the modulus byte length.
+ * @param out Destination for the message.
+ * @param outsize In: capacity of @p out; out: bytes written, which is 0
+ * for an empty message.
+ *
+ * @retval R_CRYPTO_INVALID_PADDING The ciphertext doesn't decrypt with
+ * this key and these parameters.
+ * @retval R_CRYPTO_WRONG_SIZE @p size isn't the modulus length, or the
+ * key is too short for the digest.
+ * @retval R_CRYPTO_BUFFER_TOO_SMALL The message is valid but longer than
+ * @p out.
+ * @retval R_CRYPTO_NOT_AVAILABLE The crypto backend doesn't support the
+ * key or a digest.
+ */
+R_API RCryptoResult r_rsa_oaep_decrypt_full (const RCryptoKey * key,
+    RMsgDigestType mdtype, RMsgDigestType mgf1,
+    rconstpointer label, rsize labelsize,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize);
 
 /**
