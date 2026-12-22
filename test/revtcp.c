@@ -778,6 +778,20 @@ r_test_conn_run (RTestConn * c, ruint n)
     r_ev_loop_run (c->loop, R_EV_LOOP_RUN_NOWAIT);
 }
 
+#define RTEST_BLOCKING_SEND_SIZE    (2 * 1024 * 1024)
+
+/* Queue more than the socket buffers of a loopback connection hold. */
+static void
+r_test_conn_block_send (RTestConn * c)
+{
+  ruint i;
+
+  for (i = 0; i < 8; i++)
+    r_assert (r_ev_tcp_send_take (c->conn, r_malloc0 (RTEST_BLOCKING_SEND_SIZE),
+          RTEST_BLOCKING_SEND_SIZE, NULL, NULL, NULL));
+  r_test_conn_run (c, 4);
+}
+
 static void
 timer_fired (rpointer data, REvLoop * loop)
 {
@@ -800,6 +814,34 @@ RTEST (revtcp, recv_stop_after_socket_close, RTEST_FAST | RTEST_SYSTEM)
   r_assert (r_ev_loop_add_callback (c.loop, FALSE, timer_fired, &fired, NULL));
   r_test_conn_run (&c, 1);
   r_assert (fired);
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+
+static void
+abort_on_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  (void) buf;
+  *((rboolean *)data) = TRUE;
+  r_assert (r_ev_tcp_abort (evtcp, NULL, NULL, NULL));
+}
+
+/* Aborting removes the watcher waiting to send, which is next in line for the
+ * event being handled. */
+RTEST (revtcp, abort_in_recv_with_send_blocked, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  rboolean aborted = FALSE;
+  rsize sent;
+
+  r_test_conn_init (&c);
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, abort_on_recv, &aborted, NULL));
+  r_test_conn_block_send (&c);
+
+  r_assert_cmpint (r_socket_send (c.peer, (const ruint8 *)"x", 1, &sent), ==, R_SOCKET_OK);
+  while (!aborted)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+
   r_test_conn_clear (&c);
 }
 RTEST_END;
@@ -844,6 +886,39 @@ RTEST (revtcp, recv_reset_while_stopped, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 #endif
+
+typedef struct {
+  REvTCP * evtcp;
+  ruint count;
+} RTestStopNotify;
+
+static void
+stop_in_notify (rpointer data)
+{
+  RTestStopNotify * n = data;
+
+  n->count++;
+  r_ev_tcp_recv_stop (n->evtcp);
+}
+
+/* The notify for the receive data may itself stop receiving. */
+RTEST (revtcp, recv_stop_in_notify, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestStopNotify n = { NULL, 0 };
+
+  r_test_conn_init (&c);
+  n.evtcp = c.conn;
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, data_counted, &n, stop_in_notify));
+  r_test_conn_run (&c, 1);
+  r_assert (r_ev_tcp_recv_stop (c.conn));
+  r_test_conn_run (&c, 2);
+
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, data_counted, &n, stop_in_notify));
+  r_test_conn_clear (&c);
+  r_assert_cmpuint (n.count, ==, 2);
+}
+RTEST_END;
 
 /* A connection that arrives just before the listener closes must not reach the
  * callback, nor keep the loop alive. */

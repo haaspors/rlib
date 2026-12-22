@@ -157,6 +157,18 @@ r_ev_tcp_free (REvTCP * evtcp)
   r_free (evtcp);
 }
 
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
+/* Forget the watcher before stopping it, as its datanotify may call back in. */
+static rboolean
+r_ev_tcp_stop_iocb (REvTCP * evtcp, rpointer * iocb_ctx)
+{
+  rpointer ctx = *iocb_ctx;
+
+  *iocb_ctx = NULL;
+  return r_ev_io_stop (&evtcp->evio, ctx);
+}
+#endif
+
 /* Finish a graceful close once its send queue has drained (defined with the
  * close API below; called from the send-completion paths above it). */
 static void r_ev_tcp_finalize_close (REvTCP * evtcp);
@@ -624,6 +636,9 @@ static rboolean
 r_ev_tcp_teardown (REvTCP * evtcp, REvIOFunc close_cb, rpointer data,
     RDestroyNotify datanotify)
 {
+  rboolean ret;
+
+  r_ev_tcp_ref (evtcp);
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
   /* Cancel every in-flight overlapped op on the socket; each completes with
    * ERROR_OPERATION_ABORTED, drops its ref, and the socket is finally closed
@@ -633,22 +648,15 @@ r_ev_tcp_teardown (REvTCP * evtcp, REvIOFunc close_cb, rpointer data,
 #else
   r_ev_tcp_recv_stop (evtcp);
 
-  if (evtcp->send_iocb_ctx != NULL) {
-    r_ev_io_stop (&evtcp->evio, evtcp->send_iocb_ctx);
-    evtcp->send_iocb_ctx = NULL;
-  }
-  if (evtcp->connect_iocb_ctx != NULL) {
-    r_ev_io_stop (&evtcp->evio, evtcp->connect_iocb_ctx);
-    evtcp->connect_iocb_ctx = NULL;
-  }
-  if (evtcp->listen_iocb_ctx != NULL) {
-    r_ev_io_stop (&evtcp->evio, evtcp->listen_iocb_ctx);
-    evtcp->listen_iocb_ctx = NULL;
-  }
+  r_ev_tcp_stop_iocb (evtcp, &evtcp->send_iocb_ctx);
+  r_ev_tcp_stop_iocb (evtcp, &evtcp->connect_iocb_ctx);
+  r_ev_tcp_stop_iocb (evtcp, &evtcp->listen_iocb_ctx);
 #endif
 
   evtcp->evio.flags |= R_EV_IO_CLOSED;
-  return r_ev_io_close ((REvIO *)evtcp, close_cb, data, datanotify);
+  ret = r_ev_io_close ((REvIO *)evtcp, close_cb, data, datanotify);
+  r_ev_tcp_unref (evtcp);
+  return ret;
 }
 
 /* Deferred half of the graceful close: runs as a loop callback so the watch
@@ -1217,12 +1225,7 @@ r_ev_tcp_recv_stop (REvTCP * evtcp)
     CancelIoEx ((HANDLE) evtcp->socket->handle, &evtcp->iocp_recv.overlapped);
   return TRUE;
 #else
-  rboolean ret;
-
-  ret = r_ev_io_stop (&evtcp->evio, evtcp->recv_iocb_ctx);
-  evtcp->recv_iocb_ctx = NULL;
-
-  return ret;
+  return r_ev_tcp_stop_iocb (evtcp, &evtcp->recv_iocb_ctx);
 #endif
 }
 
