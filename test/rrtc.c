@@ -1,5 +1,6 @@
 #include <rlib/rrtc.h>
 #include <rlib/rcrypto.h>
+#include "failprng.h"
 
 static const rchar pemcert[] =
   "-----BEGIN CERTIFICATE-----\r\n"
@@ -224,6 +225,31 @@ RTEST (rrtc_session, new, RTEST_FAST)
   r_assert_cmpstr (r_rtc_session_get_id (session), ==, "test");
   r_rtc_session_unref (session);
 
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+RTEST (rrtc_session, failing_prng, RTEST_FAST)
+{
+  RPrng * prng;
+  RFailPrng fail;
+  RRtcSession * session;
+  rsize draws;
+
+  for (draws = 0, session = NULL; session == NULL; draws++) {
+    r_assert_cmpptr ((prng = r_fail_prng_new (&fail, draws, TRUE)), !=, NULL);
+    session = r_rtc_session_new (prng);
+    r_assert_cmpint (session != NULL, ==, fail.failed == 0);
+    r_prng_unref (prng);
+  }
+  r_assert_cmpuint (draws, >, 1);
+  r_assert_cmpuint (r_strlen (r_rtc_session_get_id (session)), ==, 64);
+  r_rtc_session_unref (session);
+
+  /* A session that is given its id doesn't need one made. */
+  r_assert_cmpptr ((prng = r_fail_prng_new (&fail, 0, FALSE)), !=, NULL);
+  r_assert_cmpptr ((session = r_rtc_session_new_full ("test", -1, prng)), !=, NULL);
+  r_rtc_session_unref (session);
   r_prng_unref (prng);
 }
 RTEST_END;

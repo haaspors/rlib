@@ -213,31 +213,15 @@ RRtcError
 r_rtc_transport_set_ice_parameters_random (RRtcTransportInfo * trans,
     RPrng * prng, rboolean lite)
 {
-  const rsize usize = 4, psize = 24;
+  rchar ufrag[4], pwd[24];
 
   if (R_UNLIKELY (prng == NULL)) return R_RTC_INVAL;
+  if (!r_prng_fill_base64 (prng, ufrag, sizeof (ufrag)) ||
+      !r_prng_fill_base64 (prng, pwd, sizeof (pwd)))
+    return R_RTC_INCOMPLETE;
 
-  /* ufrag */
-  r_free (trans->rtp.ice.ufrag);
-  trans->rtp.ice.ufrag = r_malloc (usize + 1);
-  r_prng_fill_base64 (prng, trans->rtp.ice.ufrag, usize);
-  trans->rtp.ice.ufrag[usize] = 0;
-
-  /* pwd */
-  r_free (trans->rtp.ice.pwd);
-  trans->rtp.ice.pwd = r_malloc (psize + 1);
-  r_prng_fill_base64 (prng, trans->rtp.ice.pwd, psize);
-  trans->rtp.ice.pwd[psize] = 0;
-
-  r_free (trans->rtcp.ice.ufrag);
-  trans->rtcp.ice.ufrag = r_strdup_size (trans->rtp.ice.ufrag, usize);
-  r_free (trans->rtcp.ice.pwd);
-  trans->rtcp.ice.pwd = r_strdup_size (trans->rtp.ice.pwd, psize);
-
-  trans->rtp.ice.lite = lite;
-  trans->rtcp.ice.lite = lite;
-
-  return R_RTC_OK;
+  return r_rtc_transport_set_ice_parameters (trans,
+      ufrag, sizeof (ufrag), pwd, sizeof (pwd), lite);
 }
 
 RRtcError

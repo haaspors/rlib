@@ -1,4 +1,5 @@
 #include <rlib/rrtc.h>
+#include "failprng.h"
 
 static void
 test_noop_event (rpointer data, rpointer ctx)
@@ -108,6 +109,76 @@ RTEST (rrtcrtptransceiver, set_sender_receiver, RTEST_FAST)
 
   r_rtc_rtp_transceiver_unref (t);
   r_rtc_rtp_sender_unref (sender);
+  r_rtc_crypto_transport_unref (crypto);
+  r_rtc_ice_transport_unref (a);
+  r_rtc_ice_transport_unref (b);
+  r_rtc_session_unref (session);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+static void
+test_count_notify (rpointer data)
+{
+  (*(ruint *)data)++;
+}
+
+/* The ids are random, so none of the three can be made without the generator. */
+RTEST (rrtcrtptransceiver, failing_prng, RTEST_FAST)
+{
+  RPrng * prng;
+  RFailPrng fail;
+  RRtcSession * session;
+  RRtcIceTransport * a, * b;
+  RRtcCryptoTransport * crypto;
+  RRtcRtpTransceiver * t;
+  RRtcRtpReceiver * recv;
+  RRtcRtpSender * send;
+  ruint freed = 0;
+  rsize draws;
+
+  r_assert_cmpptr ((prng = r_fail_prng_new (&fail, 0, TRUE)), !=, NULL);
+  r_assert_cmpptr ((session = r_rtc_session_new_full ("test", -1, prng)), !=, NULL);
+  r_assert_cmpint (r_rtc_ice_transport_create_fake_pair (&a, &b), ==, R_RTC_OK);
+  r_assert_cmpptr ((crypto = r_rtc_session_create_raw_transport (session, a)), !=, NULL);
+
+  /* Failing on its own first draw, a sender or receiver never took data. */
+  r_assert_cmpptr (r_rtc_session_create_rtp_sender (session,
+        R_STR_WITH_SIZE_ARGS ("send"), &test_send_cbs, &freed, test_count_notify,
+        crypto, crypto), ==, NULL);
+  fail.failed = 0;
+  r_assert_cmpptr (r_rtc_session_create_rtp_receiver (session,
+        R_STR_WITH_SIZE_ARGS ("recv"), &test_recv_cbs, &freed, test_count_notify,
+        crypto, crypto), ==, NULL);
+  r_assert_cmpuint (freed, ==, 0);
+
+  for (draws = 0, send = NULL; send == NULL; draws++) {
+    fail.left = draws; fail.failed = 0;
+    send = r_rtc_session_create_rtp_sender (session, R_STR_WITH_SIZE_ARGS ("send"),
+        &test_send_cbs, NULL, NULL, crypto, crypto);
+    r_assert_cmpint (send != NULL, ==, fail.failed == 0);
+  }
+  r_assert_cmpuint (draws, >, 1);
+  r_rtc_rtp_sender_unref (send);
+
+  for (draws = 0, recv = NULL; recv == NULL; draws++) {
+    fail.left = draws; fail.failed = 0;
+    recv = r_rtc_session_create_rtp_receiver (session, R_STR_WITH_SIZE_ARGS ("recv"),
+        &test_recv_cbs, NULL, NULL, crypto, crypto);
+    r_assert_cmpint (recv != NULL, ==, fail.failed == 0);
+  }
+  r_assert_cmpuint (draws, >, 1);
+  r_rtc_rtp_receiver_unref (recv);
+
+  for (draws = 0, t = NULL; t == NULL; draws++) {
+    fail.left = draws; fail.failed = 0;
+    t = r_rtc_session_create_rtp_transceiver (session, R_STR_WITH_SIZE_ARGS ("both"),
+        &test_recv_cbs, &test_send_cbs, NULL, NULL, crypto, crypto);
+    r_assert_cmpint (t != NULL, ==, fail.failed == 0);
+  }
+  r_assert_cmpuint (draws, >, 1);
+  r_rtc_rtp_transceiver_unref (t);
+
   r_rtc_crypto_transport_unref (crypto);
   r_rtc_ice_transport_unref (a);
   r_rtc_ice_transport_unref (b);

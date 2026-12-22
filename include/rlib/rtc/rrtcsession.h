@@ -67,6 +67,10 @@ typedef struct RRtcTransportController RRtcTransportController;
 /**
  * @brief Create a session with explicit @p id (of @p size bytes) using
  * @p prng for random-value generation.
+ *
+ * A session created without an @p id gets a random one, and so do its senders,
+ * receivers and transceivers. Creating any of these returns @c NULL if
+ * @p prng fails.
  */
 R_API RRtcSession * r_rtc_session_new_full (const rchar * id, rssize size,
     RPrng * prng) R_ATTR_MALLOC;

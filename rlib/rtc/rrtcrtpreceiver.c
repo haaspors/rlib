@@ -54,6 +54,12 @@ r_rtc_rtp_receiver_new (RPrng * prng, const rchar * mid, rssize size,
   if (R_UNLIKELY (rtcp == NULL)) rtcp = rtp;
 
   if ((ret = r_mem_new0 (RRtcRtpReceiver)) != NULL) {
+    if (!r_prng_fill_base64 (prng, ret->id, 24)) {
+      r_free (ret);
+      return NULL;
+    }
+    ret->id[24] = 0;
+
     r_ref_init (ret, r_rtc_rtp_receiver_free);
 
     ret->mid = r_strdup_size (mid, size);
@@ -62,9 +68,6 @@ r_rtc_rtp_receiver_new (RPrng * prng, const rchar * mid, rssize size,
     ret->notify = notify;
     ret->rtp = r_rtc_crypto_transport_ref (rtp);
     ret->rtcp = r_rtc_crypto_transport_ref (rtcp);
-
-    r_prng_fill_base64 (prng, ret->id, 24);
-    ret->id[24] = 0;
   }
 
   return ret;
