@@ -3705,6 +3705,33 @@ r_tls_server_try_resume (RTLSServer * server)
   return R_TLS_ERROR_OK;
 }
 
+/* Write the next message of a flight, unless an earlier one failed. One
+ * that isn't needed for this handshake is left out. */
+static RTLSError
+r_tls_server_write_next (RTLSServer * server, RTLSError err,
+    RTLSError (*write) (RTLSServer * server))
+{
+  if (err != R_TLS_ERROR_OK)
+    return err;
+  if ((err = write (server)) == R_TLS_ERROR_OK)
+    server->server.msgseq++;
+  return err != R_TLS_ERROR_NOT_NEEDED ? err : R_TLS_ERROR_OK;
+}
+
+/* End a flight with ChangeCipherSpec and, encrypted, Finished. */
+static RTLSError
+r_tls_server_write_flight_end (RTLSServer * server)
+{
+  RTLSError err;
+
+  /* The session works without a ticket. */
+  if (r_tls_server_write_new_session_ticket (server) == R_TLS_ERROR_OK)
+    server->server.msgseq++;
+  if ((err = r_tls_server_write_change_cipher (server)) == R_TLS_ERROR_OK)
+    server->encrypt = r_tls_server_cipher_encrypt;
+  return r_tls_server_write_next (server, err, r_tls_server_write_finished);
+}
+
 static RTLSError
 r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
 {
@@ -3812,27 +3839,18 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
          * lifetime (RFC 5077), before the ChangeCipherSpec so it is plaintext
          * and folded into the server Finished's transcript. The client answers
          * with its ChangeCipherSpec + Finished. */
-        if (r_tls_server_write_hello (server) == R_TLS_ERROR_OK)
-          server->server.msgseq++;
-        if (r_tls_server_write_new_session_ticket (server) == R_TLS_ERROR_OK)
-          server->server.msgseq++;
-        if (r_tls_server_write_change_cipher (server) == R_TLS_ERROR_OK)
-          server->encrypt = r_tls_server_cipher_encrypt;
-        if (r_tls_server_write_finished (server) == R_TLS_ERROR_OK)
-          server->server.msgseq++;
-        break;
+        err = r_tls_server_write_next (server, err, r_tls_server_write_hello);
+        if (err == R_TLS_ERROR_OK)
+          err = r_tls_server_write_flight_end (server);
+      } else {
+        err = r_tls_server_write_next (server, err, r_tls_server_write_hello);
+        err = r_tls_server_write_next (server, err, r_tls_server_write_certificate);
+        err = r_tls_server_write_next (server, err, r_tls_server_write_key_exchange);
+        err = r_tls_server_write_next (server, err, r_tls_server_write_cert_req);
+        err = r_tls_server_write_next (server, err, r_tls_server_write_hello_done);
       }
-
-      if (r_tls_server_write_hello (server) == R_TLS_ERROR_OK)
-        server->server.msgseq++;
-      if (r_tls_server_write_certificate (server) == R_TLS_ERROR_OK)
-        server->server.msgseq++;
-      if (r_tls_server_write_key_exchange (server) == R_TLS_ERROR_OK)
-        server->server.msgseq++;
-      if (r_tls_server_write_cert_req (server) == R_TLS_ERROR_OK)
-        server->server.msgseq++;
-      if (r_tls_server_write_hello_done (server) == R_TLS_ERROR_OK)
-        server->server.msgseq++;
+      if (err != R_TLS_ERROR_OK)
+        r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
       break;
     default:
       r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
@@ -4051,15 +4069,10 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
 
       /* On a resumed handshake the server already sent its flight (Finished
        * first) from state_hello; here it only verifies the client Finished. */
-      if (!server->resumed) {
-        if (r_tls_server_write_new_session_ticket (server) == R_TLS_ERROR_OK)
-          server->server.msgseq++;
-        if (r_tls_server_write_change_cipher (server) == R_TLS_ERROR_OK) {
-          /* enable cipher */
-          server->encrypt = r_tls_server_cipher_encrypt;
-        }
-        if (r_tls_server_write_finished (server) == R_TLS_ERROR_OK)
-          server->server.msgseq++;
+      if (!server->resumed &&
+          (err = r_tls_server_write_flight_end (server)) != R_TLS_ERROR_OK) {
+        r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+        break;
       }
 
       r_msg_digest_free (server->hshash);

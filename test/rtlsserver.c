@@ -1,5 +1,6 @@
 #include <rlib/rnet.h>
 #include <rlib/rcrypto.h>
+#include "failprng.h"
 
 const rchar testcertpem[] =
   "-----BEGIN CERTIFICATE-----\r\n"
@@ -2519,6 +2520,49 @@ RTEST_F (rtlsserver, tls_session_resume, RTEST_FAST)
 
   r_free (ticket);
   r_tls_server_unref (srv2);
+}
+RTEST_END;
+
+/* Move the point where the server's generator fails, for good or just once,
+ * through a resumption: each time it must stop and report it. */
+RTEST_F (rtlsserver, tls_session_resume_failing_prng, RTEST_FAST)
+{
+  RTLSServer * srv2;
+  RFailPrng fail;
+  RPrng * prng;
+  ruint8 ms[48], crand[R_TLS_HELLO_RANDOM_BYTES], * ticket = NULL, ch[512];
+  rsize ticketlen = 0, chlen, draws;
+  int once;
+
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server,
+        fixture->ticket_keys), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout,
+      ms, &ticket, &ticketlen);
+  r_assert_cmpuint (ticketlen, >, 0);
+  chlen = r_test_tls_build_client_hello (fixture->prng, ch, sizeof (ch),
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, ticket, ticketlen, crand);
+
+  for (once = 0; once <= 1; once++) {
+    for (draws = 0, fail.failed = 1; fail.failed > 0; draws++) {
+      r_queue_clear (&fixture->qout, r_buffer_unref);
+      fixture->got_error = FALSE;
+      r_assert_cmpptr ((srv2 = r_test_tls_server_new_cfg (fixture)), !=, NULL);
+      r_assert_cmpint (r_tls_server_set_session_ticket_keys (srv2, fixture->ticket_keys),
+          ==, R_TLS_ERROR_OK);
+      prng = r_fail_prng_new (&fail, draws, once);
+      r_assert_cmpint (r_tls_server_start (srv2, fixture->evloop, prng), ==, R_TLS_ERROR_OK);
+      r_prng_unref (prng);
+
+      r_test_tls_server_feed (srv2, ch, chlen);
+      r_assert_cmpint (fixture->got_error, ==, fail.failed > 0);
+      r_tls_server_unref (srv2);
+    }
+    r_assert_cmpuint (draws, >, 1);
+  }
+
+  r_free (ticket);
 }
 RTEST_END;
 
