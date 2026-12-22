@@ -398,7 +398,8 @@ r_stun_attr_tlv_parse_xor_address (rconstpointer buf, const RStunAttrTLV * tlv)
         ruint16 port;
         if (tlv->len < 4 + 4) return NULL;
         magic = r_stun_msg_magic_cookie (buf);
-        port = RUINT16_FROM_BE (*(ruint16 *)(&tlv->value[2]) ^ (ruint16)(magic & 0xffff));
+        port = RUINT16_FROM_BE (*(ruint16 *)(&tlv->value[2]) ^
+            *(const ruint16 *)((const ruint8 *)buf + R_STUN_MAGIC_COOKIE_OFFSET));
         ip   = RUINT32_FROM_BE (*(ruint32 *)(&tlv->value[4]) ^ magic);
         ret = r_socket_address_ipv4_new_uint32 (ip, port);
       }
