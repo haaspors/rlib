@@ -319,7 +319,7 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
   struct kevent events[R_EV_LOOP_MAX_EVENTS], * ev;
   struct timespec spec = { 0, 0 }, * pspec;
   int nev = 0;
-  REvIOEvents pending;
+  REvIOEvents pending, add, del;
 
   while ((evio = r_queue_pop (&loop->chg)) != NULL) {
     evio->chglnk = NULL;
@@ -330,18 +330,23 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
       continue;
     }
 
-    pending = evio->events | r_ev_io_get_iocbq_events (evio);
+    pending = r_ev_io_get_iocbq_events (evio);
     R_LOG_DEBUG ("loop %p changes evio "R_EV_IO_FORMAT" %4x->%x",
         loop, R_EV_IO_ARGS (evio), evio->events, pending);
 
-    if (pending & R_EV_IO_READABLE && !(evio->events & R_EV_IO_READABLE))
+    /* Events dropped and wanted again are deleted and added anew: data which
+     * arrived in between will not trigger another edge on the old filter. */
+    del = evio->events & (~pending | evio->dropped);
+    add = pending & (~evio->events | evio->dropped);
+    evio->dropped = 0;
+    if (del & R_EV_IO_READABLE)
+      EV_SET (&events[nev++], evio->handle, EVFILT_READ, EV_DELETE, 0, 0, evio);
+    if (del & R_EV_IO_WRITABLE)
+      EV_SET (&events[nev++], evio->handle, EVFILT_WRITE, EV_DELETE, 0, 0, evio);
+    if (add & R_EV_IO_READABLE)
       EV_SET (&events[nev++], evio->handle, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, evio);
-    else if (evio->events & R_EV_IO_READABLE && !(pending & R_EV_IO_READABLE))
-      EV_SET (&events[nev++], evio->handle, EVFILT_READ, EV_DELETE, 0, 0, evio);
-    if (pending & R_EV_IO_WRITABLE && !(evio->events & R_EV_IO_WRITABLE))
+    if (add & R_EV_IO_WRITABLE)
       EV_SET (&events[nev++], evio->handle, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, evio);
-    else if (evio->events & R_EV_IO_WRITABLE && !(pending & R_EV_IO_WRITABLE))
-      EV_SET (&events[nev++], evio->handle, EVFILT_READ, EV_DELETE, 0, 0, evio);
 
     if ((evio->events = pending) != 0)
       evio->flags |= R_EV_IO_ADDED;
@@ -451,9 +456,9 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
       continue;
     }
 
-    pending = evio->events | r_ev_io_get_iocbq_events (evio);
-    if (R_UNLIKELY (evio->events == pending))
-      continue;
+    /* Don't skip unchanged events: after a stop and start, EPOLL_CTL_MOD reports
+     * data which arrived in between and will not trigger another edge. */
+    pending = r_ev_io_get_iocbq_events (evio);
     R_LOG_DEBUG ("loop %p changes evio "R_EV_IO_FORMAT" %4x->%x",
         loop, R_EV_IO_ARGS (evio), evio->events, pending);
 
@@ -470,7 +475,8 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
     else
       op = EPOLL_CTL_ADD;
 
-    if (epoll_ctl (loop->handle, op, evio->handle, ev) == 0) {
+    /* Failing to remove a handle means that it was closed, which removes it. */
+    if (epoll_ctl (loop->handle, op, evio->handle, ev) == 0 || op == EPOLL_CTL_DEL) {
       evio->events = pending;
       switch (op) {
       case EPOLL_CTL_ADD:
@@ -560,7 +566,7 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
       continue;
     }
 
-    pending = evio->events | r_ev_io_get_iocbq_events (evio);
+    pending = r_ev_io_get_iocbq_events (evio);
     if (R_UNLIKELY (evio->events == pending))
       continue;
     R_LOG_DEBUG ("loop %p changes evio "R_EV_IO_FORMAT" %4x->%x",
@@ -1154,7 +1160,7 @@ r_ev_io_init (REvIO * evio, REvLoop * loop, RIOHandle handle, RDestroyNotify not
   evio->loop = loop;
   evio->alnk = evio->chglnk = NULL;
   evio->handle = handle;
-  evio->events = 0;
+  evio->events = evio->dropped = 0;
   evio->flags = R_EV_IO_FLAGS_NONE;
   evio->iocbq.head = evio->iocbq.tail = NULL;
   evio->iocbq.size = 0;
@@ -1245,6 +1251,7 @@ r_ev_io_stop (REvIO * evio, rpointer ctx)
       evio->alnk = NULL;
     }
 
+    evio->dropped |= evio->events & ~events;
     if (!R_EV_IO_IS_CHANGING (evio) && evio->events != events)
       evio->chglnk = r_queue_push (&evio->loop->chg, evio);
   }
