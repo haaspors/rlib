@@ -65,7 +65,10 @@ r_rtc_session_new_full (const rchar * id, rssize size, RPrng * prng)
     ret->prng = r_prng_ref (prng);
     if (id == NULL || size == 0 || (ret->id = r_strdup_size (id, size)) == NULL) {
       ret->id = r_malloc (64 + 1);
-      r_prng_fill_base64 (prng, ret->id, 64);
+      if (!r_prng_fill_base64 (prng, ret->id, 64)) {
+        r_rtc_session_unref (ret);
+        return NULL;
+      }
       ret->id[64] = 0;
     }
 

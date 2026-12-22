@@ -114,7 +114,12 @@ static inline RRtcTransportInfo * r_rtc_transport_info_new (const rchar * id,
 R_API RRtcError r_rtc_transport_set_ice_parameters (RRtcTransportInfo * trans,
     const rchar * ufrag, rssize usize, const rchar * pwd, rssize psize,
     rboolean lite);
-/** @brief Set random ICE credentials on @p trans using @p prng, with the ICE-@p lite flag. */
+/**
+ * @brief Set random ICE credentials on @p trans using @p prng, with the
+ * ICE-@p lite flag.
+ * @return @ref R_RTC_OK, or @ref R_RTC_INCOMPLETE with @p trans unchanged
+ *   if @p prng failed.
+ */
 R_API RRtcError r_rtc_transport_set_ice_parameters_random (RRtcTransportInfo * trans,
     RPrng * prng, rboolean lite);
 /**

@@ -1,4 +1,5 @@
 #include <rlib/rrtc.h>
+#include "failprng.h"
 
 static const rchar sdp_chrome_webrtc_offer_audio_only[] =
   "v=0\r\n"
@@ -1234,3 +1235,39 @@ RTEST (rrtcsessiondescription, protocol_string, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrtcsessiondescription, random_ice_parameters, RTEST_FAST)
+{
+  RPrng * prng;
+  RFailPrng fail;
+  RRtcTransportInfo * trans;
+  RRtcError err;
+  rsize draws;
+
+  r_assert_cmpptr ((trans = r_rtc_transport_info_new (R_STR_WITH_SIZE_ARGS ("audio"))), !=, NULL);
+  r_assert_cmpint (r_rtc_transport_set_ice_parameters (trans, "joe", -1, "pwd", -1, FALSE), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_transport_set_ice_parameters_random (trans, NULL, TRUE), ==, R_RTC_INVAL);
+
+  for (draws = 0, err = R_RTC_INCOMPLETE; err != R_RTC_OK; draws++) {
+    /* The old ones stay until there are new ones. */
+    r_assert_cmpstr (trans->rtp.ice.ufrag, ==, "joe");
+    r_assert_cmpstr (trans->rtp.ice.pwd, ==, "pwd");
+    r_assert_cmpstr (trans->rtcp.ice.ufrag, ==, "joe");
+    r_assert_cmpstr (trans->rtcp.ice.pwd, ==, "pwd");
+    r_assert (!trans->rtp.ice.lite);
+
+    r_assert_cmpptr ((prng = r_fail_prng_new (&fail, draws, TRUE)), !=, NULL);
+    err = r_rtc_transport_set_ice_parameters_random (trans, prng, TRUE);
+    r_assert_cmpint (err, ==, fail.failed == 0 ? R_RTC_OK : R_RTC_INCOMPLETE);
+    r_prng_unref (prng);
+  }
+  r_assert_cmpuint (draws, >, 2);
+
+  r_assert_cmpuint (r_strlen (trans->rtp.ice.ufrag), ==, 4);
+  r_assert_cmpuint (r_strlen (trans->rtp.ice.pwd), ==, 24);
+  r_assert_cmpstr (trans->rtcp.ice.ufrag, ==, trans->rtp.ice.ufrag);
+  r_assert_cmpstr (trans->rtcp.ice.pwd, ==, trans->rtp.ice.pwd);
+  r_assert (trans->rtp.ice.lite && trans->rtcp.ice.lite);
+
+  r_rtc_transport_info_unref (trans);
+}
+RTEST_END;

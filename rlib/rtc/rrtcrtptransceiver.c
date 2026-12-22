@@ -42,7 +42,10 @@ r_rtc_rtp_transceiver_new (RPrng * prng)
   if ((ret = r_mem_new0 (RRtcRtpTransceiver)) != NULL) {
     r_ref_init (ret, r_rtc_rtp_transceiver_free);
 
-    r_prng_fill_base64 (prng, ret->id, 24);
+    if (!r_prng_fill_base64 (prng, ret->id, 24)) {
+      r_rtc_rtp_transceiver_unref (ret);
+      return NULL;
+    }
     ret->id[24] = 0;
   }
 
