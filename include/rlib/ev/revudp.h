@@ -83,7 +83,13 @@ R_API RSocketAddress * r_ev_udp_get_local_address (const REvUDP * evudp);
 R_API rboolean r_ev_udp_recv_start (REvUDP * evudp,
     REvUDPBufferAllocFunc alloc, REvUDPBufferFunc recv,
     rpointer data, RDestroyNotify datanotify);
-/** @brief Stop receiving. */
+/**
+ * @brief Stop receiving. The callbacks aren't called again. A datagram which
+ * arrives while stopping may be dropped on Windows.
+ *
+ * The @c datanotify given at the start runs here or, on Windows, at the latest
+ * with the next start or when the socket is freed.
+ */
 R_API rboolean r_ev_udp_recv_stop (REvUDP * evudp);
 /**
  * @brief Install a handler for asynchronous socket errors (a failed
