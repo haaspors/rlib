@@ -914,7 +914,7 @@ r_http_server_add_tls_listen_addr (RHttpServer * server, RSocketAddress * addr,
     return FALSE;
   }
 
-  if (server->prng == NULL && (server->prng = r_prng_new_mt ()) == NULL)
+  if (server->prng == NULL && (server->prng = r_prng_new_crypto ()) == NULL)
     return FALSE;
 
   if ((l = r_mem_new (RHttpTLSListener)) == NULL)
