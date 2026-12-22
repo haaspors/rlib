@@ -666,6 +666,71 @@ RTEST (revtcp, recv_stop_with_data_pending, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static RBuffer *
+r_test_alloc_small (rpointer data, REvTCP * evtcp)
+{
+  (void) data;
+  (void) evtcp;
+  return r_buffer_new_alloc (NULL, 3, NULL);
+}
+
+static void
+data_count_and_stop (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  data_count_eos (data, buf, evtcp);
+  r_assert (r_ev_tcp_recv_stop (evtcp));
+}
+
+/* A receive callback that stops must not be called again, and starting again must
+ * deliver the bytes left in the socket even though no more arrive. */
+RTEST (revtcp, recv_stop_in_callback, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RClock * clock;
+  RSocketAddress * addr;
+  REvTCP * server, * servcli = NULL;
+  RSocket * peer;
+  RTestRecvCount rc = { 0, FALSE };
+  rsize sent, i;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_clock_unref (clock);
+
+  r_assert_cmpptr ((server = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_bind (server, addr, TRUE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (server)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (server, 1, new_connection_ready, &servcli, NULL), ==, R_SOCKET_OK);
+  peer = r_test_connect_socket (addr);
+  r_socket_address_unref (addr);
+  while (servcli == NULL)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+
+  r_assert_cmpint (r_socket_send (peer, (const ruint8 *)"foobarbaz", 9, &sent), ==, R_SOCKET_OK);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  for (i = 1; i <= 3; i++) {
+    r_assert (r_ev_tcp_recv_start (servcli, r_test_alloc_small, data_count_and_stop, &rc, NULL));
+    while (rc.bytes < i * 3)
+      r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+    r_assert_cmpuint (rc.bytes, ==, i * 3);
+  }
+  r_assert (!rc.eos);
+
+  r_socket_close (peer);
+  r_socket_unref (peer);
+  r_ev_tcp_close (servcli, NULL, NULL, NULL);
+  r_ev_tcp_close (server, NULL, NULL, NULL);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert (!rc.eos);
+
+  r_ev_tcp_unref (servcli);
+  r_ev_tcp_unref (server);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* An accepted connection whose peer is a plain blocking socket. */
 typedef struct {
   REvLoop * loop;
