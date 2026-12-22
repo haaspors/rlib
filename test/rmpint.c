@@ -914,6 +914,53 @@ RTEST (rmpint, invmod, RTEST_FAST)
 }
 RTEST_END;
 
+#define cmp_sign(x)   (((x) > 0) - ((x) < 0))
+
+/* Every operand sign, against plain integer arithmetic. */
+RTEST (rmpint, negative_operands, RTEST_FAST)
+{
+  rmpint a, b, dst;
+  rint32 x, y, g, t, inv;
+
+  r_mpint_init (&a);
+  r_mpint_init (&b);
+  r_mpint_init (&dst);
+
+  for (x = -30; x <= 30; x++) {
+    for (y = -30; y <= 30; y++) {
+      r_mpint_set_i32 (&a, x);
+      r_mpint_set_i32 (&b, y);
+      r_assert_cmpint (cmp_sign (r_mpint_cmp (&a, &b)), ==, cmp_sign (x - y));
+      r_assert_cmpint (cmp_sign (r_mpint_cmp_i32 (&a, y)), ==, cmp_sign (x - y));
+
+      for (g = ABS (x), t = ABS (y); t != 0; ) {
+        rint32 r = g % t;
+        g = t;
+        t = r;
+      }
+      r_assert (r_mpint_gcd (&dst, &a, &b));
+      r_assert_cmpint (r_mpint_cmp_i32 (&dst, g), ==, 0);
+      if (g != 0) {
+        r_assert (r_mpint_lcm (&dst, &a, &b));
+        r_assert_cmpint (r_mpint_cmp_i32 (&dst, ABS (x * y) / g), ==, 0);
+      }
+
+      if (y <= 0)
+        continue;
+      /* A negative operand gets the negated inverse of its magnitude. */
+      for (inv = y - 1; inv > 0 && (ABS (x) * inv) % y != 1; inv--);
+      r_assert (r_mpint_invmod (&dst, &a, &b));
+      r_assert_cmpint (r_mpint_cmp_i32 (&dst, x < 0 ? -inv : inv), ==, 0);
+      r_assert (!r_mpint_iszero (&dst) || !r_mpint_isneg (&dst));
+    }
+  }
+
+  r_mpint_clear (&a);
+  r_mpint_clear (&b);
+  r_mpint_clear (&dst);
+}
+RTEST_END;
+
 RTEST (rmpint, invmod_of_zero, RTEST_FAST)
 {
   rmpint a, m, dst;
