@@ -44,7 +44,7 @@
  *    helpers) read straight from the OS CSPRNG (@c getrandom /
  *    @c getentropy, @c CryptGenRandom on Windows, or @c /dev/urandom
  *    as a fallback).
- *  - **Crypto-grade PRNG** — @ref r_prng_new_crypto (a ChaCha20 DRBG)
+ *  - **Crypto-grade PRNG** — @ref r_prng_new_crypto (the crypto backend's DRBG)
  *    and @ref r_prng_new_system (a direct OS pass-through). Use these
  *    for any key, nonce or secret.
  *  - **Statistical PRNGs** — @ref r_prng_new_kiss and
@@ -128,16 +128,16 @@ R_API rboolean r_prng_fill_base64 (RPrng * prng, rchar * buf, rsize size);
 /** @name PRNG constructors
  *  @{ */
 /**
- * @brief Cryptographically-secure PRNG: a ChaCha20 DRBG seeded from
- * the OS entropy source and periodically reseeded.
+ * @brief Cryptographically-secure PRNG from the crypto backend.
  *
  * This is the recommended source for cryptographic keys and nonces.
- * It applies fast key erasure (forward secrecy) and reseeds from the
- * OS after a bounded number of output bytes, combining the throughput
- * of a userspace stream cipher with the unpredictability of the OS
- * entropy pool.
+ * On the builtin backend it is a ChaCha20 DRBG seeded from the OS
+ * entropy source: it applies fast key erasure (forward secrecy) and
+ * reseeds from the OS after a bounded number of output bytes. On the
+ * OpenSSL backend every output comes from OpenSSL's private DRBG.
+ * Either way the process aborts if no secure output can be produced.
  *
- * @return A new PRNG, or @c NULL on allocation / entropy failure.
+ * @return A new PRNG, or @c NULL on allocation failure.
  */
 R_API RPrng * r_prng_new_crypto (void) R_ATTR_MALLOC;
 /**

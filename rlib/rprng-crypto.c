@@ -19,7 +19,6 @@
 #include "config.h"
 #include "rprng-private.h"
 
-#include <rlib/crypto/rchacha20.h>
 #include <rlib/rmem.h>
 
 #include <stdlib.h>
@@ -81,6 +80,72 @@ r_prng_crypto_watch_forks_once (void)
   pthread_once (&g__r_prng_crypto_once, r_prng_crypto_watch_forks);
 #endif
 }
+
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+#include <openssl/rand.h>
+
+/* Output comes from OpenSSL's private DRBG a block at a time, so no key
+ * material lives in the RPrng, and each draw is wiped once handed out.
+ * A forked child must not repeat its parent's unread block, so a fork
+ * discards it. Aborts rather than hand out predictable output. */
+
+#define R_PRNG_CRYPTO_OUT_SIZE      256
+
+typedef struct {
+  ruint8 out[R_PRNG_CRYPTO_OUT_SIZE];
+  rsize outpos;
+  ruint64 process;
+} RPrngCryptoState;
+
+static ruint64
+r_prng_crypto_get (RPrng * prng)
+{
+  RPrngCryptoState * st = (RPrngCryptoState *) prng->data;
+  ruint64 ret = 0, process = r_prng_crypto_process ();
+
+  if (st->outpos + sizeof (ret) > R_PRNG_CRYPTO_OUT_SIZE ||
+      st->process != process) {
+    if (R_UNLIKELY (RAND_priv_bytes (st->out, sizeof (st->out)) != 1))
+      abort ();
+    st->outpos = 0;
+    st->process = process;
+  }
+
+  r_memcpy (&ret, st->out + st->outpos, sizeof (ret));
+  r_memclear_secure (st->out + st->outpos, sizeof (ret));
+  st->outpos += sizeof (ret);
+
+  return ret;
+}
+
+static void
+r_prng_crypto_free (rpointer data)
+{
+  RPrng * prng = data;
+
+  r_memclear_secure (prng->data, sizeof (RPrngCryptoState));
+  r_free (prng);
+}
+
+RPrng *
+r_prng_new_crypto (void)
+{
+  RPrng * ret;
+
+  r_prng_crypto_watch_forks_once ();
+  if ((ret = r_prng_new (r_prng_crypto_get, sizeof (RPrngCryptoState))) != NULL) {
+    RPrngCryptoState * st = (RPrngCryptoState *) ret->data;
+
+    r_memclear (st, sizeof (*st));
+    st->outpos = R_PRNG_CRYPTO_OUT_SIZE;
+    st->process = r_prng_crypto_process ();
+    r_ref_init (ret, r_prng_crypto_free);
+  }
+
+  return ret;
+}
+#else
+#include <rlib/crypto/rchacha20.h>
 
 /* ChaCha20 DRBG with fast key erasure, after D. J. Bernstein's
  * "fast-key-erasure random-number generators" (and the same construction
@@ -196,3 +261,4 @@ r_prng_new_crypto (void)
 
   return ret;
 }
+#endif
