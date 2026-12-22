@@ -379,6 +379,7 @@ RTEST (rcryptopem, dsa_privkey, RTEST_FAST)
   r_mpint_clear (&expected);
 
   r_assert (r_dsa_priv_key_get_x (key, &mpint));
+  r_assert_cmpuint (mpint.flags & R_MPINT_FLAG_SECURE_CLEAR, !=, 0);
   r_mpint_init_str (&expected,
       "0x7f3abcc22e499dbe2e6a366182574eb54b42ad9c4427038c560eb51b5062dc9b",
       NULL, 16);
