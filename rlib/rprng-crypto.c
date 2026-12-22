@@ -24,6 +24,64 @@
 
 #include <stdlib.h>
 
+#if !defined (R_OS_WIN32)
+#include <unistd.h>
+#if defined (R_OS_LINUX) && defined (HAVE_SYS_SYSCALL_H)
+#include <sys/syscall.h>
+#endif
+
+static ruint32 g__r_prng_crypto_forks;
+
+#ifdef HAVE_PTHREAD_H
+#include <pthread.h>
+
+static pthread_once_t g__r_prng_crypto_once = PTHREAD_ONCE_INIT;
+
+static void
+r_prng_crypto_forked (void)
+{
+  g__r_prng_crypto_forks++;
+}
+
+static void
+r_prng_crypto_watch_forks (void)
+{
+  if (pthread_atfork (NULL, NULL, r_prng_crypto_forked) != 0)
+    abort ();
+}
+#endif
+
+/* Tells a child that it must not repeat its parent's output. The fork count
+ * misses a fork that skips the atfork handlers, or a draw from a handler
+ * that runs first; the process id can be reused by a later descendant. */
+static ruint64
+r_prng_crypto_process (void)
+{
+#if defined (R_OS_LINUX) && defined (HAVE_SYS_SYSCALL_H)
+  /* getpid can return an id from before such a fork, as on Android. */
+  ruint32 pid = (ruint32)syscall (SYS_getpid);
+#else
+  ruint32 pid = (ruint32)getpid ();
+#endif
+
+  return ((ruint64)g__r_prng_crypto_forks << 32) | pid;
+}
+#else
+static ruint64
+r_prng_crypto_process (void)
+{
+  return 0;
+}
+#endif
+
+static void
+r_prng_crypto_watch_forks_once (void)
+{
+#if defined (HAVE_PTHREAD_H) && !defined (R_OS_WIN32)
+  pthread_once (&g__r_prng_crypto_once, r_prng_crypto_watch_forks);
+#endif
+}
+
 /* ChaCha20 DRBG with fast key erasure, after D. J. Bernstein's
  * "fast-key-erasure random-number generators" (and the same construction
  * as OpenBSD/Linux arc4random). Each refill runs ChaCha20 over zeros with
@@ -41,6 +99,7 @@ typedef struct {
   ruint8  out[R_PRNG_CRYPTO_OUT_SIZE];
   rsize   outpos;             /* next unused byte in out[] */
   rsize   since_reseed;       /* output bytes produced since last reseed */
+  ruint64 process;
 } RPrngCryptoState;
 
 /* Pull fresh OS entropy and fold it into the key. Aborts on entropy
@@ -87,8 +146,14 @@ static ruint64
 r_prng_crypto_get (RPrng * prng)
 {
   RPrngCryptoState * st = (RPrngCryptoState *) prng->data;
-  ruint64 ret;
+  ruint64 ret = 0, process = r_prng_crypto_process ();
 
+  /* A forked child reseeds rather than repeat its parent's stream. */
+  if (st->process != process) {
+    st->process = process;
+    st->since_reseed = R_PRNG_CRYPTO_RESEED;
+    st->outpos = R_PRNG_CRYPTO_OUT_SIZE;
+  }
   if (st->outpos + sizeof (ret) > R_PRNG_CRYPTO_OUT_SIZE)
     r_prng_crypto_refill (st);
 
@@ -113,10 +178,12 @@ r_prng_new_crypto (void)
 {
   RPrng * ret;
 
+  r_prng_crypto_watch_forks_once ();
   if ((ret = r_prng_new (r_prng_crypto_get, sizeof (RPrngCryptoState))) != NULL) {
     RPrngCryptoState * st = (RPrngCryptoState *) ret->data;
 
     r_memclear (st, sizeof (*st));
+    st->process = r_prng_crypto_process ();
     /* Force a reseed + refill on the first draw. */
     st->since_reseed = R_PRNG_CRYPTO_RESEED;
     st->outpos = R_PRNG_CRYPTO_OUT_SIZE;
