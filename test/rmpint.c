@@ -1641,3 +1641,33 @@ RTEST (rmpint, digit_limit, RTEST_FAST)
   r_free (buf);
 }
 RTEST_END;
+
+RTEST (rmpint, shr_past_the_end, RTEST_FAST)
+{
+  static const ruint32 bits[] = { 65, 97, 64 * 32 + 1, 0x200001, RUINT32_MAX };
+  rmpint a, dst, res;
+  ruint i;
+
+  r_mpint_init_str (&a, "0x3560356035603560", NULL, 16);
+  r_mpint_init (&dst);
+
+  /* Dropping whole digits as well as bits, into a value with a tail. */
+  r_mpint_set_i64 (&dst, -1);
+  r_assert (r_mpint_shr (&dst, &a, 33));
+  r_mpint_init_str (&res, "0x1ab01ab0", NULL, 16);
+  r_assert_cmpint (r_mpint_ucmp (&dst, &res), ==, 0);
+  r_mpint_clear (&res);
+
+  /* 0x200001 bits is 0x10000 digits, 0 in 16 bits. */
+  for (i = 0; i < R_N_ELEMENTS (bits); i++) {
+    r_mpint_set_u32 (&dst, 42);
+    r_assert (r_mpint_shr (&dst, &a, bits[i]));
+    r_assert (r_mpint_iszero (&dst));
+  }
+  r_assert (r_mpint_shr (&a, &a, 65));
+  r_assert (r_mpint_iszero (&a));
+
+  r_mpint_clear (&a);
+  r_mpint_clear (&dst);
+}
+RTEST_END;
