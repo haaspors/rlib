@@ -223,6 +223,7 @@ RTEST (rjson_parser, string_escapes, RTEST_FAST)
   r_assert_cmpint (r_json_scan_ctx_parse_string (&ctx, &str, &endptr), ==, R_JSON_OK);
   r_assert_cmpint (r_str_chunk_cmp (&str, R_STR_WITH_SIZE_ARGS ("\\\"")), ==, 0);
   r_assert_cmpptr (endptr, ==, str.str + 3);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
   r_json_parser_unref (parser);
 
   /* "\\" -- an escaped backslash directly before the closing quote.
@@ -231,6 +232,7 @@ RTEST (rjson_parser, string_escapes, RTEST_FAST)
   r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
   r_assert_cmpint (r_json_scan_ctx_parse_string (&ctx, &str, &endptr), ==, R_JSON_OK);
   r_assert_cmpint (r_str_chunk_cmp (&str, R_STR_WITH_SIZE_ARGS ("\\\\")), ==, 0);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
   r_json_parser_unref (parser);
 
   /* "\" -- the final quote is escaped, so the string is unterminated. */
@@ -238,6 +240,7 @@ RTEST (rjson_parser, string_escapes, RTEST_FAST)
   r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
   r_assert_cmpint (r_json_scan_ctx_parse_string (&ctx, &str, &endptr), ==,
       R_JSON_STRING_NOT_TERMINATED);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
   r_json_parser_unref (parser);
 }
 RTEST_END;

@@ -756,9 +756,10 @@ r_test_http_client_raw_body (const rchar * blob, const rchar * expect_body)
 
   res = r_test_http_send (loop, client, req, addr, &result);
   if (expect_body != NULL && result == R_HTTP_CLIENT_OK) {
-    const rchar * body;
+    rchar * body;
     r_assert_cmpptr (res, !=, NULL);
     r_assert_cmpstr ((body = r_http_response_get_body (res, NULL)), ==, expect_body);
+    r_free (body);
   }
   r_http_request_unref (req);
   if (res != NULL)
@@ -1192,6 +1193,7 @@ RTEST (rhttpclient, keepalive_idle_timeout, RTEST_FAST | RTEST_SYSTEM)
 
   r_thread_join (thread);
   r_thread_unref (thread);
+  r_socket_unref (s.listen);
   r_assert_cmpint (s.connections, ==, 2);   /* eviction forced a reconnect */
 
   r_clock_unref (clock);
