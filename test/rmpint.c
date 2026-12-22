@@ -914,6 +914,30 @@ RTEST (rmpint, invmod, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rmpint, invmod_of_zero, RTEST_FAST)
+{
+  rmpint a, m, dst;
+
+  r_mpint_init (&a);
+  r_mpint_init (&m);
+  r_mpint_init (&dst);
+
+  r_mpint_set_u32 (&m, 7);
+  r_mpint_set_u32 (&dst, 42);
+  r_assert (r_mpint_invmod (&dst, &a, &m));
+  r_assert (r_mpint_iszero (&dst));
+
+  r_mpint_set_u32 (&m, 8);
+  r_mpint_set_u32 (&dst, 42);
+  r_assert (r_mpint_invmod (&dst, &a, &m));
+  r_assert (r_mpint_iszero (&dst));
+
+  r_mpint_clear (&a);
+  r_mpint_clear (&m);
+  r_mpint_clear (&dst);
+}
+RTEST_END;
+
 RTEST (rmpint, expmod, RTEST_FAST)
 {
   rmpint b = R_MPINT_INIT, e = R_MPINT_INIT, m = R_MPINT_INIT, res;
