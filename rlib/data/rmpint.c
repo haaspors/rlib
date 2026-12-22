@@ -1767,6 +1767,11 @@ r_mpint_invmod (rmpint * dst, const rmpint * a, const rmpint * m)
   /* The Bezout coefficients outgrow the operands by a digit. */
   if (R_UNLIKELY (MAX (a->dig_used, m->dig_used) > RMPINT_MAX_DIGITS - 2))
     return FALSE;
+  /* No inverse, and the odd path would subtract zero forever. */
+  if (R_UNLIKELY (dst != NULL && r_mpint_iszero (a))) {
+    r_mpint_zero (dst);
+    return TRUE;
+  }
 
   return r_mpint_isodd (m) ?
     r_mpint_invmod_odd (dst, a, m) : r_mpint_invmod_even (dst, a, m);
