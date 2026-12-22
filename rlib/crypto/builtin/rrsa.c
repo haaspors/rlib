@@ -29,36 +29,57 @@ typedef struct {
   const rmpint * n;
   const rmpint * e;
   const rmpint * d;
+  /* The CRT values, set when crt is. The larger prime is always p, so that
+   * q < 2p: the key's own p and q trade places if they come the other way. */
   const rmpint * p;
   const rmpint * q;
   const rmpint * dp;
   const rmpint * dq;
-  const rmpint * qp;
+  rboolean crt;
 
   /* Per-modulus Montgomery setup consumed by the FE_Big windowed
    * exponentiation in r_rsa_modexp_private, so each private op pays
    * one r_mpint_fe_big_expmod_ct call instead of a per-call setup
-   * chain. ctx_p / r2_p / ctx_q / r2_q are only valid when p and q
-   * are usable (CRT path); have_pq tracks that. */
+   * chain. The p and q ones are only valid when crt is set. */
   RMpintFE_BigMontCtx ctx_n;
   RMpintFE_Big        r2_n;
   RMpintFE_BigMontCtx ctx_p;
   RMpintFE_Big        r2_p;
   RMpintFE_BigMontCtx ctx_q;
   RMpintFE_Big        r2_q;
-  /* Montgomery form of qInv in ctx_p, for the CT CRT recombination. */
+  /* q^-1 mod p in Montgomery form, for the CRT recombination. */
   RMpintFE_Big        qInv_M_p;
-  rboolean have_pq;
 } RRsaBuiltin;
 
-/* Populate the per-modulus FE_Big context cache (ctx_n / r2_n, plus
- * the p / q pair when the CRT primes are present) from n / p / q.
- * Called once the key's fields are final. Returns FALSE on the
- * degenerate cases - empty n, even modulus, or modulus wider than
- * R_MPINT_FE_BIG_MAX_DIGITS - none of which occurs for a real RSA key
- * but guarded so the cache populate chain doesn't silently rot. */
+/* q^-1 mod p as q^(p-2), in constant time. */
+static void
+r_rsa_builtin_invert_q (RRsaBuiltin * pk)
+{
+  RMpintFE_Big q_M, p_2;
+  rmpint e;
+
+  r_mpint_init_secure (&e);
+  r_mpint_sub_i32 (&e, pk->p, 2);
+  r_mpint_fe_big_from_mpint (&p_2, &e, pk->ctx_p.n_digits);
+  r_mpint_clear (&e);
+
+  r_mpint_fe_big_from_mpint (&q_M, pk->q, pk->ctx_p.n_digits);
+  r_mpint_fe_big_mont_in (&q_M, &q_M, &pk->r2_p, &pk->ctx_p);
+  r_mpint_fe_big_invmod_mont (&pk->qInv_M_p, &q_M, &p_2,
+      r_mpint_bits_used (pk->p), &pk->r2_p, &pk->ctx_p);
+
+  r_memclear_secure (&q_M, sizeof (q_M));
+  r_memclear_secure (&p_2, sizeof (p_2));
+}
+
+/* Populate the per-modulus FE_Big context cache (ctx_n / r2_n, plus the
+ * p / q pair for a key with CRT values). Called once the key's fields are
+ * final. Returns FALSE on the degenerate cases - empty n, even modulus, or
+ * modulus wider than R_MPINT_FE_BIG_MAX_DIGITS - none of which occurs for
+ * a real RSA key but guarded so the cache populate chain doesn't silently
+ * rot. */
 static rboolean
-r_rsa_priv_key_precompute_cache (RRsaBuiltin * pk)
+r_rsa_priv_key_precompute_cache (RRsaBuiltin * pk, const RRsaKeyParams * params)
 {
   if (r_mpint_iszero (pk->n))
     return FALSE;
@@ -70,10 +91,19 @@ r_rsa_priv_key_precompute_cache (RRsaBuiltin * pk)
 
   /* The recombination needs room for h * q, which valid primes of a modulus
    * close to the maximum, or any made-up ones, may exceed. */
-  pk->have_pq = !r_mpint_iszero (pk->p) && !r_mpint_iszero (pk->q) &&
-    (ruint)r_mpint_digits_used (pk->p) + r_mpint_digits_used (pk->q) <=
+  pk->crt = !r_mpint_iszero (params->p) && !r_mpint_iszero (params->q) &&
+    !r_mpint_iszero (params->dp) && !r_mpint_iszero (params->dq) &&
+    !r_mpint_iszero (params->qp) &&
+    (ruint)r_mpint_digits_used (params->p) + r_mpint_digits_used (params->q) <=
         R_MPINT_FE_BIG_MAX_DIGITS;
-  if (pk->have_pq) {
+  if (pk->crt) {
+    rboolean swap = r_mpint_bits_used (params->p) < r_mpint_bits_used (params->q);
+
+    pk->p = swap ? params->q : params->p;
+    pk->q = swap ? params->p : params->q;
+    pk->dp = swap ? params->dq : params->dp;
+    pk->dq = swap ? params->dp : params->dq;
+
     if (!r_mpint_fe_big_mont_ctx_init (&pk->ctx_p, pk->p))
       return FALSE;
     if (!r_mpint_fe_big_compute_r_squared (&pk->r2_p, pk->p,
@@ -85,12 +115,11 @@ r_rsa_priv_key_precompute_cache (RRsaBuiltin * pk)
           pk->ctx_q.n_digits))
       return FALSE;
 
-    /* qInv lifts cleanly into ctx_p only if qInv < p (always true:
-     * it's defined as q^-1 mod p, so it's in [0, p)). The lift is one
-     * FE mul_mont per key build, paying off every private op. */
-    if (!r_mpint_iszero (pk->qp)) {
+    if (swap) {
+      r_rsa_builtin_invert_q (pk);
+    } else {
       RMpintFE_Big qInv_fe;
-      r_mpint_fe_big_from_mpint (&qInv_fe, pk->qp, pk->ctx_p.n_digits);
+      r_mpint_fe_big_from_mpint (&qInv_fe, params->qp, pk->ctx_p.n_digits);
       r_mpint_fe_big_mont_in (&pk->qInv_M_p, &qInv_fe, &pk->r2_p, &pk->ctx_p);
       r_memclear_secure (&qInv_fe, sizeof (qInv_fe));
     }
@@ -106,12 +135,7 @@ r_rsa_builtin_setup (rpointer state, const RRsaKeyParams * params)
   pk->n = params->n;
   pk->e = params->e;
   pk->d = params->d;
-  pk->p = params->p;
-  pk->q = params->q;
-  pk->dp = params->dp;
-  pk->dq = params->dq;
-  pk->qp = params->qp;
-  return pk->d == NULL || r_rsa_priv_key_precompute_cache (pk);
+  return pk->d == NULL || r_rsa_priv_key_precompute_cache (pk, params);
 }
 
 static RCryptoResult
@@ -146,106 +170,63 @@ r_rsa_builtin_public_op (rconstpointer state, const ruint8 * data,
  * caps are bit_count of the respective moduli - dP < p, dQ < q,
  * d < n - so the loop counts are bounded by public constants.
  *
- * Residual leak: the CRT post-processing (m2 reduce, subtract, mul
- * by qInv, etc.) still uses variable-time mpint primitives on values
- * that depend on the secret intermediates m1 / m2. Closing that
- * needs CT variants of mpint sub/mul/mod on top of FE_Big - a
- * separate change; the dig_used residual on the expmod itself
- * dominated this codepath's leakage surface. */
+ * The recombination doesn't branch on m1 or m2 either. What still shows is
+ * how many digits the blinded result has. */
 static rboolean
 r_rsa_modexp_private (const RRsaBuiltin * pk, const rmpint * c, rmpint * m)
 {
-  if (pk->have_pq &&
-      !r_mpint_iszero (pk->dp) && !r_mpint_iszero (pk->dq) &&
-      !r_mpint_iszero (pk->qp)) {
-    /* CRT path: ~4x faster than computing c^d mod n directly.
-     *   m1 = c^dp mod p
-     *   m2 = c^dq mod q
-     *   h  = (m1 - m2) * qInv mod p
-     *   m  = m2 + h * q
-     * The CT branch below assumes bits(p) >= bits(q), which is what
-     * keeps q < 2p and lets mod_ct reduce m2 with a single
-     * conditional subtract. */
-    if (r_mpint_bits_used (pk->p) >= r_mpint_bits_used (pk->q)) {
-      RMpintFE_Big m1_fe, m2_fe, m2_p_fe, h_fe, q_fe, m_wide;
-      ruint16 n_p = pk->ctx_p.n_digits;
-      ruint16 n_q = pk->ctx_q.n_digits;
-      rmpint m1, m2;
-      rboolean ok;
+  /* CRT path: ~4x faster than computing c^d mod n directly.
+   *   m1 = c^dp mod p
+   *   m2 = c^dq mod q
+   *   h  = (m1 - m2) * qInv mod p
+   *   m  = m2 + h * q
+   * m2 < q < 2p, so mod_ct reduces it mod p with one conditional
+   * subtract. */
+  RMpintFE_Big m1_fe, m2_fe, m2_p_fe, h_fe, q_fe, m_wide;
+  ruint16 n_p = pk->ctx_p.n_digits;
+  ruint16 n_q = pk->ctx_q.n_digits;
+  rmpint m1, m2;
+  rboolean ok;
 
-      r_mpint_init_secure (&m1);
-      r_mpint_init_secure (&m2);
-
-      ok = r_mpint_fe_big_expmod_ct (&m1, c, pk->dp, pk->p,
-              &pk->ctx_p, &pk->r2_p, r_mpint_bits_used (pk->p))
-        && r_mpint_fe_big_expmod_ct (&m2, c, pk->dq, pk->q,
-              &pk->ctx_q, &pk->r2_q, r_mpint_bits_used (pk->q));
-      if (ok) {
-        r_mpint_fe_big_from_mpint (&m1_fe, &m1, n_p);
-        r_mpint_fe_big_from_mpint (&m2_fe, &m2, n_p);
-        r_mpint_fe_big_mod_ct (&m2_p_fe, &m2_fe, &pk->ctx_p);
-
-        r_mpint_fe_big_sub (&h_fe, &m1_fe, &m2_p_fe, &pk->ctx_p);
-        r_mpint_fe_big_mont_in (&h_fe, &h_fe, &pk->r2_p, &pk->ctx_p);
-        r_mpint_fe_big_mul_mont (&h_fe, &h_fe, &pk->qInv_M_p, &pk->ctx_p);
-        r_mpint_fe_big_mont_out (&h_fe, &h_fe, &pk->ctx_p);
-
-        r_mpint_fe_big_from_mpint (&q_fe, pk->q, n_q);
-        r_mpint_fe_big_mul_ct (&m_wide, &h_fe, n_p, &q_fe, n_q);
-        r_mpint_fe_big_from_mpint (&m2_fe, &m2, n_q);
-        r_mpint_fe_big_add_ct (&m_wide, &m_wide,
-            (ruint16)(n_p + n_q), &m2_fe, n_q);
-
-        ok = r_mpint_fe_big_to_mpint (m, &m_wide, (ruint16)(n_p + n_q));
-      }
-
-      r_memclear_secure (&m1_fe, sizeof (m1_fe));
-      r_memclear_secure (&m2_fe, sizeof (m2_fe));
-      r_memclear_secure (&m2_p_fe, sizeof (m2_p_fe));
-      r_memclear_secure (&h_fe, sizeof (h_fe));
-      r_memclear_secure (&q_fe, sizeof (q_fe));
-      r_memclear_secure (&m_wide, sizeof (m_wide));
-      r_mpint_clear (&m1);
-      r_mpint_clear (&m2);
-      return ok;
-    } else {
-      /* bits(p) < bits(q): single conditional subtract isn't enough
-       * to reduce m2 mod p in CT, so use the original variable-time
-       * recombination. r_mpint_mod here leaks bits of m2 / qInv via
-       * its long-division timing - acceptable as a fallback for the
-       * uncommon odd-bit-length keygen path. */
-      rmpint m1, m2, m2_p, h;
-      rboolean ok;
-
-      r_mpint_init_secure (&m1);
-      r_mpint_init_secure (&m2);
-      r_mpint_init_secure (&m2_p);
-      r_mpint_init_secure (&h);
-
-      ok = r_mpint_fe_big_expmod_ct (&m1, c, pk->dp, pk->p,
-              &pk->ctx_p, &pk->r2_p, r_mpint_bits_used (pk->p))
-        && r_mpint_fe_big_expmod_ct (&m2, c, pk->dq, pk->q,
-              &pk->ctx_q, &pk->r2_q, r_mpint_bits_used (pk->q))
-        && r_mpint_mod (&m2_p, &m2, pk->p)
-        && r_mpint_sub (&h, &m1, &m2_p);
-      if (ok && r_mpint_isneg (&h))
-        ok = r_mpint_add (&h, &h, pk->p);
-      ok = ok
-        && r_mpint_mul (&h, &h, pk->qp)
-        && r_mpint_mod (&h, &h, pk->p)
-        && r_mpint_mul (m, &h, pk->q)
-        && r_mpint_add (m, m, &m2);
-
-      r_mpint_clear (&m1);
-      r_mpint_clear (&m2);
-      r_mpint_clear (&m2_p);
-      r_mpint_clear (&h);
-      return ok;
-    }
-  } else {
+  if (!pk->crt)
     return r_mpint_fe_big_expmod_ct (m, c, pk->d, pk->n,
         &pk->ctx_n, &pk->r2_n, r_mpint_bits_used (pk->n));
+
+  r_mpint_init_secure (&m1);
+  r_mpint_init_secure (&m2);
+
+  ok = r_mpint_fe_big_expmod_ct (&m1, c, pk->dp, pk->p,
+          &pk->ctx_p, &pk->r2_p, r_mpint_bits_used (pk->p))
+    && r_mpint_fe_big_expmod_ct (&m2, c, pk->dq, pk->q,
+          &pk->ctx_q, &pk->r2_q, r_mpint_bits_used (pk->q));
+  if (ok) {
+    r_mpint_fe_big_from_mpint (&m1_fe, &m1, n_p);
+    r_mpint_fe_big_from_mpint (&m2_fe, &m2, n_p);
+    r_mpint_fe_big_mod_ct (&m2_p_fe, &m2_fe, &pk->ctx_p);
+
+    r_mpint_fe_big_sub (&h_fe, &m1_fe, &m2_p_fe, &pk->ctx_p);
+    r_mpint_fe_big_mont_in (&h_fe, &h_fe, &pk->r2_p, &pk->ctx_p);
+    r_mpint_fe_big_mul_mont (&h_fe, &h_fe, &pk->qInv_M_p, &pk->ctx_p);
+    r_mpint_fe_big_mont_out (&h_fe, &h_fe, &pk->ctx_p);
+
+    r_mpint_fe_big_from_mpint (&q_fe, pk->q, n_q);
+    r_mpint_fe_big_mul_ct (&m_wide, &h_fe, n_p, &q_fe, n_q);
+    r_mpint_fe_big_from_mpint (&m2_fe, &m2, n_q);
+    r_mpint_fe_big_add_ct (&m_wide, &m_wide,
+        (ruint16)(n_p + n_q), &m2_fe, n_q);
+
+    ok = r_mpint_fe_big_to_mpint (m, &m_wide, (ruint16)(n_p + n_q));
   }
+
+  r_memclear_secure (&m1_fe, sizeof (m1_fe));
+  r_memclear_secure (&m2_fe, sizeof (m2_fe));
+  r_memclear_secure (&m2_p_fe, sizeof (m2_p_fe));
+  r_memclear_secure (&h_fe, sizeof (h_fe));
+  r_memclear_secure (&q_fe, sizeof (q_fe));
+  r_memclear_secure (&m_wide, sizeof (m_wide));
+  r_mpint_clear (&m1);
+  r_mpint_clear (&m2);
+  return ok;
 }
 
 static RCryptoResult

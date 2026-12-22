@@ -1291,6 +1291,75 @@ r_test_rsa_1024_key_new (void)
   return key;
 }
 
+/* p is 480 bits and q 544, taken both ways round. */
+RTEST (rrsa, crt_uneven_primes, RTEST_FAST)
+{
+  static const rchar * const hex[] = {
+    /* n */
+    "0xc20e2829bd39acb5d9f2d655604279c85c16049803e1a20721962934b81359c70377"
+    "c206e910a177b0c97bbafecf8ca3a988bb1e46e6ee3788b263a8fa9cd59b03b5d05b6c"
+    "1e639b21a6a94b559db67a0a486926ed99291fdfb0a8ad2ec45b0bf89cdea12a91ef1e"
+    "3d0250dd56043095d957b0d6cc852f4ea28df8080832e17d",
+    /* e */
+    "0x010001",
+    /* d */
+    "0x154c6a7a124bb73a0a5ecdc9771434bb99e7ccbf4685c83bd222e208e83f2f76595a"
+    "16909d99f6aee55767de214374632e2354ae4107ed9368cc7385aaae77d31431574f51"
+    "a2c067b405c440bd7ace834c73a72e8f6dfbb506b37a05a140a7d1e844fa71c6d750b8"
+    "fbb918e9afa5e16d8a0e9ed0aab258dc85033318c164bd21",
+    /* p */
+    "0xdcab3f58136bd8e537281b9b72632fa12b04721e6fbd993c189f7d0a6761703d4da9"
+    "9d70836ac193a690e51c01a1493822ad1e92ed668b0ac54df3a9",
+    /* q */
+    "0xe12012a8a518bc93e5e5503c35019c6236ad44aa98ede2da560c14529a9aaa0aa5f4"
+    "2446d2946ab28ae78d35d769e916e9f0bf57b1c489e20474bfbc1a86573ecd09a3b5",
+    /* dp */
+    "0x8052b9785f7ae4db8eb2ad333d56be98ebaa1f2ee1ee10d128c47e737160f16344e9"
+    "70dbc02071c78a22528971cd380603ec468e4cadc807906b5f59",
+    /* dq */
+    "0xbbc9302742c7f68d7c08233c858e996f0762d2d3670b8fde46467f31444b5d29d2b2"
+    "6b0c349d9ebeddc536724204d36ccca988425343b92c32415caa4089ecfeb2b3a6bd",
+    /* qp */
+    "0x101aec27ffeb4993d0ea97238070ce3a0cb53c26cfc305fd7cb345c9ebb02a3e04d5"
+    "c1a01e90ff7bb4ce6036c9f46bd283806d94b21257f2f45ebb21"
+  };
+  enum { N, E, D, P, Q, DP, DQ, QP };
+  rmpint v[R_N_ELEMENTS (hex)], pq;
+  RCryptoKey * keys[3];
+  ruint8 in[128], out[3][128];
+  rsize i, j, size;
+
+  for (i = 0; i < R_N_ELEMENTS (hex); i++)
+    r_mpint_init_str (&v[i], hex[i], NULL, 16);
+  r_mpint_init (&pq);
+  r_assert (r_mpint_invmod (&pq, &v[P], &v[Q]));
+
+  r_assert_cmpptr ((keys[0] = r_rsa_priv_key_new (&v[N], &v[E], &v[D])), !=, NULL);
+  r_assert_cmpptr ((keys[1] = r_rsa_priv_key_new_full (0, &v[N], &v[E], &v[D],
+          &v[P], &v[Q], &v[DP], &v[DQ], &v[QP])), !=, NULL);
+  r_assert_cmpptr ((keys[2] = r_rsa_priv_key_new_full (0, &v[N], &v[E], &v[D],
+          &v[Q], &v[P], &v[DQ], &v[DP], &pq)), !=, NULL);
+
+  for (i = 0; i < 16; i++) {
+    r_memset (in, (int)(i * 11), sizeof (in));
+    in[sizeof (in) - 1] = 2;
+    for (j = 0; j < R_N_ELEMENTS (keys); j++) {
+      size = sizeof (out[j]);
+      r_assert_cmpint (r_rsa_raw_decrypt (keys[j], in, sizeof (in), out[j], &size), ==, R_CRYPTO_OK);
+      r_assert_cmpuint (size, ==, sizeof (out[j]));
+    }
+    r_assert_cmpmem (out[1], ==, out[0], sizeof (out[0]));
+    r_assert_cmpmem (out[2], ==, out[0], sizeof (out[0]));
+  }
+
+  for (i = 0; i < R_N_ELEMENTS (keys); i++)
+    r_crypto_key_unref (keys[i]);
+  for (i = 0; i < R_N_ELEMENTS (hex); i++)
+    r_mpint_clear (&v[i]);
+  r_mpint_clear (&pq);
+}
+RTEST_END;
+
 RTEST (rrsa, crt_primes_too_wide, RTEST_FAST)
 {
   /* Each prime fits a field element, but the product doesn't. */
