@@ -638,6 +638,9 @@ RTEST (revtcp, recv_stop_with_data_pending, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpuint (stopped.bytes, ==, 0);
 
   r_assert (r_ev_tcp_recv_start (servcli, NULL, data_count_eos, &restarted, NULL));
+  while (restarted.bytes < 3)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+
   /* Stop and start again without letting the loop run in between. */
   r_assert (r_ev_tcp_recv_stop (servcli));
   r_assert (r_ev_tcp_recv_start (servcli, NULL, data_count_eos, &restarted, NULL));
@@ -703,6 +706,39 @@ r_test_conn_clear (RTestConn * c)
   r_ev_loop_unref (c->loop);
 }
 
+static void
+r_test_conn_run (RTestConn * c, ruint n)
+{
+  while (n-- > 0)
+    r_ev_loop_run (c->loop, R_EV_LOOP_RUN_NOWAIT);
+}
+
+static void
+timer_fired (rpointer data, REvLoop * loop)
+{
+  (void) loop;
+  *((rboolean *)data) = TRUE;
+}
+
+/* Closing the socket behind the connection's back must not upset the loop. */
+RTEST (revtcp, recv_stop_after_socket_close, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestRecvCount rc = { 0, FALSE };
+  rboolean fired = FALSE;
+
+  r_test_conn_init (&c);
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, data_count_eos, &rc, NULL));
+  r_test_conn_run (&c, 1);
+  r_socket_close (r_ev_tcp_get_socket (c.conn));
+  r_ev_tcp_recv_stop (c.conn);
+  r_assert (r_ev_loop_add_callback (c.loop, FALSE, timer_fired, &fired, NULL));
+  r_test_conn_run (&c, 1);
+  r_assert (fired);
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+
 RTEST (revtcp, recv_start_after_close, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestConn c;
@@ -715,6 +751,34 @@ RTEST (revtcp, recv_start_after_close, RTEST_FAST | RTEST_SYSTEM)
   r_assert (!rc.eos);
 }
 RTEST_END;
+
+#if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))
+/* A reset that arrives just before a stop must be reported by the next start. */
+RTEST (revtcp, recv_reset_while_stopped, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  rboolean eos = FALSE;
+  RSocketStatus err = R_SOCKET_OK;
+
+  r_test_conn_init (&c);
+  r_ev_tcp_set_error_handler (c.conn, error_received, &err, NULL);
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, eos_received, &eos, NULL));
+  r_test_conn_run (&c, 1);
+  r_assert (r_socket_set_linger (c.peer, TRUE, 0));
+  r_socket_close (c.peer);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  r_assert (r_ev_tcp_recv_stop (c.conn));
+  r_test_conn_run (&c, 2);
+  r_assert_cmpint (err, ==, R_SOCKET_OK);
+
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, eos_received, &eos, NULL));
+  while (err == R_SOCKET_OK && !eos)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (err, ==, R_SOCKET_CONN_RESET);
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+#endif
 
 /* A connection that arrives just before the listener closes must not reach the
  * callback, nor keep the loop alive. */

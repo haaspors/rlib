@@ -136,6 +136,7 @@ struct REvIO {
 
   RIOHandle handle;
   REvIOEvents events;
+  REvIOEvents dropped; /* kqueue: unwatched since the last applied change */
   REvIOFlags flags;
   REvIOCBQueue iocbq;
 
