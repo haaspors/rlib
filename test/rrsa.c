@@ -1295,6 +1295,56 @@ RTEST (rrsa, tiny_modulus_and_oversized_signature, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrsa, verify_requires_exact_digest_info, RTEST_FAST)
+{
+  static const ruint8 prefix[] = { 0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86,
+    0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20 };
+  static const ruint8 noparams[] = { 0x30, 0x2f, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86,
+    0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x04, 0x20 };
+  ruint8 hash[32], t[96], sig[128];
+  RCryptoKey * key;
+  rsize tsize, size, i;
+
+  r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert (r_msg_digest_type_size (R_MSG_DIGEST_TYPE_SHA256) == sizeof (hash));
+  {
+    RMsgDigest * md = r_msg_digest_new_sha256 ();
+    r_assert (r_msg_digest_update (md, "msg", 3));
+    r_assert (r_msg_digest_get_data (md, hash, sizeof (hash), NULL));
+    r_msg_digest_free (md);
+  }
+
+  for (i = 0; i < 6; i++) {
+    RCryptoResult expected = i == 0 ? R_CRYPTO_OK : R_CRYPTO_VERIFY_FAILED;
+
+    r_memset (t, 0, sizeof (t));
+    if (i == 5) {
+      r_memcpy (t, noparams, sizeof (noparams));
+      r_memcpy (t + sizeof (noparams), hash, sizeof (hash));
+      tsize = sizeof (noparams) + sizeof (hash);
+    } else {
+      r_memcpy (t, prefix, sizeof (prefix));
+      r_memcpy (t + sizeof (prefix), hash, sizeof (hash));
+      tsize = sizeof (prefix) + sizeof (hash);
+    }
+    switch (i) {
+      case 1: tsize += 1; break;                      /* trailing octet */
+      case 2: tsize = sizeof (t); break;              /* trailing garbage */
+      case 3: t[17] = 0x02; break;                    /* not an OCTET STRING */
+      case 4: t[15] = 0x04; break;                    /* parameters not NULL */
+      default: break;
+    }
+
+    size = sizeof (sig);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_sign_hash (key, NULL, t, tsize, sig, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg_with_hash (key,
+          R_MSG_DIGEST_TYPE_SHA256, hash, sizeof (hash), sig, size), ==, expected);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg (key, "msg", 3, sig, size), ==, expected);
+  }
+  r_crypto_key_unref (key);
+}
+RTEST_END;
+
 #ifdef R_CRYPTO_BACKEND_OPENSSL
 RTEST (rrsa, sign_reports_backend_refusal, RTEST_FAST)
 {
