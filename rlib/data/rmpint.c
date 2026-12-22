@@ -868,6 +868,12 @@ r_mpint_cmp (const rmpint * a, const rmpint * b)
 
   if ((sa = r_mpint_isneg (a)) != (sb = r_mpint_isneg (b)))
     return sb - sa;
+  /* The larger magnitude is the smaller of two negatives. */
+  if (sa) {
+    const rmpint * t = a;
+    a = b;
+    b = t;
+  }
   if (a->dig_used != b->dig_used)
     return (int)a->dig_used - (int)b->dig_used;
 
@@ -1662,7 +1668,9 @@ r_mpint_invmod_even (rmpint * dst, const rmpint * a, const rmpint * m)
    * from either input so a leaks neither directly via u nor
    * indirectly via the coefficient accumulators. */
   r_mpint_init_from (&u, a, m, NULL);
-  if (!r_mpint_mod (&u, a, m)) {
+  r_mpint_set (&u, a);
+  u.sign = 0;
+  if (!r_mpint_mod (&u, &u, m)) {
     r_mpint_clear (&u);
     return FALSE;
   } else if (R_UNLIKELY (r_mpint_iseven (&u))) {
@@ -1703,7 +1711,6 @@ static rboolean
 r_mpint_invmod_odd (rmpint * dst, const rmpint * a, const rmpint * m)
 {
   rmpint u, v, B, D;
-  ruint16 sign;
 
   if (R_UNLIKELY (dst == NULL || a == NULL))
     return FALSE;
@@ -1747,9 +1754,7 @@ r_mpint_invmod_odd (rmpint * dst, const rmpint * a, const rmpint * m)
     while (D.sign != 0)
       r_mpint_add (&D, &D, m);
 
-    sign = a->sign;
     r_mpint_set (dst, &D);
-    dst->sign = sign;
   }
 
   r_mpint_clear (&u);
@@ -1762,19 +1767,28 @@ r_mpint_invmod_odd (rmpint * dst, const rmpint * a, const rmpint * m)
 rboolean
 r_mpint_invmod (rmpint * dst, const rmpint * a, const rmpint * m)
 {
+  rboolean ret, neg;
+
   if (R_UNLIKELY (a == NULL || m == NULL || m->sign != 0 || r_mpint_iszero (m)))
     return FALSE;
   /* The Bezout coefficients outgrow the operands by a digit. */
   if (R_UNLIKELY (MAX (a->dig_used, m->dig_used) > RMPINT_MAX_DIGITS - 2))
     return FALSE;
-  /* No inverse, and the odd path would subtract zero forever. */
-  if (R_UNLIKELY (dst != NULL && r_mpint_iszero (a))) {
+  /* Zero has no inverse, and the odd path would subtract it forever. The only
+   * value modulo one is zero. */
+  if (R_UNLIKELY (dst != NULL &&
+        (r_mpint_iszero (a) || r_mpint_ucmp_u32 (m, 1) == 0))) {
     r_mpint_zero (dst);
     return TRUE;
   }
 
-  return r_mpint_isodd (m) ?
+  /* Both invert the magnitude of a. */
+  neg = r_mpint_isneg (a);
+  ret = r_mpint_isodd (m) ?
     r_mpint_invmod_odd (dst, a, m) : r_mpint_invmod_even (dst, a, m);
+  if (ret && neg && !r_mpint_iszero (dst))
+    dst->sign = 1;
+  return ret;
 }
 
 rboolean
@@ -2089,6 +2103,7 @@ r_mpint_gcd (rmpint * dst, const rmpint * x, const rmpint * y)
   /* Step 2 */
   r_mpint_init_copy (&u, x);
   r_mpint_init_copy (&v, y);
+  u.sign = v.sign = 0;
   while (r_mpint_iseven (&u) && r_mpint_iseven (&v)) {
     r_mpint_shr (&u, &u, 1);
     r_mpint_shr (&v, &v, 1);
@@ -2131,6 +2146,7 @@ r_mpint_lcm (rmpint * dst, const rmpint * a, const rmpint * b)
 
   if ((ret = r_mpint_gcd (&tmp, a, b))) {
     ret = r_mpint_mul (dst, a, b) && r_mpint_div (dst, NULL, dst, &tmp);
+    dst->sign = 0;
   }
   r_mpint_clear (&tmp);
 
