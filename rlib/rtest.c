@@ -57,6 +57,19 @@
 #include <fcntl.h>
 #endif
 
+#if defined (R_OS_LINUX)
+#if defined (__SANITIZE_ADDRESS__)
+#define R_TEST_CHECK_LEAKS  1
+#elif defined (__has_feature)
+#if __has_feature (address_sanitizer)
+#define R_TEST_CHECK_LEAKS  1
+#endif
+#endif
+#endif
+#ifdef R_TEST_CHECK_LEAKS
+#include <sanitizer/lsan_interface.h>
+#endif
+
 #ifdef _r_test_mark_position
 #undef _r_test_mark_position
 #endif
@@ -690,6 +703,11 @@ r_test_run_fork (const RTest * test, rsize __i, rboolean notimeout,
   } else if (pid == 0) {
     r_io_close (fdp[0]);
     ret = r_test_run_nofork (test, __i, notimeout, lastpos, failpos, NULL, NULL);
+#ifdef R_TEST_CHECK_LEAKS
+    /* _exit () skips the check at exit. A failed test leaks what it held. */
+    if (ret == R_TEST_RUN_STATE_SUCCESS && __lsan_do_recoverable_leak_check () != 0)
+      ret = R_TEST_RUN_STATE_ERROR;
+#endif
 
     if (r_io_write (fdp[1], &ret, sizeof (RTestRunState)) != sizeof (RTestRunState))
       R_LOG_ERROR ("Failed to write to pipe to parent (forker)");
