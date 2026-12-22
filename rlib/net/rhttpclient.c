@@ -726,7 +726,7 @@ r_http_client_req_connect (RHttpClientReqCtx * ctx, rboolean defer)
   ctx->reused = FALSE;
   /* The TLS handshake draws randomness from a lazily created, client-owned PRNG. */
   if (ctx->tls && ctx->client->prng == NULL &&
-      (ctx->client->prng = r_prng_new_mt ()) == NULL) {
+      (ctx->client->prng = r_prng_new_crypto ()) == NULL) {
     r_http_client_req_complete (ctx, R_HTTP_CLIENT_TLS_FAILED, defer);
     return;
   }

@@ -91,7 +91,7 @@ main (int argc, char ** argv)
 
   if ((ctx = r_arg_parser_parse (parser, R_ARG_PARSE_FLAG_NONE,
           &argc, (const rchar ***) &argv, &res)) != NULL) {
-    RPrng * prng = r_prng_new_mt ();
+    RPrng * prng = r_prng_new_crypto ();
     REvLoop * loop = r_ev_loop_new ();
     RRtcSession * sa = r_rtc_session_new (prng);
     RRtcSession * sb = r_rtc_session_new (prng);
