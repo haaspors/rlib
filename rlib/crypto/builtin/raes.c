@@ -2351,7 +2351,7 @@ r_aes_kw_wrap_core (rconstpointer state, ruint8 a[8], ruint8 * r, rsize n)
     }
   }
 
-  r_memclear (b, sizeof (b));
+  r_memclear_secure (b, sizeof (b));
   return ok;
 }
 
@@ -2374,7 +2374,7 @@ r_aes_kw_unwrap_core (rconstpointer state, ruint8 a[8], ruint8 * r, rsize n)
     }
   }
 
-  r_memclear (b, sizeof (b));
+  r_memclear_secure (b, sizeof (b));
   return ok;
 }
 
@@ -2431,7 +2431,7 @@ r_aes_builtin_key_wrap_pad (rconstpointer state, ruint8 * out,
     r_memcpy (block + 8, in, insize);
     r_memclear (block + 8 + insize, 8 - insize);
     ok = r_aes_builtin_encrypt_block (state, out, block);
-    r_memclear (block, sizeof (block));
+    r_memclear_secure (block, sizeof (block));
   } else {
     r_memcpy (out, aiv, 8);
     r_memcpy (out + 8, in, insize);
@@ -2457,7 +2457,7 @@ r_aes_builtin_key_unwrap_pad (rconstpointer state, ruint8 * out,
     ok = r_aes_builtin_decrypt_block (state, block, in);
     r_memcpy (aiv, block, 8);
     r_memcpy (out, block + 8, 8);
-    r_memclear (block, sizeof (block));
+    r_memclear_secure (block, sizeof (block));
   } else {
     r_memcpy (aiv, in, 8);
     r_memmove (out, in + 8, n8);
