@@ -68,7 +68,8 @@ R_API REvUDP * r_ev_udp_new (RSocketFamily family, REvLoop * loop);
 /** @brief Drop a reference (alias for @ref r_ref_unref). */
 #define r_ev_udp_unref r_ref_unref
 
-/** @brief Bind to @p address; @p reuse sets @c SO_REUSEADDR. */
+/** @brief Bind to @p address; @p reuse sets @c SO_REUSEADDR, unless the port
+ *  is 0 (see @ref r_socket_bind). */
 R_API rboolean r_ev_udp_bind (REvUDP * evudp,
     const RSocketAddress * address, rboolean reuse);
 /**
