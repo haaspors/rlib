@@ -179,9 +179,9 @@ r_dsa_verify (const RCryptoKey * key, RMsgDigestType mdtype,
   if (!r_dsa_decode_sig (sig, sigsize, &r, &s))
     return R_CRYPTO_VERIFY_FAILED;
 
-  /* Reject 0 < r < q and 0 < s < q out-of-range signatures up front. */
-  if (r_mpint_iszero (&r) || r_mpint_cmp (&r, &pk->q) >= 0 ||
-      r_mpint_iszero (&s) || r_mpint_cmp (&s, &pk->q) >= 0)
+  /* Both have to be in [1, q-1]; a DER INTEGER can be negative too. */
+  if (r_mpint_cmp_i32 (&r, 1) < 0 || r_mpint_cmp (&r, &pk->q) >= 0 ||
+      r_mpint_cmp_i32 (&s, 1) < 0 || r_mpint_cmp (&s, &pk->q) >= 0)
     goto out;
 
   if (R_UNLIKELY (key->backend == NULL))

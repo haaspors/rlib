@@ -478,6 +478,37 @@ RTEST (rdsa, verify_rejects_wrong_tag_class, RTEST_FAST)
 }
 RTEST_END;
 
+/* -s would make a second signature out of one. */
+RTEST (rdsa, verify_rejects_negated_s, RTEST_FAST)
+{
+  rmpint p, q, g, y, x;
+  RCryptoKey * priv;
+  RPrng * prng;
+  ruint8 sig[128];
+  rsize sigsize = sizeof (sig), i;
+  ruint carry = 1;
+
+  init_dsa_mpints (&p, &q, &g, &y, &x);
+  r_assert_cmpptr ((priv = r_dsa_priv_key_new (&p, &q, &g, &y, &x)), !=, NULL);
+  r_assert_cmpptr ((prng = r_rand_prng_new ()), !=, NULL);
+  r_assert_cmpint (r_crypto_key_sign (priv, prng, R_MSG_DIGEST_TYPE_SHA1,
+        dsa_hash_a, sizeof (dsa_hash_a), sig, &sigsize), ==, R_CRYPTO_OK);
+
+  /* SEQUENCE { INTEGER r, INTEGER s }, all with short lengths; s is what is left. */
+  for (i = sigsize - 1; i >= 2 + 2 + (rsize) sig[3] + 2; i--) {
+    carry += (ruint8) ~sig[i];
+    sig[i] = (ruint8) carry;
+    carry >>= 8;
+  }
+  r_assert_cmpint (r_crypto_key_verify (priv, R_MSG_DIGEST_TYPE_SHA1,
+        dsa_hash_a, sizeof (dsa_hash_a), sig, sigsize), ==, R_CRYPTO_VERIFY_FAILED);
+
+  r_prng_unref (prng);
+  r_crypto_key_unref (priv);
+  clear_dsa_mpints (&p, &q, &g, &y, &x);
+}
+RTEST_END;
+
 RTEST (rdsa, sign_fresh_k_each_call, RTEST_FAST)
 {
   /* Signing the same hash twice must yield different (r, s) pairs —
