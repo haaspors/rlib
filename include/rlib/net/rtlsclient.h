@@ -296,7 +296,12 @@ R_API rboolean r_tls_client_get_early_data_accepted (const RTLSClient * client);
  * @brief Start the session on @p loop, drawing randomness from @p prng, and
  * emit the ClientHello offering @p version (TLS or DTLS, 1.2 or 1.3).
  *
- * For 1.3 that has a @c key_share for secp256r1, which every server supports. A
+ * It offers only the key exchange groups and cipher suites that the crypto
+ * backend can do; see @ref r_tls_cipher_suite_is_supported. Fails with
+ * @c R_TLS_ERROR_HANDSHAKE_FAILURE if that leaves nothing to offer.
+ *
+ * For 1.3 the ClientHello has a @c key_share for secp256r1, which every server
+ * supports, or for the first group offered if the backend can't do that one. A
  * server which wants another of the offered groups has to ask for it with a
  * HelloRetryRequest.
  */

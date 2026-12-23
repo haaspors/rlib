@@ -54,6 +54,14 @@ r_xdh_ops (void)
 #endif
 }
 
+rboolean
+r_xdh_curve_is_available (REcurveID curve)
+{
+  const RXdhOps * ops = r_xdh_ops ();
+
+  return ops->available == NULL || ops->available (curve);
+}
+
 static rsize
 r_xdh_coord_bytes_for (REcurveID curve)
 {

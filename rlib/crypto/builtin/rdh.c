@@ -113,6 +113,7 @@ r_dh_builtin_generate (const rmpint * p, const rmpint * g, ruint ebits,
 
 static const RDhOps g__r_dh_builtin_ops = {
   { sizeof (RDhBuiltin), NULL },
+  NULL,
   r_dh_builtin_generate,
   r_dh_builtin_public_from_private,
   r_dh_builtin_setup,

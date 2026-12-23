@@ -54,7 +54,7 @@ r_ossl_ecc_pkey_get_public (const EVP_PKEY * pkey, const REcurve * curve,
     r_ecurve_point_from_uncompressed (buf, size, curve, q);
 }
 
-/* Either the encoded public point or d may be NULL. */
+/* Without the encoded public point and d, the key has only its group. */
 static EVP_PKEY *
 r_ossl_ecc_pkey_from_encoded (const rchar * group, const ruint8 * ecp,
     rsize ecpsize, const rmpint * d)
@@ -73,12 +73,26 @@ r_ossl_ecc_pkey_from_encoded (const rchar * group, const ruint8 * ecp,
         (d == NULL ||
          r_ossl_param_push_mpint (bld, OSSL_PKEY_PARAM_PRIV_KEY, d, TRUE, &bn)))
       pkey = r_ossl_pkey_fromdata ("EC", bld,
-          d != NULL ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY);
+          d != NULL ? EVP_PKEY_KEYPAIR :
+          ecp != NULL ? EVP_PKEY_PUBLIC_KEY : EVP_PKEY_KEY_PARAMETERS);
     BN_clear_free (bn);
     OSSL_PARAM_BLD_free (bld);
   }
   r_ossl_err_discard ();
   return pkey;
+}
+
+static rboolean
+r_ossl_ecc_available (REcurveID id)
+{
+  const rchar * group = r_ossl_ecc_group (id);
+  EVP_PKEY * pkey;
+
+  if (group == NULL || !r_ossl_keyexch_available ("EC", "ECDH") ||
+      (pkey = r_ossl_ecc_pkey_from_encoded (group, NULL, 0, NULL)) == NULL)
+    return FALSE;
+  EVP_PKEY_free (pkey);
+  return TRUE;
 }
 
 static EVP_PKEY *
@@ -234,6 +248,7 @@ r_ossl_ecc_generate (REcurveID id, const REcurve * curve, RPrng * prng,
 
 static const REccOps r_ossl_ecc = {
   { sizeof (ROsslEcc), r_ossl_ecc_clear },
+  r_ossl_ecc_available,
   r_ossl_ecc_generate,
   r_ossl_ecc_public_from_private,
   r_ossl_ecc_setup,

@@ -172,6 +172,14 @@ r_dh_ops (void)
 #endif
 }
 
+rboolean
+r_dh_is_available (void)
+{
+  const RDhOps * ops = r_dh_ops ();
+
+  return ops->available == NULL || ops->available ();
+}
+
 /* Called once the key's fields are final. A key whose backend can't take
  * it keeps no backend, and r_dh_compute_shared then returns
  * R_CRYPTO_NOT_AVAILABLE. */

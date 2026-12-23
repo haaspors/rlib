@@ -1,7 +1,11 @@
+#include "config.h"
 #include <rlib/rnet.h>
 #include <rlib/rcrypto.h>
 
 #include "failprng.h"
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+#include "osslprovider.h"
+#endif
 #include "rtlstestcerts.h"
 
 /* Self-signed test certificate + matching RSA private key (CN=rlib). */
@@ -216,6 +220,7 @@ RTEST_FIXTURE_STRUCT (rtlsclient)
   ruint verify_calls;
   rboolean verify_result;
   RTLSCipherSuite force_suite;   /* pin both endpoints to one suite; NONE = defaults */
+  RTLSCipherSuite second_suite;  /* and allow this one as well */
 
   rboolean sni_cb_called;        /* server's SNI selection cb fired */
   rchar sni_seen[128];           /* SNI host the server's cb received ("" if NULL) */
@@ -241,6 +246,8 @@ r_tlsclient_test_prefer_ecdhe (rpointer ctx, RTLSVersion ver,
     return FALSE;                /* follow the library defaults (ECDHE-first) */
   *count = 1;
   cs[0] = fixture->force_suite;
+  if (fixture->second_suite != R_TLS_CS_NONE)
+    cs[(*count)++] = fixture->second_suite;
   return TRUE;
 }
 
@@ -397,6 +404,7 @@ RTEST_FIXTURE_SETUP (rtlsclient)
   fixture->verify_calls = 0;
   fixture->verify_result = TRUE;
   fixture->force_suite = R_TLS_CS_NONE;
+  fixture->second_suite = R_TLS_CS_NONE;
   fixture->sni_cb_called = FALSE;
   fixture->sni_seen[0] = '\0';
   fixture->sni_cert = NULL;
@@ -1169,42 +1177,279 @@ RTEST_F (rtlsclient, tls13_alpn_server_unconfigured, RTEST_FAST)
 }
 RTEST_END;
 
-/* The key_share of the first ClientHello is for the group the client likes best,
- * and that is the one which every 1.3 server has. */
-RTEST_LOOP_F (rtlsclient, tls13_first_key_share, RTEST_FAST, 0, 2)
+static const RTLSVersion r_test_tls_versions[] = {
+  R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_DTLS_1_3
+};
+
+/* What a ClientHello offers. */
+typedef struct {
+  RTLSCipherSuite cs[32];
+  ruint ncs;
+  RTLSSupportedGroup groups[16];
+  ruint ngroups;
+  RTLSSupportedGroup share;     /* the one group with a key_share, or 0 */
+  ruint16 sharelen;
+} RTestTlsOffer;
+
+/* The offer in the ClientHello that heads the client's queue and stays there. */
+static void
+r_test_tls_client_offer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTestTlsOffer * offer)
 {
-  static const RTLSVersion versions[] = { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_DTLS_1_3 };
   RBuffer * ch;
   RTLSParser parser = R_TLS_PARSER_INIT;
   RTLSHelloMsg hello;
-  RTLSHelloExt ext, groups = R_TLS_HELLO_EXT_INIT, ks = R_TLS_HELLO_EXT_INIT;
+  RTLSHelloExt ext;
   RTLSKeyShareEntry entry = R_TLS_KEY_SHARE_ENTRY_INIT;
   RTLSError e;
+  ruint i;
 
-  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        versions[__i]), ==, R_TLS_ERROR_OK);
+  r_memclear (offer, sizeof (*offer));
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
   r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
-
   r_assert_cmpint (r_tls_parser_init_buffer (&parser, ch), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
+
+  offer->ncs = hello.cslen / sizeof (ruint16);
+  r_assert_cmpuint (offer->ncs, <=, R_N_ELEMENTS (offer->cs));
+  for (i = 0; i < offer->ncs; i++)
+    offer->cs[i] = (RTLSCipherSuite) r_load_be16 (hello.cs + i * sizeof (ruint16));
+
   for (e = r_tls_hello_msg_extension_first (&hello, &ext); e == R_TLS_ERROR_OK;
       e = r_tls_hello_msg_extension_next (&hello, &ext)) {
-    if (ext.type == R_TLS_EXT_TYPE_SUPPORTED_GROUPS)
-      groups = ext;
-    else if (ext.type == R_TLS_EXT_TYPE_KEY_SHARE)
-      ks = ext;
+    if (ext.type == R_TLS_EXT_TYPE_SUPPORTED_GROUPS) {
+      offer->ngroups = r_tls_hello_ext_supported_groups_count (&ext);
+      r_assert_cmpuint (offer->ngroups, <=, R_N_ELEMENTS (offer->groups));
+      for (i = 0; i < offer->ngroups; i++)
+        offer->groups[i] = r_tls_hello_ext_supported_group (&ext, i);
+    } else if (ext.type == R_TLS_EXT_TYPE_KEY_SHARE) {
+      r_assert_cmpint (r_tls_hello_ext_key_share_first (&ext, &entry), ==, R_TLS_ERROR_OK);
+      offer->share = entry.group;
+      offer->sharelen = entry.len;
+      r_assert_cmpint (r_tls_hello_ext_key_share_next (&ext, &entry), ==, R_TLS_ERROR_EOB);
+    }
   }
-  r_assert_cmpuint (groups.type, ==, R_TLS_EXT_TYPE_SUPPORTED_GROUPS);
-  r_assert_cmphex (r_tls_hello_ext_supported_group (&groups, 0), ==, R_TLS_SUPPORTED_GROUP_SECP256R1);
-  r_assert_cmpint (r_tls_hello_ext_key_share_first (&ks, &entry), ==, R_TLS_ERROR_OK);
-  r_assert_cmphex (entry.group, ==, R_TLS_SUPPORTED_GROUP_SECP256R1);
-  r_assert_cmpuint (entry.len, ==, 65);
-  r_assert_cmpint (r_tls_hello_ext_key_share_next (&ks, &entry), ==, R_TLS_ERROR_EOB);
 
   r_tls_parser_clear (&parser);
-  r_buffer_unref (ch);
+  r_queue_push (&fixture->cli_out, ch);
+}
+
+/* The key_share of the first ClientHello is for the group the client likes best,
+ * and that is the one which every 1.3 server has. */
+RTEST_LOOP_F (rtlsclient, tls13_first_key_share, RTEST_FAST, 2, 4)
+{
+  RTestTlsOffer offer;
+
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_tls_versions[__i]), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_offer (fixture, &offer);
+  r_assert_cmphex (offer.groups[0], ==, R_TLS_SUPPORTED_GROUP_SECP256R1);
+  r_assert_cmphex (offer.share, ==, R_TLS_SUPPORTED_GROUP_SECP256R1);
+  r_assert_cmpuint (offer.sharelen, ==, 65);
 }
 RTEST_END;
+
+/* Suites that rlib can't do are not offered, though the application asks for
+ * them. A signalling value is no suite, and is. */
+RTEST_LOOP_F (rtlsclient, tls12_unsupported_suite_not_offered, RTEST_FAST, 0, 2)
+{
+  static const RTLSCipherSuite scsv[] = {
+    R_TLS_CS_FALLBACK_SCSV, R_TLS_CS_EMPTY_RENEGOTIATION_INFO_SCSV
+  };
+  RTestTlsOffer offer;
+  RTLSClient * client;
+  rsize i;
+
+  fixture->force_suite = R_TLS_CS_RSA_WITH_3DES_EDE_CBC_SHA;
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_tls_versions[__i]), ==, R_TLS_ERROR_HANDSHAKE_FAILURE);
+  r_assert (r_queue_is_empty (&fixture->cli_out));
+
+  r_tls_client_unref (fixture->client);
+  r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  fixture->second_suite = R_TLS_CS_RSA_WITH_AES_128_CBC_SHA;
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_tls_versions[__i]), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_offer (fixture, &offer);
+  r_assert_cmpuint (offer.ncs, ==, 1);
+  r_assert_cmphex (offer.cs[0], ==, R_TLS_CS_RSA_WITH_AES_128_CBC_SHA);
+
+  for (i = 0; i < R_N_ELEMENTS (scsv); i++) {
+    r_queue_clear (&fixture->cli_out, r_buffer_unref);
+    fixture->force_suite = scsv[i];
+    r_assert_cmpptr ((client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+    r_assert_cmpint (r_tls_client_start (client, fixture->evloop, fixture->prng,
+          r_test_tls_versions[__i]), ==, R_TLS_ERROR_OK);
+    r_test_tls_client_offer (fixture, &offer);
+    r_assert_cmpuint (offer.ncs, ==, 2);
+    r_assert_cmphex (offer.cs[0], ==, scsv[i]);
+    r_assert_cmphex (offer.cs[1], ==, R_TLS_CS_RSA_WITH_AES_128_CBC_SHA);
+    r_tls_client_unref (client);
+  }
+}
+RTEST_END;
+
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+/* What the FIPS provider lacks, and what it has instead of the NIST curves. */
+static const rchar * const r_test_not_in_fips[] = {
+  "X25519", "X448", "ChaCha20", "ChaCha20-Poly1305", NULL
+};
+static const rchar * const r_test_no_nist_curves[] = { "EC", NULL };
+
+static void
+r_test_tls_loopback_done (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion version)
+{
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done);
+  r_assert (fixture->srv_hs_done);
+  r_assert (!fixture->cli_error);
+  r_assert (!fixture->srv_error);
+  r_assert_cmphex (r_tls_client_get_version (fixture->client), ==, version);
+}
+
+/* The client offers neither groups nor suites that OpenSSL has not got. */
+RTEST_LOOP_F (rtlsclient, offer_follows_openssl, RTEST_FAST, 0, 4)
+{
+  RTLSVersion version = r_test_tls_versions[__i];
+  RTestTlsOffer all, offer;
+  RTLSClient * client;
+  ruint i, nall = 0;
+
+  r_assert_cmpptr ((client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_client_start (client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_offer (fixture, &all);
+  r_tls_client_unref (client);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  r_assert_cmpuint (all.ngroups, ==, 10);
+
+  r_test_ossl_leave_out (r_test_not_in_fips);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_offer (fixture, &offer);
+
+  r_assert_cmpuint (offer.ngroups, ==, 8);
+  for (i = 0; i < offer.ngroups; i++) {
+    r_assert_cmphex (offer.groups[i], !=, R_TLS_SUPPORTED_GROUP_X25519);
+    r_assert_cmphex (offer.groups[i], !=, R_TLS_SUPPORTED_GROUP_X448);
+  }
+  for (i = 0; i < all.ncs; i++) {
+    if (all.cs[i] != R_TLS_CS_CHACHA20_POLY1305_SHA256 &&
+        all.cs[i] != R_TLS_CS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 &&
+        all.cs[i] != R_TLS_CS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256) {
+      r_assert_cmphex (offer.cs[nall], ==, all.cs[i]);
+      nall++;
+    }
+  }
+  r_assert_cmpuint (nall, <, all.ncs);
+  r_assert_cmpuint (offer.ncs, ==, nall);
+
+  r_test_tls_loopback_done (fixture, version);
+  r_test_ossl_leave_out (NULL);
+}
+RTEST_END;
+
+/* The key_share is for the first group that is offered. */
+RTEST_LOOP_F (rtlsclient, offer_without_nist_curves, RTEST_FAST, 0, 4)
+{
+  RTLSVersion version = r_test_tls_versions[__i];
+  RTestTlsOffer offer;
+
+  r_test_ossl_leave_out (r_test_no_nist_curves);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_offer (fixture, &offer);
+  r_assert_cmpuint (offer.ngroups, ==, 7);
+  r_assert_cmphex (offer.groups[0], ==, R_TLS_SUPPORTED_GROUP_X25519);
+  r_assert_cmphex (offer.share, ==, __i < 2 ? 0 : R_TLS_SUPPORTED_GROUP_X25519);
+
+  r_test_tls_loopback_done (fixture, version);
+  r_test_ossl_leave_out (NULL);
+}
+RTEST_END;
+
+/* It takes the key exchange as well as the key type. */
+RTEST_LOOP_F (rtlsclient, offer_without_ecdh_and_dh, RTEST_FAST, 0, 4)
+{
+  static const rchar * const names[] = { "ECDH", "DH", NULL };
+  RTLSVersion version = r_test_tls_versions[__i];
+  RTestTlsOffer offer;
+
+  r_test_ossl_leave_out (names);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_offer (fixture, &offer);
+  r_assert_cmpuint (offer.ngroups, ==, 2);
+  r_assert_cmphex (offer.groups[0], ==, R_TLS_SUPPORTED_GROUP_X25519);
+  r_assert_cmphex (offer.groups[1], ==, R_TLS_SUPPORTED_GROUP_X448);
+
+  r_test_tls_loopback_done (fixture, version);
+  r_test_ossl_leave_out (NULL);
+}
+RTEST_END;
+
+/* An application that only wants suites which OpenSSL has not got gets no
+ * others, and the ones it has if there are any. */
+RTEST_LOOP_F (rtlsclient, preferred_suites_follow_openssl, RTEST_FAST, 0, 4)
+{
+  RTLSVersion version = r_test_tls_versions[__i];
+  RTestTlsOffer offer;
+
+  r_test_ossl_leave_out (r_test_not_in_fips);
+  fixture->force_suite = __i < 2 ? R_TLS_CS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 :
+      R_TLS_CS_CHACHA20_POLY1305_SHA256;
+  /* Nor does a 1.3 client start with just a suite for 1.2. */
+  fixture->second_suite = __i < 2 ? R_TLS_CS_NONE : R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256;
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_HANDSHAKE_FAILURE);
+  r_assert (r_queue_is_empty (&fixture->cli_out));
+
+  r_tls_client_unref (fixture->client);
+  r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  fixture->second_suite = __i < 2 ? R_TLS_CS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 :
+      R_TLS_CS_AES_256_GCM_SHA384;
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_offer (fixture, &offer);
+  r_assert_cmpuint (offer.ncs, ==, 1);
+  r_assert_cmphex (offer.cs[0], ==, fixture->second_suite);
+
+  r_test_tls_loopback_done (fixture, version);
+  r_test_ossl_leave_out (NULL);
+}
+RTEST_END;
+
+/* A client that offers everything, and a server which passes over the suite and
+ * the curve that OpenSSL has not got. */
+RTEST_LOOP_F (rtlsclient, server_choice_follows_openssl, RTEST_FAST, 0, 4)
+{
+  static const rchar * const no_gcm128[] = { "AES-128-GCM", NULL };
+  static const rchar * const no_gcm128_nist[] = { "AES-128-GCM", "EC", NULL };
+  RTLSVersion version = r_test_tls_versions[__i];
+  const RTLSCipherSuiteInfo * info;
+
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  /* The client's 1.3 key_share is on a NIST curve. */
+  r_test_ossl_leave_out (__i < 2 ? no_gcm128_nist : no_gcm128);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+
+  r_test_tls_loopback_done (fixture, version);
+  r_assert_cmpptr ((info = r_tls_client_get_cipher_suite (fixture->client)), !=, NULL);
+  r_assert_cmphex (info->suite, ==, __i < 2 ? R_TLS_CS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 :
+      R_TLS_CS_AES_256_GCM_SHA384);
+  r_test_ossl_leave_out (NULL);
+}
+RTEST_END;
+#endif
 
 /* The server requires x25519 but the client offers a secp256r1 key_share, so
  * the server answers with a HelloRetryRequest and the client retries with an

@@ -66,6 +66,14 @@ r_ecc_ops (void)
 #endif
 }
 
+rboolean
+r_ecdh_curve_is_available (REcurveID curve)
+{
+  const REccOps * ops = r_ecc_ops ();
+
+  return ops->available == NULL || ops->available (curve);
+}
+
 /* Attach the backend once pub->curve / Q (and d) are final. */
 static void
 r_ecc_key_setup (REccPubKey * pub, RCryptoAlgorithm algo, const rmpint * d)

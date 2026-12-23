@@ -29,6 +29,12 @@ typedef struct {
   EVP_PKEY * pkey;
 } ROsslDh;
 
+static rboolean
+r_ossl_dh_available (void)
+{
+  return r_ossl_keyexch_available ("DH", "DH");
+}
+
 /* Generation and derivation fail for any other p. */
 static rboolean
 r_ossl_dh_takes_modulus (const rmpint * p)
@@ -191,6 +197,7 @@ r_ossl_dh_generate (const rmpint * p, const rmpint * g, ruint ebits,
 
 static const RDhOps r_ossl_dh = {
   { sizeof (ROsslDh), r_ossl_dh_clear },
+  r_ossl_dh_available,
   r_ossl_dh_generate,
   r_ossl_dh_public_from_private,
   r_ossl_dh_setup,

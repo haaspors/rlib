@@ -73,7 +73,12 @@ typedef struct RTLSServer RTLSServer;
 typedef rboolean (*RTLSBufferCb) (rpointer ctx, RBuffer * buf, rpointer session);
 /** @brief Callback fired when the handshake completes (@p session as above). */
 typedef void (*RTLSHandshakeDoneCb) (rpointer ctx, rpointer session);
-/** @brief Callback selecting the preferred cipher suites for a TLS version. */
+/**
+ * @brief Callback selecting the preferred cipher suites for a TLS version.
+ *
+ * Suites that @ref r_tls_cipher_suite_is_supported refuses are left out.
+ * Return @c FALSE for the defaults.
+ */
 typedef rboolean (*RTLSPreferredCipherSuitesCb) (rpointer ctx, RTLSVersion ver, RTLSCipherSuite * cs, rsize * count);
 /**
  * @brief Callback fired when the session aborts with a fatal alert.

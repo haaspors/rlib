@@ -42,6 +42,15 @@ r_ossl_xdh_name (REcurveID curve, rsize * size)
   }
 }
 
+static rboolean
+r_ossl_xdh_available (REcurveID curve)
+{
+  rsize size;
+  const rchar * name = r_ossl_xdh_name (curve, &size);
+
+  return name != NULL && r_ossl_keyexch_available (name, name);
+}
+
 static EVP_PKEY *
 r_ossl_xdh_pkey (REcurveID curve, const ruint8 * scalar, const ruint8 * pub_u)
 {
@@ -141,6 +150,7 @@ r_ossl_xdh_generate (REcurveID curve, RPrng * prng, ruint8 * scalar)
 
 static const RXdhOps r_ossl_xdh = {
   { sizeof (ROsslXdh), r_ossl_xdh_clear },
+  r_ossl_xdh_available,
   r_ossl_xdh_generate,
   r_ossl_xdh_public_from_private,
   r_ossl_xdh_setup,

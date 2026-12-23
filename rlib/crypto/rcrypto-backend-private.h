@@ -212,6 +212,9 @@ R_API_HIDDEN void r_poly1305_finish (RPoly1305Ctx * ctx, ruint8 mac[16]);
  * own validation: a key whose point rlib can't parse still loads, without a
  * backend, as certificates may carry keys on curves rlib lacks.
  *
+ * available tells whether the key exchange can be done at all; it is NULL for
+ * a backend that always can.
+ *
  * Operations report a peer value or shared secret the algorithm defines as
  * invalid as R_CRYPTO_INVAL, a signature that does not verify as
  * R_CRYPTO_VERIFY_FAILED, and an allocation or other internal failure as
@@ -231,6 +234,7 @@ R_API_HIDDEN rboolean r_crypto_key_backend_init (RCryptoKey * key,
  * private scalar and may ignore prng. */
 typedef struct {
   RCryptoKeyBackend base;
+  rboolean (*available) (REcurveID curve);
   rboolean (*generate) (REcurveID curve, RPrng * prng, ruint8 * scalar);
   rboolean (*public_from_private) (REcurveID curve, const ruint8 * scalar,
       ruint8 * pub_u);
@@ -280,6 +284,7 @@ R_API_HIDDEN const REdDsaOps * r_ed448_builtin_ops (void);
  * may ignore prng. */
 typedef struct {
   RCryptoKeyBackend base;
+  rboolean (*available) (REcurveID id);
   rboolean (*generate) (REcurveID id, const REcurve * curve, RPrng * prng,
       rmpint * d, REcurveAffinePoint * q);
   rboolean (*public_from_private) (REcurveID id, const REcurve * curve,
@@ -402,6 +407,7 @@ typedef struct {
 
 typedef struct {
   RCryptoKeyBackend base;
+  rboolean (*available) (void);
   rboolean (*generate) (const rmpint * p, const rmpint * g, ruint ebits,
       RPrng * prng, rmpint * x, rmpint * y);
   rboolean (*public_from_private) (const rmpint * p, const rmpint * g,

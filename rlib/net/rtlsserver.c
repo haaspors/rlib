@@ -1541,7 +1541,7 @@ r_tls_server_default_cipher_suites (rpointer ctx, RTLSVersion ver,
 }
 
 /* Pick a named curve for ECDHE from the ClientHello's supported_groups, gated
- * by the curves we implement. A Weierstrass curve additionally needs the peer
+ * by the curves we can do. A Weierstrass curve additionally needs the peer
  * to accept uncompressed points (ec_point_formats); per RFC 4492 5.1 an absent
  * extension implies uncompressed is acceptable. Point formats do not apply to
  * the Montgomery curves (RFC 8422 5.1.2). Returns the first usable group in
@@ -1577,9 +1577,11 @@ r_tls_server_nego_ecdhe_curve (RTLSServer * server, REcurveID * out)
     if (ext.type == R_TLS_EXT_TYPE_SUPPORTED_GROUPS) {
       n = r_tls_hello_ext_supported_groups_count (&ext);
       for (i = 0; i < n; i++) {
+        RTLSSupportedGroup group = r_tls_hello_ext_supported_group (&ext, i);
         REcurveID c;
-        if (r_tls_ecdhe_group_to_curve (r_tls_hello_ext_supported_group (&ext, i), &c) &&
-            (r_tls_ecdhe_curve_is_montgomery (c) || have_uncompressed)) {
+        if (r_tls_ecdhe_group_to_curve (group, &c) &&
+            (r_tls_ecdhe_curve_is_montgomery (c) || have_uncompressed) &&
+            r_tls_ke_group_supported (group)) {
           *out = c;
           return TRUE;
         }

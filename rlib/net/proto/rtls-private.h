@@ -188,15 +188,22 @@ R_API_HIDDEN void r_dtls13_write_hs_hdr (ruint8 * p, ruint8 type, ruint32 len,
     R_TLS_CS_RSA_WITH_AES_128_CBC_SHA,                                         \
     R_TLS_CS_RSA_WITH_AES_256_CBC_SHA
 
-/* The TLS 1.3 cipher suites (RFC 8446) this implementation offers and accepts:
- * the two AES-GCM suites plus ChaCha20-Poly1305. Each carries a table entry
- * whose AEAD cipher and hash drive the record layer and HKDF key schedule. */
+/* The TLS 1.3 cipher suites (RFC 8446) this implementation has: the two AES-GCM
+ * suites plus ChaCha20-Poly1305. Each carries a table entry whose AEAD cipher
+ * and hash drive the record layer and HKDF key schedule. */
 static inline rboolean
-r_tls13_cipher_suite_is_supported (RTLSCipherSuite cs)
+r_tls13_cipher_suite_is_known (RTLSCipherSuite cs)
 {
   return cs == R_TLS_CS_AES_128_GCM_SHA256 ||
          cs == R_TLS_CS_AES_256_GCM_SHA384 ||
          cs == R_TLS_CS_CHACHA20_POLY1305_SHA256;
+}
+
+/* The ones it offers and accepts: those that the crypto backend can do. */
+static inline rboolean
+r_tls13_cipher_suite_is_supported (RTLSCipherSuite cs)
+{
+  return r_tls13_cipher_suite_is_known (cs) && r_tls_cipher_suite_is_supported (cs);
 }
 
 /* Map a TLS signature scheme to the message-digest its hash uses. This cut
@@ -278,7 +285,8 @@ R_API_HIDDEN rboolean r_tls_group_to_dh (RTLSSupportedGroup group,
     RDhNamedGroup * dh);
 
 /* TRUE if @group is a key-exchange group we support (an EC curve via
- * r_tls_ecdhe_group_to_curve, or an ffdhe finite-field group). */
+ * r_tls_ecdhe_group_to_curve, or an ffdhe finite-field group), and that the
+ * crypto backend can do. */
 R_API_HIDDEN rboolean r_tls_ke_group_supported (RTLSSupportedGroup group);
 
 /* Generate an ephemeral key-exchange private key for @group (EC or FFDHE).
