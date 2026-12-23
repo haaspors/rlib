@@ -6919,7 +6919,7 @@ RTEST_LOOP_F (rtlsclient, tls_export_keying_material, RTEST_FAST, 0, 4)
 {
   static const ruint8 bogus[5 + 32] = { 0x17, 0x03, 0x03, 0x00, 0x20 };
   RTLSVersion version = r_test_tls_versions[__i];
-  ruint8 a[4][100], b[4][100];
+  ruint8 a[5][100], b[5][100], * big;
   rchar label[250];
   RBuffer * buf;
   ruint i, j;
@@ -6956,14 +6956,29 @@ RTEST_LOOP_F (rtlsclient, tls_export_keying_material, RTEST_FAST, 0, 4)
           R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"), "contexu"), ==, R_TLS_ERROR_OK);
     r_assert_cmpint (r_test_tls_export (fixture, i == 1, out[3], 100,
           R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlic"), "context"), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_test_tls_export (fixture, i == 1, out[4], 100,
+          R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"), ""), ==, R_TLS_ERROR_OK);
   }
-  for (i = 0; i < 4; i++) {
+  /* Only 1.3 makes no difference between an empty context and none. */
+  for (i = 0; i < 5; i++) {
     r_assert_cmpmem (a[i], ==, b[i], 100);
     for (j = 0; j < i; j++)
-      r_assert_cmpint (r_memcmp (a[i], a[j], 32), !=, 0);
+      r_assert_cmpint (r_memcmp (a[i], a[j], 32) == 0, ==, i == 4 && j == 0 && __i >= 2);
   }
 
-  if (__i >= 2) {
+  if (__i < 2) {
+    /* The length of a context has 16 bits. */
+    r_assert_cmpptr ((big = r_malloc0 (RUINT16_MAX + 1)), !=, NULL);
+    for (i = 0; i < 2; i++) {
+      RTLSError expected = i == 0 ? R_TLS_ERROR_OK : R_TLS_ERROR_INVAL;
+      r_assert_cmpint (r_tls_client_export_keying_material (fixture->client, b[0], 100,
+            "l", 1, big, RUINT16_MAX + i), ==, expected);
+      r_assert_cmpint (r_tls_server_export_keying_material (fixture->server, b[1], 100,
+            "l", 1, big, RUINT16_MAX + i), ==, expected);
+      r_assert_cmpmem (b[0], ==, b[1], 100);
+    }
+    r_free (big);
+  } else {
     /* New traffic keys don't change it. */
     r_assert (r_tls_client_key_update (fixture->client, TRUE));
     r_test_tls_loopback_pump (fixture);

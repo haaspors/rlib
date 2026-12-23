@@ -379,7 +379,8 @@ R_API rboolean r_tls_client_close (RTLSClient * client);
  * @param label    The label, without a terminating NUL.
  * @param len      Length of @p label, at most 249 bytes in 1.3.
  * @param ctx      The context, or @c NULL for none.
- * @param ctxsize  Length of @p ctx. An empty context counts as none.
+ * @param ctxsize  Length of @p ctx, less than 2^16 before 1.3. An empty context
+ *                 counts as none in 1.3 only.
  * @return @c R_TLS_ERROR_OK, @c R_TLS_ERROR_INVAL on invalid arguments, or
  *         @c R_TLS_ERROR_WRONG_STATE if the handshake isn't done or the session failed.
  */

@@ -2331,6 +2331,33 @@ r_test_tls_client_issue (RTLSServer * server, RPrng * prng, RQueue * qout,
   r_crypto_key_unref (pk);
 }
 
+/* The context is preceded by its length, and an empty one isn't none (RFC 5705,
+ * section 4). */
+static void
+r_test_tls_server_assert_exports (RTLSServer * server, const ruint8 ms[48],
+    const ruint8 crand[R_TLS_HELLO_RANDOM_BYTES], const ruint8 srand[R_TLS_HELLO_RANDOM_BYTES])
+{
+  static const ruint8 ctx[] = { 0x00, 0x07, 'c', 'o', 'n', 't', 'e', 'x', 't' }, none[] = { 0, 0 };
+  static const struct { const ruint8 * seed; rsize seedsize; const ruint8 * ctx; rsize size; } cases[] = {
+    { NULL, 0, NULL, 0 },
+    { none, sizeof (none), none, 0 },
+    { ctx, sizeof (ctx), ctx + 2, sizeof (ctx) - 2 },
+  };
+  ruint8 expected[60], material[60];
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    r_assert_cmpint (r_tls_1_2_prf_sha256 (expected, sizeof (expected), ms, 48,
+          R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"), crand, (rsize) R_TLS_HELLO_RANDOM_BYTES,
+          srand, (rsize) R_TLS_HELLO_RANDOM_BYTES, cases[i].seed, cases[i].seedsize, NULL),
+        ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_server_export_keying_material (server, material, sizeof (material),
+          R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"), cases[i].ctx, cases[i].size),
+        ==, R_TLS_ERROR_OK);
+    r_assert_cmpmem (material, ==, expected, sizeof (expected));
+  }
+}
+
 /* Present @ticket to @server (which must share the issuing key store) and drive
  * the abbreviated handshake to completion: verify the server Finished over
  * H(CH||SH), then send the client Finished over H(CH||SH||serverFinished). */
@@ -2452,6 +2479,7 @@ r_test_tls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
   r_test_tls_server_feed (server, info.data, info.size);
   r_buffer_unmap (enc, &info);
   r_buffer_unref (enc);
+  r_test_tls_server_assert_exports (server, ms, crand, srand);
 
   r_hmac_free (chmac);
   r_hmac_free (shmac);
