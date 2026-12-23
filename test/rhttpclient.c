@@ -1376,13 +1376,13 @@ RTEST_END;
 typedef struct {
   ruint16 ports[4];
   ruint n;
-} RTestPeerPorts;
+} RTestHttpPeerPorts;
 
 static RHttpResponse *
-r_test_http_peerport_handler (rpointer data, RHttpRequest * req,
+r_test_http_peer_port_handler (rpointer data, RHttpRequest * req,
     RSocketAddress * addr, RHttpServer * server)
 {
-  RTestPeerPorts * pp = data;
+  RTestHttpPeerPorts * pp = data;
   RHttpResponse * res;
 
   (void) server;
@@ -1417,7 +1417,7 @@ RTEST (rhttpclient, https_keepalive_reuse, RTEST_FAST | RTEST_SYSTEM)
   RCryptoCert * cert;
   RCryptoKey * pk;
   RHttpClientResult result;
-  RTestPeerPorts pp = { { 0, }, 0 };
+  RTestHttpPeerPorts pp = { { 0, }, 0 };
   ruint i;
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
@@ -1426,7 +1426,7 @@ RTEST (rhttpclient, https_keepalive_reuse, RTEST_FAST | RTEST_SYSTEM)
 
   r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
   r_assert (r_http_server_set_handler (srv, "/", -1,
-        r_test_http_peerport_handler, &pp, NULL));
+        r_test_http_peer_port_handler, &pp, NULL));
   r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
   r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
   r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)),
