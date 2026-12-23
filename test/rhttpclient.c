@@ -1666,3 +1666,44 @@ RTEST (rhttpclient, https_verified_pinned, RTEST_FAST | RTEST_SYSTEM)
   r_ev_loop_unref (loop);
 }
 RTEST_END;
+
+/* A connection whose certificate was checked for one host serves that host only,
+ * also when another one is at the same address. */
+RTEST (rhttpclient, https_keepalive_host, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RClock * clock;
+  RHttpServer * srv;
+  RHttpClient * client;
+  RTrustStore * store;
+  RSocketAddress * addr;
+  RTestHttpPeerPorts pp = { { 0, }, 0 };
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_clock_unref (clock);
+
+  r_assert_cmpptr ((srv = r_test_https_pki_server (loop, &addr)), !=, NULL);
+  r_assert (r_http_server_set_handler (srv, "/port", -1,
+        r_test_http_peer_port_handler, &pp, NULL));
+  r_assert_cmpptr ((store = r_trust_store_new_certs ()), !=, NULL);
+  r_assert_cmpint (r_trust_store_add_pem (store, rtest_root_pem, -1), ==, 1);
+
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_trust_store (client, store);
+  r_trust_store_unref (store);
+
+  r_assert_cmpint (r_test_https_get (loop, client, "https://localhost/port", addr),
+      ==, R_HTTP_CLIENT_OK);
+  r_assert_cmpint (r_test_https_get (loop, client, "https://wronghost.invalid/port",
+        addr), ==, R_HTTP_CLIENT_TLS_FAILED);
+  r_assert_cmpint (r_test_https_get (loop, client, "https://LocalHost/port", addr),
+      ==, R_HTTP_CLIENT_OK);
+  r_assert_cmpuint (pp.n, ==, 2);
+  r_assert_cmpuint (pp.ports[0], ==, pp.ports[1]);
+
+  r_socket_address_unref (addr);
+  r_test_http_client_teardown (loop, client, srv);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
