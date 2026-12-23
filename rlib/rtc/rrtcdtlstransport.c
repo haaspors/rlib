@@ -195,7 +195,8 @@ r_rtc_dtls_transport_ice_packet (rpointer data, RBuffer * buf, rpointer ctx)
       } else {
         R_LOG_WARNING ("Unable to decrypt SRTCP buffer %p (err: %d)", buf, (int)err);
       }
-    } else if (r_tls_version_is_dtls (r_tls_parse_data_shallow (info.data, info.size))) {
+    } else if (r_tls_version_is_dtls (r_tls_parse_data_shallow (info.data, info.size)) ||
+        (info.size > 0 && r_dtls13_is_unified_hdr (info.data[0]))) {
       R_LOG_TRACE ("RtcCryptoTransport %p DTLS packet %"RSIZE_FMT, dtls, info.size);
       r_buffer_unmap (buf, &info);
       if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
