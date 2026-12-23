@@ -2501,19 +2501,21 @@ r_tls_server_protect_record13_one (RTLSServer * server, RTLSContentType ct,
   return ret;
 }
 
-/* Protect @plain[@plainlen], fragmenting into records whose inner plaintext --
- * content-type byte included -- honours a negotiated record_size_limit
- * (RFC 8449); with none negotiated a single record up to 2^14 is emitted. The
- * cap is applied only to post-handshake traffic: the handshake flight is exempt,
- * since a message split across records is not reassembled by the simple
- * one-message-per-record handshake reader. */
+/* What a protected record can hold for the peer, which has a byte for the content type
+ * count against its record_size_limit (RFC 8449). */
+static rsize
+r_tls_server_record13_max (const RTLSServer * server)
+{
+  return server->peer_record_size_limit != 0 ?
+      (rsize) server->peer_record_size_limit - 1 : R_TLS_MAX_PLAINTEXT;
+}
+
+/* Protect @plain[@plainlen] in as many records as it takes. */
 static RTLSError
 r_tls_server_protect_record13 (RTLSServer * server, RTLSContentType ct,
     const ruint8 * plain, rsize plainlen)
 {
-  rsize max = (server->peer_record_size_limit != 0 &&
-      server->state == R_TLS_SERVER_APPDATA) ?
-      (rsize) server->peer_record_size_limit - 1 : R_TLS_MAX_PLAINTEXT;
+  rsize max = r_tls_server_record13_max (server);
   rsize off = 0;
 
   do {
@@ -2530,15 +2532,15 @@ r_tls_server_protect_record13 (RTLSServer * server, RTLSContentType ct,
   return R_TLS_ERROR_OK;
 }
 
-/* Frame @body[@bodylen] as a handshake message, fold it into the transcript,
- * and send it protected with the current write key. For DTLS the wire message
- * carries the DTLS handshake header (RFC 9147 5.2). */
+/* Frame @body[@bodylen] as a handshake message, fold it into the transcript if it is
+ * of the handshake, and send it protected with the current write key. For DTLS the wire
+ * message carries the DTLS handshake header (RFC 9147 5.2). */
 static RTLSError
-r_tls_server_send_hs13 (RTLSServer * server, RTLSHandshakeType type,
-    const ruint8 * body, rsize bodylen)
+r_tls_server_send_hs13_full (RTLSServer * server, RTLSHandshakeType type,
+    const ruint8 * body, rsize bodylen, rboolean fold)
 {
   rsize hdrlen = server->dtls13 ? R_DTLS_HS_HDR_SIZE : R_TLS_HS_HDR_SIZE;
-  rsize msglen = hdrlen + bodylen;
+  rsize msglen = hdrlen + bodylen, cap = r_tls_server_record13_max (server) - hdrlen;
   ruint16 mseq = server->server.msgseq;
   ruint8 * msg;
   RTLSError ret;
@@ -2559,13 +2561,15 @@ r_tls_server_send_hs13 (RTLSServer * server, RTLSHandshakeType type,
   r_memcpy (msg + hdrlen, body, bodylen);
 
   /* Transcript folds the whole message once, regardless of fragmentation. */
-  r_tls_server_hs_fold (server, msg, msglen);
+  if (fold)
+    r_tls_server_hs_fold (server, msg, msglen);
 
-  if (server->dtls13 && server->dtls13_hs_frag > 0 &&
-      bodylen > server->dtls13_hs_frag) {
-    /* Split into fragments of at most dtls13_hs_frag body bytes, each a DTLS
+  if (server->dtls13_hs_frag > 0)
+    cap = MIN (cap, server->dtls13_hs_frag);
+  if (server->dtls13 && bodylen > cap) {
+    /* Split into fragments of at most cap body bytes, each a DTLS
      * handshake fragment (same message_seq, own fragment_offset / length). */
-    rsize cap = server->dtls13_hs_frag, foff;
+    rsize foff;
     ruint8 * frag;
 
     if ((frag = r_malloc (R_DTLS_HS_HDR_SIZE + cap)) == NULL) {
@@ -2589,6 +2593,13 @@ r_tls_server_send_hs13 (RTLSServer * server, RTLSHandshakeType type,
 
   r_free (msg);
   return ret;
+}
+
+static RTLSError
+r_tls_server_send_hs13 (RTLSServer * server, RTLSHandshakeType type,
+    const ruint8 * body, rsize bodylen)
+{
+  return r_tls_server_send_hs13_full (server, type, body, bodylen, TRUE);
 }
 
 /* Install a fresh traffic key, releasing any previously installed cipher. */
@@ -2904,9 +2915,9 @@ r_tls_server_finished13 (RTLSServer * server, const RTLSParser * parser)
 static RTLSError
 r_tls_server_write_new_session_ticket13 (RTLSServer * server)
 {
-  ruint8 body[512], msg[512], nonce[R_TLS_TICKET13_NONCE_SIZE];
+  ruint8 body[512], nonce[R_TLS_TICKET13_NONCE_SIZE];
   ruint32 age_add;
-  rsize bodylen = 0, msglen, hdrlen;
+  rsize bodylen = 0;
   RTLSError ret;
 
   if (server->ticket_keys == NULL || !server->psk_dhe_ke13 ||
@@ -2927,26 +2938,9 @@ r_tls_server_write_new_session_ticket13 (RTLSServer * server)
           server->max_early_data13)) != R_TLS_ERROR_OK)
     return ret;
 
-  /* DTLS carries the 12-byte handshake header (message_seq continues past the
-   * handshake so the peer reassembles it in order); TLS uses the 4-byte one. */
-  if (server->dtls13) {
-    hdrlen = R_DTLS_HS_HDR_SIZE;
-    r_dtls13_write_hs_hdr (msg, (ruint8) R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET,
-        (ruint32) bodylen, server->server.msgseq++, 0, (ruint32) bodylen);
-  } else {
-    hdrlen = R_TLS_HS_HDR_SIZE;
-    msg[0] = (ruint8) R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET;
-    msg[1] = (ruint8) ((bodylen >> 16) & 0xff);
-    msg[2] = (ruint8) ((bodylen >>  8) & 0xff);
-    msg[3] = (ruint8) ((bodylen      ) & 0xff);
-  }
-  msglen = hdrlen + bodylen;
-  if (R_UNLIKELY (msglen > sizeof (msg)))
-    return R_TLS_ERROR_BUF_TOO_SMALL;
-  r_memcpy (msg + hdrlen, body, bodylen);
-
-  return r_tls_server_protect_record13 (server, R_TLS_CONTENT_TYPE_HANDSHAKE,
-      msg, msglen);
+  /* message_seq goes on after the handshake, so the peer takes it in order. */
+  return r_tls_server_send_hs13_full (server, R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET,
+      body, bodylen, FALSE);
 }
 
 /* ----------------------------------------------------------------------- */
@@ -4526,16 +4520,18 @@ static void
 r_tls_server_send_ack13 (RTLSServer * server)
 {
   ruint8 body[sizeof (ruint16) + R_DTLS13_ACK_MAX * 16];
-  rsize bodylen = 0;
+  rsize bodylen = 0, i, n, max = (r_tls_server_record13_max (server) - sizeof (ruint16)) / 16;
 
   if (server->rx_nacks == 0)
     return;
   /* The handshake is complete; stop retransmitting our own flight. */
   server->rtx.capturing = FALSE;
   r_dtls13_rtx_cancel (&server->rtx, server->loop);
-  if (r_dtls13_write_ack (body, sizeof (body), &bodylen, server->rx_acks,
-          server->rx_nacks) == R_TLS_ERROR_OK)
-    r_tls_server_protect_record13 (server, R_TLS_CONTENT_TYPE_ACK, body, bodylen);
+  for (i = 0; i < server->rx_nacks; i += n) {
+    n = MIN (server->rx_nacks - i, max);
+    if (r_dtls13_write_ack (body, sizeof (body), &bodylen, server->rx_acks + i, n) == R_TLS_ERROR_OK)
+      r_tls_server_protect_record13 (server, R_TLS_CONTENT_TYPE_ACK, body, bodylen);
+  }
   server->rx_nacks = 0;
 }
 

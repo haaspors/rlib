@@ -377,10 +377,9 @@ R_API RTLSError r_tls_server_set_alpn_protocols (RTLSServer * server,
  * the extension, and independently constrains what the peer sends this way.
  * A peer's advertised limit is likewise honoured, capping the plaintext of each
  * record the server emits. With @p limit 0 (the default) the server neither
- * advertises the extension nor enforces an inbound cap. The cap governs
- * post-handshake traffic (application data and post-handshake messages); the
- * handshake flight itself is exempt. Applies to TLS 1.3 only; must be set before
- * the handshake starts. Returns @c R_TLS_ERROR_INVAL for a non-zero @p limit
+ * advertises the extension nor enforces an inbound cap. What the client sends
+ * within the handshake is taken at any size. Applies to TLS 1.3 and DTLS 1.3
+ * only; must be set before the handshake starts. Returns @c R_TLS_ERROR_INVAL for a non-zero @p limit
  * below 64 or above @ref R_TLS_MAX_PLAINTEXT.
  */
 R_API RTLSError r_tls_server_set_record_size_limit (RTLSServer * server,
