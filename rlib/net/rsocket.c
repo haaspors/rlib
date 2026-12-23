@@ -355,11 +355,29 @@ r_socket_close (RSocket * socket)
   return ret;
 }
 
+static rboolean
+r_socket_address_has_port (const RSocketAddress * address)
+{
+  switch (r_socket_address_get_family (address)) {
+    case R_SOCKET_FAMILY_IPV4:
+      return r_socket_address_ipv4_get_port (address) != 0;
+    case R_SOCKET_FAMILY_IPV6:
+      return r_socket_address_ipv6_get_port (address) != 0;
+    default:
+      return TRUE;
+  }
+}
+
 RSocketStatus
 r_socket_bind (RSocket * socket, const RSocketAddress * address, rboolean reuse)
 {
   if (R_UNLIKELY (socket == NULL)) return R_SOCKET_INVAL;
   if (R_UNLIKELY (address == NULL)) return R_SOCKET_INVAL;
+
+  /* Asked to pick a port for a datagram socket which may share it, the system
+   * may pick one that is taken, and one of the two sockets gets nothing. */
+  if (socket->type == R_SOCKET_TYPE_DATAGRAM && !r_socket_address_has_port (address))
+    reuse = FALSE;
 
   r_io_set_socket_reuseaddr (socket->handle, reuse);
 #ifdef SO_REUSEPORT

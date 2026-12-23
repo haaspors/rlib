@@ -47,6 +47,42 @@ RTEST (rsocket, bind, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+RTEST (rsocket, bind_reuse, RTEST_FAST | RTEST_SYSTEM)
+{
+  RSocket * a, * b;
+  RSocketAddress * addr;
+
+  r_assert_cmpptr ((a = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
+  r_assert_cmpptr ((b = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
+
+  /* A port that was asked for can be shared. */
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0x4242)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (a, addr, TRUE), ==, R_SOCKET_OK);
+  r_assert_cmpint (r_socket_bind (b, addr, TRUE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_socket_unref (a);
+  r_socket_unref (b);
+
+  /* One that the system picked can't, or it might pick one that is taken. */
+  r_assert_cmpptr ((a = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (a, addr, TRUE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+#ifdef R_OS_UNIX
+  r_assert_cmpptr ((b = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_get_local_address (a)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (b, addr, TRUE), !=, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_socket_unref (b);
+#endif
+  r_socket_unref (a);
+}
+RTEST_END;
+
 RTEST (rsocket, get_local_address, RTEST_FAST | RTEST_SYSTEM)
 {
   RSocket * socket;

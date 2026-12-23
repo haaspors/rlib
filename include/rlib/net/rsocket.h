@@ -178,7 +178,8 @@ R_API RSocketStatus r_socket_close (RSocket * socket);
  * @param socket  Socket to bind.
  * @param address Address to bind to.
  * @param reuse   @c TRUE sets @c SO_REUSEADDR (and @c SO_REUSEPORT for
- *                datagram sockets) before bind.
+ *                datagram sockets) before bind. Ignored for a datagram socket
+ *                if the port is 0: the port it is given is always its own.
  */
 R_API RSocketStatus r_socket_bind (RSocket * socket, const RSocketAddress * address, rboolean reuse);
 /** @brief Convenience: listen with the default backlog. */
