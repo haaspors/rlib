@@ -66,10 +66,14 @@ r_system_mem_allocator_alloc (RMemAllocator * allocator, rsize size,
 {
   rsize allocsize = size + params->prefix + params->padding;
   rsize align = allocator->alignmask | params->alignmask;
-  RSystemMem * sysmem = r_malloc (sizeof (RSystemMem) + allocsize + align);
-  ruint8 * data = (ruint8 *)(sysmem + 1);
+  RSystemMem * sysmem;
+  ruint8 * data;
   rsize aoff;
 
+  if (R_UNLIKELY ((sysmem = r_malloc (sizeof (RSystemMem) + allocsize + align)) == NULL))
+    return NULL;
+
+  data = (ruint8 *)(sysmem + 1);
   if ((aoff = RPOINTER_TO_SIZE (data) & align) > 0)
     data += align + 1 - aoff;
 
