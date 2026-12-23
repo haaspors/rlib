@@ -3768,12 +3768,12 @@ r_tls_server_try_resume (RTLSServer * server)
   if (!r_tls_prf_and_hash_for (csinfo->prf, &server->prf, &server->hshash))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
-  /* A fresh session id signals the resumed session to the client. Pin the
-   * server random now: key expansion below and the ServerHello both consume it,
-   * and they must agree. */
-  server->session_id_len = (ruint8) sizeof (server->session_id);
-  if (!r_prng_fill (server->prng, server->session_id, server->session_id_len))
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  /* The client's own session id tells it that the ticket was accepted (RFC 5077 3.4). */
+  server->session_id_len = MIN (server->hello.sidlen, (ruint8) sizeof (server->session_id));
+  if (server->session_id_len > 0)
+    r_memcpy (server->session_id, server->hello.sid, server->session_id_len);
+  /* Pin the server random now: key expansion below and the ServerHello both consume
+   * it, and they must agree. */
   if (!server->servrandompinned) {
     if ((r = r_tls_generate_hello_random (server->servrandom, server->prng)) != R_TLS_ERROR_OK)
       return r;

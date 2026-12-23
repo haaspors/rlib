@@ -2155,8 +2155,11 @@ RTEST_F (rtlsserver, tls_session_ticket_issued, RTEST_FAST)
 RTEST_END;
 
 /* Build a TLS 1.2 ClientHello offering @suite, empty renegotiation_info, and a
- * session_ticket extension carrying @ticket (empty when @ticketlen is 0). The
- * client random is captured into @crand. Returns the record length. */
+ * session_ticket extension carrying @ticket (empty when @ticketlen is 0). With a
+ * ticket there is a session id, r_test_tls_session_id. The client random is
+ * captured into @crand. Returns the record length. */
+static const ruint8 r_test_tls_session_id[32] = { 0x5e, 0x55, 0x10, 0x4e };
+
 static rsize
 r_test_tls_build_client_hello (RPrng * prng, ruint8 * ch, rsize chcap,
     RTLSCipherSuite suite, const ruint8 * ticket, rsize ticketlen, ruint8 * crand)
@@ -2169,7 +2172,11 @@ r_test_tls_build_client_hello (RPrng * prng, ruint8 * ch, rsize chcap,
   *p++ = 0x03; *p++ = 0x03;
   r_prng_fill (prng, p, R_TLS_HELLO_RANDOM_BYTES);
   r_memcpy (crand, p, R_TLS_HELLO_RANDOM_BYTES); p += R_TLS_HELLO_RANDOM_BYTES;
-  *p++ = 0;                                  /* session id length */
+  *p++ = ticketlen > 0 ? sizeof (r_test_tls_session_id) : 0;
+  if (ticketlen > 0) {
+    r_memcpy (p, r_test_tls_session_id, sizeof (r_test_tls_session_id));
+    p += sizeof (r_test_tls_session_id);
+  }
   r_store_be16 (p, 2); p += 2;               /* cipher-suites length */
   r_store_be16 (p, (ruint16) suite); p += 2;
   *p++ = 1; *p++ = 0;                        /* compression: null */
@@ -2359,7 +2366,9 @@ r_test_tls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
   r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
   r_msg_digest_update (md, parser.fragment.data, parser.fragment.size);
   r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
-  r_assert_cmpuint (hello.sidlen, >, 0);     /* a session id signals resumption */
+  /* our session id signals resumption (RFC 5077 3.4) */
+  r_assert_cmpuint (hello.sidlen, ==, sizeof (r_test_tls_session_id));
+  r_assert_cmpmem (hello.sid, ==, r_test_tls_session_id, sizeof (r_test_tls_session_id));
   r_memcpy (srand, hello.random, sizeof (srand));
   {
     /* A fresh ticket is reissued on resume, so the ServerHello advertises a
@@ -2454,7 +2463,7 @@ r_test_tls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
 
 /* Feed a resume ClientHello (offering @suite + @ticket) and assert the server
  * runs a full handshake -- a Certificate follows the ServerHello rather than a
- * ChangeCipherSpec -- i.e. it declined to resume. */
+ * ChangeCipherSpec, and the session id isn't ours -- i.e. it declined to resume. */
 static void
 r_test_tls_client_resume_assert_full (RTLSServer * server, RPrng * prng,
     RQueue * qout, RTLSCipherSuite suite, const ruint8 * ticket, rsize ticketlen)
@@ -2476,6 +2485,7 @@ r_test_tls_client_resume_assert_full (RTLSServer * server, RPrng * prng,
   r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
   r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
   r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (hello.sidlen, ==, 0);
   r_assert_cmpint (r_tls_parser_init_next (&parser, NULL), ==, R_TLS_ERROR_OK);
   r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
   r_assert_cmpint (r_tls_parser_parse_handshake_full (&parser, &hs, &l,
@@ -2861,7 +2871,7 @@ r_test_tls_dtls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
   r_assert_cmpuint (parser.epoch, ==, 0);
   r_msg_digest_update (md, parser.fragment.data, parser.fragment.size);
   r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
-  r_assert_cmpuint (hello.sidlen, >, 0);     /* a session id signals resumption */
+  r_assert_cmpuint (hello.sidlen, ==, 0);    /* as in the ClientHello (RFC 5077 3.4) */
   r_memcpy (srand, hello.random, sizeof (srand));
   {
     /* A fresh ticket is reissued on resume, so the ServerHello advertises a
