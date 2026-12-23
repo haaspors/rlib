@@ -2816,18 +2816,21 @@ r_tls_server_write_flight13 (RTLSServer * server)
           R_TLS_HANDSHAKE_TYPE_FINISHED, body, bodylen)) != R_TLS_ERROR_OK)
     return ret;
 
-  /* 8. Application secrets, bound to Transcript-Hash(..server Finished). The
-   * client Finished still arrives under the client handshake-traffic key, so
-   * the read key is not switched yet. */
+  /* 8. Application secrets, bound to Transcript-Hash(..server Finished). What we send
+   * from here on has their keys (RFC 8446 A.2), or the client can't read an alert. The
+   * client Finished still arrives under the client handshake-traffic key, so the read
+   * key is not switched yet. */
   if (!r_msg_digest_get_data (server->hshash, th, hlen, NULL))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
-  if (!r_tls13_schedule_master (&server->sched13, th))
+  if (!r_tls13_schedule_master (&server->sched13, th) ||
+      !r_tls_server_install_keys13 (server, &server->rk_write, server->sched13.sap,
+        R_DTLS13_EPOCH_APPLICATION))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
   return R_TLS_ERROR_OK;
 }
 
-/* Verify the client Finished and switch to application-traffic keys. */
+/* Verify the client Finished and switch to its application-traffic key. */
 static RTLSError
 r_tls_server_finished13 (RTLSServer * server, const RTLSParser * parser)
 {
@@ -2855,10 +2858,8 @@ r_tls_server_finished13 (RTLSServer * server, const RTLSParser * parser)
   if (vdsize != hlen || r_memcmp_ct (vd, expect, hlen) != 0)
     return R_TLS_ERROR_HS_VERIFICATION_FAILED;
 
-  /* Switch to application-traffic keys (server writes sap, reads cap). */
-  if (!r_tls_server_install_keys13 (server, &server->rk_write, server->sched13.sap,
-        R_DTLS13_EPOCH_APPLICATION) ||
-      !r_tls_server_install_keys13 (server, &server->rk_read, server->sched13.cap,
+  /* Read with the client's application-traffic key too. */
+  if (!r_tls_server_install_keys13 (server, &server->rk_read, server->sched13.cap,
         R_DTLS13_EPOCH_APPLICATION))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
