@@ -53,8 +53,9 @@
  * explicit @ref RSocketAddress or to the host/port derived from the request URI
  * (@ref r_http_client_request), with response bodies framed by @c Content-Length,
  * chunked transfer-encoding or connection close. Persistent connections are
- * reused via a small per-client pool (@ref r_http_client_set_keepalive). Built
- * on the @ref r_http_proto wire codec and @ref r_evtcp.
+ * reused via a small per-client pool (@ref r_http_client_set_keepalive), over
+ * TLS only for the same host. Built on the @ref r_http_proto wire codec and
+ * @ref r_evtcp.
  *
  * HTTPS connections authenticate the server: set a trust store with
  * @ref r_http_client_set_trust_store (a CA-anchor or pinning

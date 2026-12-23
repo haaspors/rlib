@@ -76,6 +76,7 @@ struct RHttpClientReqCtx {
   RDestroyNotify notify;
 
   RSocketAddress * dest;  /* connect target; keys reuse and drives the retry */
+  rchar * host;           /* of the request's URI, or NULL; keys reuse with TLS */
   rboolean tls;           /* HTTPS: terminate the connection with TLS */
   rboolean reused;        /* running on a pooled connection */
   rboolean retried;       /* a stale-connection retry has already happened */
@@ -92,6 +93,7 @@ struct RHttpClientConn {
   REvTCP * evtcp;
   RTLSClient * tls;           /* per-connection TLS engine; NULL for plaintext */
   RSocketAddress * addr;      /* destination key */
+  rchar * host;               /* whose certificate it checked, or NULL */
   RHttpClientReqCtx * req;    /* current request, or NULL when idle */
   RClockEntry * timer;        /* idle-eviction timer, set only when idle */
   rboolean recving;           /* recv watch armed */
@@ -143,6 +145,7 @@ r_http_client_req_ctx_free (RHttpClientReqCtx * ctx)
   }
   if (ctx->dest != NULL)
     r_socket_address_unref (ctx->dest);
+  r_free (ctx->host);
 
   r_http_client_unref (ctx->client);
   r_free (ctx);
@@ -167,6 +170,7 @@ r_http_client_conn_free (RHttpClientConn * conn)
     r_tls_client_unref (conn->tls);
   if (conn->addr != NULL)
     r_socket_address_unref (conn->addr);
+  r_free (conn->host);
   r_free (conn);
 }
 
@@ -387,8 +391,6 @@ r_http_client_tls_verify (rpointer data, RCryptoCert * const * chain, ruint coun
 {
   RHttpClientConn * conn = data;
   RHttpClient * client = conn->client;
-  rchar * host = NULL;
-  rboolean ok;
 
   if (client->insecure)
     return TRUE;
@@ -399,16 +401,7 @@ r_http_client_tls_verify (rpointer data, RCryptoCert * const * chain, ruint coun
         R_X509_EXT_KEY_USAGE_SERVER_AUTH) != R_TRUST_OK)
     return FALSE;
 
-  if (conn->req != NULL && conn->req->req != NULL) {
-    RUri * uri = r_http_request_get_uri (conn->req->req);
-    if (uri != NULL) {
-      host = r_uri_get_hostname (uri);
-      r_uri_unref (uri);
-    }
-  }
-  ok = (host != NULL) && r_crypto_x509_cert_verify_host (chain[0], host);
-  r_free (host);
-  return ok;
+  return conn->host != NULL && r_crypto_x509_cert_verify_host (chain[0], conn->host);
 }
 
 static const RTLSCallbacks g__r_http_client_tls_callbacks = {
@@ -423,7 +416,8 @@ static const RTLSCallbacks g__r_http_client_tls_callbacks = {
 };
 
 static RHttpClientConn *
-r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr, rboolean tls)
+r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr,
+    const rchar * host, rboolean tls)
 {
   RHttpClientConn * conn;
 
@@ -432,6 +426,10 @@ r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr, rboolean tl
   r_ref_init (conn, r_http_client_conn_free);
   conn->client = client;
   conn->addr = r_socket_address_ref (addr);
+  if (host != NULL && (conn->host = r_strdup (host)) == NULL) {
+    r_http_client_conn_unref (conn);
+    return NULL;
+  }
   if ((conn->evtcp = r_ev_tcp_new (r_socket_address_get_family (addr),
           client->loop)) == NULL) {
     r_http_client_conn_unref (conn);
@@ -446,11 +444,12 @@ r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr, rboolean tl
   return conn;
 }
 
-/* Take a live pooled connection to @addr out of the pool for reuse, or NULL.
- * The returned connection carries the reference the pool held. */
+/* Take a live pooled connection to @addr out of the pool for reuse, or NULL. With
+ * TLS it has to be one for @host: that is whose certificate was checked. The
+ * returned connection carries the reference the pool held. */
 static RHttpClientConn *
 r_http_client_pool_acquire (RHttpClient * client, const RSocketAddress * addr,
-    rboolean tls)
+    const rchar * host, rboolean tls)
 {
   rsize i = 0;
 
@@ -458,6 +457,7 @@ r_http_client_pool_acquire (RHttpClient * client, const RSocketAddress * addr,
     RHttpClientConn * conn = r_ptr_array_get (client->idle, i);
 
     if (conn->closing || (conn->tls != NULL) != tls ||
+        (tls && r_strcasecmp (conn->host, host) != 0) ||
         !r_socket_address_is_equal (conn->addr, addr)) {
       i++;
       continue;
@@ -730,7 +730,8 @@ r_http_client_req_connect (RHttpClientReqCtx * ctx, rboolean defer)
     r_http_client_req_complete (ctx, R_HTTP_CLIENT_TLS_FAILED, defer);
     return;
   }
-  if ((conn = r_http_client_conn_new (ctx->client, ctx->dest, ctx->tls)) == NULL) {
+  if ((conn = r_http_client_conn_new (ctx->client, ctx->dest, ctx->host,
+          ctx->tls)) == NULL) {
     r_http_client_req_complete (ctx, R_HTTP_CLIENT_CONNECT_FAILED, defer);
     return;
   }
@@ -746,7 +747,7 @@ static void
 r_http_client_req_dispatch (RHttpClientReqCtx * ctx, rboolean defer)
 {
   RHttpClientConn * conn = r_http_client_pool_acquire (ctx->client, ctx->dest,
-      ctx->tls);
+      ctx->host, ctx->tls);
 
   if (conn != NULL) {
     ctx->conn = conn;   /* acquire transferred the pool's reference to us */
@@ -766,12 +767,17 @@ r_http_client_req_ctx_new (RHttpClient * client, RHttpRequest * req,
     RHttpClientResponseFunc cb, rpointer data, RDestroyNotify notify)
 {
   RHttpClientReqCtx * ctx;
+  RUri * uri;
 
   if ((ctx = r_mem_new0 (RHttpClientReqCtx)) == NULL)
     return NULL;
   r_ref_init (ctx, r_http_client_req_ctx_free);
   ctx->client = r_http_client_ref (client);
   ctx->req = r_http_request_ref (req);
+  if ((uri = r_http_request_get_uri (req)) != NULL) {
+    ctx->host = r_uri_get_hostname (uri);
+    r_uri_unref (uri);
+  }
   ctx->bodytype = R_HTTP_BODY_PARSE_SIZED;
   ctx->cb = cb;
   ctx->data = data;
