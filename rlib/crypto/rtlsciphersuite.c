@@ -95,28 +95,30 @@ static const RTLSCipherSuiteInfo g__r_cipher_suites[] = {
 rboolean
 r_tls_cipher_suite_is_supported (RTLSCipherSuite suite)
 {
-  return r_tls_cipher_suite_get_info (suite) != NULL;
+  const RTLSCipherSuiteInfo * info = r_tls_cipher_suite_get_info (suite);
+
+  return info != NULL && r_crypto_cipher_is_available (info->cipher) &&
+    (info->mac == R_MSG_DIGEST_TYPE_NONE || r_msg_digest_type_is_available (info->mac)) &&
+    r_msg_digest_type_is_available (info->prf);
 }
 
 RTLSCipherSuite
 r_tls_cipher_suite_filter (const RTLSCipherSuite * incoming, ruint ilen,
     const RTLSCipherSuite * preferred, ruint plen)
 {
-  RTLSCipherSuite ret = R_TLS_CS_NONE;
   ruint i, p;
 
-  for (p = plen; p > 0;) {
-    if (!r_tls_cipher_suite_is_supported (preferred[--p]))
-      continue;
+  for (p = 0; p < plen; p++) {
     for (i = 0; i < ilen; i++) {
       if (incoming[i] == preferred[p]) {
-        ret = incoming[i];
+        if (r_tls_cipher_suite_is_supported (preferred[p]))
+          return preferred[p];
         break;
       }
     }
   }
 
-  return ret;
+  return R_TLS_CS_NONE;
 }
 
 const RTLSCipherSuiteInfo *

@@ -97,6 +97,17 @@ r_msg_digest_new (RMsgDigestType type)
   return ret;
 }
 
+rboolean
+r_msg_digest_type_is_available (RMsgDigestType type)
+{
+  RMsgDigest * md;
+
+  if ((md = r_msg_digest_new (type)) == NULL)
+    return FALSE;
+  r_msg_digest_free (md);
+  return TRUE;
+}
+
 RMsgDigest * r_msg_digest_new_md2 (void)      { return r_msg_digest_new (R_MSG_DIGEST_TYPE_MD2); }
 RMsgDigest * r_msg_digest_new_md4 (void)      { return r_msg_digest_new (R_MSG_DIGEST_TYPE_MD4); }
 RMsgDigest * r_msg_digest_new_md5 (void)      { return r_msg_digest_new (R_MSG_DIGEST_TYPE_MD5); }

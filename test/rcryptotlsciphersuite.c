@@ -1,4 +1,11 @@
+#include "config.h"
 #include <rlib/rcrypto.h>
+
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+#include "osslprovider.h"
+
+#include <openssl/err.h>
+#endif
 
 RTEST (rtlsciphersuite, is_supported, RTEST_FAST)
 {
@@ -192,3 +199,47 @@ RTEST (rtlsciphersuite, filter, RTEST_FAST)
 }
 RTEST_END;
 
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+/* A suite needs its cipher and both of its digests from OpenSSL. */
+RTEST (rtlsciphersuite, is_supported_follows_openssl, RTEST_FAST)
+{
+  static const rchar * const chacha20[] = { "ChaCha20", "ChaCha20-Poly1305", NULL };
+  static const rchar * const cbc_sha384_md5[] = { "AES-256-CBC", "SHA2-384", "MD5", NULL };
+  static const rchar * const sha1[] = { "SHA1", NULL };
+  const RTLSCipherSuite suites[] = {
+    R_TLS_CS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256,
+  };
+
+  ERR_clear_error ();
+  r_assert (r_tls_cipher_suite_is_supported (R_TLS_CS_CHACHA20_POLY1305_SHA256));
+
+  r_test_ossl_leave_out (chacha20);
+  r_assert (!r_tls_cipher_suite_is_supported (R_TLS_CS_CHACHA20_POLY1305_SHA256));
+  r_assert (!r_tls_cipher_suite_is_supported (R_TLS_CS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256));
+  r_assert (r_tls_cipher_suite_is_supported (R_TLS_CS_AES_128_GCM_SHA256));
+  r_assert (r_tls_cipher_suite_is_supported (R_TLS_CS_RSA_WITH_NULL_MD5));
+  r_assert_cmpptr (r_tls_cipher_suite_get_info (R_TLS_CS_CHACHA20_POLY1305_SHA256), !=, NULL);
+  r_assert_cmphex (r_tls_cipher_suite_filter (suites, R_N_ELEMENTS (suites),
+        suites, R_N_ELEMENTS (suites)), ==, R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256);
+  r_assert_cmphex (r_tls_cipher_suite_filter (suites, R_N_ELEMENTS (suites),
+        suites, 1), ==, R_TLS_CS_NONE);
+
+  r_test_ossl_leave_out (cbc_sha384_md5);
+  r_assert (r_tls_cipher_suite_is_supported (R_TLS_CS_CHACHA20_POLY1305_SHA256));
+  r_assert (!r_tls_cipher_suite_is_supported (R_TLS_CS_RSA_WITH_AES_256_CBC_SHA));
+  r_assert (r_tls_cipher_suite_is_supported (R_TLS_CS_RSA_WITH_AES_128_CBC_SHA));
+  r_assert (!r_tls_cipher_suite_is_supported (R_TLS_CS_RSA_WITH_AES_256_GCM_SHA384));
+  r_assert (!r_tls_cipher_suite_is_supported (R_TLS_CS_RSA_WITH_NULL_MD5));
+  r_assert (r_tls_cipher_suite_is_supported (R_TLS_CS_RSA_WITH_NULL_SHA));
+
+  r_test_ossl_leave_out (sha1);
+  r_assert (!r_tls_cipher_suite_is_supported (R_TLS_CS_RSA_WITH_AES_128_CBC_SHA));
+  r_assert (r_tls_cipher_suite_is_supported (R_TLS_CS_RSA_WITH_AES_128_CBC_SHA256));
+
+  r_test_ossl_leave_out (NULL);
+  r_assert (r_tls_cipher_suite_is_supported (R_TLS_CS_RSA_WITH_AES_128_CBC_SHA));
+  r_assert_cmpuint (ERR_peek_error (), ==, 0);
+}
+RTEST_END;
+#endif

@@ -443,7 +443,14 @@ typedef struct {
   RMsgDigestType prf;                 /**< Hash for the TLS 1.2 PRF and handshake transcript. */
 } RTLSCipherSuiteInfo;
 
-/** @brief True iff rlib has an implementation for @p suite. */
+/**
+ * @brief True iff rlib can do @p suite.
+ *
+ * That takes an implementation of the suite in rlib, and its cipher and
+ * digests from the crypto backend. OpenSSL may be configured without some of
+ * those: its FIPS provider has no ChaCha20-Poly1305, for example. The answer
+ * follows OpenSSL's configuration if that changes while running.
+ */
 R_API rboolean r_tls_cipher_suite_is_supported (RTLSCipherSuite suite);
 /**
  * @brief Pick the most-preferred suite in @p preferred that also
