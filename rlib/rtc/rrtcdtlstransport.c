@@ -241,23 +241,29 @@ r_rtc_dtls_transport_send (rpointer rtc, RBuffer * buf)
   RRtcError ret;
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
   RRtcDtlsTransport * dtls = rtc;
+  RBuffer * encrypt;
 
   if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
     RSRTPError srtperr;
 
     if (r_rtp_is_valid_hdr (info.data, info.size)) {
       r_buffer_unmap (buf, &info);
-      if ((buf = r_srtp_encrypt_rtp (dtls->srtp, buf, &srtperr)) != NULL)
-        ret = r_rtc_ice_transport_send (dtls->crypto.ice, buf);
-      else
+      if ((encrypt = r_srtp_encrypt_rtp (dtls->srtp, buf, &srtperr)) != NULL) {
+        ret = r_rtc_ice_transport_send (dtls->crypto.ice, encrypt);
+        r_buffer_unref (encrypt);
+      } else {
         ret = R_RTC_ENCRYPT_ERROR;
+      }
     } else if (r_rtcp_is_valid_hdr (info.data, info.size)) {
       r_buffer_unmap (buf, &info);
-      if ((buf = r_srtp_encrypt_rtcp (dtls->srtp, buf, &srtperr)) != NULL)
-        ret = r_rtc_ice_transport_send (dtls->crypto.ice, buf);
-      else
+      if ((encrypt = r_srtp_encrypt_rtcp (dtls->srtp, buf, &srtperr)) != NULL) {
+        ret = r_rtc_ice_transport_send (dtls->crypto.ice, encrypt);
+        r_buffer_unref (encrypt);
+      } else {
         ret = R_RTC_ENCRYPT_ERROR;
+      }
     } else {
+      r_buffer_unmap (buf, &info);
       ret = R_RTC_INVALID_MEDIA;
     }
   } else {
