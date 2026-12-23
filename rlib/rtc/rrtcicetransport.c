@@ -1428,8 +1428,8 @@ r_rtc_ice_turn_replay_channel (RRtcIceTurnAlloc * alloc, const ruint8 * tid)
   }
 }
 
-/* Re-send ChannelBind for every bound channel, keeping it alive (channel
- * lifetime is 600 s, RFC 8656 12). */
+/* Re-send ChannelBind for every channel, keeping it alive (channel lifetime
+ * is 600 s, RFC 8656 12), or binding it if that has not worked yet. */
 static void
 r_rtc_ice_turn_refresh_channels (RRtcIceTurnAlloc * alloc)
 {
@@ -1439,8 +1439,6 @@ r_rtc_ice_turn_refresh_channels (RRtcIceTurnAlloc * alloc)
     RRtcIceTurnChan * chan = r_ptr_array_get (alloc->channels, i);
     RBuffer * buf;
 
-    if (!chan->bound)
-      continue;
     r_rand_entropy_fill (chan->tid, sizeof (chan->tid));
     if ((buf = r_rtc_ice_build_channel_bind (alloc, chan)) != NULL) {
       r_ev_udp_send (alloc->udp, buf, alloc->server, NULL, NULL, NULL);

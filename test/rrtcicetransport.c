@@ -1727,6 +1727,104 @@ RTEST (rrtcicetransport, turn_channel_data, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* Loses the first ChannelBind. */
+static void
+test_turn_lossy_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
+    REvUDP * udp)
+{
+  TestTurnChannelState * st = data;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  rboolean lost;
+
+  if (!r_buffer_map (buf, &info, R_MEM_MAP_READ))
+    return;
+  if ((lost = r_stun_is_valid_msg (info.data, info.size) &&
+      r_stun_msg_method_is_channel_bind (info.data) && st->channel_binds == 0))
+    st->channel_binds++;
+  r_buffer_unmap (buf, &info);
+
+  if (!lost)
+    test_turn_channel_responder (data, buf, addr, udp);
+}
+
+RTEST (rrtcicetransport, turn_channel_bind_lost, RTEST_FAST | RTEST_SYSTEM)
+{
+  /* Without its channel the relay path works with Send indications; the next
+   * refresh of the allocation tries again to bind it. */
+  RPrng * prng;
+  RClock * clock;
+  REvLoop * loop;
+  RRtcSession * s;
+  RRtcIceTransport * ice;
+  RRtcCryptoTransport * raw;
+  REvUDP * turn;
+  RSocketAddress * lo, * turnaddr, * peeraddr;
+  RRtcIceCandidate * peercand;
+  TestSrflxObserver obs = { 0, R_RTC_ICE_CANDIDATE_HOST, NULL };
+  TestTurnChannelState st = { NULL, 0, NULL, 0, 0 };
+  RClockTime next;
+  ruint i;
+
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((s = r_rtc_session_new (prng)), !=, NULL);
+  r_assert_cmpptr ((ice = r_rtc_session_create_ice_transport (s,
+          R_STR_WITH_SIZE_ARGS ("uf"), R_STR_WITH_SIZE_ARGS ("password01234567"))), !=, NULL);
+  r_assert_cmpptr ((raw = r_rtc_session_create_raw_transport (s, ice)), !=, NULL);
+
+  r_assert_cmpptr ((st.relayed = r_socket_address_ipv4_new_from_string ("203.0.113.1", 50000)), !=, NULL);
+  r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((turn = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert (r_ev_udp_bind (turn, lo, TRUE));
+  r_assert (r_ev_udp_recv_start (turn, NULL, test_turn_lossy_responder, &st, NULL));
+  r_assert_cmpptr ((turnaddr = r_ev_udp_get_local_address (turn)), !=, NULL);
+
+  r_rtc_ice_transport_set_on_local_candidate (ice, test_srflx_on_candidate, &obs);
+  r_assert_cmpint (r_rtc_ice_transport_gather_host_candidates (ice,
+          test_ice_only_loopback, NULL), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_ice_transport_set_role (ice, R_RTC_ICE_ROLE_CONTROLLING), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (ice,
+          R_STR_WITH_SIZE_ARGS ("peer"), R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD)), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_ice_transport_start (ice, loop), ==, R_RTC_OK);
+  r_assert_cmpptr ((peeraddr = r_socket_address_ipv4_new_from_string ("198.51.100.7", 3478)), !=, NULL);
+  r_assert_cmpptr ((peercand = test_ice_host_candidate ("2", peeraddr)), !=, NULL);
+  r_assert_cmpint (r_rtc_ice_transport_add_remote_candidate (ice, peercand), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_ice_transport_gather_relay_candidates (ice, turnaddr,
+          "user", "pass"), ==, R_RTC_OK);
+
+  /* Let what was sent arrive and be answered, then skip to the next timer. */
+  for (i = 0; i < 1000 && st.channel == 0; i++) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    if (i % 10 == 9 && (next = r_clock_first_timeout (clock)) != R_CLOCK_TIME_INFINITE)
+      r_test_clock_update_time (clock, next);
+  }
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ice), ==, R_RTC_ICE_STATE_CONNECTED);
+  r_assert_cmpuint (st.channel_binds, >=, 2);
+  r_assert_cmpuint (st.channel, ==, R_STUN_CHANNEL_NUMBER_MIN);
+
+  r_socket_address_unref (obs.addr);
+  r_rtc_ice_transport_close (ice);
+  r_ev_udp_recv_stop (turn);
+  for (i = 0; i < 8; i++)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+
+  r_socket_address_unref (st.chanpeer);
+  r_rtc_ice_candidate_unref (peercand);
+  r_socket_address_unref (peeraddr);
+  r_ev_udp_unref (turn);
+  r_socket_address_unref (lo);
+  r_socket_address_unref (st.relayed);
+  r_socket_address_unref (turnaddr);
+  r_rtc_crypto_transport_unref (raw);
+  r_rtc_ice_transport_unref (ice);
+  r_rtc_session_unref (s);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 RTEST (rrtcicetransport, role_conflict, RTEST_FAST | RTEST_SYSTEM)
 {
   /* Both agents start controlling; the role conflict (RFC 8445 7.3.1.1)
