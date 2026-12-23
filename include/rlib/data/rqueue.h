@@ -87,8 +87,8 @@ R_BEGIN_DECLS
  * @brief List-backed FIFO / deque.
  *
  * @c head and @c tail are doubly-linked @c RList nodes;
- * @ref r_queue_list_push appends in O(1) and
- * @ref r_queue_list_pop removes from the head in O(1).
+ * @c r_queue_list_push appends in O(1) and
+ * @c r_queue_list_pop removes from the head in O(1).
  */
 typedef struct {
   RList * head;                 /**< Head node. */
