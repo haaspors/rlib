@@ -100,7 +100,7 @@ r_rtc_session_create_ice_transport (RRtcSession * s,
   if (psize < 0) psize = r_strlen (pwd);
   if (R_UNLIKELY (psize == 0)) return NULL;
 
-  if ((ice = r_rtc_ice_transport_new (ufrag, usize, pwd, psize)) != NULL) {
+  if ((ice = r_rtc_ice_transport_new (s->prng, ufrag, usize, pwd, psize)) != NULL) {
     r_ptr_array_add (s->ice, ice, r_rtc_ice_transport_unref);
     r_rtc_ice_transport_ref (ice);
   }
