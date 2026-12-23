@@ -1840,3 +1840,151 @@ RTEST_LOOP (rhttpclient, https_keepalive_policy, RTEST_FAST | RTEST_SYSTEM, 0, R
   r_ev_loop_unref (loop);
 }
 RTEST_END;
+
+/* A TLS server that answers every request with the same text and notes whether the
+ * client ended the session or just went away. */
+typedef struct {
+  REvTCP * listen, * conn;
+  RTLSServer * tls;
+  RPrng * prng;
+  const rchar * response;
+  rboolean closed, eos;
+} RTestHttpTLSServer;
+
+static rboolean
+r_test_http_tls_server_out (rpointer data, RBuffer * buf, rpointer session)
+{
+  RTestHttpTLSServer * s = data;
+  (void) session;
+  return r_ev_tcp_send_and_forget (s->conn, buf);
+}
+
+static rboolean
+r_test_http_tls_server_appdata (rpointer data, RBuffer * buf, rpointer session)
+{
+  RTestHttpTLSServer * s = data;
+  RBuffer * res;
+  (void) buf;
+
+  r_assert_cmpptr ((res = r_buffer_new_dup (s->response, r_strlen (s->response))), !=, NULL);
+  r_assert (r_tls_server_send_appdata (session, res));
+  r_buffer_unref (res);
+  return TRUE;
+}
+
+static void
+r_test_http_tls_server_closed (rpointer data, rpointer session)
+{
+  RTestHttpTLSServer * s = data;
+  (void) session;
+  s->closed = TRUE;
+}
+
+static void
+r_test_http_tls_server_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  RTestHttpTLSServer * s = data;
+  (void) evtcp;
+
+  if (buf != NULL)
+    r_tls_server_incoming_data (s->tls, buf);
+  else
+    s->eos = TRUE;
+}
+
+static void
+r_test_http_tls_server_ready (rpointer data, REvTCP * newtcp, REvTCP * listening)
+{
+  RTestHttpTLSServer * s = data;
+  (void) listening;
+
+  s->conn = r_ev_tcp_ref (newtcp);
+  r_assert (r_ev_tcp_recv_start (newtcp, NULL, r_test_http_tls_server_recv, s, NULL));
+}
+
+#define R_TEST_HTTP_RESPONSE(connection)                                      \
+  "HTTP/1.1 200 OK\r\nConnection: " connection "\r\nContent-Length: 2\r\n\r\nok"
+
+static const struct {
+  const rchar * response;
+  rboolean reset;       /* the server resets the connection */
+  rboolean drop;        /* the client is let go of */
+  RClockTime idle;
+} r_test_https_endings[] = {
+  { R_TEST_HTTP_RESPONSE ("close"), FALSE, FALSE, 0 },
+  { R_TEST_HTTP_RESPONSE ("keep-alive"), FALSE, TRUE, 0 },
+  { R_TEST_HTTP_RESPONSE ("keep-alive"), FALSE, FALSE, 61 * R_SECOND },
+  { R_TEST_HTTP_RESPONSE ("keep-alive"), TRUE, TRUE, 0 },
+};
+
+/* The client says so when it ends a TLS session: with a response that ends the
+ * connection, when it is dropped while one is idle, and when an idle one times out.
+ * Last, the server has reset the idle one, so that there is nobody to tell. */
+RTEST_LOOP (rhttpclient, https_close_notify, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_endings))
+{
+  static const RTLSCallbacks cbs = {
+    NULL, NULL, r_test_http_tls_server_out, r_test_http_tls_server_appdata,
+    NULL, NULL, r_test_http_tls_server_closed, NULL
+  };
+  RTestHttpTLSServer s = { NULL, NULL, NULL, NULL, NULL, FALSE, FALSE };
+  REvLoop * loop;
+  RClock * clock;
+  RHttpClient * client;
+  RSocketAddress * addr;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+
+  s.response = r_test_https_endings[__i].response;
+  r_assert_cmpptr ((s.prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((s.tls = r_tls_server_new (&cbs, &s, NULL)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_cert (s.tls, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_assert_cmpint (r_tls_server_start (s.tls, loop, s.prng), ==, R_TLS_ERROR_OK);
+
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((s.listen = r_ev_tcp_new_bind (addr, loop)), !=, NULL);
+  r_socket_address_unref (addr);
+  r_assert_cmpint (r_ev_tcp_listen (s.listen, R_SOCKET_DEFAULT_BACKLOG,
+        r_test_http_tls_server_ready, &s, NULL), >=, R_SOCKET_OK);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (s.listen)), !=, NULL);
+
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_assert_cmpint (r_test_https_get (loop, client, "https://127.0.0.1/", addr),
+      ==, R_HTTP_CLIENT_OK);
+  if (r_test_https_endings[__i].reset) {
+    r_assert (r_socket_set_linger (r_ev_tcp_get_socket (s.conn), TRUE, 0));
+    r_ev_tcp_abort (s.conn, NULL, NULL, NULL);
+  }
+  if (r_test_https_endings[__i].drop) {
+    r_http_client_unref (client);
+    client = NULL;
+  }
+  if (r_test_https_endings[__i].idle > 0) {
+    r_assert (!s.closed);
+    r_test_clock_update_time (clock, r_clock_get_time (clock) + r_test_https_endings[__i].idle);
+  }
+  while (!r_test_https_endings[__i].reset && !s.closed && !s.eos)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (s.closed, ==, !r_test_https_endings[__i].reset);
+
+  r_socket_address_unref (addr);
+  if (client != NULL)
+    r_http_client_unref (client);
+  r_ev_tcp_abort (s.conn, NULL, NULL, NULL);
+  r_ev_tcp_unref (s.conn);
+  r_ev_tcp_abort (s.listen, NULL, NULL, NULL);
+  r_ev_tcp_unref (s.listen);
+  r_tls_server_unref (s.tls);
+  r_prng_unref (s.prng);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
