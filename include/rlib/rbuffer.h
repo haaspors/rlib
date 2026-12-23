@@ -170,6 +170,12 @@ R_API rboolean r_buffer_append_view (RBuffer * buffer, RBuffer * from,
 /**
  * @brief Merge a @c NULL-terminated list of buffers; takes ownership
  * of every input.
+ *
+ * The segments are moved without copying, or copied into one when there are
+ * too many of them.
+ *
+ * @return The merged buffer, or @c NULL when out of memory. The inputs are
+ *         released in that case too.
  */
 R_API RBuffer * r_buffer_merge_take (RBuffer * a, ...) R_ATTR_NULL_TERMINATED R_ATTR_WARN_UNUSED_RESULT;
 /** @brief @c va_list variant of @ref r_buffer_merge_take. */
