@@ -749,6 +749,11 @@ r_tls_client_emit_alert (RTLSClient * client, RTLSAlertLevel level,
 static void
 r_tls_client_send_alert (RTLSClient * client, RTLSAlertType alert)
 {
+  /* A fatal alert or a close_notify ends the session, so what we can't read after it
+   * doesn't get another. */
+  if (client->state >= R_TLS_CLIENT_CLOSED)
+    return;
+
   R_LOG_WARNING ("Sending alert: 0x%.2x in state (%d)", alert, client->state);
 
   if (r_tls_client_emit_alert (client, R_TLS_ALERT_LEVEL_FATAL, alert)
@@ -3944,6 +3949,10 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
           r_dtls13_rtx_cancel (&client->rtx, client->loop);
           client->rtx.capturing = FALSE;
         }
+      } else if (client->rk_read.cipher != NULL) {
+        /* All that follows the ServerHello is protected, so this can come from anyone. */
+        R_LOG_TRACE ("Unprotected DTLS 1.3 record, type %u (dropped)", (ruint) parser.content);
+        continue;
       }
     } else if (client->tls13) {
       /* TLS 1.3: ignore middlebox-compat ChangeCipherSpec; protected records
@@ -3959,6 +3968,10 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
           continue;
         }
         client->rk_read.seq++;
+      } else if (client->rk_read.cipher != NULL) {
+        /* All that follows the ServerHello is protected, so this can come from anyone. */
+        r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+        continue;
       }
     } else {
       /* TLS carries no explicit record sequence number; feed the running read

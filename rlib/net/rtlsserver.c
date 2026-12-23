@@ -3576,8 +3576,9 @@ r_tls_server_send_alert (RTLSServer * server, RTLSAlertType alert)
 {
   RTLSError ret;
 
-  /* A fatal alert ends the session, so what we can't read after it doesn't get another. */
-  if (server->state == R_TLS_SERVER_ERROR)
+  /* A fatal alert or a close_notify ends the session, so what we can't read after it
+   * doesn't get another. */
+  if (server->state >= R_TLS_SERVER_CLOSED)
     return;
 
   R_LOG_WARNING ("Sending alert: 0x%.2x in state (%d)", alert, server->state);
@@ -4604,6 +4605,18 @@ r_tls_server_send_ack13 (RTLSServer * server)
   server->rx_nacks = 0;
 }
 
+/* Once we read with 1.3 keys a record that isn't protected can come from anyone. Only a
+ * client that can't use our ServerHello has to send its alert in the clear
+ * (RFC 8446 A.1), so take one until a record arrives under the handshake keys. */
+static rboolean
+r_tls_server_takes_plaintext13 (const RTLSServer * server, const RTLSParser * parser)
+{
+  if (server->rk_read.cipher == NULL)
+    return TRUE;
+  return parser->content == R_TLS_CONTENT_TYPE_ALERT && server->state < R_TLS_SERVER_APPDATA &&
+      (server->early13_draining || server->rk_read.seq == 0);
+}
+
 /* Hand each handshake message of a record to the state that takes it. */
 static RTLSError
 r_tls_server_recv_handshake (RTLSServer * server, const RTLSParser * parser,
@@ -4803,6 +4816,9 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
         if (rk == &server->rk_read)
           server->early13_skip = FALSE;
         rk->seq++;
+      } else if (!r_tls_server_takes_plaintext13 (server, &parser)) {
+        R_LOG_TRACE ("Unprotected DTLS 1.3 record, type %u (dropped)", (ruint) parser.content);
+        continue;
       }
     } else if (server->tls13) {
       /* TLS 1.3: a middlebox-compat ChangeCipherSpec is ignored entirely
@@ -4838,6 +4854,9 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
                 R_TLS13_EARLY_DATA_SKIP_MAX)
           continue;
         r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
+        continue;
+      } else if (!r_tls_server_takes_plaintext13 (server, &parser)) {
+        r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
         continue;
       }
     } else {
