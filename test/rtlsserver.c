@@ -2865,10 +2865,11 @@ r_test_tls_build_dtls_resume_hello (RPrng * prng, ruint8 * out, rsize outsz,
 
 /* Present @ticket to a DTLS @server sharing the issuing key store and drive the
  * abbreviated handshake to completion: verify the server Finished (epoch 1)
- * over H(CH||SH), then send the client ChangeCipherSpec + Finished. */
+ * over H(CH||SH), then send the client ChangeCipherSpec + Finished. If the flight
+ * is @lost the client sends its hello again. */
 static void
 r_test_tls_dtls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
-    const ruint8 ms[48], const ruint8 * ticket, rsize ticketlen)
+    const ruint8 ms[48], const ruint8 * ticket, rsize ticketlen, rboolean lost)
 {
   RMsgDigest * md;
   RTLSParser parser = R_TLS_PARSER_INIT;
@@ -2890,6 +2891,10 @@ r_test_tls_dtls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
       R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, ticket, ticketlen, crand);
   r_test_tls_server_feed (server, ch, chlen);
   r_test_tls_hash_record (md, ch, chlen);
+  if (lost) {
+    r_queue_clear (qout, r_buffer_unref);
+    r_test_tls_server_feed (server, ch, chlen);
+  }
 
   /* resumed server flight: ServerHello, CCS (epoch 0), encrypted Finished
    * (epoch 1); no Certificate. */
@@ -2950,10 +2955,12 @@ r_test_tls_dtls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
   r_assert_cmpint (r_tls_parser_init_next (&parser, NULL), ==, R_TLS_ERROR_OK);
   r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC);
   r_assert_cmpuint (parser.epoch, ==, 0);
+  r_assert_cmpuint (parser.seqno, ==, lost ? 5 : 2);
 
   r_assert_cmpint (r_tls_parser_init_next (&parser, NULL), ==, R_TLS_ERROR_OK);
   r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
   r_assert_cmpuint (parser.epoch, ==, 1);
+  r_assert_cmpuint (parser.seqno, ==, lost ? 1 : 0);
   r_assert_cmpint (r_tls_parser_decrypt (&parser, scipher, shmac, FALSE, NULL), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_parser_parse_finished (&parser, &verify_data, &verify_size),
       ==, R_TLS_ERROR_OK);
@@ -2997,7 +3004,7 @@ r_test_tls_dtls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
 /* End-to-end DTLS resumption: a full DTLS handshake issues a ticket, then a
  * second server sharing the key store resumes from it through the abbreviated
  * handshake (exercises the DTLS record-header transcript fold). */
-RTEST_F (rtlsserver, dtls_session_resume, RTEST_FAST)
+RTEST_LOOP_F (rtlsserver, dtls_session_resume, RTEST_FAST, 0, 2)
 {
   RTLSParser parser = R_TLS_PARSER_INIT;
   RCryptoCipher * cipher = NULL;
@@ -3061,7 +3068,7 @@ RTEST_F (rtlsserver, dtls_session_resume, RTEST_FAST)
   r_assert_cmpint (r_tls_server_start (srv2, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
 
-  r_test_tls_dtls_client_resume (srv2, fixture->prng, &fixture->qout, ms, ticket, ticketlen);
+  r_test_tls_dtls_client_resume (srv2, fixture->prng, &fixture->qout, ms, ticket, ticketlen, __i == 1);
   r_assert (fixture->hs_done);
   r_assert_cmphex (r_tls_server_get_version (srv2), ==, R_TLS_VERSION_DTLS_1_2);
 

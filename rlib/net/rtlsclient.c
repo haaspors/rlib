@@ -63,6 +63,7 @@ typedef struct {
 
   ruint16 epoch;
   ruint64 seqno;
+  ruint64 seqno0;                       /* DTLS, for epoch 0 once that is over */
   ruint16 msgseq;
   ruint64 replay_max, replay_bitmap;    /* DTLS, what has been received of the epoch */
 } RTLSConnectionState;
@@ -154,8 +155,8 @@ struct RTLSClient {
 
   ruint16 dtls13_hs_frag;               /* max handshake fragment body per record; 0 = whole */
 
-  /* DTLS 1.3 flight retransmission (RFC 9147 5.8) + ACKs (7). */
-  RDtls13Rtx rtx;                       /* flight retransmission state */
+  /* DTLS flight retransmission (RFC 6347 4.2.4, RFC 9147 5.8) + ACKs (RFC 9147 7). */
+  RDtlsRtx rtx;                         /* flight retransmission state */
   RDtls13RecordNumber rx_acks[R_DTLS13_ACK_MAX]; /* received handshake records to ACK */
   ruint rx_nacks;
 
@@ -245,7 +246,7 @@ r_tls_client_init (void)
 static void
 r_tls_client_free (RTLSClient * client)
 {
-  r_dtls13_rtx_clear (&client->rtx, client->loop);
+  r_dtls_rtx_clear (&client->rtx, client->loop);
   if (client->loop != NULL)
     r_ev_loop_unref (client->loop);
   if (client->notify != NULL)
@@ -376,7 +377,7 @@ r_tls_client_new (const RTLSCallbacks * cb, rpointer userdata, RDestroyNotify no
     ret->notify = notify;
     r_queue_init (&ret->qsend);
     r_queue_init (&ret->deferred);
-    r_dtls13_rtx_init (&ret->rtx);
+    r_dtls_rtx_init (&ret->rtx);
     ret->decrypt = r_tls_client_null_decrypt;
     ret->encrypt = r_tls_client_null_encrypt;
     ret->min_version = R_TLS_VERSION_TLS_1_2;
@@ -394,7 +395,7 @@ r_tls_client_change_state (RTLSClient * client, RTLSClientState state)
     R_LOG_DEBUG ("%p - state change %u -> %u", client, client->state, state);
     client->state = state;
     if (state >= R_TLS_CLIENT_CLOSED)
-      r_dtls13_rtx_cancel (&client->rtx, client->loop);
+      r_dtls_rtx_cancel (&client->rtx, client->loop);
     return R_TLS_ERROR_OK;
   }
 
@@ -655,6 +656,7 @@ r_tls_client_send_record (RTLSClient * client, RBuffer * buf)
   RTLSError ret;
   RBuffer * encbuf;
 
+  r_dtls_rtx_capture_record (&client->rtx, buf);
   if ((encbuf = client->encrypt (client, buf)) != NULL) {
     if (r_queue_push (&client->qsend, encbuf) != NULL) {
       client->client.seqno++;
@@ -670,28 +672,38 @@ r_tls_client_send_record (RTLSClient * client, RBuffer * buf)
   return ret;
 }
 
-/* Re-emit the buffered flight and re-arm with doubled backoff (RFC 9147 5.8.1);
- * give up after R_DTLS13_RTX_TRIES attempts. */
 static RTLSError r_tls_client_protect_record13_with (RTLSClient * client,
     RTLS13RecordKeys * keys, RTLSContentType ct, const ruint8 * plain, rsize plainlen);
 static void r_tls_client_send_out (RTLSClient * client);
 
 /* Send a record of our flight again, under the keys that it had. */
 static RTLSError
-r_tls_client_resend_record (RTLSClient * client, RDtls13FlightRec * fr)
+r_tls_client_resend_record (RTLSClient * client, RDtlsFlightRec * fr)
 {
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
   RTLS13RecordKeys * keys;
-  RBuffer * buf;
+  RBuffer * buf, * encbuf;
   RTLSError ret;
 
-  if (fr->epoch == 0) {
-    r_dtls13_rtx_sent (fr, client->client.seqno);
-    if ((buf = r_dtls_record_renumber (fr->rec, client->client.seqno)) == NULL)
+  if (fr->epoch == 0 || !client->dtls13) {
+    rboolean current = fr->epoch == client->client.epoch;
+    ruint64 * seqno = current ? &client->client.seqno : &client->client.seqno0;
+
+    if ((buf = r_dtls_record_renumber (fr->rec, *seqno)) == NULL)
       return R_TLS_ERROR_OOM;
-    ret = r_tls_client_send_record (client, buf);
-    r_buffer_unref (buf);
-    return ret;
+    if (current) {
+      encbuf = client->encrypt (client, buf);
+      r_buffer_unref (buf);
+      if (encbuf == NULL)
+        return R_TLS_ERROR_ENCRYPTION_FAILED;
+      buf = encbuf;
+    }
+    if (r_queue_push (&client->qsend, buf) == NULL) {
+      r_buffer_unref (buf);
+      return R_TLS_ERROR_QUEUE_FULL;
+    }
+    r_dtls_rtx_sent (fr, (*seqno)++);
+    return R_TLS_ERROR_OK;
   }
 
   keys = fr->epoch == client->rk_write.epoch ? &client->rk_write : &client->rk_write_prev;
@@ -699,7 +711,7 @@ r_tls_client_resend_record (RTLSClient * client, RDtls13FlightRec * fr)
     return R_TLS_ERROR_WRONG_STATE;
   if (!r_buffer_map (fr->rec, &info, R_MEM_MAP_READ))
     return R_TLS_ERROR_OOM;
-  r_dtls13_rtx_sent (fr, keys->seq);
+  r_dtls_rtx_sent (fr, keys->seq);
   ret = r_tls_client_protect_record13_with (client, keys, R_TLS_CONTENT_TYPE_HANDSHAKE,
       info.data, info.size);
   r_buffer_unmap (fr->rec, &info);
@@ -707,22 +719,31 @@ r_tls_client_resend_record (RTLSClient * client, RDtls13FlightRec * fr)
 }
 
 static void
+r_tls_client_resend_flight (RTLSClient * client)
+{
+  rsize i;
+
+  for (i = 0; i < r_ptr_array_size (&client->rtx.flight); i++)
+    r_tls_client_resend_record (client, r_ptr_array_get (&client->rtx.flight, i));
+}
+
+/* Send the flight again and wait twice as long for the answer (RFC 6347 4.2.4.1, RFC 9147
+ * 5.8.2). Give up after R_DTLS_RTX_TRIES times. */
+static void
 r_tls_client_rtx_fire (rpointer data, REvLoop * loop)
 {
   RTLSClient * client = data;
-  rsize i;
   (void) loop;
 
   client->rtx.timer = NULL;                 /* one-shot: it has fired */
-  if (!r_dtls13_rtx_retry (&client->rtx)) {
+  if (!r_dtls_rtx_retry (&client->rtx)) {
     if (client->cb.error != NULL)
       client->cb.error (client->userdata, R_TLS_ALERT_TYPE_INTERNAL_ERROR, client);
     r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
     return;
   }
 
-  for (i = 0; i < r_ptr_array_size (&client->rtx.flight); i++)
-    r_tls_client_resend_record (client, r_ptr_array_get (&client->rtx.flight, i));
+  r_tls_client_resend_flight (client);
   r_tls_client_send_out (client);
 }
 
@@ -735,7 +756,7 @@ r_tls_client_send_out (RTLSClient * client)
     client->cb.out (client->userdata, buf, client);
     r_buffer_unref (buf);
   }
-  r_dtls13_rtx_arm (&client->rtx, client->loop, r_tls_client_rtx_fire, client);
+  r_dtls_rtx_arm (&client->rtx, client->loop, r_tls_client_rtx_fire, client);
 }
 
 static RTLSError r_tls_client_protect_record13 (RTLSClient * client,
@@ -1545,12 +1566,8 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
     r_buffer_unmap (buf, &info);
     r_buffer_set_size (buf, size);
 
-    if (ret == R_TLS_ERROR_OK) {
-      /* Capture the (plaintext, epoch-0) ClientHello for retransmission. */
-      r_dtls13_rtx_capture (&client->rtx, buf, client->client.epoch,
-          client->client.seqno);
+    if (ret == R_TLS_ERROR_OK)
       ret = r_tls_client_send_record (client, buf);
-    }
     /* 0-RTT data follows the ClientHello, encrypted under the early key. */
     if (ret == R_TLS_ERROR_OK && client->early13_sent)
       ret = r_tls_client_send_early_data13 (client);
@@ -1610,8 +1627,8 @@ r_tls_client_start (RTLSClient * client, REvLoop * loop, RPrng * prng,
 
   r_tls_client_change_state (client, R_TLS_CLIENT_SERVER_HELLO);
 
-  /* DTLS 1.3 retransmits its handshake flights until acknowledged. */
-  client->rtx.capturing = (version == R_TLS_VERSION_DTLS_1_3);
+  /* DTLS retransmits its handshake flights until they are answered or acknowledged. */
+  client->rtx.capturing = r_tls_version_is_dtls (version);
 
   if (r_tls_client_send_hello (client, FALSE) != R_TLS_ERROR_OK)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
@@ -1717,7 +1734,7 @@ r_tls_client_protect_record13_one (RTLSClient * client, RTLSContentType ct,
   if ((ret = r_tls_client_protect_record13_with (client, &client->rk_write, ct, plain, plainlen)) == R_TLS_ERROR_OK &&
       client->dtls13 && ct == R_TLS_CONTENT_TYPE_HANDSHAKE && client->rtx.capturing &&
       (buf = r_buffer_new_dup (plain, plainlen)) != NULL) {
-    r_dtls13_rtx_capture (&client->rtx, buf, client->rk_write.epoch, client->rk_write.seq - 1);
+    r_dtls_rtx_capture (&client->rtx, buf, client->rk_write.epoch, client->rk_write.seq - 1);
     r_buffer_unref (buf);
   }
 
@@ -2939,6 +2956,7 @@ r_tls_client_send_change_cipher (RTLSClient * client)
     if (ret == R_TLS_ERROR_OK) {
       if ((ret = r_tls_client_send_record (client, buf)) == R_TLS_ERROR_OK) {
         client->client.epoch++;
+        client->client.seqno0 = client->client.seqno;
         client->client.seqno = 0;
       }
     }
@@ -3051,6 +3069,8 @@ r_tls_client_send_flight (RTLSClient * client)
 
   if (client->cert_scheme == R_TLS_SIGN_SCHEME_NONE)
     r_tls_hs_messages_clear (&client->hsmsgs);
+  if (client->rtx.capturing)
+    r_dtls_rtx_begin (&client->rtx, client->loop, client->reasm);
 
   /* mTLS: a Certificate (the configured one, or empty) precedes the
    * ClientKeyExchange when the server requested one. */
@@ -3125,6 +3145,7 @@ r_tls_client_recv_hello_verify_request (RTLSClient * client, const RTLSParser * 
   client->hello_verified = TRUE;
   r_free (client->clienthello);
   client->clienthello = NULL;
+  r_dtls_rtx_cancel (&client->rtx, client->loop);
 
   if ((err = r_tls_client_send_hello (client, FALSE)) == R_TLS_ERROR_OK)
     client->client.msgseq++;
@@ -3443,6 +3464,8 @@ r_tls_client_state_finished (RTLSClient * client, const RTLSParser * parser)
 
   switch (err) {
     case R_TLS_ERROR_OK:
+      r_dtls_rtx_cancel (&client->rtx, client->loop);
+      client->rtx.capturing = FALSE;
       r_msg_digest_free (client->hshash);
       client->hshash = NULL;
       if (client->cb.handshake_done != NULL)
@@ -3757,6 +3780,11 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
       r_dtls_reassembler_goto (client->reasm, msgseq);
   }
 
+  if (!client->dtls13 && r_dtls_rtx_repeat (&client->rtx, client->loop, client->reasm, parser)) {
+    r_tls_client_resend_flight (client);
+    return R_TLS_ERROR_OK;
+  }
+
   if ((err = r_dtls_reassembler_add (client->reasm, parser)) != R_TLS_ERROR_OK)
     return err;
   /* Remember the record number for the ACK we may send once processing settles.
@@ -3775,8 +3803,10 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
       (err = r_dtls_reassembler_next (client->reasm, parser->version, &msg)) == R_TLS_ERROR_OK) {
     rboolean plain = client->rk_read.cipher == NULL;
 
-    /* Progress: a new message was reassembled, so our flight was received. */
-    r_dtls13_rtx_cancel (&client->rtx, client->loop);
+    /* Progress: a new message was reassembled, so our flight was received. 1.2 has no
+     * ACKs, so there it is what tells the peer that some of the answer is missing. */
+    if (client->dtls13)
+      r_dtls_rtx_cancel (&client->rtx, client->loop);
     progressed = TRUE;
     do {
       err = statefuncs[client->state] (client, &msg);
@@ -3925,7 +3955,7 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
          * flight (RFC 9147 5.8.3): stop retransmitting even without an ACK. */
         if (client->rtx.capturing && rk == &client->rk_read &&
             client->rk_read.epoch >= R_DTLS13_EPOCH_APPLICATION) {
-          r_dtls13_rtx_cancel (&client->rtx, client->loop);
+          r_dtls_rtx_cancel (&client->rtx, client->loop);
           client->rtx.capturing = FALSE;
         }
       } else if (client->rk_read.cipher != NULL) {
@@ -4054,9 +4084,9 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
      * still-armed timer. */
     if (client->version == R_TLS_VERSION_DTLS_1_3 &&
         parser.content == R_TLS_CONTENT_TYPE_ACK) {
-      if (r_dtls13_rtx_ack (&client->rtx, parser.fragment.data,
+      if (r_dtls_rtx_ack (&client->rtx, parser.fragment.data,
               parser.fragment.size) == 0) {
-        r_dtls13_rtx_cancel (&client->rtx, client->loop);
+        r_dtls_rtx_cancel (&client->rtx, client->loop);
         client->rtx.capturing = FALSE;
       }
       continue;

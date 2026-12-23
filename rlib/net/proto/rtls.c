@@ -1362,14 +1362,15 @@ r_dtls13_write_hs_hdr (ruint8 * p, ruint8 type, ruint32 len, ruint16 msgseq,
 }
 
 void
-r_dtls13_rtx_init (RDtls13Rtx * rtx)
+r_dtls_rtx_init (RDtlsRtx * rtx)
 {
   r_ptr_array_init (&rtx->flight);
-  rtx->timeout = R_DTLS13_RTX_INITIAL;
+  rtx->timeout = R_DTLS_RTX_INITIAL;
+  rtx->answers = -1;
 }
 
 void
-r_dtls13_rtx_clear (RDtls13Rtx * rtx, REvLoop * loop)
+r_dtls_rtx_clear (RDtlsRtx * rtx, REvLoop * loop)
 {
   if (rtx->timer != NULL && loop != NULL)
     r_ev_loop_cancel_timer (loop, rtx->timer);
@@ -1378,29 +1379,40 @@ r_dtls13_rtx_clear (RDtls13Rtx * rtx, REvLoop * loop)
 }
 
 static void
-r_dtls13_flight_rec_free (rpointer p)
+r_dtls_flight_rec_free (rpointer p)
 {
-  RDtls13FlightRec * fr = p;
+  RDtlsFlightRec * fr = p;
   r_buffer_unref (fr->rec);
   r_free (fr);
 }
 
 void
-r_dtls13_rtx_capture (RDtls13Rtx * rtx, RBuffer * rec, ruint64 epoch, ruint64 seq)
+r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec, ruint64 epoch, ruint64 seq)
 {
-  RDtls13FlightRec * fr;
+  RDtlsFlightRec * fr;
 
-  if (!rtx->capturing || (fr = r_mem_new (RDtls13FlightRec)) == NULL)
+  if (!rtx->capturing || (fr = r_mem_new (RDtlsFlightRec)) == NULL)
     return;
   fr->rec = r_buffer_ref (rec);
   fr->epoch = epoch;
   fr->seq[0] = seq;
   fr->nseq = 1;
-  r_ptr_array_add (&rtx->flight, fr, r_dtls13_flight_rec_free);
+  r_ptr_array_add (&rtx->flight, fr, r_dtls_flight_rec_free);
 }
 
 void
-r_dtls13_rtx_sent (RDtls13FlightRec * rec, ruint64 seq)
+r_dtls_rtx_capture_record (RDtlsRtx * rtx, RBuffer * rec)
+{
+  ruint8 hdr[R_DTLS_RECORD_HDR_SIZE];
+
+  if (rtx->capturing && r_buffer_extract (rec, 0, hdr, sizeof (hdr)) == sizeof (hdr) &&
+      (hdr[0] == R_TLS_CONTENT_TYPE_HANDSHAKE || hdr[0] == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC))
+    r_dtls_rtx_capture (rtx, rec, r_load_be16 (hdr + 3),
+        r_load_be64 (hdr + 3) & RUINT64_CONSTANT (0xffffffffffff));
+}
+
+void
+r_dtls_rtx_sent (RDtlsFlightRec * rec, ruint64 seq)
 {
   if (rec->nseq == R_N_ELEMENTS (rec->seq))
     rec->nseq--;
@@ -1426,7 +1438,7 @@ r_dtls_record_renumber (RBuffer * rec, ruint64 seq)
 }
 
 rsize
-r_dtls13_rtx_ack (RDtls13Rtx * rtx, const ruint8 * ack, rsize acklen)
+r_dtls_rtx_ack (RDtlsRtx * rtx, const ruint8 * ack, rsize acklen)
 {
   ruint16 bodylen;
   rsize nnums, i;
@@ -1439,7 +1451,7 @@ r_dtls13_rtx_ack (RDtls13Rtx * rtx, const ruint8 * ack, rsize acklen)
   nnums = bodylen / 16;
 
   for (i = 0; i < r_ptr_array_size (&rtx->flight); ) {
-    RDtls13FlightRec * fr = r_ptr_array_get (&rtx->flight, i);
+    RDtlsFlightRec * fr = r_ptr_array_get (&rtx->flight, i);
     rboolean acked = FALSE;
     rsize j;
     for (j = 0; j < nnums && !acked; j++) {
@@ -1566,7 +1578,7 @@ r_dtls13_take_deferred (RQueue * deferred, ruint16 epoch, RQueue * ready)
 }
 
 void
-r_dtls13_rtx_arm (RDtls13Rtx * rtx, REvLoop * loop, REvFunc fire, rpointer ep)
+r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, REvFunc fire, rpointer ep)
 {
   if (!rtx->capturing || loop == NULL || rtx->timer != NULL)
     return;
@@ -1575,25 +1587,70 @@ r_dtls13_rtx_arm (RDtls13Rtx * rtx, REvLoop * loop, REvFunc fire, rpointer ep)
   r_ev_loop_add_callback_later (loop, &rtx->timer, rtx->timeout, fire, ep, NULL);
 }
 
-void
-r_dtls13_rtx_cancel (RDtls13Rtx * rtx, REvLoop * loop)
+static void
+r_dtls_rtx_disarm (RDtlsRtx * rtx, REvLoop * loop)
 {
   if (rtx->timer != NULL) {
     r_ev_loop_cancel_timer (loop, rtx->timer);
     rtx->timer = NULL;
   }
+}
+
+void
+r_dtls_rtx_cancel (RDtlsRtx * rtx, REvLoop * loop)
+{
+  r_dtls_rtx_disarm (rtx, loop);
   r_ptr_array_clear (&rtx->flight);
-  rtx->timeout = R_DTLS13_RTX_INITIAL;
+  rtx->timeout = R_DTLS_RTX_INITIAL;
   rtx->tries = 0;
+  rtx->answers = -1;
+  rtx->repeats = 0;
+}
+
+void
+r_dtls_rtx_begin (RDtlsRtx * rtx, REvLoop * loop, const RDtlsReassembler * r)
+{
+  r_dtls_rtx_cancel (rtx, loop);
+  rtx->answers = (ruint16) (r->next - 1);
 }
 
 rboolean
-r_dtls13_rtx_retry (RDtls13Rtx * rtx)
+r_dtls_rtx_repeat (RDtlsRtx * rtx, REvLoop * loop, const RDtlsReassembler * r,
+    const RTLSParser * parser)
 {
-  if (rtx->tries >= R_DTLS13_RTX_TRIES)
+  RTLSParser msg;
+  ruint32 len, foff, flen;
+  ruint16 msgseq;
+  rsize off = 0;
+
+  /* Once more has come than that, the peer has our flight. */
+  if (rtx->answers < 0 || rtx->answers != (ruint16) (r->next - 1))
+    return FALSE;
+
+  /* The end of it is enough, as the peer sends all of its flight. */
+  do {
+    if (off >= parser->fragment.size)
+      return FALSE;
+    r_tls_parser_handshake_at (parser, &off, &msg);
+    if (r_tls_parser_parse_handshake_full (&msg, NULL, &len, &msgseq, &foff, &flen) != R_TLS_ERROR_OK)
+      return FALSE;
+  } while (msgseq != rtx->answers || foff + flen != len);
+
+  /* That can be from anyone if it isn't protected, and a flight is larger than what it
+   * takes to ask for it. */
+  if (parser->epoch == 0 && rtx->repeats++ >= R_DTLS_RTX_TRIES)
+    return FALSE;
+  r_dtls_rtx_disarm (rtx, loop);
+  return TRUE;
+}
+
+rboolean
+r_dtls_rtx_retry (RDtlsRtx * rtx)
+{
+  if (rtx->tries >= R_DTLS_RTX_TRIES)
     return FALSE;
   rtx->tries++;
-  rtx->timeout = MIN (rtx->timeout * 2, (RClockTimeDiff) R_DTLS13_RTX_MAX);
+  rtx->timeout = MIN (rtx->timeout * 2, (RClockTimeDiff) R_DTLS_RTX_MAX);
   return TRUE;
 }
 

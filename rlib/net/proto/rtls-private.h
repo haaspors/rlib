@@ -39,58 +39,62 @@
 
 R_BEGIN_DECLS
 
-/* --- DTLS 1.3 flight retransmission (RFC 9147 5.8) + ACKs (7) ----------------
+/* --- DTLS flight retransmission (RFC 6347 4.2.4, RFC 9147 5.8) + ACKs (RFC 9147 7) ---
  * The handshake retransmits its last flight on a timer with exponential backoff
  * until the peer's response (or an ACK) confirms delivery. */
-#define R_DTLS13_RTX_INITIAL      (R_SECOND)        /* initial retransmit timeout */
-#define R_DTLS13_RTX_MAX          (60 * R_SECOND)   /* backoff ceiling */
-#define R_DTLS13_RTX_TRIES        8                 /* give up after this many */
+#define R_DTLS_RTX_INITIAL      (R_SECOND)        /* initial retransmit timeout */
+#define R_DTLS_RTX_MAX          (60 * R_SECOND)   /* backoff ceiling */
+#define R_DTLS_RTX_TRIES        8                 /* give up after this many */
 #define R_DTLS13_ACK_MAX          16                /* record numbers tracked per ACK */
 
 /* One captured flight record. It goes out in the same epoch each time, but as a record
- * of its own (RFC 9147 4.2.1, 5.2): the peer drops a number that it has seen. An ACK
- * with any of the numbers is for this. */
+ * of its own (RFC 6347 4.2.2, RFC 9147 4.2.1, 5.2): the peer drops a number that it has
+ * seen. An ACK with any of the numbers is for this. */
 typedef struct {
-  RBuffer * rec;                          /* the content, after the header if epoch 0 */
+  RBuffer * rec;                          /* plaintext, without a header if protected in 1.3 */
   ruint64 epoch;
-  ruint64 seq[R_DTLS13_RTX_TRIES + 1];
+  ruint64 seq[R_DTLS_RTX_TRIES + 1];
   ruint nseq;
-} RDtls13FlightRec;
+} RDtlsFlightRec;
 
 /* Per-endpoint retransmission state. The outstanding flight is captured as it is
  * emitted; a timer re-sends the un-ACKed records with exponential backoff until
  * the peer confirms delivery. */
 typedef struct {
-  RPtrArray flight;                       /* RDtls13FlightRec* of the outstanding flight */
+  RPtrArray flight;                       /* RDtlsFlightRec* of the outstanding flight */
   RClockEntry * timer;
   RClockTimeDiff timeout;
   ruint tries;
   rboolean capturing;                     /* accumulate emitted records into the flight */
-} RDtls13Rtx;
+  rint32 answers;                           /* message_seq that ends what the flight answers, or -1 */
+  ruint repeats;                          /* how often that has come again without protection */
+} RDtlsRtx;
 
-R_API_HIDDEN void r_dtls13_rtx_init (RDtls13Rtx * rtx);
+R_API_HIDDEN void r_dtls_rtx_init (RDtlsRtx * rtx);
 /* Cancel any timer and release the flight (teardown). */
-R_API_HIDDEN void r_dtls13_rtx_clear (RDtls13Rtx * rtx, REvLoop * loop);
+R_API_HIDDEN void r_dtls_rtx_clear (RDtlsRtx * rtx, REvLoop * loop);
 /* Add @rec, sent as record @epoch/@seq, to the flight when capturing is enabled. */
-R_API_HIDDEN void r_dtls13_rtx_capture (RDtls13Rtx * rtx, RBuffer * rec,
+R_API_HIDDEN void r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec,
     ruint64 epoch, ruint64 seq);
+/* Add the DTLSPlaintext @rec if it is one that belongs to a flight. */
+R_API_HIDDEN void r_dtls_rtx_capture_record (RDtlsRtx * rtx, RBuffer * rec);
 /* @rec went out once more, as record @seq. */
-R_API_HIDDEN void r_dtls13_rtx_sent (RDtls13FlightRec * rec, ruint64 seq);
+R_API_HIDDEN void r_dtls_rtx_sent (RDtlsFlightRec * rec, ruint64 seq);
 /* Arm the retransmit timer for the captured flight, if not already armed. */
-R_API_HIDDEN void r_dtls13_rtx_arm (RDtls13Rtx * rtx, REvLoop * loop,
+R_API_HIDDEN void r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop,
     REvFunc fire, rpointer ep);
 /* The peer confirmed the flight: cancel the timer, drop the flight, reset backoff. */
-R_API_HIDDEN void r_dtls13_rtx_cancel (RDtls13Rtx * rtx, REvLoop * loop);
+R_API_HIDDEN void r_dtls_rtx_cancel (RDtlsRtx * rtx, REvLoop * loop);
 /* Drop from the flight the records acknowledged by the ACK message body @ack
  * (@acklen bytes: a uint16 length then 16-byte record numbers, RFC 9147 7).
  * Scans the body directly, so it handles an ACK of any length. Returns the
  * number of records still outstanding; when it reaches 0 the caller cancels. */
-R_API_HIDDEN rsize r_dtls13_rtx_ack (RDtls13Rtx * rtx, const ruint8 * ack,
+R_API_HIDDEN rsize r_dtls_rtx_ack (RDtlsRtx * rtx, const ruint8 * ack,
     rsize acklen);
 /* The timer fired: double the backoff (capped) for when the flight is out again. FALSE
  * if that has been tried often enough. */
-R_API_HIDDEN rboolean r_dtls13_rtx_retry (RDtls13Rtx * rtx);
-/* The plaintext DTLS record @rec with another sequence number. */
+R_API_HIDDEN rboolean r_dtls_rtx_retry (RDtlsRtx * rtx);
+/* The DTLSPlaintext @rec with another sequence number. */
 R_API_HIDDEN RBuffer * r_dtls_record_renumber (RBuffer * rec, ruint64 seq);
 
 /* --- DTLS handshake reassembly (RFC 6347 4.2.3, RFC 9147 5.5) -----------------
@@ -135,6 +139,14 @@ R_API_HIDDEN RTLSError r_dtls_reassembler_next (RDtlsReassembler * r,
 R_API_HIDDEN void r_dtls_reassembler_reset (RDtlsReassembler * r);
 /* Go on with message @msgseq, whatever was to come next. */
 R_API_HIDDEN void r_dtls_reassembler_goto (RDtlsReassembler * r, ruint16 msgseq);
+
+/* What is sent from here on answers the peer's flight that ends with the last message out
+ * of @r, which confirms the one that we had out until now (DTLS 1.2). */
+R_API_HIDDEN void r_dtls_rtx_begin (RDtlsRtx * rtx, REvLoop * loop, const RDtlsReassembler * r);
+/* Whether the peer goes on sending what our flight answers, so that it has to be sent
+ * again now rather than when the timer fires (RFC 6347 4.2.4). Stops the timer. */
+R_API_HIDDEN rboolean r_dtls_rtx_repeat (RDtlsRtx * rtx, REvLoop * loop,
+    const RDtlsReassembler * r, const RTLSParser * parser);
 
 /* --- Records that are received in pieces ------------------------------------
  * TLS runs over a stream, so a record can end in what is received later. What there is
