@@ -132,13 +132,8 @@ typedef void (*RTLSClosedCb) (rpointer ctx, rpointer session);
  * proceed, or an error to abort the handshake. May be @c NULL.
  *
  * Runs before cipher negotiation, so the selected certificate (its key type) and
- * any per-connection cipher preference drive suite selection. In TLS 1.2 it applies
- * to full handshakes only: a resumed (abbreviated) session reuses the original
- * session's certificate and verified peer, so a per-name policy is not re-applied on
- * resumption. If a per-name client-cert requirement must hold across resumption
- * there, do not enable session tickets (@ref r_tls_server_set_session_ticket_keys).
- * In 1.3 it applies to every handshake, and one that wants a client certificate is
- * never a resumption.
+ * any per-connection cipher preference drive suite selection. It runs in every
+ * handshake, and one that wants a client certificate is never a resumption.
  */
 typedef RTLSError (*RTLSServerNameCb) (rpointer ctx, const rchar * name, rpointer session);
 
@@ -192,8 +187,8 @@ R_API RTLSServer * r_tls_server_new (const RTLSCallbacks * cb,
  * checked; the verified leaf is then available via
  * @ref r_tls_server_get_peer_cert.
  *
- * In 1.3 a server that wants a certificate asks for it in every handshake: it takes
- * no session ticket or 0-RTT data, and issues no tickets.
+ * A server that wants a certificate asks for it in every handshake: it takes no
+ * session ticket or 0-RTT data, and issues no tickets.
  */
 typedef enum {
   R_TLS_CLIENT_CERT_MODE_NONE = 0,   /**< Do not request a client certificate (default). */
@@ -278,7 +273,7 @@ R_API const rchar * r_tls_server_get_server_name (const RTLSServer * server);
  *
  * The server takes a reference to @p keys, so one store can back many servers.
  * With no store configured the server neither offers nor issues session
- * tickets. A 1.3 server that wants a client certificate
+ * tickets. A server that wants a client certificate
  * (@ref r_tls_server_set_client_cert_mode) doesn't use them either.
  * See @ref r_tls_session_tickets.
  */

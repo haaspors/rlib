@@ -857,6 +857,31 @@ RTEST_F (rtlsserver, dtls_session_ticket_no_keys_no_echo, RTEST_FAST)
 }
 RTEST_END;
 
+static const RTLSClientCertMode r_test_client_cert_modes[] = {
+  R_TLS_CLIENT_CERT_MODE_REQUEST, R_TLS_CLIENT_CERT_MODE_REQUIRE,
+};
+
+/* Nor from a server that wants a client certificate, as it wouldn't take the ticket. */
+RTEST_LOOP_F (rtlsserver, dtls_session_ticket_mtls_no_echo, RTEST_FAST, 0, R_N_ELEMENTS (r_test_client_cert_modes))
+{
+  ruint8 ch[256];
+  rsize chlen;
+
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server,
+        fixture->ticket_keys), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        r_test_client_cert_modes[__i]), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+
+  chlen = r_test_tls_build_dtls_client_hello (fixture->prng, ch, sizeof (ch),
+      FALSE, FALSE, FALSE, TRUE, NULL, 0, TRUE);
+  r_test_tls_server_feed (fixture->server, ch, chlen);
+
+  r_test_tls_assert_session_ticket_ext (&fixture->qout, FALSE);
+}
+RTEST_END;
+
 /* A ClientHello that does not offer the session_ticket extension must not draw
  * one in the ServerHello. */
 RTEST_F (rtlsserver, dtls_session_ticket_extension_absent, RTEST_FAST)
@@ -2555,6 +2580,38 @@ RTEST_F (rtlsserver, tls_session_resume, RTEST_FAST)
   r_assert_cmphex (r_tls_server_get_version (srv2), ==, R_TLS_VERSION_TLS_1_2);
   r_assert_cmpptr ((csinfo = r_tls_server_get_cipher_suite (srv2)), !=, NULL);
   r_assert_cmpstr (csinfo->str, ==, "TLS-RSA-WITH-AES-128-CBC-SHA");
+
+  r_free (ticket);
+  r_tls_server_unref (srv2);
+}
+RTEST_END;
+
+/* A ticket doesn't tell who has authenticated, so a server that wants a client
+ * certificate asks for it. */
+RTEST_LOOP_F (rtlsserver, tls_session_resume_mtls, RTEST_FAST, 0, R_N_ELEMENTS (r_test_client_cert_modes))
+{
+  RTLSServer * srv2;
+  ruint8 ms[48], * ticket = NULL;
+  rsize ticketlen = 0;
+
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server,
+        fixture->ticket_keys), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout,
+      ms, &ticket, &ticketlen);
+  r_assert_cmpuint (ticketlen, >, 0);
+
+  r_queue_clear (&fixture->qout, r_buffer_unref);
+  r_assert_cmpptr ((srv2 = r_test_tls_server_new_cfg (fixture)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (srv2, fixture->ticket_keys),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (srv2, r_test_client_cert_modes[__i]),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (srv2, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls_client_resume_assert_full (srv2, fixture->prng, &fixture->qout,
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, ticket, ticketlen);
 
   r_free (ticket);
   r_tls_server_unref (srv2);

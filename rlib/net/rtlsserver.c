@@ -863,6 +863,15 @@ r_tls_server_write_hs_ext_encrypt_then_mac (const RTLSServer * server, ruint8 * 
   return 4;
 }
 
+/* Whether to take and issue session tickets. A ticket doesn't tell who has
+ * authenticated, so not if we want a client certificate. */
+static rboolean
+r_tls_server_uses_tickets (const RTLSServer * server)
+{
+  return server->ticket_keys != NULL &&
+      server->client_cert_mode == R_TLS_CLIENT_CERT_MODE_NONE;
+}
+
 static ruint16
 r_tls_server_write_hs_ext_session_ticket (const RTLSServer * server, ruint8 * ptr)
 {
@@ -871,7 +880,7 @@ r_tls_server_write_hs_ext_session_ticket (const RTLSServer * server, ruint8 * pt
    * server can neither seal nor open a ticket, so it makes no promise. On a
    * resumed handshake a fresh ticket IS now issued (RFC 5077 3.4), so the
    * extension is echoed there too. */
-  if (!server->support_new_session_ticket || server->ticket_keys == NULL)
+  if (!server->support_new_session_ticket || !r_tls_server_uses_tickets (server))
     return 0;
 
   /* NewSessionTicket will come! */
@@ -1441,7 +1450,7 @@ r_tls_server_write_new_session_ticket (RTLSServer * server)
   RTLSError ret;
   RMemMapInfo info;
 
-  if (!server->support_new_session_ticket || server->ticket_keys == NULL)
+  if (!server->support_new_session_ticket || !r_tls_server_uses_tickets (server))
     return R_TLS_ERROR_NOT_NEEDED;
 
   if (server->ticketsize == 0 &&
@@ -1870,10 +1879,7 @@ r_tls_server_try_resume13 (RTLSServer * server)
 
   server->resumed13 = FALSE;
 
-  /* A handshake with a PSK can't ask for a certificate (RFC 8446 4.3.2), and the ticket
-   * doesn't tell who has authenticated. */
-  if (server->ticket_keys == NULL ||
-      server->client_cert_mode != R_TLS_CLIENT_CERT_MODE_NONE ||
+  if (!r_tls_server_uses_tickets (server) ||
       !r_tls_server_find_ext (server, R_TLS_EXT_TYPE_PSK_KEY_EXCHANGE_MODES, &modes) ||
       !r_tls_hello_ext_psk_ke_modes_contains (&modes, R_TLS_PSK_KE_MODE_PSK_DHE_KE) ||
       !r_tls_server_find_ext (server, R_TLS_EXT_TYPE_PRE_SHARED_KEY, &psk))
@@ -2936,8 +2942,7 @@ r_tls_server_write_new_session_ticket13 (RTLSServer * server)
   rsize bodylen = 0;
   RTLSError ret;
 
-  if (server->ticket_keys == NULL || !server->psk_dhe_ke13 ||
-      server->client_cert_mode != R_TLS_CLIENT_CERT_MODE_NONE)
+  if (!r_tls_server_uses_tickets (server) || !server->psk_dhe_ke13)
     return R_TLS_ERROR_NOT_NEEDED;
 
   /* A per-connection counter nonce keeps each ticket's PSK distinct. */
@@ -3669,7 +3674,7 @@ r_tls_server_try_resume (RTLSServer * server)
   RClockTime issued_at, now;
   rboolean ems;
 
-  if (server->ticket_keys == NULL)
+  if (!r_tls_server_uses_tickets (server))
     return R_TLS_ERROR_NOT_NEEDED;
 
   for (r = r_tls_hello_msg_extension_first (&server->hello, &hsext);
