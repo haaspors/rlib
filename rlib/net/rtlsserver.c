@@ -4804,6 +4804,12 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
     if (dtls && parser.epoch == 0 && parser.content == R_TLS_CONTENT_TYPE_APPLICATION_DATA)
       continue;
 
+    if (server->tls13 && parser.fragment.size > R_TLS13_MAX_CIPHERTEXT) {
+      if (!dtls)
+        r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
+      continue;
+    }
+
     if (server->dtls13) {
       /* DTLS 1.3: protected records use the unified header (001 fixed bits in
        * the first byte); the epoch-0 ClientHello before read keys exist is a
@@ -4905,6 +4911,12 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
           r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
         continue;
       }
+    }
+
+    if (parser.fragment.size > R_TLS_MAX_PLAINTEXT) {
+      if (!dtls)
+        r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
+      continue;
     }
 
     /* Honour a negotiated max_fragment_length: a plaintext fragment larger than

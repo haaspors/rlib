@@ -72,6 +72,8 @@ R_BEGIN_DECLS
 #define R_DTLS_HS_HDR_SIZE                (R_TLS_HS_HDR_SIZE + R_TLS_HS_EXTRA_DTLS_SIZE) /**< @brief DTLS handshake header size in bytes. */
 #define R_TLS_SESSION_TICKET_LIFETIME     7200 /**< @brief Default session-ticket lifetime hint, in seconds. */
 #define R_TLS_MAX_PLAINTEXT               16384 /**< @brief Maximum protected-record plaintext (2^14), the default record_size_limit (RFC 8449). */
+#define R_TLS_MAX_CIPHERTEXT              (R_TLS_MAX_PLAINTEXT + 2048) /**< @brief Maximum length of a record's fragment, protection included, before TLS 1.3 (RFC 5246, section 6.2.3). */
+#define R_TLS13_MAX_CIPHERTEXT            (R_TLS_MAX_PLAINTEXT + 256) /**< @brief As @ref R_TLS_MAX_CIPHERTEXT, but for TLS 1.3 (RFC 8446, section 5.2). */
 /** @} */
 
 /** @brief TLS / DTLS protocol version (the 16-bit version field; DTLS uses 0xfe**). */
