@@ -4156,8 +4156,14 @@ r_tls_client_export_keying_material (const RTLSClient * client,
   if (R_UNLIKELY (size == 0)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (label == NULL)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (len == 0)) return R_TLS_ERROR_INVAL;
-  if (R_UNLIKELY (client->state < R_TLS_CLIENT_CHANGE_CIPHER))
+  if (R_UNLIKELY (ctx == NULL && ctxsize != 0)) return R_TLS_ERROR_INVAL;
+  if (R_UNLIKELY (client->state < (client->tls13 ? R_TLS_CLIENT_APPDATA : R_TLS_CLIENT_CHANGE_CIPHER) ||
+        client->state == R_TLS_CLIENT_ERROR))
     return R_TLS_ERROR_WRONG_STATE;
+
+  if (client->tls13)
+    return r_tls13_schedule_export (&client->sched13, label, len, ctx, ctxsize,
+        material, size) ? R_TLS_ERROR_OK : R_TLS_ERROR_INVAL;
 
   if (ctxsize == 0)
     ctx = NULL;

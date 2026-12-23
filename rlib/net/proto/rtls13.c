@@ -315,19 +315,27 @@ r_dtls13_sn_mask (RCryptoCipherAlgorithm aead, const ruint8 * sn_key,
   }
 }
 
-/* Transcript-Hash("") = Hash of the empty message, the context Derive-Secret
- * binds the "derived" step to. */
 static rboolean
-r_tls13_empty_transcript (RMsgDigestType hash, ruint8 * out, rsize hlen)
+r_tls13_hash (RMsgDigestType hash, const ruint8 * data, rsize size,
+    ruint8 * out, rsize hlen)
 {
   RMsgDigest * md;
   rboolean ok;
 
   if ((md = r_msg_digest_new (hash)) == NULL)
     return FALSE;
-  ok = r_msg_digest_get_data (md, out, hlen, NULL);
+  ok = (size == 0 || r_msg_digest_update (md, data, size)) &&
+      r_msg_digest_get_data (md, out, hlen, NULL);
   r_msg_digest_free (md);
   return ok;
+}
+
+/* Transcript-Hash("") = Hash of the empty message, the context Derive-Secret
+ * binds the "derived" step to. */
+static rboolean
+r_tls13_empty_transcript (RMsgDigestType hash, ruint8 * out, rsize hlen)
+{
+  return r_tls13_hash (hash, NULL, 0, out, hlen);
 }
 
 rboolean
@@ -440,7 +448,30 @@ r_tls13_schedule_master (RTLS13Schedule * sched, const ruint8 * transcript_hash)
   return r_tls13_derive_secret_full (sched->hash, sched->version, sched->master,
             R_STR_WITH_SIZE_ARGS ("c ap traffic"), transcript_hash, sched->cap) &&
          r_tls13_derive_secret_full (sched->hash, sched->version, sched->master,
-            R_STR_WITH_SIZE_ARGS ("s ap traffic"), transcript_hash, sched->sap);
+            R_STR_WITH_SIZE_ARGS ("s ap traffic"), transcript_hash, sched->sap) &&
+         r_tls13_derive_secret_full (sched->hash, sched->version, sched->master,
+            R_STR_WITH_SIZE_ARGS ("exp master"), transcript_hash, sched->exp_master);
+}
+
+rboolean
+r_tls13_schedule_export (const RTLS13Schedule * sched, const rchar * label,
+    rsize labellen, const ruint8 * context, rsize ctxlen, ruint8 * out, rsize outlen)
+{
+  ruint8 emptyhash[R_TLS13_SECRET_MAX], ctxhash[R_TLS13_SECRET_MAX];
+  ruint8 secret[R_TLS13_SECRET_MAX];
+  rboolean ret;
+
+  if (R_UNLIKELY (sched == NULL || (context == NULL && ctxlen != 0)))
+    return FALSE;
+
+  ret = r_tls13_empty_transcript (sched->hash, emptyhash, sched->hlen) &&
+      r_tls13_hash (sched->hash, context, ctxlen, ctxhash, sched->hlen) &&
+      r_tls13_derive_secret_full (sched->hash, sched->version, sched->exp_master,
+          label, labellen, emptyhash, secret) &&
+      r_tls13_expand_label_full (sched->hash, sched->version, secret,
+          R_STR_WITH_SIZE_ARGS ("exporter"), ctxhash, sched->hlen, out, outlen);
+  r_memclear_secure (secret, sizeof (secret));
+  return ret;
 }
 
 rboolean

@@ -299,6 +299,10 @@ RTEST (rtls13, key_schedule_rfc8448, R_TEST_TYPE_FAST)
     0x86, 0x0c, 0x06, 0xed, 0xc0, 0x78, 0x58, 0xee, 0x8e, 0x78, 0xf0, 0xe7,
     0x42, 0x8c, 0x58, 0xed, 0xd6, 0xb4, 0x3f, 0x2c, 0xa3, 0xe6, 0xe9, 0x5f,
     0x02, 0xed, 0x06, 0x3c, 0xf0, 0xe1, 0xca, 0xd8 };
+  static const ruint8 th_ch_sf[32] = {
+    0x96, 0x08, 0x10, 0x2a, 0x0f, 0x1c, 0xcc, 0x6d, 0xb6, 0x25, 0x0b, 0x7b,
+    0x7e, 0x41, 0x7b, 0x1a, 0x00, 0x0e, 0xaa, 0xda, 0x3d, 0xaa, 0xe4, 0x77,
+    0x7a, 0x76, 0x86, 0xc9, 0xff, 0x83, 0xdf, 0x13 };
   RTLS13Schedule sched;
   RTLS13RecordKeys rk = R_TLS13_RECORD_KEYS_INIT;
   const RCryptoCipherInfo * info;
@@ -340,6 +344,66 @@ RTEST (rtls13, key_schedule_rfc8448, R_TEST_TYPE_FAST)
   r_assert_cmpmem (vd, ==,
       "\x2b\x47\x34\x88\xb0\xe9\xd7\x08\x5d\x0b\xff\x61\xac\xdd\x4e\xfe"
       "\x3b\x04\x05\x4b\x30\x6c\x39\x96\x35\x21\x55\xba\x24\xb5\x03\x87", 32);
+
+  r_assert (r_tls13_schedule_master (&sched, th_ch_sf));
+  r_assert_cmpmem (sched.cap, ==,
+      "\x9e\x40\x64\x6c\xe7\x9a\x7f\x9d\xc0\x5a\xf8\x88\x9b\xce\x65\x52"
+      "\x87\x5a\xfa\x0b\x06\xdf\x00\x87\xf7\x92\xeb\xb7\xc1\x75\x04\xa5", 32);
+  r_assert_cmpmem (sched.exp_master, ==,
+      "\xfe\x22\xf8\x81\x17\x6e\xda\x18\xeb\x8f\x44\x52\x9e\x67\x92\xc5"
+      "\x0c\x9a\x3f\x89\x45\x2f\x68\xd8\xae\x31\x1b\x43\x09\xd3\xcf\x50", 32);
+}
+RTEST_END;
+
+/* Exporters have no published vectors. The values were computed with a separate HKDF,
+ * from the exporter_master_secret of RFC 8448, section 3 and one of 48 bytes. */
+RTEST (rtls13, export, R_TEST_TYPE_FAST)
+{
+  static const ruint8 master[32] = {
+    0xfe, 0x22, 0xf8, 0x81, 0x17, 0x6e, 0xda, 0x18, 0xeb, 0x8f, 0x44, 0x52,
+    0x9e, 0x67, 0x92, 0xc5, 0x0c, 0x9a, 0x3f, 0x89, 0x45, 0x2f, 0x68, 0xd8,
+    0xae, 0x31, 0x1b, 0x43, 0x09, 0xd3, 0xcf, 0x50 };
+  static const ruint8 ctx[] = { 'c', 'o', 'n', 't', 'e', 'x', 't' };
+  RTLS13Schedule sched;
+  ruint8 out[255 * 32 + 1];
+  rchar label[250];
+  ruint i;
+
+  r_assert (r_tls13_schedule_init (&sched, R_MSG_DIGEST_TYPE_SHA256));
+  r_memcpy (sched.exp_master, master, sizeof (master));
+  r_assert (r_tls13_schedule_export (&sched, R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"),
+        NULL, 0, out, 32));
+  r_assert_cmpmem (out, ==,
+      "\x6e\x35\xe7\xfc\xd3\xe3\x77\xb3\xbe\x7b\xe8\x8b\x5a\x7f\xf3\x7e"
+      "\x6a\xfc\xf5\xfd\x77\xbe\x27\x37\x63\x79\x26\x5a\x79\xcf\xe3\x92", 32);
+  r_assert (r_tls13_schedule_export (&sched, R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"),
+        ctx, sizeof (ctx), out, 40));
+  r_assert_cmpmem (out, ==,
+      "\xbf\x81\xa3\xfa\xac\x50\xf0\x31\xc1\xf4\xfe\x6d\x95\x7e\x58\xef"
+      "\x79\x40\x3d\x53\x2e\xf0\xef\x07\x96\xd3\x2a\x12\xd7\xa8\xe5\xf1"
+      "\x3f\x12\xf9\x14\x08\x60\x72\x78", 40);
+
+  r_memset (label, 'l', sizeof (label));
+  r_assert (r_tls13_schedule_export (&sched, label, 249, ctx, sizeof (ctx), out, 255 * 32));
+  r_assert (!r_tls13_schedule_export (&sched, label, 250, ctx, sizeof (ctx), out, 32));
+  r_assert (!r_tls13_schedule_export (&sched, label, 0, ctx, sizeof (ctx), out, 32));
+  r_assert (!r_tls13_schedule_export (&sched, NULL, 1, ctx, sizeof (ctx), out, 32));
+  r_assert (!r_tls13_schedule_export (&sched, label, 1, ctx, sizeof (ctx), out, 255 * 32 + 1));
+  r_assert (!r_tls13_schedule_export (&sched, label, 1, ctx, sizeof (ctx), out, 0));
+  r_assert (!r_tls13_schedule_export (&sched, label, 1, ctx, sizeof (ctx), NULL, 32));
+  r_assert (!r_tls13_schedule_export (&sched, label, 1, NULL, 1, out, 32));
+  r_assert (!r_tls13_schedule_export (NULL, label, 1, ctx, sizeof (ctx), out, 32));
+
+  r_assert (r_tls13_schedule_init (&sched, R_MSG_DIGEST_TYPE_SHA384));
+  for (i = 0; i < 48; i++)
+    sched.exp_master[i] = (ruint8) i;
+  r_assert (r_tls13_schedule_export (&sched, R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"),
+        ctx, sizeof (ctx), out, 60));
+  r_assert_cmpmem (out, ==,
+      "\xba\x25\x59\xb8\xb3\x48\x51\x99\x09\x13\xe2\x20\xdc\xf6\xcb\xde"
+      "\xd4\x7b\xb3\x84\xb0\x9c\xe9\x4d\x4f\xf7\x50\x3e\x4b\x5d\x8b\xbe"
+      "\x10\x1b\xae\x5a\x8d\x51\xef\x3c\x2c\xc5\x6f\x4e\xd3\x5e\x85\x72"
+      "\xda\x56\x19\x9b\x94\x1e\x61\x4e\xde\x27\x98\x49", 60);
 }
 RTEST_END;
 
@@ -419,6 +483,14 @@ RTEST (rtls13, key_schedule_dtls, R_TEST_TYPE_FAST)
   r_assert_cmpmem (sched.sap, ==,
       "\x1e\xb4\x20\x74\x2b\x71\x61\x30\x75\x0c\xfd\xaf\xe1\xea\x34\x1a"
       "\xca\xf4\x96\x00\xb3\x4e\xe1\x9a\x2d\x45\xdd\x54\x30\x1a\x58\x25", 32);
+  r_assert_cmpmem (sched.exp_master, ==,
+      "\xe7\xac\x93\x2c\x9e\xbb\xa1\x6c\x24\x84\xab\xf9\xd5\x0c\x35\x76"
+      "\x6b\x2b\x7b\x80\xdd\x85\x6b\xf5\x5b\xd4\x18\xe8\xc2\xa7\x8b\xb4", 32);
+  r_assert (r_tls13_schedule_export (&sched, R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"),
+        (const ruint8 *) "context", 7, out, 32));
+  r_assert_cmpmem (out, ==,
+      "\x81\xe2\xe2\x2d\x51\xb2\x9f\xe4\x2f\x8a\x13\x7c\xc7\x76\xeb\xdd"
+      "\xbd\xd4\xc0\x66\x0c\x3b\xc3\x44\x29\xaf\x27\xad\x15\x3f\x02\x8b", 32);
   r_assert (r_tls13_traffic_update_full (hash, version, sched.sap, out));
   r_assert_cmpmem (out, ==,
       "\x2e\x27\xb9\xe8\xa6\x92\x2d\x8c\x84\x73\xbb\xd0\xf4\x78\x5b\xfd"
