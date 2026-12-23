@@ -241,6 +241,7 @@ r_tls_server_init (void)
 static void
 r_tls_server_free (RTLSServer * server)
 {
+  r_dtls13_rtx_clear (&server->rtx, server->loop);
   if (server->hellobuf != NULL)
     r_buffer_unref (server->hellobuf);
   if (server->loop != NULL)
@@ -300,7 +301,6 @@ r_tls_server_free (RTLSServer * server)
     r_tls_session_ticket_keys_unref (server->ticket_keys);
   r_queue_clear (&server->qsend, r_buffer_unref);
   r_queue_clear (&server->deferred, r_buffer_unref);
-  r_dtls13_rtx_clear (&server->rtx, server->loop);
   /* Scrub key material before releasing the struct. */
   r_memclear_secure (server->mastersecret, sizeof (server->mastersecret));
   r_memclear_secure (&server->sched13, sizeof (server->sched13));

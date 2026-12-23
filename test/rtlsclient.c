@@ -5844,6 +5844,39 @@ RTEST_LOOP_F (rtlsclient, dtls_no_retransmit_when_over, RTEST_FAST, 0, 2)
 }
 RTEST_END;
 
+/* The loop can be gone but for what an endpoint has of it, a timer included. */
+RTEST_F (rtlsclient, dtls_last_to_have_loop, RTEST_FAST)
+{
+  REvLoop * loop;
+  RTLSClient * client;
+  RTLSServer * server;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (fixture->clock, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_client_start (client, loop, fixture->prng, R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  r_ev_loop_unref (loop);
+  r_tls_client_unref (client);
+
+  r_assert_cmpptr ((server = r_tls_server_new (&srvcbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_cert (server, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (fixture->clock, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_server_start (server, loop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_tls_server_incoming_data (server, buf);
+  r_buffer_unref (buf);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), >, 1);
+  r_ev_loop_unref (loop);
+  r_tls_server_unref (server);
+}
+RTEST_END;
+
 /* DTLS silently discards records that fail to deprotect (RFC 9147 4.5.2): an
  * injected / corrupt datagram must not tear down an established session. */
 RTEST_F (rtlsclient, dtls13_corrupt_record_dropped, RTEST_FAST)

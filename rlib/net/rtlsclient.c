@@ -245,6 +245,7 @@ r_tls_client_init (void)
 static void
 r_tls_client_free (RTLSClient * client)
 {
+  r_dtls13_rtx_clear (&client->rtx, client->loop);
   if (client->loop != NULL)
     r_ev_loop_unref (client->loop);
   if (client->notify != NULL)
@@ -304,7 +305,6 @@ r_tls_client_free (RTLSClient * client)
     r_buffer_unref (client->inbuf);
   r_queue_clear (&client->qsend, r_buffer_unref);
   r_queue_clear (&client->deferred, r_buffer_unref);
-  r_dtls13_rtx_clear (&client->rtx, client->loop);
   r_memclear_secure (client->mastersecret, sizeof (client->mastersecret));
   r_memclear_secure (&client->sched13, sizeof (client->sched13));
   r_free (client);
