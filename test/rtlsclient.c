@@ -2948,6 +2948,43 @@ RTEST_F (rtlsclient, dtls13_loopback_hrr, RTEST_FAST)
 }
 RTEST_END;
 
+/* Each side numbers its handshake messages from 0 on, the ServerHello after a
+ * HelloRetryRequest included (RFC 9147 5.2). A gap has the peer wait for the
+ * message that seems to be missing. */
+RTEST_F (rtlsclient, dtls13_hrr_message_seq, RTEST_FAST)
+{
+  RQueue * q[] = { &fixture->cli_out, &fixture->srv_out };
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RBuffer * buf;
+  ruint i;
+
+  r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server,
+        R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+
+  for (i = 0; i < 4; i++) {     /* two each of ClientHello and ServerHello */
+    r_assert_cmpptr ((buf = r_queue_pop (q[i % 2])), !=, NULL);
+    r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+    r_assert_cmpuint (info.size, >, R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE);
+    r_assert_cmpuint (info.data[R_DTLS_RECORD_HDR_SIZE], ==,
+        i % 2 == 0 ? R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO : R_TLS_HANDSHAKE_TYPE_SERVER_HELLO);
+    r_assert_cmpuint (r_load_be16 (info.data + R_DTLS_RECORD_HDR_SIZE + 4), ==, i / 2);
+    r_assert (r_buffer_unmap (buf, &info));
+    if (i % 2 == 0)
+      r_tls_server_incoming_data (fixture->server, buf);
+    else
+      r_tls_client_incoming_data (fixture->client, buf);
+    r_buffer_unref (buf);
+  }
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done);
+  r_assert (fixture->srv_hs_done);
+}
+RTEST_END;
+
 /* A replayed DTLS 1.3 record is dropped by the anti-replay window (RFC 9147
  * 4.5.1): deliver an application-data record once, then re-deliver the identical
  * record; the second copy authenticates but is not surfaced a second time. */

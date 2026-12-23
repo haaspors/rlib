@@ -3840,8 +3840,7 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
           err = R_TLS_ERROR_HANDSHAKE_FAILURE;
         } else {
           r_msg_digest_update (server->hshash, mh, mhlen);
-          if ((err = r_tls_server_write_hrr (server)) == R_TLS_ERROR_OK)
-            server->server.msgseq++;
+          err = r_tls_server_write_hrr (server);
         }
         r_free (stripped);
         if (err == R_TLS_ERROR_OK)
