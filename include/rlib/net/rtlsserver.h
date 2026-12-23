@@ -131,11 +131,13 @@ typedef void (*RTLSClosedCb) (rpointer ctx, rpointer session);
  * proceed, or an error to abort the handshake. May be @c NULL.
  *
  * Runs before cipher negotiation, so the selected certificate (its key type) and
- * any per-connection cipher preference drive suite selection. Applies to full
- * handshakes only: a resumed (abbreviated) session reuses the original session's
- * certificate and verified peer, so a per-name policy is not re-applied on
- * resumption. If a per-name client-cert requirement must hold across resumption,
- * do not enable session tickets (@ref r_tls_server_set_session_ticket_keys).
+ * any per-connection cipher preference drive suite selection. In TLS 1.2 it applies
+ * to full handshakes only: a resumed (abbreviated) session reuses the original
+ * session's certificate and verified peer, so a per-name policy is not re-applied on
+ * resumption. If a per-name client-cert requirement must hold across resumption
+ * there, do not enable session tickets (@ref r_tls_server_set_session_ticket_keys).
+ * In 1.3 it applies to every handshake, and one that wants a client certificate is
+ * never a resumption.
  */
 typedef RTLSError (*RTLSServerNameCb) (rpointer ctx, const rchar * name, rpointer session);
 
@@ -182,6 +184,9 @@ R_API RTLSServer * r_tls_server_new (const RTLSCallbacks * cb,
  * @ref RTLSCertVerifyCb for validation and its CertificateVerify signature is
  * checked; the verified leaf is then available via
  * @ref r_tls_server_get_peer_cert.
+ *
+ * In 1.3 a server that wants a certificate asks for it in every handshake: it takes
+ * no session ticket or 0-RTT data, and issues no tickets.
  */
 typedef enum {
   R_TLS_CLIENT_CERT_MODE_NONE = 0,   /**< Do not request a client certificate (default). */
@@ -209,7 +214,12 @@ R_API RTLSError r_tls_server_set_version_range (RTLSServer * server,
     RTLSVersion min, RTLSVersion max);
 /**
  * @brief Set the client-certificate (mutual-TLS) policy; defaults to
- * @ref R_TLS_CLIENT_CERT_MODE_NONE. Must be set before the handshake starts.
+ * @ref R_TLS_CLIENT_CERT_MODE_NONE.
+ *
+ * It must be set before the handshake starts, or in an @ref RTLSServerNameCb. After
+ * a 1.3 handshake it can be set again, for
+ * @ref r_tls_server_request_post_handshake_auth. At any other time this returns
+ * @ref R_TLS_ERROR_WRONG_STATE.
  *
  * A client certificate with an RSA key shorter than 2048 bits is always refused
  * (RFC 9325, section 4.5), before @c verify_cert is called.
@@ -237,7 +247,9 @@ R_API RTLSError r_tls_server_set_server_name_cb (RTLSServer * server,
  * @ref r_tls_client_set_post_handshake_auth) and no prior request still
  * outstanding; returns @ref R_TLS_ERROR_WRONG_STATE otherwise. Trust and the
  * empty-certificate policy follow @ref r_tls_server_set_client_cert_mode as in
- * the handshake.
+ * the handshake; @ref R_TLS_CLIENT_CERT_MODE_NONE permits an empty certificate too.
+ * To ask only after the handshake, and require a certificate then, set the mode
+ * once the handshake is done.
  */
 R_API RTLSError r_tls_server_request_post_handshake_auth (RTLSServer * server);
 /**
@@ -259,7 +271,9 @@ R_API const rchar * r_tls_server_get_server_name (const RTLSServer * server);
  *
  * The server takes a reference to @p keys, so one store can back many servers.
  * With no store configured the server neither offers nor issues session
- * tickets. See @ref r_tls_session_tickets.
+ * tickets. A 1.3 server that wants a client certificate
+ * (@ref r_tls_server_set_client_cert_mode) doesn't use them either.
+ * See @ref r_tls_session_tickets.
  */
 R_API RTLSError r_tls_server_set_session_ticket_keys (RTLSServer * server,
     RTLSSessionTicketKeys * keys);

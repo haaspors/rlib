@@ -320,7 +320,12 @@ typedef struct {
   const RTLSCipherSuiteInfo * cipher;
   rboolean got_response;
   rboolean eos;
+  RTLSVersion start;         /* what it offers, 1.2 if not set */
 } RTestTLSClient;
+
+static const RTLSVersion r_test_https_versions[] = {
+  R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_3
+};
 
 static rboolean
 r_test_tls_client_out (rpointer data, RBuffer * buf, rpointer session)
@@ -390,7 +395,8 @@ r_test_tls_client_connected (rpointer data, REvTCP * evtcp, int status)
 
   r_assert_cmpint (status, ==, R_SOCKET_OK);
   r_assert_cmpint (R_TLS_ERROR_OK, ==,
-      r_tls_client_start (c->tls, c->loop, c->prng, R_TLS_VERSION_TLS_1_2));
+      r_tls_client_start (c->tls, c->loop, c->prng,
+        c->start != R_TLS_VERSION_UNKNOWN ? c->start : R_TLS_VERSION_TLS_1_2));
   r_assert (r_ev_tcp_recv_start (c->tcp, NULL, r_test_tls_client_recv, c, NULL));
 }
 
@@ -402,7 +408,8 @@ RTEST (rhttpserver, https_get, RTEST_FAST | RTEST_SYSTEM)
   RSocketAddress * addr;
   RCryptoCert * cert;
   RCryptoKey * pk;
-  RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL, FALSE, FALSE };
+  RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
+      FALSE, FALSE, R_TLS_VERSION_UNKNOWN };
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
@@ -571,7 +578,7 @@ r_test_mtls_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
  * @p cli_key_pem (NULL = no client certificate). Reports whether the GET was
  * answered and the client subject the handler observed. */
 static void
-r_test_mtls_run (RTLSClientCertMode mode, rboolean configure_store,
+r_test_mtls_run (RTLSVersion version, RTLSClientCertMode mode, rboolean configure_store,
     const rchar * trust_pem, const rchar * cli_cert_pem, const rchar * cli_key_pem,
     rboolean * got_response, rchar ** peer_subject)
 {
@@ -584,7 +591,7 @@ r_test_mtls_run (RTLSClientCertMode mode, rboolean configure_store,
   RSocketAddress * addr;
   RTestMtls m = { NULL, FALSE };
   RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
-      FALSE, FALSE };
+      FALSE, FALSE, R_TLS_VERSION_UNKNOWN };
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
@@ -626,6 +633,7 @@ r_test_mtls_run (RTLSClientCertMode mode, rboolean configure_store,
     r_crypto_key_unref (ck);
     r_crypto_cert_unref (cc);
   }
+  c.start = version;
   c.loop = loop;
   r_assert_cmpptr ((c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
   r_assert_cmpint (r_ev_tcp_connect (c.tcp, addr,
@@ -652,12 +660,12 @@ r_test_mtls_run (RTLSClientCertMode mode, rboolean configure_store,
 
 /* A trusted client certificate (clientAuth, chains to the anchored root) is
  * accepted under REQUIRE, and the handler sees the verified subject. */
-RTEST (rhttpserver, mtls_trusted_client, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, mtls_trusted_client, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE;
   rchar * subject = NULL;
 
-  r_test_mtls_run (R_TLS_CLIENT_CERT_MODE_REQUIRE, TRUE, rtest_root_pem,
+  r_test_mtls_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_REQUIRE, TRUE, rtest_root_pem,
       rtest_leaf_clientauth_pem, rtest_leaf_clientauth_key_pem, &got, &subject);
 
   r_assert (got);
@@ -668,12 +676,12 @@ RTEST (rhttpserver, mtls_trusted_client, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 /* REQUIRE with no client certificate aborts the handshake. */
-RTEST (rhttpserver, mtls_missing_client_cert, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, mtls_missing_client_cert, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE;
   rchar * subject = NULL;
 
-  r_test_mtls_run (R_TLS_CLIENT_CERT_MODE_REQUIRE, TRUE, rtest_root_pem,
+  r_test_mtls_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_REQUIRE, TRUE, rtest_root_pem,
       NULL, NULL, &got, &subject);
 
   r_assert (!got);
@@ -682,13 +690,13 @@ RTEST (rhttpserver, mtls_missing_client_cert, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 /* A client certificate lacking the clientAuth EKU is rejected. */
-RTEST (rhttpserver, mtls_wrong_eku, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, mtls_wrong_eku, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE;
   rchar * subject = NULL;
 
   /* leaf_root carries serverAuth, not clientAuth. */
-  r_test_mtls_run (R_TLS_CLIENT_CERT_MODE_REQUIRE, TRUE, rtest_root_pem,
+  r_test_mtls_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_REQUIRE, TRUE, rtest_root_pem,
       rtest_leaf_root_pem, rtest_leaf_root_key_pem, &got, &subject);
 
   r_assert (!got);
@@ -698,12 +706,12 @@ RTEST_END;
 
 /* A client certificate that does not chain to the configured anchor is
  * rejected (empty trust store). */
-RTEST (rhttpserver, mtls_untrusted_client, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, mtls_untrusted_client, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE;
   rchar * subject = NULL;
 
-  r_test_mtls_run (R_TLS_CLIENT_CERT_MODE_REQUIRE, TRUE, NULL,
+  r_test_mtls_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_REQUIRE, TRUE, NULL,
       rtest_leaf_clientauth_pem, rtest_leaf_clientauth_key_pem, &got, &subject);
 
   r_assert (!got);
@@ -713,12 +721,12 @@ RTEST_END;
 
 /* REQUEST mode serves a client that presents no certificate (unauthenticated);
  * the handler sees no peer certificate. */
-RTEST (rhttpserver, mtls_request_optional, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, mtls_request_optional, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE;
   rchar * subject = NULL;
 
-  r_test_mtls_run (R_TLS_CLIENT_CERT_MODE_REQUEST, TRUE, rtest_root_pem,
+  r_test_mtls_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_REQUEST, TRUE, rtest_root_pem,
       NULL, NULL, &got, &subject);
 
   r_assert (got);
@@ -728,12 +736,12 @@ RTEST_END;
 
 /* REQUEST mode with a trusted client certificate: the connection is served and
  * the handler sees the verified peer certificate. */
-RTEST (rhttpserver, mtls_request_with_cert, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, mtls_request_with_cert, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE;
   rchar * subject = NULL;
 
-  r_test_mtls_run (R_TLS_CLIENT_CERT_MODE_REQUEST, TRUE, rtest_root_pem,
+  r_test_mtls_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_REQUEST, TRUE, rtest_root_pem,
       rtest_leaf_clientauth_pem, rtest_leaf_clientauth_key_pem, &got, &subject);
 
   r_assert (got);
@@ -745,12 +753,12 @@ RTEST_END;
 
 /* REQUIRE with no trust store configured fails closed: a presented, otherwise
  * valid client certificate is rejected because nothing anchors it. */
-RTEST (rhttpserver, mtls_require_no_trust_store, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, mtls_require_no_trust_store, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE;
   rchar * subject = NULL;
 
-  r_test_mtls_run (R_TLS_CLIENT_CERT_MODE_REQUIRE, FALSE, NULL,
+  r_test_mtls_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_REQUIRE, FALSE, NULL,
       rtest_leaf_clientauth_pem, rtest_leaf_clientauth_key_pem, &got, &subject);
 
   r_assert (!got);
@@ -765,7 +773,7 @@ RTEST_END;
  * the GET was answered, the server cert the client saw, and the client subject
  * the handler observed. */
 static void
-r_test_vhost_run (RTLSClientCertMode server_mode, const rchar * sni,
+r_test_vhost_run (RTLSVersion version, RTLSClientCertMode server_mode, const rchar * sni,
     const rchar * cli_cert_pem, const rchar * cli_key_pem,
     rboolean * got_response, rchar ** server_subject, rchar ** client_subject)
 {
@@ -778,7 +786,7 @@ r_test_vhost_run (RTLSClientCertMode server_mode, const rchar * sni,
   RSocketAddress * addr;
   RTestMtls m = { NULL, FALSE };
   RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
-      FALSE, FALSE };
+      FALSE, FALSE, R_TLS_VERSION_UNKNOWN };
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
@@ -830,6 +838,7 @@ r_test_vhost_run (RTLSClientCertMode server_mode, const rchar * sni,
     r_crypto_key_unref (ck);
     r_crypto_cert_unref (cc);
   }
+  c.start = version;
   c.loop = loop;
   r_assert_cmpptr ((c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
   r_assert_cmpint (r_ev_tcp_connect (c.tcp, addr,
@@ -857,10 +866,10 @@ r_test_vhost_run (RTLSClientCertMode server_mode, const rchar * sni,
 }
 
 /* SNI matching an exact vhost selects that vhost's certificate. */
-RTEST (rhttpserver, vhost_sni_exact, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, vhost_sni_exact, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE; rchar * srv = NULL, * cli = NULL;
-  r_test_vhost_run (R_TLS_CLIENT_CERT_MODE_NONE, "localhost", NULL, NULL, &got, &srv, &cli);
+  r_test_vhost_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_NONE, "localhost", NULL, NULL, &got, &srv, &cli);
   r_assert (got);
   r_assert_cmpstr (srv, ==, "CN=localhost");
   r_assert_cmpptr (cli, ==, NULL);   /* this vhost requests no client cert */
@@ -869,10 +878,10 @@ RTEST (rhttpserver, vhost_sni_exact, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 /* SNI matching no vhost falls back to the listener certificate. */
-RTEST (rhttpserver, vhost_sni_fallback, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, vhost_sni_fallback, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE; rchar * srv = NULL, * cli = NULL;
-  r_test_vhost_run (R_TLS_CLIENT_CERT_MODE_NONE, "unknown.host", NULL, NULL, &got, &srv, &cli);
+  r_test_vhost_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_NONE, "unknown.host", NULL, NULL, &got, &srv, &cli);
   r_assert (got);
   r_assert_cmpstr (srv, ==, "CN=rlib");
   r_free (srv); r_free (cli);
@@ -880,10 +889,10 @@ RTEST (rhttpserver, vhost_sni_fallback, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 /* No SNI uses the listener certificate and the whole-server (NONE) policy. */
-RTEST (rhttpserver, vhost_no_sni_default, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, vhost_no_sni_default, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE; rchar * srv = NULL, * cli = NULL;
-  r_test_vhost_run (R_TLS_CLIENT_CERT_MODE_NONE, NULL, NULL, NULL, &got, &srv, &cli);
+  r_test_vhost_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_NONE, NULL, NULL, NULL, &got, &srv, &cli);
   r_assert (got);
   r_assert_cmpstr (srv, ==, "CN=rlib");
   r_free (srv); r_free (cli);
@@ -892,10 +901,10 @@ RTEST_END;
 
 /* A wildcard vhost is matched and enforces its own REQUIRE policy: a trusted
  * client certificate is accepted and reaches the handler. */
-RTEST (rhttpserver, vhost_wildcard_mtls_trusted, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, vhost_wildcard_mtls_trusted, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE; rchar * srv = NULL, * cli = NULL;
-  r_test_vhost_run (R_TLS_CLIENT_CERT_MODE_NONE, "api.example.com", rtest_leaf_clientauth_pem,
+  r_test_vhost_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_NONE, "api.example.com", rtest_leaf_clientauth_pem,
       rtest_leaf_clientauth_key_pem, &got, &srv, &cli);
   r_assert (got);
   r_assert_cmpstr (srv, ==, "CN=localhost");
@@ -906,10 +915,10 @@ RTEST_END;
 
 /* The wildcard vhost REQUIREs a client cert, so a connection without one fails
  * even though the default listener policy is NONE. */
-RTEST (rhttpserver, vhost_wildcard_mtls_missing_cert, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, vhost_wildcard_mtls_missing_cert, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE; rchar * srv = NULL, * cli = NULL;
-  r_test_vhost_run (R_TLS_CLIENT_CERT_MODE_NONE, "api.example.com", NULL, NULL, &got, &srv, &cli);
+  r_test_vhost_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_NONE, "api.example.com", NULL, NULL, &got, &srv, &cli);
   r_assert (!got);
   r_assert_cmpptr (cli, ==, NULL);
   r_free (srv); r_free (cli);
@@ -919,10 +928,10 @@ RTEST_END;
 /* A vhost with no per-vhost mTLS inherits the whole-server REQUIRE + trust:
  * a trusted client cert is required and reaches the handler. (The old
  * NONE-default would have requested no cert -> the handler would see none.) */
-RTEST (rhttpserver, vhost_inherits_whole_server_mtls, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, vhost_inherits_whole_server_mtls, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE; rchar * srv = NULL, * cli = NULL;
-  r_test_vhost_run (R_TLS_CLIENT_CERT_MODE_REQUIRE, "localhost",
+  r_test_vhost_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_REQUIRE, "localhost",
       rtest_leaf_clientauth_pem, rtest_leaf_clientauth_key_pem, &got, &srv, &cli);
   r_assert (got);
   r_assert_cmpstr (srv, ==, "CN=localhost");
@@ -933,10 +942,10 @@ RTEST_END;
 
 /* The inherited REQUIRE is enforced: a connection to that vhost without a client
  * certificate is rejected. */
-RTEST (rhttpserver, vhost_inherits_require_rejects_no_cert, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rhttpserver, vhost_inherits_require_rejects_no_cert, RTEST_FAST | RTEST_SYSTEM, 0, 2)
 {
   rboolean got = FALSE; rchar * srv = NULL, * cli = NULL;
-  r_test_vhost_run (R_TLS_CLIENT_CERT_MODE_REQUIRE, "localhost", NULL, NULL,
+  r_test_vhost_run (r_test_https_versions[__i], R_TLS_CLIENT_CERT_MODE_REQUIRE, "localhost", NULL, NULL,
       &got, &srv, &cli);
   r_assert (!got);
   r_assert_cmpptr (cli, ==, NULL);
@@ -988,7 +997,7 @@ RTEST (rhttpserver, vhost_cipher_suites, RTEST_FAST | RTEST_SYSTEM)
   RCryptoCert * cert;
   RCryptoKey * pk;
   RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
-      FALSE, FALSE };
+      FALSE, FALSE, R_TLS_VERSION_UNKNOWN };
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);

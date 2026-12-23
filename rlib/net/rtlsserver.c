@@ -45,6 +45,12 @@ typedef enum {
   R_TLS_SERVER_ERROR,
 } RTLSServerState;
 
+typedef enum {
+  R_TLS_SERVER_AUTH13_NONE = 0,
+  R_TLS_SERVER_AUTH13_CERTIFICATE,
+  R_TLS_SERVER_AUTH13_CERTIFICATE_VERIFY,
+} RTLSServerAuth13;
+
 typedef RTLSError (*RTLSServerStateFunc) (RTLSServer * server, const RTLSParser * parser);
 typedef RBuffer * (*RTLSServerEncryptFunc) (RTLSServer * server, RBuffer * buf);
 typedef RTLSError (*RTLSServerDecryptFunc) (RTLSParser * parser,
@@ -181,12 +187,12 @@ struct RTLSServer {
   rsize early13_skipped;                /* bytes of rejected early data discarded so far */
   rsize early13_received;               /* bytes of accepted early data delivered so far */
 
-  /* Post-handshake client authentication (RFC 8446 4.6.2, TLS 1.3). */
+  /* 1.3 client authentication, in the handshake (RFC 8446 4.3.2) and after it (4.6.2). */
+  RTLSServerAuth13 auth13;              /* what the client owes us before its Finished */
+  ruint8 auth13_ctx[32];                /* certificate_request_context we sent */
+  ruint8 auth13_ctxlen;                 /* 0 in the handshake */
   rboolean peer_post_handshake_auth;    /* client offered post_handshake_auth */
-  rboolean ph_auth_pending;             /* a CertificateRequest is outstanding */
-  ruint8 ph_step;                       /* 0 Certificate, 1 CertificateVerify, 2 Finished */
-  ruint8 ph_ctx[32];                    /* certificate_request_context we sent */
-  ruint8 ph_ctxlen;
+  rboolean ph_auth_pending;             /* a post-handshake CertificateRequest is outstanding */
 
   RBuffer * inbuf;
   RQueue qsend;
@@ -386,8 +392,11 @@ RTLSError
 r_tls_server_set_client_cert_mode (RTLSServer * server, RTLSClientCertMode mode)
 {
   if (R_UNLIKELY (server == NULL)) return R_TLS_ERROR_INVAL;
-  /* The mode drives the ServerHello flight (CertificateRequest); fix it first. */
-  if (R_UNLIKELY (server->state > R_TLS_SERVER_HELLO)) return R_TLS_ERROR_WRONG_STATE;
+  /* It decides whether our flight has a CertificateRequest, so it can't change during the
+   * handshake. After one of 1.3 it is for post-handshake authentication. */
+  if (R_UNLIKELY (server->state > R_TLS_SERVER_HELLO &&
+        !(server->tls13 && server->state == R_TLS_SERVER_APPDATA)))
+    return R_TLS_ERROR_WRONG_STATE;
 
   server->client_cert_mode = mode;
   return R_TLS_ERROR_OK;
@@ -1829,7 +1838,10 @@ r_tls_server_try_resume13 (RTLSServer * server)
 
   server->resumed13 = FALSE;
 
+  /* A handshake with a PSK can't ask for a certificate (RFC 8446 4.3.2), and the ticket
+   * doesn't tell who has authenticated. */
   if (server->ticket_keys == NULL ||
+      server->client_cert_mode != R_TLS_CLIENT_CERT_MODE_NONE ||
       !r_tls_server_find_ext (server, R_TLS_EXT_TYPE_PSK_KEY_EXCHANGE_MODES, &modes) ||
       !r_tls_hello_ext_psk_ke_modes_contains (&modes, R_TLS_PSK_KE_MODE_PSK_DHE_KE) ||
       !r_tls_server_find_ext (server, R_TLS_EXT_TYPE_PRE_SHARED_KEY, &psk))
@@ -2662,8 +2674,11 @@ r_tls_server_build_leaf_cert_exts (RTLSServer * server, ruint16 * out)
   return exts;
 }
 
-/* Send the encrypted server flight (EncryptedExtensions, Certificate,
- * CertificateVerify, Finished) and derive the application secrets. The
+static RTLSError r_tls_server_send_certificate_request13 (RTLSServer * server,
+    ruint8 ctxlen);
+
+/* Send the encrypted server flight (EncryptedExtensions, CertificateRequest,
+ * Certificate, CertificateVerify, Finished) and derive the application secrets. The
  * ServerHello goes out in the clear first. */
 static RTLSError
 r_tls_server_write_flight13 (RTLSServer * server)
@@ -2753,8 +2768,8 @@ r_tls_server_write_flight13 (RTLSServer * server)
           R_TLS_HANDSHAKE_TYPE_ENCRYPTED_EXTENSIONS, body, bodylen)) != R_TLS_ERROR_OK)
     return ret;
 
-  /* 5. + 6. Certificate and CertificateVerify: authenticated by the PSK on a
-   * resumed handshake, so both are skipped (RFC 8446 2.2). */
+  /* 5. + 6. CertificateRequest, Certificate and CertificateVerify: authenticated by the
+   * PSK on a resumed handshake, so all are skipped (RFC 8446 2.2). */
   if (!server->resumed13) {
     /* Certificate (single leaf), possibly carrying a stapled OCSP response in
      * the leaf entry's extensions. The message can outgrow the stack scratch
@@ -2762,6 +2777,10 @@ r_tls_server_write_flight13 (RTLSServer * server)
     ruint8 * leafexts, * certbody;
     ruint16 leafextslen;
     rsize certbodylen = 0;
+
+    if (server->client_cert_mode != R_TLS_CLIENT_CERT_MODE_NONE &&
+        (ret = r_tls_server_send_certificate_request13 (server, 0)) != R_TLS_ERROR_OK)
+      return ret;
 
     if ((certbuf = r_crypto_cert_get_data_buffer (server->cert)) == NULL)
       return R_TLS_ERROR_NO_CERTIFICATE;
@@ -2849,7 +2868,7 @@ r_tls_server_finished13 (RTLSServer * server, const RTLSParser * parser)
     return err;
 
   /* The client Finished verify_data covers the transcript through the server
-   * Finished -- the same hash the application secrets were bound to. */
+   * Finished, and the client's Certificate and CertificateVerify if we asked. */
   if (!r_msg_digest_get_data (server->hshash, th, hlen, NULL) ||
       !r_tls13_finished_key_full (server->cs13_hash, server->version,
         server->sched13.chs, finkey) ||
@@ -2876,7 +2895,8 @@ r_tls_server_finished13 (RTLSServer * server, const RTLSParser * parser)
 /* Issue a post-handshake NewSessionTicket (RFC 8446 4.6.1): mint an opaque
  * ticket around a per-ticket nonce and send it protected under the application
  * write key. Only when a key store is configured and the client offered
- * psk_dhe_ke. Not folded into any transcript (the handshake is complete). */
+ * psk_dhe_ke, and not if we would refuse it for want of a certificate. Not folded
+ * into any transcript (the handshake is complete). */
 static RTLSError
 r_tls_server_write_new_session_ticket13 (RTLSServer * server)
 {
@@ -2885,7 +2905,8 @@ r_tls_server_write_new_session_ticket13 (RTLSServer * server)
   rsize bodylen = 0, msglen, hdrlen;
   RTLSError ret;
 
-  if (server->ticket_keys == NULL || !server->psk_dhe_ke13)
+  if (server->ticket_keys == NULL || !server->psk_dhe_ke13 ||
+      server->client_cert_mode != R_TLS_CLIENT_CERT_MODE_NONE)
     return R_TLS_ERROR_NOT_NEEDED;
 
   /* A per-connection counter nonce keeps each ticket's PSK distinct. */
@@ -4028,6 +4049,10 @@ r_tls_server_state_change_cipher (RTLSServer * server, const RTLSParser * parser
 
   return err;
 }
+static RTLSError r_tls_server_recv_client_auth13 (RTLSServer * server,
+    const RTLSParser * parser);
+static void r_tls_server_fail_client_auth13 (RTLSServer * server, RTLSError err);
+
 static RTLSError
 r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
 {
@@ -4082,7 +4107,10 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
       }
     }
 
-    if ((err = r_tls_server_finished13 (server, parser)) == R_TLS_ERROR_OK)
+    if ((err = r_tls_server_recv_client_auth13 (server, parser)) == R_TLS_ERROR_OK)
+      return R_TLS_ERROR_OK;
+    if (err == R_TLS_ERROR_NOT_NEEDED &&
+        (err = r_tls_server_finished13 (server, parser)) == R_TLS_ERROR_OK)
       err = r_tls_server_change_state (server, R_TLS_SERVER_APPDATA);
     if (err == R_TLS_ERROR_OK) {
       /* Keep the transcript alive when the client offered post_handshake_auth: a
@@ -4098,7 +4126,7 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
       if (server->cb.handshake_done != NULL)
         server->cb.handshake_done (server->userdata, server);
     } else {
-      r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+      r_tls_server_fail_client_auth13 (server, err);
     }
     return err;
   }
@@ -4200,34 +4228,55 @@ r_tls_server_recv_key_update13 (RTLSServer * server, const RTLSParser * parser)
   return R_TLS_ERROR_OK;
 }
 
-/* Send a post-handshake CertificateRequest (RFC 8446 4.6.2) carrying a fresh,
- * non-empty certificate_request_context that binds the client's answering
- * flight to this request. Framed, folded into the transcript kept alive since
- * the handshake, and protected under the current application key. */
+/* The signature schemes that r_tls_server_verify_certificate_verify13 takes. */
+static const RTLSSignatureScheme r_tls_server_auth13_schemes[] = {
+  R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256,
+  R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384,
+  R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512,
+  R_TLS_SIGN_SCHEME_ED25519,
+  R_TLS_SIGN_SCHEME_ED448,
+  R_TLS_SIGN_SCHEME_RSA_PSS_SHA256,
+  R_TLS_SIGN_SCHEME_RSA_PSS_SHA384,
+  R_TLS_SIGN_SCHEME_RSA_PSS_SHA512,
+};
+
+/* Send a CertificateRequest (RFC 8446 4.3.2). A post-handshake one (4.6.2) has a fresh
+ * certificate_request_context of @ctxlen bytes, which binds the client's answer to it.
+ * In the handshake that is empty. */
 static RTLSError
-r_tls_server_send_certificate_request13 (RTLSServer * server)
+r_tls_server_send_certificate_request13 (RTLSServer * server, ruint8 ctxlen)
 {
-  static const RTLSSignatureScheme schemes[] = {
-    R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256,
-    R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384,
-    R_TLS_SIGN_SCHEME_ED25519,
-    R_TLS_SIGN_SCHEME_ED448,
-    R_TLS_SIGN_SCHEME_RSA_PSS_SHA256,
-  };
-  ruint8 body[1 + sizeof (server->ph_ctx) + 64];
+  ruint8 body[1 + sizeof (server->auth13_ctx) + 64];
   rsize bodylen = 0;
   RTLSError ret;
 
-  server->ph_ctxlen = (ruint8) sizeof (server->ph_ctx);
-  if (!r_prng_fill (server->prng, server->ph_ctx, server->ph_ctxlen))
+  if (ctxlen > 0 && !r_prng_fill (server->prng, server->auth13_ctx, ctxlen))
     return R_TLS_ERROR_ENCRYPTION_FAILED;
+  server->auth13_ctxlen = ctxlen;
 
   if ((ret = r_tls_write_hs_certificate_request13 (body, sizeof (body), &bodylen,
-          server->ph_ctx, server->ph_ctxlen,
-          schemes, R_N_ELEMENTS (schemes))) != R_TLS_ERROR_OK)
+          server->auth13_ctx, ctxlen, r_tls_server_auth13_schemes,
+          R_N_ELEMENTS (r_tls_server_auth13_schemes))) != R_TLS_ERROR_OK ||
+      (ret = r_tls_server_send_hs13 (server,
+          R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, body, bodylen)) != R_TLS_ERROR_OK)
     return ret;
-  return r_tls_server_send_hs13 (server,
-      R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, body, bodylen);
+
+  server->auth13 = R_TLS_SERVER_AUTH13_CERTIFICATE;
+  return R_TLS_ERROR_OK;
+}
+
+static void
+r_tls_server_drop_peer_cert (RTLSServer * server)
+{
+  server->client_cert_received = FALSE;
+  if (server->peer_cert != NULL) {
+    r_crypto_cert_unref (server->peer_cert);
+    server->peer_cert = NULL;
+  }
+  if (server->peer_pubkey != NULL) {
+    r_crypto_key_unref (server->peer_pubkey);
+    server->peer_pubkey = NULL;
+  }
 }
 
 RTLSError
@@ -4241,31 +4290,23 @@ r_tls_server_request_post_handshake_auth (RTLSServer * server)
         server->hshash == NULL))
     return R_TLS_ERROR_WRONG_STATE;
 
-  if ((ret = r_tls_server_send_certificate_request13 (server)) != R_TLS_ERROR_OK)
+  if ((ret = r_tls_server_send_certificate_request13 (server,
+          (ruint8) sizeof (server->auth13_ctx))) != R_TLS_ERROR_OK)
     return ret;
 
   /* Await the client's Certificate / CertificateVerify / Finished flight; a
    * stale leaf from a prior authentication is dropped so get_peer_cert reflects
    * only the outcome of this exchange. */
   server->ph_auth_pending = TRUE;
-  server->ph_step = 0;
-  server->client_cert_received = FALSE;
-  if (server->peer_cert != NULL) {
-    r_crypto_cert_unref (server->peer_cert);
-    server->peer_cert = NULL;
-  }
-  if (server->peer_pubkey != NULL) {
-    r_crypto_key_unref (server->peer_pubkey);
-    server->peer_pubkey = NULL;
-  }
+  r_tls_server_drop_peer_cert (server);
 
   r_tls_server_send_out (server);
   return R_TLS_ERROR_OK;
 }
 
-/* Parse the client's post-handshake Certificate (RFC 8446 4.4.2 / 4.6.2): the
- * echoed context must match our request, then the leaf is trust-checked via the
- * verify_cert callback and kept for the CertificateVerify. */
+/* Parse the client's Certificate (RFC 8446 4.4.2): the echoed context must match our
+ * request, then the leaf is trust-checked via the verify_cert callback and kept for
+ * the CertificateVerify. */
 static RTLSError
 r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser * parser)
 {
@@ -4277,7 +4318,8 @@ r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser *
   RTLSError err = R_TLS_ERROR_OK;
 
   if (r_tls_parser_parse_certificate13_context (parser, &ctx, &ctxlen) != R_TLS_ERROR_OK ||
-      ctxlen != server->ph_ctxlen || r_memcmp (ctx, server->ph_ctx, ctxlen) != 0)
+      ctxlen != server->auth13_ctxlen ||
+      (ctxlen > 0 && r_memcmp (ctx, server->auth13_ctx, ctxlen) != 0))
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
 
   if (r_tls_parser_parse_certificate13_first (parser, &tlscert) == R_TLS_ERROR_OK) {
@@ -4311,9 +4353,9 @@ r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser *
   return err;
 }
 
-/* Verify the client's post-handshake CertificateVerify: its signature covers the
- * content over Transcript-Hash(..Certificate) with the client context string.
- * PKCS#1 v1.5 is forbidden in 1.3; other schemes are rejected. */
+/* Verify the client's CertificateVerify: its signature covers the content over
+ * Transcript-Hash(..Certificate) with the client context string. The scheme has to be
+ * one that we listed (RFC 8446 4.4.3), and one for the key. */
 static RTLSError
 r_tls_server_verify_certificate_verify13 (RTLSServer * server, const RTLSParser * parser)
 {
@@ -4326,6 +4368,7 @@ r_tls_server_verify_certificate_verify13 (RTLSServer * server, const RTLSParser 
   RMsgDigest * md;
   rboolean pss, ok;
   RTLSError err;
+  ruint i;
 
   if (R_UNLIKELY (server->peer_pubkey == NULL))
     return R_TLS_ERROR_WRONG_STATE;
@@ -4333,22 +4376,17 @@ r_tls_server_verify_certificate_verify13 (RTLSServer * server, const RTLSParser 
         != R_TLS_ERROR_OK)
     return err;
 
-  switch (scheme) {
-    case R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256:
-    case R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384:
-    case R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512:
-    case R_TLS_SIGN_SCHEME_ED25519:
-    case R_TLS_SIGN_SCHEME_ED448:
-      pss = FALSE;
+  for (i = 0; i < R_N_ELEMENTS (r_tls_server_auth13_schemes); i++) {
+    if (r_tls_server_auth13_schemes[i] == scheme)
       break;
-    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA256:
-    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA384:
-    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA512:
-      pss = TRUE;
-      break;
-    default:
-      return R_TLS_ERROR_HANDSHAKE_FAILURE;
   }
+  pss = scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 ||
+      scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA384 ||
+      scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA512;
+  if (i == R_N_ELEMENTS (r_tls_server_auth13_schemes) ||
+      (r_crypto_key_get_algo (server->peer_pubkey) == R_CRYPTO_ALGO_RSA ? !pss :
+       scheme != r_tls_sign_scheme_for_key (server->peer_pubkey)))
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
   if (!r_tls_sign_scheme_to_md (scheme, &mdtype))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
@@ -4374,6 +4412,49 @@ r_tls_server_verify_certificate_verify13 (RTLSServer * server, const RTLSParser 
         r_rsa_pss_verify_hash (server->peer_pubkey, mdtype, digest, dlen, sig, sigsize) :
         r_crypto_key_verify (server->peer_pubkey, mdtype, digest, dlen, sig, sigsize)) == R_CRYPTO_OK) ?
       R_TLS_ERROR_OK : R_TLS_ERROR_HS_VERIFICATION_FAILED;
+}
+
+/* Take the Certificate or CertificateVerify that answers our CertificateRequest, and
+ * fold it into the transcript. NOT_NEEDED if the client's Finished is due instead. */
+static RTLSError
+r_tls_server_recv_client_auth13 (RTLSServer * server, const RTLSParser * parser)
+{
+  RTLSHandshakeType type;
+  RTLSError err;
+
+  if (server->auth13 == R_TLS_SERVER_AUTH13_NONE)
+    return R_TLS_ERROR_NOT_NEEDED;
+  if ((err = r_tls_parser_parse_handshake_peek_type (parser, &type)) != R_TLS_ERROR_OK)
+    return err;
+
+  if (server->auth13 == R_TLS_SERVER_AUTH13_CERTIFICATE) {
+    if (type != R_TLS_HANDSHAKE_TYPE_CERTIFICATE)
+      return R_TLS_ERROR_WRONG_TYPE;
+    if ((err = r_tls_server_parse_client_certificate13 (server, parser)) != R_TLS_ERROR_OK)
+      return err;
+    /* An empty Certificate (no leaf) carries no CertificateVerify. */
+    server->auth13 = server->client_cert_received ?
+        R_TLS_SERVER_AUTH13_CERTIFICATE_VERIFY : R_TLS_SERVER_AUTH13_NONE;
+  } else {
+    if (type != R_TLS_HANDSHAKE_TYPE_CERTIFICATE_VERIFY)
+      return R_TLS_ERROR_WRONG_TYPE;
+    if ((err = r_tls_server_verify_certificate_verify13 (server, parser)) != R_TLS_ERROR_OK)
+      return err;
+    server->auth13 = R_TLS_SERVER_AUTH13_NONE;
+  }
+
+  r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+  return R_TLS_ERROR_OK;
+}
+
+/* End the session over the client's flight. A certificate that it had no proof for, or
+ * no valid Finished, isn't left for r_tls_server_get_peer_cert. */
+static void
+r_tls_server_fail_client_auth13 (RTLSServer * server, RTLSError err)
+{
+  r_tls_server_drop_peer_cert (server);
+  r_tls_server_send_alert (server, err == R_TLS_ERROR_NO_CERTIFICATE ?
+      R_TLS_ALERT_TYPE_CERTIFICATE_REQUIRED : r_tls_server_alert_for_error (err));
 }
 
 /* Verify the client's post-handshake Finished: verify_data keyed from the client
@@ -4408,54 +4489,27 @@ r_tls_server_recv_post_handshake_auth13 (RTLSServer * server,
 {
   RTLSError err;
 
-  switch (server->ph_step) {
-    case 0:
-      if (hstype != R_TLS_HANDSHAKE_TYPE_CERTIFICATE) { err = R_TLS_ERROR_WRONG_TYPE; break; }
-      err = r_tls_server_parse_client_certificate13 (server, parser);
-      if (err == R_TLS_ERROR_OK) {
-        r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
-        /* An empty Certificate (no leaf) carries no CertificateVerify. */
-        server->ph_step = server->client_cert_received ? 1 : 2;
-      }
-      break;
-    case 1:
-      if (hstype != R_TLS_HANDSHAKE_TYPE_CERTIFICATE_VERIFY) { err = R_TLS_ERROR_WRONG_TYPE; break; }
-      err = r_tls_server_verify_certificate_verify13 (server, parser);
-      if (err == R_TLS_ERROR_OK) {
-        r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
-        server->ph_step = 2;
-      }
-      break;
-    default:
-      if (hstype != R_TLS_HANDSHAKE_TYPE_FINISHED) { err = R_TLS_ERROR_WRONG_TYPE; break; }
-      if ((err = r_tls_server_ph_finished13 (server, parser)) == R_TLS_ERROR_OK) {
-        r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
-        /* Clean completion: report whether a certificate was authenticated (an
-         * empty answer under REQUEST authenticates no one). Verification and
-         * policy failures instead abort below via the error path. */
-        server->ph_auth_pending = FALSE;
-        if (server->cb.post_handshake_auth != NULL)
-          server->cb.post_handshake_auth (server->userdata,
-              server->client_cert_received, server);
-      }
-      break;
+  if ((err = r_tls_server_recv_client_auth13 (server, parser)) == R_TLS_ERROR_OK)
+    return R_TLS_ERROR_OK;
+
+  if (err == R_TLS_ERROR_NOT_NEEDED) {
+    if (hstype != R_TLS_HANDSHAKE_TYPE_FINISHED) {
+      err = R_TLS_ERROR_WRONG_TYPE;
+    } else if ((err = r_tls_server_ph_finished13 (server, parser)) == R_TLS_ERROR_OK) {
+      r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+      /* Clean completion: report whether a certificate was authenticated (an
+       * empty answer under REQUEST authenticates no one). Verification and
+       * policy failures instead abort below via the error path. */
+      server->ph_auth_pending = FALSE;
+      if (server->cb.post_handshake_auth != NULL)
+        server->cb.post_handshake_auth (server->userdata,
+            server->client_cert_received, server);
+    }
   }
 
   if (err != R_TLS_ERROR_OK) {
     server->ph_auth_pending = FALSE;
-    /* Drop any leaf accepted before the proof-of-possession failed, so a failed
-     * exchange never leaves an unverified certificate visible via
-     * r_tls_server_get_peer_cert. */
-    server->client_cert_received = FALSE;
-    if (server->peer_cert != NULL) {
-      r_crypto_cert_unref (server->peer_cert);
-      server->peer_cert = NULL;
-    }
-    if (server->peer_pubkey != NULL) {
-      r_crypto_key_unref (server->peer_pubkey);
-      server->peer_pubkey = NULL;
-    }
-    r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+    r_tls_server_fail_client_auth13 (server, err);
   }
   return err;
 }
