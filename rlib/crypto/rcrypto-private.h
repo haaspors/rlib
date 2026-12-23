@@ -90,7 +90,7 @@ R_API_HIDDEN void r_crypto_key_destroy (RCryptoKey * key);
  * Returns NULL unless x is in [1, q-1]. */
 R_API_HIDDEN RCryptoKey * r_dsa_priv_key_new_from_x (const rmpint * p,
     const rmpint * q, const rmpint * g, const rmpint * x);
-/* The same for DH. Returns NULL unless x is in [1, p-2]. */
+/* The same for DH. Returns NULL unless x is in [1, p-2], and y in [2, p-2]. */
 R_API_HIDDEN RCryptoKey * r_dh_priv_key_new_from_x (const rmpint * p,
     const rmpint * g, const rmpint * x);
 R_API_HIDDEN void r_crypto_cert_destroy (RCryptoCert * cert);
