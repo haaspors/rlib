@@ -1,3 +1,4 @@
+#include "config.h"
 #include <rlib/rcrypto.h>
 
 #include "wycheproof_dsa.h"
@@ -506,6 +507,48 @@ RTEST (rdsa, verify_rejects_negated_s, RTEST_FAST)
   r_prng_unref (prng);
   r_crypto_key_unref (priv);
   clear_dsa_mpints (&p, &q, &g, &y, &x);
+}
+RTEST_END;
+
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+#define R_TEST_DSA_BAD_PARAMETERS   R_CRYPTO_NOT_AVAILABLE
+#else
+#define R_TEST_DSA_BAD_PARAMETERS   R_CRYPTO_SIGN_FAILED
+#endif
+
+/* r or s is zero whatever the nonce is. */
+RTEST (rdsa, sign_gives_up_on_bad_parameters, RTEST_FAST)
+{
+  static const struct { const rchar * p, * q, * g; } params[] = {
+    { "10007", "1", "2" },
+    { "10007", "5003", "10007" },
+    { "1", "5003", "2" },
+  };
+  RCryptoKey * key;
+  RPrng * prng;
+  ruint8 sig[64];
+  rmpint p, q, g, y, x;
+  rsize i, sigsize;
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_mpint_init_str (&y, "4", NULL, 10);
+  r_mpint_init_str (&x, "2", NULL, 10);
+  for (i = 0; i < R_N_ELEMENTS (params); i++) {
+    r_mpint_init_str (&p, params[i].p, NULL, 10);
+    r_mpint_init_str (&q, params[i].q, NULL, 10);
+    r_mpint_init_str (&g, params[i].g, NULL, 10);
+    r_assert_cmpptr ((key = r_dsa_priv_key_new (&p, &q, &g, &y, &x)), !=, NULL);
+    sigsize = sizeof (sig);
+    r_assert_cmpint (r_crypto_key_sign (key, prng, R_MSG_DIGEST_TYPE_SHA1,
+          dsa_hash_a, sizeof (dsa_hash_a), sig, &sigsize), ==, R_TEST_DSA_BAD_PARAMETERS);
+    r_crypto_key_unref (key);
+    r_mpint_clear (&p);
+    r_mpint_clear (&q);
+    r_mpint_clear (&g);
+  }
+  r_mpint_clear (&y);
+  r_mpint_clear (&x);
+  r_prng_unref (prng);
 }
 RTEST_END;
 

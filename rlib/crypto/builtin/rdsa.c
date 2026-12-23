@@ -25,6 +25,8 @@
 #include <rlib/rmem.h>
 #include <rlib/rrand.h>
 
+#define R_DSA_SIGN_TRIES        16
+
 /* The domain parameters, y and x point into the front-end key, which
  * outlives this state. The mod-q Montgomery cache lets repeated signs
  * by the same key skip the per-call setup work. */
@@ -101,6 +103,7 @@ r_dsa_builtin_sign (rconstpointer state, RPrng * prng,
   ruint8 * sigbuf = NULL;
   rsize qbytes, kbytes, sigbufsize;
   ruint8 * kbuf;
+  ruint tries;
   rboolean ok = FALSE;
   RCryptoResult ret;
 
@@ -138,14 +141,17 @@ r_dsa_builtin_sign (rconstpointer state, RPrng * prng,
   r_mpint_fe_from_mpint (&z_fe, &z, pk->ctx_q.n_digits);
   r_mpint_fe_mont_in (&z_M, &z_fe, &pk->mont_r_sq_q, &pk->ctx_q);
 
-  for (;;) {
-    do {
-      if (!r_prng_fill (prng, kbuf, kbytes))
-        goto cleanup;
-      r_mpint_set_binary (&k, kbuf, kbytes);
-      if (!r_mpint_mod (&k, &k, pk->q))
-        goto cleanup;
-    } while (r_mpint_iszero (&k));
+  for (tries = 0; ; tries++) {
+    /* A q of real size gives a zero about never, but made-up parameters may always do. */
+    if (tries == R_DSA_SIGN_TRIES)
+      goto cleanup;
+    if (!r_prng_fill (prng, kbuf, kbytes))
+      goto cleanup;
+    r_mpint_set_binary (&k, kbuf, kbytes);
+    if (!r_mpint_mod (&k, &k, pk->q))
+      goto cleanup;
+    if (r_mpint_iszero (&k))
+      continue;
 
     /* r = (g^k mod p) mod q. The CT expmod processes exactly
      * bit_count(q) bits of k regardless of k's actual value, so the
