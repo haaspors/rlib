@@ -549,6 +549,26 @@ RTEST (rhttp, chunked_decode_chunk_ext_and_trailer, RTEST_FAST)
 }
 RTEST_END;
 
+/* With the CRLF after the chunk, the size is more than 64 bits hold. */
+RTEST (rhttp, chunked_decode_size_wraps, RTEST_FAST)
+{
+  static const rchar * const chunked[] = {
+    "fffffffffffffffe\r\n0\r\n\r\n",
+    "ffffffffffffffff\r\n0\r\n\r\n",
+    "3\r\nabc\r\nfffffffffffffffe\r\n0\r\n\r\n",
+  };
+  RBuffer * buf, * out;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (chunked); i++) {
+    r_assert_cmpptr ((buf = r_buffer_new_dup (chunked[i], r_strlen (chunked[i]))), !=, NULL);
+    r_assert_cmpint (r_http_chunked_decode (buf, &out, NULL), ==, R_HTTP_BUF_TOO_SMALL);
+    r_assert_cmpptr (out, ==, NULL);
+    r_buffer_unref (buf);
+  }
+}
+RTEST_END;
+
 RTEST (rhttp, chunked_decode_incomplete, RTEST_FAST)
 {
   RBuffer * buf, * out;
