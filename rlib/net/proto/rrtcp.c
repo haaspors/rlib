@@ -22,7 +22,8 @@
 #include <rlib/rstr.h>
 
 #define R_RTCP_MINSIZE                (2 * sizeof (ruint32))
-#define r_rtcp_packet_end(packet) (((const ruint8 *)packet) + r_rtcp_packet_get_length (packet))
+/* Where the content ends */
+#define r_rtcp_packet_end(packet) (((const ruint8 *)packet) + r_rtcp_packet_get_content_length (packet))
 
 struct RRTCPPacket {
 #if R_BYTE_ORDER == R_LITTLE_ENDIAN
@@ -41,6 +42,24 @@ struct RRTCPPacket {
   ruint8 data[];
 };
 
+/* The length without padding. A padding count that can't be right is ignored.
+ *
+ * Not for reading the first 8 octets: SRTCP needs those while the rest of the
+ * packet, with the padding count, is still encrypted. */
+static ruint
+r_rtcp_packet_get_content_length (const RRTCPPacket * packet)
+{
+  ruint ret = r_rtcp_packet_get_length (packet);
+
+  if (packet->p) {
+    const ruint8 padding = ((const ruint8 *)packet)[ret - 1];
+
+    if ((padding & 0x03) == 0 && padding <= ret - sizeof (RRTCPPacket))
+      ret -= padding;
+  }
+
+  return ret;
+}
 
 rboolean
 r_rtcp_is_valid_hdr (rconstpointer buf, rsize size)
@@ -171,7 +190,7 @@ r_rtcp_packet_sr_get_sender_info (const RRTCPPacket * packet,
     RRTCPSenderInfo * srinfo)
 {
   if (r_rtcp_packet_get_type (packet) == R_RTCP_PT_SR &&
-      r_rtcp_packet_get_length (packet) >= R_RTCP_MINSIZE + 5 * sizeof (ruint32)) {
+      r_rtcp_packet_get_content_length (packet) >= R_RTCP_MINSIZE + 5 * sizeof (ruint32)) {
     const ruint8 * ptr = packet->data;
 
     srinfo->ssrc    = RUINT32_TO_BE (*(const ruint32 *)&ptr[0 * sizeof (ruint32)]);
@@ -203,7 +222,7 @@ r_rtcp_packet_sr_get_report_block (const RRTCPPacket * packet, ruint8 idx,
     return FALSE;
   }
 
-  if (r_rtcp_packet_get_length (packet) <
+  if (r_rtcp_packet_get_content_length (packet) <
       header + ((rsize)idx + 1) * 6 * sizeof (ruint32))
     return FALSE;
 
@@ -264,7 +283,7 @@ r_rtcp_packet_sdes_get_next_chunk (RRTCPPacket * packet,
 
   if (r_rtcp_packet_get_type (packet) != R_RTCP_PT_SDES ||
       (left = r_rtcp_packet_sdes_get_chunk_count (packet)) == 0 ||
-      r_rtcp_packet_get_length (packet) < 2 * sizeof (ruint32))
+      r_rtcp_packet_get_content_length (packet) < 2 * sizeof (ruint32))
     return NULL;
 
   /* Count from the first chunk; more data than the count covers isn't one. */
@@ -344,7 +363,7 @@ r_rtcp_packet_bye_get_ssrc (const RRTCPPacket * packet, ruint8 idx)
 
   if (r_rtcp_packet_get_type (packet) == R_RTCP_PT_BYE &&
       idx < r_rtcp_packet_bye_get_ssrc_count (packet) &&
-      r_rtcp_packet_get_length (packet) >= ((rsize)idx + 2) * sizeof (ruint32)) {
+      r_rtcp_packet_get_content_length (packet) >= ((rsize)idx + 2) * sizeof (ruint32)) {
     return RUINT32_TO_BE (((const ruint32 *)&ptr[0])[idx]);
   }
 
@@ -356,7 +375,8 @@ r_rtcp_packet_bye_get_reason (const RRTCPPacket * packet,
     rchar * reason, rsize len, ruint8 * out)
 {
   if (r_rtcp_packet_get_type (packet) == R_RTCP_PT_BYE) {
-    if (RUINT16_FROM_BE (packet->len) > packet->c) { /* quick check */
+    if (r_rtcp_packet_get_content_length (packet) >
+        (1 + (rsize)packet->c) * sizeof (ruint32)) { /* quick check */
       const ruint8 * ptr = packet->data + packet->c * sizeof (ruint32);
 
       /* The reason-length byte must itself lie within the packet before
@@ -404,7 +424,7 @@ r_rtcp_packet_app_get_name (const RRTCPPacket * packet)
   const ruint8 * ptr = packet->data;
 
   if (r_rtcp_packet_get_type (packet) == R_RTCP_PT_APP &&
-      r_rtcp_packet_get_length (packet) >= 3 * sizeof (ruint32))
+      r_rtcp_packet_get_content_length (packet) >= 3 * sizeof (ruint32))
     return (const rchar *)&ptr[4];
 
   return NULL;
@@ -418,10 +438,10 @@ r_rtcp_packet_app_get_data (const RRTCPPacket * packet, ruint16 * size)
   if (r_rtcp_packet_get_type (packet) == R_RTCP_PT_APP) {
     /* APP = 2 header words + SSRC + name = 3 words before the data;
      * a shorter (malformed) packet would underflow the size. */
-    if (r_rtcp_packet_get_length (packet) < 3 * sizeof (ruint32))
+    if (r_rtcp_packet_get_content_length (packet) < 3 * sizeof (ruint32))
       return NULL;
     if (size != NULL)
-      *size = (ruint16)(r_rtcp_packet_get_length (packet) - 3 * sizeof (ruint32));
+      *size = (ruint16)(r_rtcp_packet_get_content_length (packet) - 3 * sizeof (ruint32));
     return &ptr[8];
   }
 
@@ -680,7 +700,7 @@ ruint32
 r_rtcp_packet_fb_get_media_ssrc (const RRTCPPacket * packet)
 {
   if (r_rtcp_packet_is_fb (packet) &&
-      r_rtcp_packet_get_length (packet) >= 3 * sizeof (ruint32))
+      r_rtcp_packet_get_content_length (packet) >= 3 * sizeof (ruint32))
     return RUINT32_FROM_BE (*(const ruint32 *)&packet->data[sizeof (ruint32)]);
   return 0;
 }
@@ -689,7 +709,7 @@ const ruint8 *
 r_rtcp_packet_fb_get_fci (const RRTCPPacket * packet, ruint16 * size)
 {
   if (r_rtcp_packet_is_fb (packet)) {
-    ruint len = r_rtcp_packet_get_length (packet);
+    ruint len = r_rtcp_packet_get_content_length (packet);
     if (len >= 3 * sizeof (ruint32)) {
       if (size != NULL)
         *size = (ruint16)(len - 3 * sizeof (ruint32));
