@@ -1,5 +1,10 @@
 #include <rlib/rnet.h>
 
+#ifdef R_OS_LINUX
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 /* SRTP-AES-128-CM-HMAC-SHA1-80 */
 /* a=ssrc:3027665466 cname:ceiNLmy6VHSE5Ja7 */
 static const ruint8 masterkey[] = {
@@ -1158,3 +1163,166 @@ RTEST (rsrtcp, ekt_roundtrip, RTEST_FAST)
   r_srtp_ctx_unref (dec);
 }
 RTEST_END;
+
+#ifdef R_OS_LINUX
+typedef RBuffer * (*TestSrtpFunc) (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err);
+
+static const struct {
+  TestSrtpFunc encrypt;
+  TestSrtpFunc decrypt;
+  rboolean decrypts;      /* which of them is under test */
+  ruint ciphers;          /* cipher calls it makes for a packet */
+} test_srtp_ops[] = {
+  { r_srtp_encrypt_rtp, r_srtp_decrypt_rtp, FALSE, 2 },   /* header extension, payload */
+  { r_srtp_encrypt_rtp, r_srtp_decrypt_rtp, TRUE, 2 },
+  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, FALSE, 1 },
+  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, TRUE, 1 },
+};
+
+static RMemVTable test_srtp_mem;
+static rssize test_srtp_blocks;           /* allocated and not freed */
+static RCryptoCipherInfo test_srtp_cipher;
+static ruint test_srtp_failing;           /* cipher call that fails, or 0 */
+
+static rpointer
+test_srtp_malloc (rsize size)
+{
+  test_srtp_blocks++;
+  return test_srtp_mem.malloc (size);
+}
+
+static rpointer
+test_srtp_calloc (rsize count, rsize size)
+{
+  test_srtp_blocks++;
+  return test_srtp_mem.calloc (count, size);
+}
+
+static rpointer
+test_srtp_realloc (rpointer ptr, rsize size)
+{
+  if (ptr == NULL)
+    test_srtp_blocks++;
+  return test_srtp_mem.realloc (ptr, size);
+}
+
+static void
+test_srtp_free (rpointer ptr)
+{
+  if (ptr != NULL)
+    test_srtp_blocks--;
+  test_srtp_mem.free (ptr);
+}
+
+static RCryptoCipherResult
+test_srtp_cipher_encrypt (const RCryptoCipher * cipher, ruint8 * dst, rsize size,
+    rconstpointer data, ruint8 * iv, rsize ivsize)
+{
+  if (test_srtp_failing > 0 && --test_srtp_failing == 0)
+    return R_CRYPTO_CIPHER_INVAL;
+  return test_srtp_cipher.enc (cipher, dst, size, data, iv, ivsize);
+}
+
+static RCryptoCipherResult
+test_srtp_cipher_decrypt (const RCryptoCipher * cipher, ruint8 * dst, rsize size,
+    rconstpointer data, ruint8 * iv, rsize ivsize)
+{
+  if (test_srtp_failing > 0 && --test_srtp_failing == 0)
+    return R_CRYPTO_CIPHER_INVAL;
+  return test_srtp_cipher.dec (cipher, dst, size, data, iv, ivsize);
+}
+
+/* Has cipher call @failing of the operation fail. That is on the second packet,
+ * as the keys are derived with the first one. It may only return a packet when
+ * there was no error, and has to free everything else. */
+static RSRTPError
+test_srtp_run (rsize op, ruint failing)
+{
+  RMemVTable vtable = {
+    test_srtp_malloc, test_srtp_calloc, test_srtp_realloc, test_srtp_free
+  };
+  RSRTPCtx * enc, * dec;
+  RBuffer * plain, * srtp, * out;
+  RSRTPError err = R_SRTP_ERROR_OK;
+  ruint8 pkt[sizeof (rfc6904_rtp)];
+  ruint i;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_with_filter (enc, R_SRTP_FILTER_ANY,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, rfc6904_key), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_crypto_context_with_filter (dec, R_SRTP_FILTER_ANY,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, rfc6904_key), ==, R_SRTP_ERROR_OK);
+  rfc6904_add_ids (enc);
+  rfc6904_add_ids (dec);
+
+  r_memcpy (pkt, rfc6904_rtp, sizeof (pkt));
+  for (i = 0; i < 2; i++) {
+    pkt[3] = (ruint8) i;
+    r_assert_cmpptr ((plain = test_srtp_ops[op].encrypt == r_srtp_encrypt_rtp ?
+          r_buffer_new_dup (pkt, sizeof (pkt)) :
+          r_buffer_new_dup (pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes))), !=, NULL);
+
+    if (i == 0 || test_srtp_ops[op].decrypts) {
+      r_assert_cmpptr ((srtp = test_srtp_ops[op].encrypt (enc, plain, &err)), !=, NULL);
+      r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+    } else {
+      srtp = r_buffer_ref (plain);
+    }
+
+    if (i == 0) {
+      r_assert_cmpptr ((out = test_srtp_ops[op].decrypt (dec, srtp, &err)), !=, NULL);
+      r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+      r_buffer_unref (out);
+    } else {
+      r_mem_get_vtable (&test_srtp_mem);
+      r_mem_set_vtable (&vtable);
+      test_srtp_blocks = 0;
+      test_srtp_failing = failing;
+      if (test_srtp_ops[op].decrypts)
+        out = test_srtp_ops[op].decrypt (dec, srtp, &err);
+      else
+        out = test_srtp_ops[op].encrypt (enc, srtp, &err);
+      test_srtp_failing = 0;
+      if (out != NULL)
+        r_buffer_unref (out);
+      r_mem_set_vtable (&test_srtp_mem);
+
+      r_assert_cmpint (err == R_SRTP_ERROR_OK, ==, out != NULL);
+      r_assert_cmpint (test_srtp_blocks, ==, 0);
+    }
+    r_buffer_unref (srtp);
+    r_buffer_unref (plain);
+  }
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+  return err;
+}
+
+/* No input makes the cipher fail, so its descriptor is overwritten. */
+RTEST_LOOP (rsrtp, cipher_failure, RTEST_FAST, 0, R_N_ELEMENTS (test_srtp_ops))
+{
+  const RSRTPCipherSuiteInfo * suite;
+  RCryptoCipherInfo * info;
+  rsize pagesize = (rsize) sysconf (_SC_PAGESIZE);
+  ruint8 * page;
+  ruint i;
+
+  r_assert_cmpptr ((suite = r_srtp_cipher_suite_get_info (R_SRTP_CS_AES_128_CM_HMAC_SHA1_80)), !=, NULL);
+  info = (RCryptoCipherInfo *) suite->cipher;
+  page = (ruint8 *) info - (rsize) info % pagesize;
+  r_assert_cmpint (mprotect (page, (rsize) ((ruint8 *) (info + 1) - page),
+        PROT_READ | PROT_WRITE), ==, 0);
+  test_srtp_cipher = *info;
+  info->enc = test_srtp_cipher_encrypt;
+  info->dec = test_srtp_cipher_decrypt;
+
+  for (i = 1; i <= test_srtp_ops[__i].ciphers; i++)
+    r_assert_cmpint (test_srtp_run (__i, i), ==, R_SRTP_ERROR_INTERNAL);
+  r_assert_cmpint (test_srtp_run (__i, i), ==, R_SRTP_ERROR_OK);
+
+  *info = test_srtp_cipher;
+}
+RTEST_END;
+#endif

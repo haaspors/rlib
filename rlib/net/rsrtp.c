@@ -1046,7 +1046,7 @@ r_srtp_hdrext_profile_supported (const ruint8 * ext, ruint16 * profile)
  * whole extension including its 4-byte header). Element headers, padding, the
  * 4-byte header and the bodies of non-encrypted elements are left untouched.
  * CTR keystream is symmetric, so the same routine encrypts and decrypts. */
-static rboolean
+static RSRTPError
 r_srtp_crypt_hdrext (const RSRTPCtx * ctx, RSRTPStream * stream,
     ruint16 profile, ruint8 * ext, rsize extsize, ruint32 ssrc, ruint64 idx)
 {
@@ -1055,18 +1055,23 @@ r_srtp_crypt_hdrext (const RSRTPCtx * ctx, RSRTPStream * stream,
   rsize datalen, ivsize, i;
 
   if (extsize <= sizeof (ruint32))
-    return TRUE;                              /* header only, no elements */
+    return R_SRTP_ERROR_OK;                   /* header only, no elements */
   data = ext + sizeof (ruint32);
   datalen = extsize - sizeof (ruint32);
 
   if (R_UNLIKELY ((ks = r_malloc (datalen)) == NULL))
-    return FALSE;
+    return R_SRTP_ERROR_OOM;
   r_memclear (ks, datalen);
   ivsize = stream->hdrcipher->info->ivsize;
   iv = r_alloca0 (ivsize);
   r_srtp_state_create_iv (iv, ivsize, stream->hdrsalt, stream->hdrsaltsize,
       ssrc, idx);
-  r_crypto_cipher_encrypt (stream->hdrcipher, ks, datalen, ks, iv, ivsize);
+  if (R_UNLIKELY (r_crypto_cipher_encrypt (stream->hdrcipher, ks, datalen, ks,
+          iv, ivsize) != R_CRYPTO_CIPHER_OK)) {
+    r_memclear (ks, datalen);
+    r_free (ks);
+    return R_SRTP_ERROR_INTERNAL;
+  }
 
   for (i = 0; i < datalen; ) {
     ruint8 eid;
@@ -1100,7 +1105,7 @@ r_srtp_crypt_hdrext (const RSRTPCtx * ctx, RSRTPStream * stream,
 
   r_memclear (ks, datalen);
   r_free (ks);
-  return TRUE;
+  return R_SRTP_ERROR_OK;
 }
 
 /* --- EKT (RFC 8870) ------------------------------------------------------ */
@@ -1363,6 +1368,8 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
   if (R_UNLIKELY (packet == NULL)) R_SRTP_ERRRET (R_SRTP_ERROR_INVAL, beach);
 
   if (r_rtp_buffer_map (&rtp, packet, R_MEM_MAP_READ)) {
+    RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+    RBuffer * payload = NULL;
     RSRTPStream * stream;
 
     if ((stream = r_srtp_get_stream (ctx, r_rtp_buffer_get_ssrc (&rtp),
@@ -1401,7 +1408,6 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         rsize ektlen = 0;
         rsize srtplen = extlead + rtp.pay.size + tagsize + stream->rtpmkisize;
         rsize payloadsize;
-        RBuffer * payload;
 
         if (ctx->ekt != NULL) {
           if (ektkey != NULL)
@@ -1420,21 +1426,15 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         }
 
         if ((payload = r_buffer_new_alloc (NULL, payloadsize, NULL)) != NULL) {
-          RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-
           if (r_buffer_map (payload, &info, R_MEM_MAP_WRITE)) {
             rsize ivsize = stream->rtp.cipher->info->ivsize;
             ruint8 * iv = r_alloca0 (ivsize);
 
             if (do_hdrext) {
               r_memcpy (info.data, rtp.ext.data, rtp.ext.size);
-              if (R_UNLIKELY (!r_srtp_crypt_hdrext (ctx, stream, profile,
-                      info.data, rtp.ext.size, stream->ssrc, idx))) {
-                r_buffer_unmap (payload, &info);
-                r_buffer_unref (payload);
-                err = R_SRTP_ERROR_OOM;
+              if (R_UNLIKELY ((err = r_srtp_crypt_hdrext (ctx, stream, profile,
+                      info.data, rtp.ext.size, stream->ssrc, idx)) != R_SRTP_ERROR_OK))
                 goto beach_map;
-              }
             }
 
             r_srtp_state_create_iv (iv, ivsize, stream->rtp.salt,
@@ -1490,8 +1490,6 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
               if (R_UNLIKELY (!r_srtp_ekt_build_full (ektkey, mk, keysize,
                       stream->ssrc, (ruint32)(idx >> 16), stream->ekt_tx_epoch,
                       info.data + srtplen))) {
-                r_buffer_unmap (payload, &info);
-                r_buffer_unref (payload);
                 err = R_SRTP_ERROR_INTERNAL;
                 goto beach_map;
               }
@@ -1509,7 +1507,6 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           } else {
             err = R_SRTP_ERROR_INTERNAL;
           }
-          r_buffer_unref (payload);
         } else {
           err = R_SRTP_ERROR_OOM;
         }
@@ -1519,6 +1516,10 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     }
 
 beach_map:
+    if (payload != NULL) {
+      r_buffer_unmap (payload, &info);
+      r_buffer_unref (payload);
+    }
     r_rtp_buffer_unmap (&rtp, packet);
   } else {
     err = R_SRTP_ERROR_BAD_RTP_HDR;
@@ -1572,6 +1573,8 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
   }
 
   if (r_rtp_buffer_map (&rtp, srtp, R_MEM_MAP_READ)) {
+    RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+    RBuffer * payload = NULL;
     RSRTPStream * stream;
 
     if ((stream = r_srtp_get_stream (ctx, r_rtp_buffer_get_ssrc (&rtp),
@@ -1595,7 +1598,6 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         rboolean do_hdrext;
         rsize extlead;
         rsize payloadsize;
-        RBuffer * payload;
 
         if (R_UNLIKELY (rtp.pay.size < tagsize + stream->rtpmkisize)) {
           err = R_SRTP_ERROR_INVAL;
@@ -1659,21 +1661,15 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         }
 
         if ((payload = r_buffer_new_alloc (NULL, extlead + payloadsize, NULL)) != NULL) {
-          RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-
           if (r_buffer_map (payload, &info, R_MEM_MAP_WRITE)) {
             rsize ivsize = stream->rtp.cipher->info->ivsize;
             ruint8 * iv = r_alloca0 (ivsize);
 
             if (do_hdrext) {
               r_memcpy (info.data, rtp.ext.data, rtp.ext.size);
-              if (R_UNLIKELY (!r_srtp_crypt_hdrext (ctx, stream, profile,
-                      info.data, rtp.ext.size, stream->ssrc, idx))) {
-                r_buffer_unmap (payload, &info);
-                r_buffer_unref (payload);
-                err = R_SRTP_ERROR_OOM;
+              if (R_UNLIKELY ((err = r_srtp_crypt_hdrext (ctx, stream, profile,
+                      info.data, rtp.ext.size, stream->ssrc, idx)) != R_SRTP_ERROR_OK))
                 goto beach_map;
-              }
             }
 
             r_srtp_state_create_iv (iv, ivsize, stream->rtp.salt,
@@ -1695,7 +1691,6 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           } else {
             err = R_SRTP_ERROR_INTERNAL;
           }
-          r_buffer_unref (payload);
         } else {
           err = R_SRTP_ERROR_OOM;
         }
@@ -1707,6 +1702,10 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     }
 
 beach_map:
+    if (payload != NULL) {
+      r_buffer_unmap (payload, &info);
+      r_buffer_unref (payload);
+    }
     r_rtp_buffer_unmap (&rtp, srtp);
   } else {
     err = R_SRTP_ERROR_BAD_RTP_HDR;
@@ -1731,6 +1730,7 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
   if (R_UNLIKELY (packet == NULL)) R_SRTP_ERRRET (R_SRTP_ERROR_INVAL, beach);
 
   if (r_rtcp_buffer_map (&rtcp, packet, R_MEM_MAP_READ)) {
+    RMemMapInfo info = R_MEM_MAP_INFO_INIT;
     RRTCPPacket * rtcppacket;
     RSRTPStream * stream;
 
@@ -1782,8 +1782,6 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       srtcplen = rtcp.info.size + sizeof (ruint32) + tagsize + stream->rtpmkisize;
       newsize = srtcplen + ektlen;
       if ((ret = r_buffer_new_alloc (NULL, newsize, NULL)) != NULL) {
-        RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-
         if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
           rsize ivsize = stream->rtcp.cipher->info->ivsize;
           ruint8 * iv = r_alloca0 (ivsize);
@@ -1843,9 +1841,6 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
             if (R_UNLIKELY (!r_srtp_ekt_build_full (ektkey, mk, keysize,
                     stream->ssrc, (ruint32)(stream->rtp.index >> 16),
                     stream->ekt_tx_epoch, info.data + srtcplen))) {
-              r_buffer_unmap (ret, &info);
-              r_buffer_unref (ret);
-              ret = NULL;
               err = R_SRTP_ERROR_INTERNAL;
               goto beach_map;
             }
@@ -1867,6 +1862,11 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     }
 
 beach_map:
+    if (err != R_SRTP_ERROR_OK && ret != NULL) {
+      r_buffer_unmap (ret, &info);
+      r_buffer_unref (ret);
+      ret = NULL;
+    }
     r_rtcp_buffer_unmap (&rtcp, packet);
   } else {
     err = R_SRTP_ERROR_BAD_RTP_HDR;
@@ -1920,6 +1920,7 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
   }
 
   if (r_rtcp_buffer_map (&rtcp, srtcp, R_MEM_MAP_READ)) {
+    RMemMapInfo info = R_MEM_MAP_INFO_INIT;
     RRTCPPacket * rtcppacket;
     RSRTPStream * stream;
 
@@ -2018,8 +2019,6 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         }
 
         if ((ret = r_buffer_new_alloc (NULL, newsize, NULL)) != NULL) {
-          RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-
           if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
             rsize ivsize = stream->rtcp.cipher->info->ivsize;
             ruint8 * iv = r_alloca0 (ivsize);
@@ -2052,6 +2051,11 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     }
 
 beach_map:
+    if (err != R_SRTP_ERROR_OK && ret != NULL) {
+      r_buffer_unmap (ret, &info);
+      r_buffer_unref (ret);
+      ret = NULL;
+    }
     r_rtcp_buffer_unmap (&rtcp, srtcp);
   } else {
     err = R_SRTP_ERROR_BAD_RTP_HDR;
