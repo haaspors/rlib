@@ -83,6 +83,7 @@ struct REvTCP {
   rpointer send_iocb_ctx;
 
   RQueue qsend;
+  rboolean send_failed;        /* what is queued can never go out */
 
   /* Graceful close (r_ev_tcp_close): set while the send queue is draining
    * before the half-close. Once qsend empties (or a send fails) the write
@@ -468,22 +469,25 @@ r_ev_tcp_iocp_send_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
     r_free (ctx);
     /* Re-arm the next queued send; if it cannot be posted (e.g. the buffer
      * cannot be mapped), report rather than silently stalling the queue. */
-    if (!(evtcp->evio.flags & R_EV_IO_CLOSED) &&
-        !r_ev_tcp_iocp_post_send (evtcp) && evtcp->error != NULL)
-      evtcp->error (evtcp->error_data, evtcp, R_SOCKET_ERROR);
+    if (!(evtcp->evio.flags & R_EV_IO_CLOSED)) {
+      rboolean ok = r_ev_tcp_iocp_post_send (evtcp);
+
+      if (!ok && evtcp->error != NULL)
+        evtcp->error (evtcp->error_data, evtcp, R_SOCKET_ERROR);
+      evtcp->send_failed = !ok;     /* one that the done callback couldn't post may go out now */
+    }
   } else if (err != 0 && err != ERROR_OPERATION_ABORTED) {
     R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" send err %lu",
         evtcp->evio.loop, R_EV_IO_ARGS (evtcp), (unsigned long) err);
     if (evtcp->error != NULL && !(evtcp->evio.flags & R_EV_IO_CLOSED))
       evtcp->error (evtcp->error_data, evtcp, r_ev_tcp_iocp_status (err));
+    evtcp->send_failed = TRUE;
   }
 
   /* Graceful close waiting on this queue (r_ev_tcp_close): finish once it has
    * drained, or once a send failed and the tail can never go out. An aborted
    * op belongs to a teardown already in progress, so it is left alone. */
-  if (evtcp->closing &&
-      (r_queue_peek (&evtcp->qsend) == NULL ||
-       (err != 0 && err != ERROR_OPERATION_ABORTED)))
+  if (evtcp->closing && (r_queue_peek (&evtcp->qsend) == NULL || evtcp->send_failed))
     r_ev_tcp_finalize_close (evtcp);
 
   r_ev_tcp_unref (evtcp);
@@ -727,6 +731,9 @@ r_ev_tcp_close (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
 
   /* Receiving stops immediately; only the write side is drained. */
   r_ev_tcp_recv_stop (evtcp);
+
+  if (evtcp->send_failed)
+    r_queue_clear (&evtcp->qsend, r_ev_tcp_send_ctx_free);
 
   /* With nothing queued there is nothing to flush: half-close and finish now.
    * Otherwise hand off to the send path, which finalizes once the queue
@@ -1166,6 +1173,7 @@ r_ev_tcp_send_iocb (REvTCP * evtcp)
       }
       if (evtcp->error != NULL)
         evtcp->error (evtcp->error_data, evtcp, res);
+      evtcp->send_failed = TRUE;
       break;
     }
   }
@@ -1322,6 +1330,7 @@ r_ev_tcp_send (REvTCP * evtcp, RBuffer * buf,
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
       /* Post the head; subsequent sends drain in order as each completes. */
       ret = r_ev_tcp_iocp_post_send (evtcp);
+      evtcp->send_failed = !ret;
 #else
       ret = r_ev_loop_add_callback (evtcp->evio.loop, TRUE,
           r_ev_tcp_send_iocb_ev, r_ev_tcp_ref (evtcp), r_ev_tcp_unref);
