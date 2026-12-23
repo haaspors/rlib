@@ -246,9 +246,12 @@ RTEST (rrtc_session, failing_prng, RTEST_FAST)
   r_assert_cmpuint (r_strlen (r_rtc_session_get_id (session)), ==, 64);
   r_rtc_session_unref (session);
 
-  /* A session that is given its id doesn't need one made. */
+  /* A session that is given its id doesn't need one made, but an ICE transport
+   * needs a tie-breaker. */
   r_assert_cmpptr ((prng = r_fail_prng_new (&fail, 0, FALSE)), !=, NULL);
   r_assert_cmpptr ((session = r_rtc_session_new_full ("test", -1, prng)), !=, NULL);
+  r_assert_cmpptr (r_rtc_session_create_ice_transport (session,
+        R_STR_WITH_SIZE_ARGS ("ufrag"), R_STR_WITH_SIZE_ARGS ("pwd")), ==, NULL);
   r_rtc_session_unref (session);
   r_prng_unref (prng);
 }

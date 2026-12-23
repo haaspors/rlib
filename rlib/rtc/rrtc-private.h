@@ -228,6 +228,7 @@ struct RRtcIceTransport {
   RDestroyNotify notify;
 
   REvLoop * loop;
+  RPrng * prng;           /* transaction ids and the tiebreaker */
 
   rchar * ufrag;
   rchar * pwd;
@@ -257,7 +258,7 @@ struct RRtcIceTransport {
   RRtcIceTransport * related; /* FIXME: Make weak? */
 };
 
-R_API_HIDDEN RRtcIceTransport * r_rtc_ice_transport_new (
+R_API_HIDDEN RRtcIceTransport * r_rtc_ice_transport_new (RPrng * prng,
     const rchar * ufrag, rssize usize, const rchar * pwd, rssize psize) R_ATTR_MALLOC;
 
 R_API_HIDDEN RRtcError r_rtc_ice_transport_send (RRtcIceTransport * ice, RBuffer * buf);

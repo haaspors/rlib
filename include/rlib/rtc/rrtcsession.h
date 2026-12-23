@@ -69,8 +69,13 @@ typedef struct RRtcTransportController RRtcTransportController;
  * @p prng for random-value generation.
  *
  * A session created without an @p id gets a random one, and so do its senders,
- * receivers and transceivers. Creating any of these returns @c NULL if
- * @p prng fails.
+ * receivers and transceivers. Its ICE transports take their tie-breaker from
+ * @p prng. Creating any of these returns @c NULL if @p prng fails.
+ *
+ * The transports go on using @p prng for STUN / TURN transaction ids and DTLS
+ * secrets, so it must be cryptographically secure (@ref r_prng_new_crypto),
+ * and must not be used by another thread while they run. If it fails, the ICE
+ * message that needed an id is not sent, which is handled like losing it.
  */
 R_API RRtcSession * r_rtc_session_new_full (const rchar * id, rssize size,
     RPrng * prng) R_ATTR_MALLOC;

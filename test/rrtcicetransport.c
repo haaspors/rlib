@@ -1998,3 +1998,628 @@ RTEST (rrtcicetransport, check_scheduler_orders_pairs, RTEST_FAST | RTEST_SYSTEM
   r_prng_unref (prng);
 }
 RTEST_END;
+
+/* A generator which numbers its values, so that a transaction id made from it
+ * can be told from anything else. After the first good draws it fails each
+ * every'th one, or none if every is 0. */
+#define TEST_ID_MAGIC   0x5ca1ab1eu
+
+typedef struct {
+  rsize good;
+  rsize every, phase;
+  rsize draws, failed;
+  ruint32 count;            /* values handed out */
+  ruint32 crc[512];         /* by number: the message using it as its id */
+} TestIdPrng;
+
+static rboolean
+test_id_prng_draw (ruint64 * out, rpointer user)
+{
+  TestIdPrng * g = user;
+
+  if (g->good > 0) {
+    g->good--;
+  } else if (g->every != 0 && g->draws++ % g->every == g->phase) {
+    g->failed++;
+    return FALSE;
+  }
+  *out = ((ruint64) TEST_ID_MAGIC << 32) | g->count++;
+  return TRUE;
+}
+
+/* The id of @msg is one the generator made, and no other message has it. */
+static void
+test_id_check (TestIdPrng * g, const ruint8 * msg)
+{
+  ruint64 v[2];
+  ruint32 crc = r_crc32_update (0, msg, R_STUN_HEADER_SIZE + r_stun_msg_len (msg));
+
+  r_memcpy (&v[0], r_stun_msg_transaction_id (msg), sizeof (v[0]));
+  r_assert_cmpuint (v[0] >> 32, ==, TEST_ID_MAGIC);
+  r_assert_cmpuint ((ruint32) v[0], <, R_N_ELEMENTS (g->crc));
+  v[1] = v[0] + 1;
+  r_assert_cmpmem (r_stun_msg_transaction_id (msg), ==, v, R_STUN_TRANSACTION_ID_SIZE);
+
+  if (g->crc[(ruint32) v[0]] != 0)
+    r_assert_cmpuint (g->crc[(ruint32) v[0]], ==, crc);
+  g->crc[(ruint32) v[0]] = crc;
+}
+
+
+static void
+test_ice_send (REvUDP * udp, RSocketAddress * addr, const ruint8 * data, rsize size)
+{
+  RBuffer * out;
+
+  r_assert_cmpptr ((out = r_buffer_new_dup (data, size)), !=, NULL);
+  r_assert (r_ev_udp_send (udp, out, addr, NULL, NULL, NULL));
+  r_buffer_unref (out);
+}
+
+typedef struct {
+  TestIdPrng ids;
+  RPrng * prng;
+  RClock * clock;
+  REvLoop * loop;
+  RRtcSession * s;
+  RRtcIceTransport * ice;
+  RRtcCryptoTransport * raw;
+  RSocketAddress * addr;    /* of the transport */
+  REvUDP * udp;             /* the server or peer it talks to */
+  RSocketAddress * udpaddr;
+  ruint marks;              /* datagrams udp got from itself */
+  TestSrflxObserver obs;
+} TestIceIdCtx;
+
+/* For the receiver of ctx->udp: FALSE if it is not from the transport. */
+static rboolean
+test_ice_id_accept (TestIceIdCtx * ctx, RSocketAddress * addr)
+{
+  if (r_socket_address_is_equal (addr, ctx->udpaddr))
+    ctx->marks++;
+  return r_socket_address_is_equal (addr, ctx->addr);
+}
+
+/* Let what was sent arrive and be answered. The clock doesn't move by itself,
+ * so wait for datagrams sent after it, however long they take. */
+static void
+test_ice_id_run (TestIceIdCtx * ctx)
+{
+  ruint hops, i, marks;
+
+  for (hops = 0; hops < 4; hops++) {
+    marks = ctx->marks;
+    test_ice_send (ctx->udp, ctx->udpaddr, (const ruint8 *) "mark", 4);
+    for (i = 0; i < 1000 && ctx->marks == marks; i++)
+      r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
+    r_assert_cmpuint (ctx->marks, >, marks);
+  }
+}
+
+/* Skip to the next timer, and let what it sends arrive and be answered. */
+static void
+test_ice_id_step (TestIceIdCtx * ctx)
+{
+  RClockTime next;
+
+  if ((next = r_clock_first_timeout (ctx->clock)) != R_CLOCK_TIME_INFINITE)
+    r_test_clock_update_time (ctx->clock, next);
+  test_ice_id_run (ctx);
+}
+
+static void
+test_ice_id_setup (TestIceIdCtx * ctx, REvUDPBufferFunc recv, rpointer data)
+{
+  RSocketAddress * lo;
+
+  r_memset (ctx, 0, sizeof (*ctx));
+  r_assert_cmpptr ((ctx->prng = r_prng_new_custom (test_id_prng_draw, &ctx->ids, NULL)), !=, NULL);
+  r_assert_cmpptr ((ctx->clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((ctx->loop = r_ev_loop_new_full (ctx->clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((ctx->s = r_rtc_session_new_full ("test", -1, ctx->prng)), !=, NULL);
+  r_assert_cmpptr ((ctx->ice = r_rtc_session_create_ice_transport (ctx->s,
+          R_STR_WITH_SIZE_ARGS ("uf"), R_STR_WITH_SIZE_ARGS ("password01234567"))), !=, NULL);
+  r_assert_cmpptr ((ctx->raw = r_rtc_session_create_raw_transport (ctx->s, ctx->ice)), !=, NULL);
+
+  r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((ctx->udp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, ctx->loop)), !=, NULL);
+  r_assert (r_ev_udp_bind (ctx->udp, lo, TRUE));
+  r_assert (r_ev_udp_recv_start (ctx->udp, NULL, recv, data, NULL));
+  r_assert_cmpptr ((ctx->udpaddr = r_ev_udp_get_local_address (ctx->udp)), !=, NULL);
+  r_socket_address_unref (lo);
+
+  r_rtc_ice_transport_set_on_local_candidate (ctx->ice, test_srflx_on_candidate, &ctx->obs);
+  r_assert_cmpint (r_rtc_ice_transport_set_role (ctx->ice, R_RTC_ICE_ROLE_CONTROLLING), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (ctx->ice,
+          R_STR_WITH_SIZE_ARGS ("peer"), R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD)), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_ice_transport_gather_host_candidates (ctx->ice,
+          test_ice_only_loopback, NULL), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_crypto_transport_start (ctx->raw, ctx->loop), ==, R_RTC_OK);
+  r_assert_cmpptr ((ctx->addr = r_rtc_ice_transport_get_local_address (ctx->ice)), !=, NULL);
+}
+
+static void
+test_ice_id_add_remote (TestIceIdCtx * ctx, RSocketAddress * addr)
+{
+  RRtcIceCandidate * cand;
+
+  r_assert_cmpptr ((cand = test_ice_host_candidate ("2", addr)), !=, NULL);
+  r_assert_cmpint (r_rtc_ice_transport_add_remote_candidate (ctx->ice, cand), ==, R_RTC_OK);
+  r_rtc_ice_candidate_unref (cand);
+}
+
+static void
+test_ice_id_teardown (TestIceIdCtx * ctx)
+{
+  ruint i;
+
+  r_rtc_ice_transport_close (ctx->ice);
+  r_ev_udp_recv_stop (ctx->udp);
+  for (i = 0; i < 8; i++)
+    r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
+
+  if (ctx->obs.addr != NULL)
+    r_socket_address_unref (ctx->obs.addr);
+  r_socket_address_unref (ctx->addr);
+  r_socket_address_unref (ctx->udpaddr);
+  r_ev_udp_unref (ctx->udp);
+  r_rtc_crypto_transport_unref (ctx->raw);
+  r_rtc_ice_transport_unref (ctx->ice);
+  r_rtc_session_unref (ctx->s);
+  r_ev_loop_unref (ctx->loop);
+  r_clock_unref (ctx->clock);
+  r_prng_unref (ctx->prng);
+}
+
+typedef struct {
+  TestIceIdCtx ctx;
+  ruint requests;
+} TestSrflxIdState;
+
+static void
+test_srflx_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
+    REvUDP * udp)
+{
+  TestSrflxIdState * st = data;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+
+  if (!test_ice_id_accept (&st->ctx, addr))
+    return;
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+  r_assert (r_stun_is_valid_msg (info.data, info.size));
+  st->requests++;
+  test_id_check (&st->ctx.ids, info.data);
+  r_buffer_unmap (buf, &info);
+
+  test_stun_responder (NULL, buf, addr, udp);
+}
+
+RTEST (rrtcicetransport, srflx_failing_prng, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const ruint8 noid[R_STUN_TRANSACTION_ID_SIZE] = { 0 };
+  TestSrflxIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+  ruint8 forged[128];
+  RStunMsgCtx msg;
+  RClockTime start;
+  rsize size, timers;
+  ruint i;
+
+  test_ice_id_setup (ctx, test_srflx_id_responder, &st);
+  timers = r_clock_timeout_count (ctx->clock);
+
+  /* No request goes out, and there is none that a response could be for. */
+  ctx->ids.every = 1;
+  r_assert_cmpint (r_rtc_ice_transport_gather_srflx_candidates (ctx->ice,
+        ctx->udpaddr), ==, R_RTC_OK);
+  r_stun_msg_begin (&msg, forged, sizeof (forged), R_STUN_CLASS_SUCCESS_RESPONSE,
+      R_STUN_METHOD_BINDING, noid);
+  r_stun_msg_add_xor_address (&msg, R_STUN_ATTR_TYPE_XOR_MAPPED_ADDRESS, ctx->udpaddr);
+  size = r_stun_msg_end (&msg, TRUE);
+  test_ice_send (ctx->udp, ctx->addr, forged, size);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (ctx->ids.failed, >, 0);
+  r_assert_cmpuint (st.requests, ==, 0);
+  r_assert_cmpuint (ctx->obs.count, ==, 0);
+
+  /* The next attempt is a normal one. */
+  ctx->ids.every = 0;
+  for (i = 0; i < 6 && ctx->obs.count == 0; i++)
+    test_ice_id_step (ctx);
+  r_assert_cmpuint (st.requests, >, 0);
+  r_assert_cmpuint (ctx->obs.count, ==, 1);
+  r_assert (r_socket_address_is_equal (ctx->obs.addr, ctx->addr));
+
+  /* It gives up when it would have on a server that doesn't answer. */
+  st.requests = 0;
+  ctx->ids.every = 1;
+  start = r_clock_get_time (ctx->clock);
+  r_assert_cmpint (r_rtc_ice_transport_gather_srflx_candidates (ctx->ice,
+        ctx->udpaddr), ==, R_RTC_OK);
+  r_assert_cmpuint (r_clock_timeout_count (ctx->clock), >, timers);
+  for (i = 0; i < 10 && r_clock_timeout_count (ctx->clock) > timers; i++)
+    test_ice_id_step (ctx);
+  r_assert_cmpuint (r_clock_timeout_count (ctx->clock), ==, timers);
+  r_assert_cmpuint (r_clock_get_time (ctx->clock) - start, ==, 7 * 500 * R_MSECOND);
+  r_assert_cmpuint (st.requests, ==, 0);
+  r_assert_cmpuint (ctx->obs.count, ==, 1);
+
+  test_ice_id_teardown (ctx);
+}
+RTEST_END;
+
+typedef struct {
+  TestIceIdCtx ctx;
+  rsize fail_from;          /* the generator stops working on this request */
+  ruint requests;
+  ruint nominations;
+} TestCheckIdState;
+
+/* Answers each check twice, like a network that duplicates datagrams. */
+static void
+test_check_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
+    REvUDP * udp)
+{
+  TestCheckIdState * st = data;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
+  ruint8 resp[256];
+  rsize size;
+
+  if (!test_ice_id_accept (&st->ctx, addr))
+    return;
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+  r_assert (r_stun_is_valid_msg (info.data, info.size));
+  test_id_check (&st->ctx.ids, info.data);
+  if (++st->requests == st->fail_from)
+    st->ctx.ids.every = 1;
+  r_assert (r_stun_attr_tlv_first (info.data, &tlv));
+  do {
+    if (tlv.type == R_STUN_ATTR_TYPE_USE_CANDIDATE)
+      st->nominations++;
+  } while (r_stun_attr_tlv_next (info.data, &tlv));
+
+  size = test_build_binding_success (resp, sizeof (resp),
+      r_stun_msg_transaction_id (info.data), addr);
+  test_ice_send (udp, addr, resp, size);
+  test_ice_send (udp, addr, resp, size);
+  r_buffer_unmap (buf, &info);
+}
+
+static const struct { ruint from; rboolean recovers; } test_check_failures[] = {
+  { 0, TRUE }, { 1, TRUE }, { 0, FALSE }, { 1, FALSE }
+};
+
+/* The generator stops working before the first check or before the one that nominates
+ * the pair, and works again later or doesn't. */
+RTEST_LOOP (rrtcicetransport, check_failing_prng, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_check_failures))
+{
+  TestCheckIdState st = { .fail_from = test_check_failures[__i].from };
+  TestIceIdCtx * ctx = &st.ctx;
+  ruint i;
+
+  test_ice_id_setup (ctx, test_check_id_responder, &st);
+  if (st.fail_from == 0)
+    ctx->ids.every = 1;
+  test_ice_id_add_remote (ctx, ctx->udpaddr);
+
+  for (i = 0; i < 8 && ctx->ids.failed == 0; i++)
+    test_ice_id_step (ctx);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (ctx->ids.failed, >, 0);
+  r_assert_cmpint (st.requests > 0, ==, st.fail_from > 0);
+
+  /* The first check's response must not count as one to the second check. */
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CHECKING);
+  r_assert_cmpuint (st.nominations, ==, 0);
+
+  if (test_check_failures[__i].recovers) {
+    ctx->ids.every = 0;
+    for (i = 0; i < 12 &&
+        r_rtc_ice_transport_get_state (ctx->ice) != R_RTC_ICE_STATE_CONNECTED; i++)
+      test_ice_id_step (ctx);
+    r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+    r_assert_cmpuint (st.nominations, >, 0);
+  } else {
+    for (i = 0; i < 7; i++)
+      test_ice_id_step (ctx);
+    r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_FAILED);
+    r_assert_cmpuint (st.nominations, ==, 0);
+  }
+
+  test_ice_id_teardown (ctx);
+}
+RTEST_END;
+
+#define TEST_STALE_PERMISSION   0x01
+#define TEST_STALE_CHANNEL      0x02
+#define TEST_STALE_REFRESH      0x04
+#define TEST_STALE_ALL          0x07
+
+typedef struct {
+  TestTurnChannelState chan;
+  TestIceIdCtx ctx;
+  ruint stale;              /* requests to answer with a 438, once each */
+  ruint nonces;
+  ruint requests;
+  ruint permissions;
+  ruint indications;
+  ruint media;
+  ruint refreshes;
+  rboolean released;
+} TestTurnIdState;
+
+/* A signed success response, or an error 4xx with a new nonce if @code is set. */
+static void
+test_turn_id_reply (TestTurnIdState * st, RSocketAddress * addr, const ruint8 * req,
+    ruint8 code)
+{
+  RStunMsgCtx msg;
+  RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
+  RStunMethod method = r_stun_msg_type (req) & R_STUN_TYPE_METHOD_MASK;
+  ruint8 out[256], key[16], errcode[] = { 0, 0, 4, code };
+  rchar nonce[16];
+
+  if (code != 0) {
+    r_stun_msg_begin (&msg, out, sizeof (out), R_STUN_CLASS_ERROR_RESPONSE,
+        method, r_stun_msg_transaction_id (req));
+    tlv.type = R_STUN_ATTR_TYPE_ERROR_CODE; tlv.len = sizeof (errcode); tlv.value = errcode;
+    r_stun_msg_add_attribute (&msg, &tlv);
+    r_stun_msg_add_string (&msg, R_STUN_ATTR_TYPE_REALM, "rlib", -1);
+    r_snprintf (nonce, sizeof (nonce), "nonce%u", ++st->nonces);
+    r_stun_msg_add_string (&msg, R_STUN_ATTR_TYPE_NONCE, nonce, -1);
+  } else {
+    test_turn_longterm_key (key);
+    r_stun_msg_begin (&msg, out, sizeof (out), R_STUN_CLASS_SUCCESS_RESPONSE,
+        method, r_stun_msg_transaction_id (req));
+    r_stun_msg_add_message_integrity_short_cred (&msg, key, sizeof (key));
+  }
+  test_ice_send (st->ctx.udp, addr, out, r_stun_msg_end (&msg, TRUE));
+}
+
+static void
+test_turn_id_payload (TestTurnIdState * st, const ruint8 * data, rsize size)
+{
+  if (r_stun_is_valid_msg (data, size))
+    test_id_check (&st->ctx.ids, data);
+  else
+    st->media++;
+}
+
+/* Checks the transaction id of everything it gets, also inside of what it is
+ * to relay, and leaves most of the answering to test_turn_channel_responder. */
+static void
+test_turn_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
+    REvUDP * udp)
+{
+  TestTurnIdState * st = data;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
+  ruint stale = 0, lifetime = 0;
+  rboolean relay = TRUE;
+
+  if (!test_ice_id_accept (&st->ctx, addr))
+    return;
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+  if (r_stun_is_channel_data (info.data, info.size)) {
+    test_turn_id_payload (st, (const ruint8 *) info.data + 4,
+        r_load_be16 ((const ruint8 *) info.data + 2));
+  } else {
+    r_assert (r_stun_is_valid_msg (info.data, info.size));
+    test_id_check (&st->ctx.ids, info.data);
+    r_assert (r_stun_attr_tlv_first (info.data, &tlv));
+    do {
+      if (tlv.type == R_STUN_ATTR_TYPE_DATA)
+        test_turn_id_payload (st, tlv.value, tlv.len);
+      else if (tlv.type == R_STUN_ATTR_TYPE_LIFETIME)
+        lifetime = r_load_be32 (tlv.value);
+    } while (r_stun_attr_tlv_next (info.data, &tlv));
+
+    if (r_stun_msg_is_indication (info.data)) {
+      st->indications++;
+    } else {
+      st->requests++;
+      if (r_stun_msg_method_is_create_permission (info.data)) {
+        stale = TEST_STALE_PERMISSION;
+        st->permissions++;
+      } else if (r_stun_msg_method_is_channel_bind (info.data)) {
+        stale = TEST_STALE_CHANNEL;
+      } else if (r_stun_msg_method_is_refresh (info.data)) {
+        stale = TEST_STALE_REFRESH;
+        st->refreshes++;
+        st->released = lifetime == 0;
+      }
+
+      if (st->stale & stale) {
+        st->stale &= ~stale;
+        test_turn_id_reply (st, addr, info.data, 38);
+        relay = FALSE;
+      } else if (stale == TEST_STALE_REFRESH) {
+        test_turn_id_reply (st, addr, info.data, 0);
+        relay = FALSE;
+      }
+    }
+  }
+  r_buffer_unmap (buf, &info);
+
+  if (relay)
+    test_turn_channel_responder (&st->chan, buf, addr, udp);
+}
+
+static void
+test_turn_id_setup (TestTurnIdState * st)
+{
+  test_ice_id_setup (&st->ctx, test_turn_id_responder, st);
+  r_assert_cmpptr ((st->chan.relayed =
+        r_socket_address_ipv4_new_from_string ("203.0.113.1", 50000)), !=, NULL);
+}
+
+static void
+test_turn_id_add_peer (TestTurnIdState * st)
+{
+  RSocketAddress * peer;
+
+  /* TEST-NET, so only the relay path can work. */
+  r_assert_cmpptr ((peer = r_socket_address_ipv4_new_from_string ("198.51.100.7", 3478)), !=, NULL);
+  test_ice_id_add_remote (&st->ctx, peer);
+  r_socket_address_unref (peer);
+}
+
+static void
+test_turn_id_send_media (TestTurnIdState * st)
+{
+  RBuffer * buf;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup ("media", 5)), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_send (st->ctx.raw, buf), ==, R_RTC_OK);
+  r_buffer_unref (buf);
+}
+
+static void
+test_turn_id_teardown (TestTurnIdState * st)
+{
+  test_ice_id_teardown (&st->ctx);
+  r_socket_address_unref (st->chan.relayed);
+  if (st->chan.chanpeer != NULL)
+    r_socket_address_unref (st->chan.chanpeer);
+}
+
+static const struct { ruint every, phase; } test_turn_failures[] = {
+  { 7, 0 }, { 7, 1 }, { 7, 2 }, { 7, 3 }, { 7, 4 }, { 7, 5 }, { 7, 6 },
+  { 9, 0 }, { 9, 1 }, { 9, 2 }, { 9, 3 }, { 9, 4 }, { 9, 5 }, { 9, 6 }, { 9, 7 }, { 9, 8 },
+};
+
+/* Now and then an id can't be made, from the first request to the last refresh.
+ * Between them, the iterations have that happen to every kind of message. */
+RTEST_LOOP (rrtcicetransport, turn_failing_prng, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_turn_failures))
+{
+  TestTurnIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+  ruint i, refreshes, binds, rx, media;
+
+  test_turn_id_setup (&st);
+
+  ctx->ids.every = test_turn_failures[__i].every;
+  ctx->ids.phase = test_turn_failures[__i].phase;
+  r_assert_cmpint (r_rtc_ice_transport_gather_relay_candidates (ctx->ice,
+        ctx->udpaddr, "user", "pass"), ==, R_RTC_OK);
+  test_ice_id_run (ctx);
+  for (i = 0; i < 12 && ctx->obs.count == 0; i++)
+    test_ice_id_step (ctx);
+  r_assert_cmpuint (ctx->obs.count, ==, 1);
+  r_assert_cmpint (ctx->obs.type, ==, R_RTC_ICE_CANDIDATE_RELAY);
+
+  st.stale = TEST_STALE_ALL;
+  test_turn_id_add_peer (&st);
+  for (i = 0; i < 20 &&
+      r_rtc_ice_transport_get_state (ctx->ice) != R_RTC_ICE_STATE_CONNECTED; i++)
+    test_ice_id_step (ctx);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+
+  for (i = 0; i < 12; i++) {
+    st.stale = TEST_STALE_ALL;
+    test_turn_id_send_media (&st);
+    test_ice_id_step (ctx);
+  }
+  r_assert_cmpuint (ctx->ids.failed, >, 10);
+
+  /* With the generator working there is nothing left of the failures. */
+  ctx->ids.every = 0;
+  st.stale = 0;
+  for (i = 0; i < 3; i++) {
+    test_turn_id_send_media (&st);
+    test_ice_id_step (ctx);
+  }
+  refreshes = st.refreshes;
+  binds = st.chan.channel_binds;
+  rx = st.chan.channel_data_rx;
+  media = st.media;
+  test_turn_id_send_media (&st);
+  for (i = 0; i < 5 && (st.refreshes == refreshes ||
+        st.chan.channel_binds == binds || st.media == media); i++)
+    test_ice_id_step (ctx);
+  r_assert_cmpuint (st.refreshes, >, refreshes);
+  r_assert_cmpuint (st.chan.channel_binds, >, binds);
+  r_assert_cmpuint (st.media, >, media);
+  r_assert_cmpuint (st.chan.channel_data_rx - rx, ==, st.media - media);
+
+  r_assert (!st.released);
+  r_rtc_ice_transport_close (ctx->ice);
+  for (i = 0; i < 5 && !st.released; i++)
+    test_ice_id_run (ctx);
+  r_assert (st.released);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
+RTEST (rrtcicetransport, turn_dead_prng, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const ruint8 noid[R_STUN_TRANSACTION_ID_SIZE] = { 0 };
+  TestTurnIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+  ruint8 forged[R_STUN_HEADER_SIZE];
+  RStunMsgCtx msg;
+  RClockTime start;
+  rsize timers;
+  ruint i;
+
+  test_turn_id_setup (&st);
+  timers = r_clock_timeout_count (ctx->clock);
+
+  /* Gives up when it would have on a server that doesn't answer. */
+  ctx->ids.every = 1;
+  start = r_clock_get_time (ctx->clock);
+  r_assert_cmpint (r_rtc_ice_transport_gather_relay_candidates (ctx->ice,
+        ctx->udpaddr, "user", "pass"), ==, R_RTC_OK);
+  for (i = 0; i < 10 && r_clock_timeout_count (ctx->clock) > timers; i++)
+    test_ice_id_step (ctx);
+  r_assert_cmpuint (r_clock_timeout_count (ctx->clock), ==, timers);
+  r_assert_cmpuint (r_clock_get_time (ctx->clock) - start, ==, 7 * 500 * R_MSECOND);
+
+  /* A response that has no id either doesn't end the request. */
+  r_assert_cmpint (r_rtc_ice_transport_gather_relay_candidates (ctx->ice,
+        ctx->udpaddr, "user", "pass"), ==, R_RTC_OK);
+  r_stun_msg_begin (&msg, forged, sizeof (forged), R_STUN_CLASS_REQUEST,
+      R_STUN_METHOD_ALLOCATE, noid);
+  r_stun_msg_end (&msg, FALSE);
+  test_turn_id_reply (&st, ctx->addr, forged, 3);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (st.requests, ==, 0);
+  ctx->ids.every = 0;
+  for (i = 0; i < 12 && ctx->obs.count == 0; i++)
+    test_ice_id_step (ctx);
+  r_assert_cmpuint (ctx->obs.count, ==, 1);
+
+  /* There are ids for the direct and the relayed check, but not for anything
+   * that is needed to relay the latter. */
+  st.requests = 0;
+  ctx->ids.good = 4;
+  ctx->ids.every = 1;
+  test_turn_id_add_peer (&st);
+  for (i = 0; i < 4; i++)
+    test_ice_id_step (ctx);
+  r_assert_cmpuint (ctx->ids.good, ==, 0);
+  r_assert_cmpuint (st.requests, ==, 0);
+  r_assert_cmpuint (st.indications, ==, 0);
+
+  /* The permission and channel are asked for as if for the first time. */
+  ctx->ids.every = 0;
+  for (i = 0; i < 10 &&
+      r_rtc_ice_transport_get_state (ctx->ice) != R_RTC_ICE_STATE_CONNECTED; i++)
+    test_ice_id_step (ctx);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+  r_assert_cmpuint (st.permissions, ==, 1);
+  r_assert_cmpuint (st.chan.channel_binds, ==, 1);
+  r_assert_cmpuint (st.chan.channel, ==, R_STUN_CHANNEL_NUMBER_MIN);
+
+  /* Not being able to release the allocation doesn't keep it from closing. */
+  st.requests = 0;
+  ctx->ids.every = 1;
+  r_assert_cmpint (r_rtc_ice_transport_close (ctx->ice), ==, R_RTC_OK);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (st.requests, ==, 0);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
