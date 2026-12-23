@@ -4185,6 +4185,8 @@ r_tls_client_export_keying_material (const RTLSClient * client,
     ruint8 * material, rsize size, const rchar * label, rsize len,
     const ruint8 * ctx, rsize ctxsize)
 {
+  ruint8 ctxlen[sizeof (ruint16)];
+
   if (R_UNLIKELY (client == NULL)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (material == NULL)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (size == 0)) return R_TLS_ERROR_INVAL;
@@ -4199,14 +4201,14 @@ r_tls_client_export_keying_material (const RTLSClient * client,
     return r_tls13_schedule_export (&client->sched13, label, len, ctx, ctxsize,
         material, size) ? R_TLS_ERROR_OK : R_TLS_ERROR_INVAL;
 
-  if (ctxsize == 0)
-    ctx = NULL;
-
+  if (ctxsize > RUINT16_MAX)
+    return R_TLS_ERROR_INVAL;
+  r_store_be16 (ctxlen, (ruint16) ctxsize);
   return client->prf (material, size,
       client->mastersecret, sizeof (client->mastersecret), label, len,
       client->clirandom, (rsize)R_TLS_HELLO_RANDOM_BYTES,
       client->servrandom, (rsize)R_TLS_HELLO_RANDOM_BYTES,
-      ctx, ctxsize, NULL);
+      ctx != NULL ? ctxlen : NULL, sizeof (ctxlen), ctx, ctxsize, NULL);
 }
 
 RTLSVersion
