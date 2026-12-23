@@ -4011,7 +4011,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
         /* Drop replays / too-old records once authenticated (RFC 9147 4.5.1). */
         if (!r_dtls13_replay_check (rk, parser.seqno))
           continue;
-        rk->seq++;
+        rk->seq = MAX (rk->seq, parser.seqno + 1);     /* RFC 9147 4.2.2 */
       } else if (client->rk_read.cipher != NULL) {
         /* All that follows the ServerHello is protected, so this can come from anyone. */
         R_LOG_TRACE ("Unprotected DTLS 1.3 record, type %u (dropped)", (ruint) parser.content);

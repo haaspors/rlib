@@ -4971,7 +4971,7 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
           continue;
         if (rk == &server->rk_read)
           server->early13_skip = FALSE;
-        rk->seq++;
+        rk->seq = MAX (rk->seq, parser.seqno + 1);     /* RFC 9147 4.2.2 */
       } else if (!r_tls_server_takes_plaintext13 (server, &parser)) {
         R_LOG_TRACE ("Unprotected DTLS 1.3 record, type %u (dropped)", (ruint) parser.content);
         continue;
