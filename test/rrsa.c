@@ -1456,6 +1456,37 @@ RTEST (rrsa, raw_output_buffer_too_small, RTEST_FAST)
 }
 RTEST_END;
 
+/* Such keys can come from a peer, and take seconds for each signature. */
+RTEST (rrsa, public_key_too_costly, RTEST_FAST)
+{
+  static const struct { rsize nbits, ebits; RCryptoResult expected; } cases[] = {
+    {  3072, 3064, R_CRYPTO_VERIFY_FAILED },
+    {  3080,   64, R_CRYPTO_VERIFY_FAILED },
+    {  3080,   72, R_CRYPTO_NOT_AVAILABLE },
+    { 16384,   16, R_CRYPTO_VERIFY_FAILED },
+    { 16392,   16, R_CRYPTO_NOT_AVAILABLE },
+  };
+  static const ruint8 hash[32] = { 1 };
+  ruint8 buf[16392 / 8], sig[16392 / 8];
+  RCryptoKey * key;
+  rmpint n, e;
+  rsize i;
+
+  r_memset (buf, 0xff, sizeof (buf));
+  r_memset (sig, 0x01, sizeof (sig));
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    r_mpint_init_binary (&n, buf, cases[i].nbits / 8);
+    r_mpint_init_binary (&e, buf, cases[i].ebits / 8);
+    r_assert_cmpptr ((key = r_rsa_pub_key_new (&n, &e)), !=, NULL);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg_with_hash (key, R_MSG_DIGEST_TYPE_SHA256,
+          hash, sizeof (hash), sig, cases[i].nbits / 8), ==, cases[i].expected);
+    r_crypto_key_unref (key);
+    r_mpint_clear (&n);
+    r_mpint_clear (&e);
+  }
+}
+RTEST_END;
+
 RTEST (rrsa, crt_primes_too_wide, RTEST_FAST)
 {
   /* Each prime fits a field element, but the product doesn't. */

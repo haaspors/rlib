@@ -50,6 +50,10 @@
  *     it is provided for protocol-level work that does its own
  *     framing (e.g. building TLS internals).
  *
+ * A key that takes too long to use, as one that a peer sends could, loads but
+ * every operation gives @c R_CRYPTO_NOT_AVAILABLE. That is one with a modulus over
+ * 16384 bits, or over 3072 bits with a public exponent of more than 64 bits.
+ *
  * @{
  */
 

@@ -29,6 +29,9 @@
 
 #define R_RSA_EME_PKCS1         0x02
 
+#define R_RSA_MAX_MODULUS_BITS        16384
+#define R_RSA_MAX_BITS_ANY_EXPONENT   3072    /* a wider modulus takes a short exponent only */
+
 typedef struct {
   RCryptoKey key;
   RRsaPadding padding;
@@ -206,6 +209,16 @@ r_rsa_ops (void)
 #endif
 }
 
+/* A peer can send a key which takes seconds to use. */
+static rboolean
+r_rsa_key_costs_too_much (const RRsaPubKey * pub)
+{
+  ruint bits = r_mpint_bits_used (&pub->n);
+
+  return bits > R_RSA_MAX_MODULUS_BITS ||
+    (bits > R_RSA_MAX_BITS_ANY_EXPONENT && r_mpint_bits_used (&pub->e) > 64);
+}
+
 /* Attach the backend once the key's fields are final; priv is NULL for a
  * public key. Returns FALSE only for a private key rlib itself rejects. */
 static rboolean
@@ -224,7 +237,8 @@ r_rsa_key_setup (RRsaPubKey * pub, const RRsaPrivKey * priv)
     params.dq = &priv->dq;
     params.qp = &priv->qp;
   }
-  if (!r_crypto_key_backend_init (&pub->key, &ops->base) ||
+  if (r_rsa_key_costs_too_much (pub) ||
+      !r_crypto_key_backend_init (&pub->key, &ops->base) ||
       !ops->setup (pub->key.state, &params))
     r_crypto_key_destroy (&pub->key);
   return TRUE;

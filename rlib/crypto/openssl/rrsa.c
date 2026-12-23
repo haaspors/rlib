@@ -44,10 +44,7 @@ r_ossl_rsa_setup (rpointer state, const RRsaKeyParams * params)
   rsize count = 2;
 
   /* Every operation fails for these. */
-  if (r_mpint_bits_used (params->n) > OPENSSL_RSA_MAX_MODULUS_BITS ||
-      !r_mpint_isodd (params->n) ||
-      r_mpint_ucmp (params->e, params->n) >= 0 ||
-      (r_mpint_bits_used (params->n) > 3072 && r_mpint_bits_used (params->e) > 64))
+  if (!r_mpint_isodd (params->n) || r_mpint_ucmp (params->e, params->n) >= 0)
     return FALSE;
 
   if (params->d != NULL) {
