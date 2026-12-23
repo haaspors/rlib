@@ -590,6 +590,30 @@ RTEST (rstun, channel_data_roundtrip, RTEST_FAST)
 }
 RTEST_END;
 
+/* With its header and padding, the attribute takes more than 16 bits can count. */
+RTEST (rstun, add_attribute_too_large, RTEST_FAST)
+{
+  static const ruint8 txid[R_STUN_TRANSACTION_ID_SIZE] = { 0 };
+  static const rsize bufsizes[] = { 128, 2 * RUINT16_MAX };
+  static const rsize sizes[] = { RUINT16_MAX - 23, RUINT16_MAX - 6, RUINT16_MAX - 3, RUINT16_MAX };
+  ruint8 * data, * buf;
+  RStunMsgCtx ctx;
+  rsize i, j;
+
+  r_assert_cmpptr ((data = r_malloc0 (RUINT16_MAX)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (bufsizes); i++) {
+    r_assert_cmpptr ((buf = r_malloc (bufsizes[i])), !=, NULL);
+    for (j = 0; j < R_N_ELEMENTS (sizes); j++) {
+      r_assert (r_stun_msg_begin (&ctx, buf, bufsizes[i], R_STUN_CLASS_REQUEST, R_STUN_METHOD_BINDING, txid));
+      r_assert (!r_stun_msg_add_data (&ctx, data, sizes[j]));
+      r_assert_cmpuint (ctx.used_size, ==, R_STUN_HEADER_SIZE);
+    }
+    r_free (buf);
+  }
+  r_free (data);
+}
+RTEST_END;
+
 RTEST (rstun, turn_long_term_key, RTEST_FAST)
 {
   /* The long-term credential key is MD5(username ":" realm ":" password). */

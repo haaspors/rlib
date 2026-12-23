@@ -67,11 +67,11 @@ r_stun_msg_begin (RStunMsgCtx * ctx, rpointer buf, rsize size,
 rboolean
 r_stun_msg_add_attribute (RStunMsgCtx * ctx, const RStunAttrTLV * tlv)
 {
-  ruint16 size = (tlv->len + R_STUN_ATTR_TLV_HEADER_SIZE + 0x3) & ~0x3;
+  rsize size = ((rsize) tlv->len + R_STUN_ATTR_TLV_HEADER_SIZE + 0x3) & ~(rsize) 0x3;
 
-  if (ctx->alloc_size - ctx->used_size >= size) {
+  if (size <= MIN (ctx->alloc_size, (rsize) RUINT16_MAX) - ctx->used_size) {
     ruint8 * ptr = ctx->buf + ctx->used_size;
-    ctx->used_size += size;
+    ctx->used_size += (ruint16) size;
 
     *(ruint16 *)&ptr[0] = RUINT16_TO_BE (tlv->type);
     *(ruint16 *)&ptr[2] = RUINT16_TO_BE (tlv->len);
