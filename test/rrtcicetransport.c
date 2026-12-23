@@ -249,10 +249,10 @@ test_check_recv (rpointer data, RBuffer * buf, RSocketAddress * addr, REvUDP * u
 }
 
 /* Build a Binding connectivity check with USERNAME @username, keyed with
- * short-term credential @pwd. */
+ * short-term credential @pwd, which nominates the pair if @nominate. */
 static rsize
 test_build_check (ruint8 * dst, rsize dstsize, const ruint8 * tid,
-    const rchar * username, const rchar * pwd)
+    const rchar * username, const rchar * pwd, rboolean nominate)
 {
   RStunMsgCtx ctx;
   RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
@@ -269,6 +269,10 @@ test_build_check (ruint8 * dst, rsize dstsize, const ruint8 * tid,
   r_stun_msg_add_attribute (&ctx, &tlv);
   tlv.type = R_STUN_ATTR_TYPE_ICE_CONTROLLING; tlv.len = 8; tlv.value = tb;
   r_stun_msg_add_attribute (&ctx, &tlv);
+  if (nominate) {
+    tlv.type = R_STUN_ATTR_TYPE_USE_CANDIDATE; tlv.len = 0; tlv.value = NULL;
+    r_stun_msg_add_attribute (&ctx, &tlv);
+  }
   r_stun_msg_add_message_integrity_short_cred (&ctx, pwd, r_strlen (pwd));
   return r_stun_msg_end (&ctx, TRUE);
 }
@@ -282,7 +286,7 @@ test_send_check (REvUDP * from, RSocketAddress * to, const rchar * username,
 
   if (out != NULL && r_buffer_map (out, &oi, R_MEM_MAP_WRITE)) {
     ruint8 tid[R_STUN_TRANSACTION_ID_SIZE] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
-    rsize sz = test_build_check (oi.data, oi.size, tid, username, pwd);
+    rsize sz = test_build_check (oi.data, oi.size, tid, username, pwd, FALSE);
     r_buffer_unmap (out, &oi);
     r_buffer_set_size (out, sz);
     r_ev_udp_send (from, out, to, NULL, NULL, NULL);
@@ -2882,18 +2886,25 @@ RTEST (rrtcicetransport, close_on_relayed_packet, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 #if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))
-/* A transport that listens on TCP, and a peer that is driven by the test. */
+/* A transport that uses TCP, and a peer that is driven by the test. */
 typedef struct {
   RPrng * prng;
   REvLoop * loop;
   RRtcSession * s;
   RRtcIceTransport * ice;
   RRtcCryptoTransport * raw;
-  RSocketAddress * addr;    /* of the transport */
+  RSocketAddress * addr;    /* the one that is dialed */
 
   REvTCP * tcp;             /* the peer's connection */
-  rboolean connected;
+  RSocketAddress * from;    /* the peer dials from here */
+  RSocket * port;           /* keeps other processes from taking that, or NULL */
   rboolean closed;          /* by the transport */
+  rboolean answer;          /* the peer responds to checks */
+  ruint checks;
+  ruint responses;
+  ruint media;
+  rsize rxlen;
+  ruint8 rx[1024];
 } TestIceTcpCtx;
 
 /* Runs the loop until @cond, for two seconds at most. How many rounds that takes
@@ -2906,8 +2917,132 @@ typedef struct {
     r_assert (cond);                                                          \
   } R_STMT_END
 
+/* Adds a packet, with its length in front, to what is to be sent. */
+static rsize
+test_ice_tcp_frame (ruint8 * dst, const ruint8 * data, rsize size)
+{
+  r_store_be16 (dst, (ruint16) size);
+  r_memcpy (dst + 2, data, size);
+  return 2 + size;
+}
+
 static void
-test_ice_tcp_setup (TestIceTcpCtx * ctx)
+test_ice_tcp_send (TestIceTcpCtx * ctx, const ruint8 * data, rsize size)
+{
+  ruint8 out[512];
+
+  size = test_ice_tcp_frame (out, data, size);
+  r_assert (r_ev_tcp_send_dup (ctx->tcp, out, size, NULL, NULL, NULL));
+}
+
+/* A check which nominates the pair. */
+static void
+test_ice_tcp_send_check (TestIceTcpCtx * ctx)
+{
+  static const ruint8 tid[R_STUN_TRANSACTION_ID_SIZE] = { 1 };
+  ruint8 msg[256];
+
+  test_ice_tcp_send (ctx, msg, test_build_check (msg, sizeof (msg), tid,
+        "uf:peer", "password01234567", TRUE));
+}
+
+static void
+test_ice_tcp_packet (TestIceTcpCtx * ctx, const ruint8 * data, rsize size)
+{
+  ruint8 msg[512], resp[256];
+
+  r_assert_cmpuint (size, <=, sizeof (msg));
+  r_memcpy (msg, data, size);
+  if (!r_stun_is_valid_msg (msg, size)) {
+    ctx->media++;
+  } else if (r_stun_msg_is_request (msg)) {
+    ctx->checks++;
+    if (ctx->answer)
+      test_ice_tcp_send (ctx, resp, test_build_binding_success (resp, sizeof (resp),
+            r_stun_msg_transaction_id (msg), ctx->addr));
+  } else if (r_stun_msg_is_success_resp (msg)) {
+    ctx->responses++;
+  }
+}
+
+static void
+test_ice_tcp_recv (rpointer data, RBuffer * buf, REvTCP * tcp)
+{
+  TestIceTcpCtx * ctx = data;
+  rsize size;
+  (void) tcp;
+
+  if (buf == NULL) {
+    ctx->closed = TRUE;
+    return;
+  }
+  size = r_buffer_get_size (buf);
+  r_assert_cmpuint (ctx->rxlen + size, <=, sizeof (ctx->rx));
+  r_assert_cmpuint (r_buffer_extract (buf, 0, ctx->rx + ctx->rxlen, (rssize) size), ==, size);
+  ctx->rxlen += size;
+  while (ctx->rxlen >= 2 && ctx->rxlen >= 2 + (size = r_load_be16 (ctx->rx))) {
+    test_ice_tcp_packet (ctx, ctx->rx + 2, size);
+    ctx->rxlen -= 2 + size;
+    r_memmove (ctx->rx, ctx->rx + 2 + size, ctx->rxlen);
+  }
+}
+
+static void
+test_ice_tcp_use (TestIceTcpCtx * ctx, REvTCP * tcp)
+{
+  ctx->closed = FALSE;
+  ctx->checks = ctx->responses = ctx->media = 0;
+  ctx->rxlen = 0;
+  ctx->tcp = tcp;
+  r_assert (r_ev_tcp_recv_start (tcp, NULL, test_ice_tcp_recv, ctx, NULL));
+}
+
+static void
+test_ice_tcp_connected (rpointer data, REvTCP * tcp, int status)
+{
+  r_assert_cmpint (status, ==, 0);
+  test_ice_tcp_use (data, tcp);
+}
+
+static void
+test_ice_tcp_accepted (rpointer data, REvTCP * tcp, REvTCP * listener)
+{
+  (void) listener;
+
+  test_ice_tcp_use (data, r_ev_tcp_ref (tcp));
+}
+
+static void
+test_ice_tcp_dial (TestIceTcpCtx * ctx)
+{
+  RSocketStatus res;
+  REvTCP * tcp;
+
+  r_assert_cmpptr ((tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, ctx->loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_bind (tcp, ctx->from, TRUE), ==, R_SOCKET_OK);
+  res = r_ev_tcp_connect (tcp, ctx->addr, test_ice_tcp_connected, ctx, NULL);
+  r_assert (res == R_SOCKET_OK || res == R_SOCKET_WOULD_BLOCK);
+  test_ice_tcp_run_until (ctx, ctx->tcp != NULL);
+}
+
+/* Resets the connection, so that another one can be made between the same
+ * addresses, and gives the transport time to see it. */
+static void
+test_ice_tcp_hangup (TestIceTcpCtx * ctx)
+{
+  RClockTime start = r_time_get_ts_monotonic ();
+  ruint i;
+
+  r_assert (r_socket_set_linger (r_ev_tcp_get_socket (ctx->tcp), TRUE, 0));
+  r_ev_tcp_abort (ctx->tcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (ctx->tcp);
+  ctx->tcp = NULL;
+  for (i = 0; i < 16 || r_time_get_ts_monotonic () - start < 10 * R_MSECOND; i++)
+    r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
+}
+
+static void
+test_ice_tcp_setup (TestIceTcpCtx * ctx, const rchar * tcptype)
 {
   RSocketAddress * lo;
   RRtcIceCandidate * cand;
@@ -2924,56 +3059,21 @@ test_ice_tcp_setup (TestIceTcpCtx * ctx)
           R_STR_WITH_SIZE_ARGS ("peer"), R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD)), ==, R_RTC_OK);
 
   r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
-  r_assert_cmpptr ((cand = test_ice_tcp_candidate ("1", lo, "passive")), !=, NULL);
+  r_assert_cmpptr ((cand = test_ice_tcp_candidate ("1", lo, tcptype)), !=, NULL);
   r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (ctx->ice, cand), ==, R_RTC_OK);
   r_rtc_ice_candidate_unref (cand);
+  r_assert_cmpptr ((ctx->port = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (ctx->port, lo, TRUE), ==, R_SOCKET_OK);
+  r_assert_cmpptr ((ctx->from = r_socket_get_local_address (ctx->port)), !=, NULL);
+#ifndef R_OS_LINUX
+  /* Elsewhere the peer may not be able to share it. */
+  r_socket_unref (ctx->port);
+  ctx->port = NULL;
+#endif
   r_socket_address_unref (lo);
   r_assert_cmpint (r_rtc_crypto_transport_start (ctx->raw, ctx->loop), ==, R_RTC_OK);
-  r_assert_cmpptr ((ctx->addr = r_rtc_ice_transport_get_local_address (ctx->ice)), !=, NULL);
-}
-
-static void
-test_ice_tcp_recv (rpointer data, RBuffer * buf, REvTCP * tcp)
-{
-  TestIceTcpCtx * ctx = data;
-  (void) tcp;
-
-  if (buf == NULL)
-    ctx->closed = TRUE;
-}
-
-static void
-test_ice_tcp_connected (rpointer data, REvTCP * tcp, int status)
-{
-  TestIceTcpCtx * ctx = data;
-
-  r_assert_cmpint (status, ==, 0);
-  r_assert (r_ev_tcp_recv_start (tcp, NULL, test_ice_tcp_recv, ctx, NULL));
-  ctx->connected = TRUE;
-}
-
-static void
-test_ice_tcp_dial (TestIceTcpCtx * ctx)
-{
-  RSocketStatus res;
-
-  ctx->connected = ctx->closed = FALSE;
-  r_assert_cmpptr ((ctx->tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, ctx->loop)), !=, NULL);
-  res = r_ev_tcp_connect (ctx->tcp, ctx->addr, test_ice_tcp_connected, ctx, NULL);
-  r_assert (res == R_SOCKET_OK || res == R_SOCKET_WOULD_BLOCK);
-  test_ice_tcp_run_until (ctx, ctx->connected);
-}
-
-static void
-test_ice_tcp_hangup (TestIceTcpCtx * ctx)
-{
-  ruint i;
-
-  r_ev_tcp_abort (ctx->tcp, NULL, NULL, NULL);
-  r_ev_tcp_unref (ctx->tcp);
-  ctx->tcp = NULL;
-  for (i = 0; i < 8; i++)
-    r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
+  ctx->addr = r_rtc_ice_transport_get_local_address (ctx->ice);
 }
 
 static void
@@ -2981,21 +3081,15 @@ test_ice_tcp_teardown (TestIceTcpCtx * ctx)
 {
   r_rtc_ice_transport_close (ctx->ice);
   test_ice_tcp_hangup (ctx);
+  r_socket_address_unref (ctx->from);
+  if (ctx->port != NULL)
+    r_socket_unref (ctx->port);
   r_socket_address_unref (ctx->addr);
   r_rtc_crypto_transport_unref (ctx->raw);
   r_rtc_ice_transport_unref (ctx->ice);
   r_rtc_session_unref (ctx->s);
   r_ev_loop_unref (ctx->loop);
   r_prng_unref (ctx->prng);
-}
-
-/* Adds a packet, with its length in front, to what is to be sent. */
-static rsize
-test_ice_tcp_frame (ruint8 * dst, const ruint8 * data, rsize size)
-{
-  r_store_be16 (dst, (ruint16) size);
-  r_memcpy (dst + 2, data, size);
-  return 2 + size;
 }
 
 RTEST (rrtcicetransport, close_on_tcp_packet, RTEST_FAST | RTEST_SYSTEM)
@@ -3006,7 +3100,7 @@ RTEST (rrtcicetransport, close_on_tcp_packet, RTEST_FAST | RTEST_SYSTEM)
   ruint8 check[256], out[512];
   rsize size;
 
-  test_ice_tcp_setup (&ctx);
+  test_ice_tcp_setup (&ctx, "passive");
   closer.ice = ctx.ice;
   r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (ctx.raw,
         test_ice_close_on_packet, &closer, NULL), ==, R_RTC_OK);
@@ -3014,7 +3108,7 @@ RTEST (rrtcicetransport, close_on_tcp_packet, RTEST_FAST | RTEST_SYSTEM)
 
   /* The connection has a check waiting, and a second packet right behind the
    * first. */
-  size = test_build_check (check, sizeof (check), tid, "uf:peer", "password01234567");
+  size = test_build_check (check, sizeof (check), tid, "uf:peer", "password01234567", FALSE);
   size = test_ice_tcp_frame (out, check, size);
   size += test_ice_tcp_frame (out + size, (const ruint8 *) "first", 5);
   size += test_ice_tcp_frame (out + size, (const ruint8 *) "second", 6);
@@ -3024,6 +3118,89 @@ RTEST (rrtcicetransport, close_on_tcp_packet, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpuint (closer.count, ==, 1);
   r_assert_cmpint (r_rtc_ice_transport_get_state (ctx.ice), ==, R_RTC_ICE_STATE_CLOSED);
 
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+static const rboolean test_ice_tcp_selected[] = { FALSE, TRUE };
+
+/* A peer that loses its connection dials again from the same port, before it
+ * has responded to a check or after the pair was selected. */
+RTEST_LOOP (rrtcicetransport, tcp_peer_dials_again, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_selected))
+{
+  TestIceTcpCtx ctx;
+  RBuffer * buf;
+
+  test_ice_tcp_setup (&ctx, "passive");
+  test_ice_tcp_dial (&ctx);
+  ctx.answer = test_ice_tcp_selected[__i];
+  test_ice_tcp_send_check (&ctx);
+  test_ice_tcp_run_until (&ctx, ctx.responses > 0 && ctx.checks > 0);
+  r_assert_cmpuint (ctx.responses, ==, 1);
+  if (test_ice_tcp_selected[__i])
+    test_ice_tcp_run_until (&ctx,
+        r_rtc_ice_transport_get_state (ctx.ice) == R_RTC_ICE_STATE_CONNECTED);
+
+  test_ice_tcp_hangup (&ctx);
+  if (test_ice_tcp_selected[__i])
+    test_ice_tcp_run_until (&ctx,
+        r_rtc_ice_transport_get_state (ctx.ice) == R_RTC_ICE_STATE_DISCONNECTED);
+
+  test_ice_tcp_dial (&ctx);
+  ctx.answer = TRUE;
+  test_ice_tcp_send_check (&ctx);
+  test_ice_tcp_run_until (&ctx, ctx.responses > 0 && ctx.checks > 0);
+  r_assert_cmpuint (ctx.responses, ==, 1);
+
+  if (!test_ice_tcp_selected[__i]) {
+    test_ice_tcp_run_until (&ctx,
+        r_rtc_ice_transport_get_state (ctx.ice) == R_RTC_ICE_STATE_CONNECTED);
+    r_assert_cmpptr ((buf = r_buffer_new_dup ("media", 5)), !=, NULL);
+    r_assert_cmpint (r_rtc_crypto_transport_send (ctx.raw, buf), ==, R_RTC_OK);
+    r_buffer_unref (buf);
+    test_ice_tcp_run_until (&ctx, ctx.media > 0);
+  }
+
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+/* The transport loses the connection it made, and dials again. */
+RTEST (rrtcicetransport, tcp_dials_peer_again, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+  REvTCP * listener;
+  RSocketAddress * lo;
+  RRtcIceCandidate * cand;
+
+  test_ice_tcp_setup (&ctx, "active");
+  r_assert_cmpptr (ctx.addr, ==, NULL);
+  r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((listener = r_ev_tcp_new_bind (lo, ctx.loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (listener, 8, test_ice_tcp_accepted, &ctx, NULL), ==, R_SOCKET_OK);
+  r_assert_cmpptr ((ctx.addr = r_ev_tcp_get_local_address (listener)), !=, NULL);
+
+  r_assert_cmpptr ((cand = test_ice_tcp_candidate ("2", ctx.addr, "passive")), !=, NULL);
+  r_assert_cmpint (r_rtc_ice_transport_add_remote_candidate (ctx.ice, cand), ==, R_RTC_OK);
+  r_rtc_ice_candidate_unref (cand);
+  test_ice_tcp_run_until (&ctx, ctx.tcp != NULL);
+  test_ice_tcp_run_until (&ctx, ctx.checks > 0);
+  test_ice_tcp_hangup (&ctx);
+
+  /* Any new candidate has it dial the peers it has no connection to. */
+  r_assert_cmpptr ((cand = test_ice_host_candidate ("3", ctx.addr)), !=, NULL);
+  r_assert_cmpint (r_rtc_ice_transport_add_remote_candidate (ctx.ice, cand), ==, R_RTC_OK);
+  r_rtc_ice_candidate_unref (cand);
+  test_ice_tcp_run_until (&ctx, ctx.tcp != NULL);
+  ctx.answer = TRUE;
+  test_ice_tcp_run_until (&ctx, ctx.checks > 0);
+  test_ice_tcp_send_check (&ctx);
+  test_ice_tcp_run_until (&ctx,
+      r_rtc_ice_transport_get_state (ctx.ice) == R_RTC_ICE_STATE_CONNECTED);
+
+  r_ev_tcp_close (listener, NULL, NULL, NULL);
+  r_ev_tcp_unref (listener);
+  r_socket_address_unref (lo);
   test_ice_tcp_teardown (&ctx);
 }
 RTEST_END;

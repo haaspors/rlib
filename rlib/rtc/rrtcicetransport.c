@@ -1917,6 +1917,8 @@ r_rtc_ice_handle_binding_request (RRtcIceTransport * ice, rconstpointer msg,
     if (pair == NULL)
       return;
     pair->alloc = src->alloc;   /* a relay-arrived request yields a relay pair */
+  } else if (src->conn != NULL) {
+    pair->conn = src->conn;     /* the peer may be back on a new connection */
   }
 
   /* A request is also a triggered check (RFC 8445 7.3.1.4): (re)probe the
@@ -2383,8 +2385,13 @@ r_rtc_ice_tcp_connected (rpointer data, REvTCP * evtcp, int status)
   r_ev_tcp_recv_start (conn->tcp, NULL, r_rtc_ice_tcp_recv_cb, conn, NULL);
   R_LOG_TRACE ("RtcIceTransport %p TCP connected", ice);
 
-  if ((pair = r_rtc_ice_find_pair (ice, conn->local, conn->remote)) == NULL)
+  if ((pair = r_rtc_ice_find_pair (ice, conn->local, conn->remote)) == NULL) {
     pair = r_rtc_ice_add_pair (ice, conn->local, NULL, conn, conn->remotecand);
+  } else {
+    /* Its earlier connection was dropped: check it again over this one. */
+    pair->conn = conn;
+    pair->state = R_RTC_ICE_CHECK_WAITING;
+  }
   if (pair != NULL)
     r_rtc_ice_schedule_checks (ice);
 }
