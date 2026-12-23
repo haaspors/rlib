@@ -64,6 +64,7 @@ typedef struct {
   ruint16 epoch;
   ruint64 seqno;
   ruint16 msgseq;
+  ruint64 replay_max, replay_bitmap;    /* DTLS, what has been received of the epoch */
 } RTLSConnectionState;
 
 struct RTLSClient {
@@ -3918,6 +3919,10 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
           r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
         continue;
       }
+      /* Nothing vouches for the sequence number before the epoch that has keys. */
+      if (dtls && parser.epoch > 0 && !r_dtls_replay_check (&client->server.replay_max,
+            &client->server.replay_bitmap, parser.seqno))
+        continue;
     }
 
     client->server.seqno++;

@@ -223,6 +223,10 @@ r_tls13_cipher_suite_is_supported (RTLSCipherSuite cs)
 R_API_HIDDEN void r_tls_parser_handshake_at (const RTLSParser * parser, rsize * off,
     RTLSParser * msg);
 
+/* Whether the window that ends with record @max has not seen @seq, which it then has.
+ * It moves, so @seq has to be authentic (RFC 6347 4.1.2.6, RFC 9147 4.5.1). */
+R_API_HIDDEN rboolean r_dtls_replay_check (ruint64 * max, ruint64 * bitmap, ruint64 seq);
+
 /* What a DTLS 1.2 server asks for with a HelloVerifyRequest (RFC 6347 4.2.1), which is in
  * the memory of @parser. */
 R_API_HIDDEN RTLSError r_tls_parser_parse_hello_verify_request (const RTLSParser * parser,
