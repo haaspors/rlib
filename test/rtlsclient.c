@@ -5590,6 +5590,31 @@ RTEST_F (rtlsclient, gcm_tampered_record, RTEST_FAST)
 }
 RTEST_END;
 
+/* A session has one fatal alert, however many records follow that can't be read. */
+RTEST_LOOP_F (rtlsclient, tls_server_one_fatal_alert, RTEST_FAST, 0, 2)
+{
+  static const ruint8 rec[5 + 32] = { 0x17, 0x03, 0x03, 0x00, 0x20 };
+  RBuffer * buf;
+  ruint i;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_tls_versions[2 * __i]), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+
+  for (i = 0; i < 3; i++) {
+    r_assert_cmpptr ((buf = r_buffer_new_dup (rec, sizeof (rec))), !=, NULL);
+    r_tls_server_incoming_data (fixture->server, buf);
+    r_buffer_unref (buf);
+    r_assert_cmpint (fixture->srv_error, ==, i == 0);
+    r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 1);
+    fixture->srv_error = FALSE;
+  }
+}
+RTEST_END;
+
 /* Replace the fixture's default RSA server cert with the ECDSA one. */
 static void
 r_test_tls_use_ecdsa_server_cert (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)

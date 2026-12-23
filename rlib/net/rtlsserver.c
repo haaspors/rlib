@@ -3555,6 +3555,10 @@ r_tls_server_send_alert (RTLSServer * server, RTLSAlertType alert)
 {
   RTLSError ret;
 
+  /* A fatal alert ends the session, so what we can't read after it doesn't get another. */
+  if (server->state == R_TLS_SERVER_ERROR)
+    return;
+
   R_LOG_WARNING ("Sending alert: 0x%.2x in state (%d)", alert, server->state);
 
   /* Emit a fatal alert record to the peer. Best-effort: even if it
