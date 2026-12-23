@@ -690,6 +690,13 @@ test_dtls13_peer_teardown (TestDtls13Peer * peer)
   r_prng_unref (peer->prng);
 }
 
+static void
+test_dtls13_peer_ready_drop (rpointer data, rpointer ctx)
+{
+  test_dtls13_peer_ready (data, ctx);
+  test_dtls13_peer_drop (data);
+}
+
 /* The records of DTLS 1.3 reach the server, and SRTP comes up. */
 RTEST (rrtc, dtls13_client, RTEST_FAST)
 {
@@ -702,6 +709,18 @@ RTEST (rrtc, dtls13_client, RTEST_FAST)
   r_assert_cmphex (r_tls_client_get_version (peer.client), ==, R_TLS_VERSION_DTLS_1_3);
   r_assert_cmphex (r_tls_client_get_dtls_srtp_profile (peer.client), ==,
       R_SRTP_CS_AES_128_CM_HMAC_SHA1_80);
+  r_assert_cmpuint (peer.ready, ==, 1);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* An application may let go of all that it has when SRTP comes up. */
+RTEST (rrtc, dtls_drop_when_ready, RTEST_FAST)
+{
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, test_dtls13_peer_ready_drop);
+  test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ready, ==, 1);
   test_dtls13_peer_teardown (&peer);
 }
