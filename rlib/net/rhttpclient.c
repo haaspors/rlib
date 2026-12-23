@@ -90,7 +90,8 @@ struct RHttpClientReqCtx {
  * reuse, watched only so a peer close evicts it. */
 struct RHttpClientConn {
   RRef ref;
-  RHttpClient * client;       /* borrowed */
+  RHttpClient * client;       /* borrowed; NULL if it went while we were idle */
+  REvLoop * loop;
   REvTCP * evtcp;
   RTLSClient * tls;           /* per-connection TLS engine; NULL for plaintext */
   RSocketAddress * addr;      /* destination key */
@@ -160,7 +161,7 @@ static void
 r_http_client_conn_free (RHttpClientConn * conn)
 {
   if (conn->timer != NULL)
-    r_ev_loop_cancel_timer (conn->client->loop, conn->timer);
+    r_ev_loop_cancel_timer (conn->loop, conn->timer);
   if (conn->evtcp != NULL) {
     /* When closed via conn_close the close is already done/scheduled
      * (closing == TRUE); otherwise (pool torn down with the client) close it
@@ -177,6 +178,7 @@ r_http_client_conn_free (RHttpClientConn * conn)
   if (conn->addr != NULL)
     r_socket_address_unref (conn->addr);
   r_free (conn->host);
+  r_ev_loop_unref (conn->loop);
   r_free (conn);
 }
 
@@ -214,12 +216,12 @@ r_http_client_conn_close (RHttpClientConn * conn, rboolean defer)
   conn->closing = TRUE;
 
   if (conn->timer != NULL) {
-    r_ev_loop_cancel_timer (conn->client->loop, conn->timer);
+    r_ev_loop_cancel_timer (conn->loop, conn->timer);
     conn->timer = NULL;
   }
   if (conn->evtcp != NULL) {
     if (defer)
-      r_ev_loop_add_callback (conn->client->loop, FALSE,
+      r_ev_loop_add_callback (conn->loop, FALSE,
           r_http_client_conn_do_close, r_http_client_conn_ref (conn),
           r_http_client_conn_unref);
     else
@@ -238,7 +240,8 @@ r_http_client_conn_evict (RHttpClientConn * conn)
   /* Hold a ref across the pool removal, which drops the array's ref. */
   r_http_client_conn_ref (conn);
   r_http_client_conn_close (conn, TRUE);
-  r_ptr_array_remove_first_fast (conn->client->idle, conn);
+  if (conn->client != NULL)
+    r_ptr_array_remove_first_fast (conn->client->idle, conn);
   r_http_client_conn_unref (conn);
 }
 
@@ -480,6 +483,7 @@ r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr,
     return NULL;
   r_ref_init (conn, r_http_client_conn_free);
   conn->client = client;
+  conn->loop = r_ev_loop_ref (client->loop);
   conn->policy = client->policy;
   conn->addr = r_socket_address_ref (addr);
   if (host != NULL && (conn->host = r_strdup (host)) == NULL) {
@@ -984,10 +988,14 @@ r_http_client_request (RHttpClient * client, RHttpRequest * req,
 static void
 r_http_client_free (RHttpClient * client)
 {
+  rsize i;
+
   /* A request context holds a reference on the client, so the client can only
    * be freed once every request has finished and left client->reqs. Pooled
    * connections are owned by client->idle; unref'ing it closes each one
-   * (conn_free, synchronous close -- we are not inside an io callback here). */
+   * (conn_free, synchronous close). One that is receiving goes after that. */
+  for (i = 0; i < r_ptr_array_size (client->idle); i++)
+    ((RHttpClientConn *) r_ptr_array_get (client->idle, i))->client = NULL;
   r_ptr_array_unref (client->idle);
   r_ptr_array_unref (client->reqs);
   if (client->prng != NULL)
