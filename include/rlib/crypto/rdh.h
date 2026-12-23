@@ -132,9 +132,11 @@ R_API RCryptoKey * r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
  * particular to rlib. Use @ref r_crypto_key_from_asn1_private_key for a
  * PKCS#8 @c PrivateKeyInfo.
  *
- * @return The private key, or @c NULL on a malformed encoding, or when the
- *         crypto backend refuses the group (OpenSSL takes an odd @c p of 512
- *         bits or more).
+ * @c y is not in the encoding, and is computed.
+ *
+ * @return The private key, or @c NULL unless @c g is in @c [2, p-2], @c x in
+ *         @c [1, p-2] and @c y in @c [2, p-2], and when the crypto backend
+ *         refuses the group (OpenSSL takes an odd @c p of 512 bits or more).
  */
 R_API RCryptoKey * r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec,
     RAsn1BinTLV * tlv) R_ATTR_MALLOC;

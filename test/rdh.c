@@ -575,11 +575,13 @@ RTEST_END;
 
 RTEST (rdh, pkcs8_priv_key_malformed, RTEST_FAST)
 {
+  static const rint32 no_generator[] = { -5, 0, 1 };
   rmpint p, g, x, bad;
   ruint8 * der;
   rsize size, i;
+  rboolean wrapped;
 
-  r_mpint_init_str (&p, "0xFEDCBA9876543210FEDCBA9876543211", NULL, 16);
+  r_mpint_init_str (&p, dh_safe_p, NULL, 16);
   r_mpint_init_str (&g, "0x05", NULL, 16);
   r_mpint_init_str (&x, "0x0a0b0c0d0e0f10", NULL, 16);
   r_mpint_init (&bad);
@@ -588,26 +590,39 @@ RTEST (rdh, pkcs8_priv_key_malformed, RTEST_FAST)
   r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_NULL_PARAMS, FALSE, &p, &g, &x), ==, NULL);
   r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS_NO_G, FALSE, &p, &g, &x), ==, NULL);
 
-  /* x outside [1, p-2] */
-  r_mpint_set_i32 (&bad, 0);
-  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &g, &bad), ==, NULL);
-  r_mpint_set_i32 (&bad, -1);
-  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &g, &bad), ==, NULL);
-  r_mpint_sub_i32 (&bad, &p, 1);
-  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &g, &bad), ==, NULL);
-  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &g, &p), ==, NULL);
+  for (wrapped = FALSE; wrapped <= TRUE; wrapped++) {
+    /* x outside [1, p-2] */
+    r_mpint_set_i32 (&bad, 0);
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &p, &g, &bad), ==, NULL);
+    r_mpint_set_i32 (&bad, -1);
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &p, &g, &bad), ==, NULL);
+    r_mpint_sub_i32 (&bad, &p, 1);
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &p, &g, &bad), ==, NULL);
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &p, &g, &p), ==, NULL);
 
-  /* Parameters that define no group. */
-  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &bad, &g, &x), ==, NULL);
-  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &p, &x), ==, NULL);
-  r_mpint_set_i32 (&bad, 0);
-  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &bad, &g, &x), ==, NULL);
-  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &bad, &x), ==, NULL);
-  r_mpint_set_i32 (&bad, 1);
-  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &bad, &x), ==, NULL);
-  r_mpint_set_i32 (&bad, -5);
-  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &bad, &g, &x), ==, NULL);
-  r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &bad, &x), ==, NULL);
+    /* Parameters that define no group. */
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &bad, &g, &x), ==, NULL);
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &p, &bad, &x), ==, NULL);
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &p, &p, &x), ==, NULL);
+    r_mpint_add_i32 (&bad, &p, 5);
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &p, &bad, &x), ==, NULL);
+    r_mpint_set_i32 (&bad, 0);
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &bad, &g, &x), ==, NULL);
+    r_mpint_set_i32 (&bad, -5);
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &bad, &g, &x), ==, NULL);
+    for (i = 0; i < R_N_ELEMENTS (no_generator); i++) {
+      r_mpint_set_i32 (&bad, no_generator[i]);
+      r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &p, &bad, &x), ==, NULL);
+    }
+
+    /* A y of 1, or of p-1, from x = (p-1)/2 */
+    r_mpint_sub_i32 (&bad, &p, 1);
+    r_mpint_shr (&bad, &bad, 1);
+    r_mpint_set_i32 (&g, 4);
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &p, &g, &bad), ==, NULL);
+    r_mpint_set_i32 (&g, 5);
+    r_assert_cmpptr (dh_pkcs8_import (DH_PKCS8_PARAMS, wrapped, &p, &g, &bad), ==, NULL);
+  }
 
   /* Cut short anywhere; the copy is exactly as long, so an over-read shows. */
   der = dh_pkcs8 (DH_PKCS8_PARAMS, FALSE, &p, &g, &x, &size);

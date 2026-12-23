@@ -257,23 +257,37 @@ r_dh_priv_key_new (const rmpint * p, const rmpint * g,
   return (RCryptoKey *)ret;
 }
 
+/* Compute the y of a private key which comes without it. x has to be in
+ * [1, p-2] (PKCS#3 section 7.1), and a y of 1 or p-1 is one that no peer may
+ * accept. */
+static rboolean
+r_dh_public_from_private (const rmpint * p, const rmpint * g, const rmpint * x,
+    rmpint * y)
+{
+  rmpint p_1;
+  rboolean ok;
+
+  r_mpint_init (&p_1);
+  ok = r_mpint_sub_i32 (&p_1, p, 1) &&
+    r_mpint_cmp_i32 (g, 1) > 0 && r_mpint_cmp (g, p) < 0 &&
+    r_mpint_cmp_i32 (x, 1) >= 0 && r_mpint_cmp (x, &p_1) < 0 &&
+    r_dh_ops ()->public_from_private (p, g, x, y) &&
+    r_mpint_cmp_i32 (y, 1) > 0 && r_mpint_cmp (y, &p_1) < 0;
+  r_mpint_clear (&p_1);
+
+  return ok;
+}
+
 RCryptoKey *
 r_dh_priv_key_new_from_x (const rmpint * p, const rmpint * g, const rmpint * x)
 {
   RCryptoKey * ret = NULL;
-  rmpint y, p_1;
-
-  if (r_mpint_cmp_i32 (g, 1) <= 0 || r_mpint_cmp (g, p) >= 0)
-    return NULL;
+  rmpint y;
 
   r_mpint_init (&y);
-  r_mpint_init (&p_1);
-  if (r_mpint_sub_i32 (&p_1, p, 1) &&
-      r_mpint_cmp_i32 (x, 1) >= 0 && r_mpint_cmp (x, &p_1) < 0 &&
-      r_dh_ops ()->public_from_private (p, g, x, &y))
+  if (r_dh_public_from_private (p, g, x, &y))
     ret = r_dh_priv_key_new (p, g, &y, x);
   r_mpint_clear (&y);
-  r_mpint_clear (&p_1);
 
   return ret;
 }
@@ -494,7 +508,7 @@ r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 
   /* Recover y from (g, x, p) so the caller has a complete key without
    * having to compute it themselves. */
-  if (!r_dh_ops ()->public_from_private (&ret->pub.p, &ret->pub.g, &ret->x, &ret->pub.y)) {
+  if (!r_dh_public_from_private (&ret->pub.p, &ret->pub.g, &ret->x, &ret->pub.y)) {
     r_dh_priv_key_free (ret);
     return NULL;
   }
