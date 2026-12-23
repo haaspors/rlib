@@ -897,6 +897,103 @@ RTEST (rrtcp, sr_report_block_count_vs_length_mismatch, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrtcp, bye_ssrc_count_vs_length_mismatch, RTEST_FAST)
+{
+  /* Both BYE packets have fewer sources than they claim. What follows the
+   * first one must not be taken for a source, and the last one ends where the
+   * buffer does. */
+  static const ruint8 compound[] = {
+    0x9f, 0xcb, 0x00, 0x02,  /* BYE, SC=31, 2 sources */
+    0x11, 0x11, 0x11, 0x11,
+    0x22, 0x22, 0x22, 0x22,
+    0x81, 0xcb, 0x00, 0x00   /* BYE, SC=1, no source */
+  };
+  RBuffer * buf;
+  RRTCPBuffer rtcp = R_RTCP_BUFFER_INIT;
+  RRTCPPacket * packet;
+  ruint8 i;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (compound, sizeof (compound))), !=, NULL);
+  r_assert (r_rtcp_buffer_map (&rtcp, buf, R_MEM_MAP_READ));
+
+  r_assert_cmpptr ((packet = r_rtcp_buffer_get_first_packet (&rtcp)), !=, NULL);
+  r_assert_cmpuint (r_rtcp_packet_bye_get_ssrc_count (packet), ==, 31);
+  r_assert_cmphex (r_rtcp_packet_bye_get_ssrc (packet, 0), ==, 0x11111111);
+  r_assert_cmphex (r_rtcp_packet_bye_get_ssrc (packet, 1), ==, 0x22222222);
+  for (i = 2; i < 31; i++)
+    r_assert_cmphex (r_rtcp_packet_bye_get_ssrc (packet, i), ==, 0);
+
+  r_assert_cmpptr ((packet = r_rtcp_buffer_get_next_packet (&rtcp, packet)), !=, NULL);
+  r_assert_cmpuint (r_rtcp_packet_bye_get_ssrc_count (packet), ==, 1);
+  r_assert_cmphex (r_rtcp_packet_bye_get_ssrc (packet, 0), ==, 0);
+
+  r_assert (r_rtcp_buffer_unmap (&rtcp, buf));
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+RTEST (rrtcp, sdes_item_without_length, RTEST_FAST)
+{
+  /* The packet, and the buffer, end after the type of the second item. */
+  static const ruint8 pkt_sdes[] = {
+    0x81, 0xca, 0x00, 0x02,
+    0xca, 0xfe, 0xf0, 0x0d,
+    0x01, 0x01, 0x61,        /* CNAME "a" */
+    0x02                     /* NAME */
+  };
+  RBuffer * buf;
+  RRTCPBuffer rtcp = R_RTCP_BUFFER_INIT;
+  RRTCPPacket * packet;
+  RRTCPSDESChunk * chunk;
+  RRTCPSDESItem item = R_RTCP_SDES_ITEM_INIT;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_sdes, sizeof (pkt_sdes))), !=, NULL);
+  r_assert (r_rtcp_buffer_map (&rtcp, buf, R_MEM_MAP_READ));
+
+  r_assert_cmpptr ((packet = r_rtcp_buffer_get_first_packet (&rtcp)), !=, NULL);
+  r_assert_cmpptr ((chunk = r_rtcp_packet_sdes_get_first_chunk (packet)), !=, NULL);
+  r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_OK);
+  r_assert_cmpuint (item.type, ==, R_RTCP_SDES_CNAME);
+  r_assert_cmpuint (item.len, ==, 1);
+  r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_OVERFLOW);
+  r_assert_cmpuint (item.len, ==, 0);
+  r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_OVERFLOW);
+  r_assert_cmpptr (r_rtcp_packet_sdes_get_next_chunk (packet, chunk), ==, NULL);
+
+  r_assert (r_rtcp_buffer_unmap (&rtcp, buf));
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+RTEST (rrtcp, sdes_continue_after_unknown_item, RTEST_FAST)
+{
+  /* Asking for another item after an unknown one must stay in the packet. */
+  static const ruint8 pkt_sdes[] = {
+    0x81, 0xca, 0x00, 0x02,
+    0xca, 0xfe, 0xf0, 0x0d,
+    0x09, 0x09, 0x09, 0x09
+  };
+  RBuffer * buf;
+  RRTCPBuffer rtcp = R_RTCP_BUFFER_INIT;
+  RRTCPPacket * packet;
+  RRTCPSDESChunk * chunk;
+  RRTCPSDESItem item = R_RTCP_SDES_ITEM_INIT;
+  ruint i;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_sdes, sizeof (pkt_sdes))), !=, NULL);
+  r_assert (r_rtcp_buffer_map (&rtcp, buf, R_MEM_MAP_READ));
+
+  r_assert_cmpptr ((packet = r_rtcp_buffer_get_first_packet (&rtcp)), !=, NULL);
+  r_assert_cmpptr ((chunk = r_rtcp_packet_sdes_get_first_chunk (packet)), !=, NULL);
+  for (i = 0; i < 4; i++)
+    r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_UNEXPECTED);
+  r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_OVERFLOW);
+
+  r_assert (r_rtcp_buffer_unmap (&rtcp, buf));
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 RTEST (rrtcp, sr_sdes_compound_packet, RTEST_FAST)
 {
   RBuffer * buf;

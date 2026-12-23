@@ -289,10 +289,10 @@ r_rtcp_packet_sdes_chunk_get_next_item (const RRTCPPacket * packet,
     return R_RTCP_PARSE_OVERFLOW;
 
   item->type = *ptr++;
+  item->len = 0;
+  item->data = ptr;
   if (item->type == R_RTCP_SDES_ZERO) {
     const ruint8 * zend;
-    item->len = 0;
-    item->data = ptr;
 
     zend = ((item->data - packet->data + 0x03) & ~0x03) + packet->data;
     if (zend > end)
@@ -304,6 +304,8 @@ r_rtcp_packet_sdes_chunk_get_next_item (const RRTCPPacket * packet,
     }
     return R_RTCP_PARSE_ZERO;
   } else if (item->type < R_RTCP_SDES_MAX) {
+    if (R_UNLIKELY (ptr >= end))
+      return R_RTCP_PARSE_OVERFLOW;
     item->len = *ptr++;
     item->data = ptr;
     if (R_UNLIKELY (item->data + item->len > end))
@@ -320,7 +322,8 @@ r_rtcp_packet_bye_get_ssrc (const RRTCPPacket * packet, ruint8 idx)
   const ruint8 * ptr = packet->data;
 
   if (r_rtcp_packet_get_type (packet) == R_RTCP_PT_BYE &&
-      idx < r_rtcp_packet_bye_get_ssrc_count (packet)) {
+      idx < r_rtcp_packet_bye_get_ssrc_count (packet) &&
+      r_rtcp_packet_get_length (packet) >= ((rsize)idx + 2) * sizeof (ruint32)) {
     return RUINT32_TO_BE (((const ruint32 *)&ptr[0])[idx]);
   }
 
