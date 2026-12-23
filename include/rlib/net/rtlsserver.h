@@ -83,8 +83,8 @@ typedef rboolean (*RTLSPreferredCipherSuitesCb) (rpointer ctx, RTLSVersion ver, 
 /**
  * @brief Callback fired when the session aborts with a fatal alert.
  *
- * @p alert is the alert description sent to the peer. The session has
- * moved to its error state; the callback may fire more than once for a
+ * @p alert is the alert description sent to the peer or received from it. The session
+ * has moved to its error state; the callback may fire more than once for a
  * session, so it should be idempotent (e.g. tear the transport down
  * only once). May be @c NULL. @p session is the @ref RTLSServer or
  * @ref RTLSClient the bundle is attached to.

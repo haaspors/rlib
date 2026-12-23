@@ -4992,7 +4992,11 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
         R_LOG_WARNING ("Received Alert, %.2x %.2x", alevel, atype);
 
         if (alevel == R_TLS_ALERT_LEVEL_FATAL) {
-          err = r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
+          if (server->state < R_TLS_SERVER_CLOSED) {
+            if (server->cb.error != NULL)
+              server->cb.error (server->userdata, atype, server);
+            r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
+          }
         } else if (atype == R_TLS_ALERT_TYPE_CLOSE_NOTIFY &&
             server->state < R_TLS_SERVER_CLOSED) {
           /* Respond with our own close_notify (RFC 5246 7.2.1) and surface
@@ -5006,8 +5010,8 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
         }
       } else {
         R_LOG_WARNING ("Received Alert, unable to parse! %d", err);
-
-        r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
+        if (!dtls)
+          r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_DECODE_ERROR);
       }
       continue;
     }
