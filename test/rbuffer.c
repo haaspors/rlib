@@ -1233,3 +1233,204 @@ RTEST (rbuffer, replace_byte_range, RTEST_FAST)
 }
 RTEST_END;
 
+#define R_TEST_OOM_SEGMENTS   32
+#define R_TEST_OOM_SEGSIZE    3
+#define R_TEST_OOM_SIZE       (R_TEST_OOM_SEGMENTS * R_TEST_OOM_SEGSIZE)
+
+typedef RBuffer * (*RTestOomFunc) (RBuffer * buf);
+
+static RMemVTable g__test_oom_sys;
+static ruint g__test_oom_left;    /* allocations until one fails */
+static rboolean g__test_oom_once; /* only that one fails, not those after it */
+static ruint g__test_oom_failed;
+static int g__test_oom_live;
+
+static rpointer
+r_test_oom_count (rpointer ptr)
+{
+  if (ptr != NULL)
+    g__test_oom_live++;
+  return ptr;
+}
+
+static rboolean
+r_test_oom_fails (void)
+{
+  if (g__test_oom_left > 0) {
+    g__test_oom_left--;
+    return FALSE;
+  }
+
+  return g__test_oom_failed++ == 0 || !g__test_oom_once;
+}
+
+static rpointer
+r_test_oom_malloc (rsize size)
+{
+  return r_test_oom_fails () ? NULL : r_test_oom_count (g__test_oom_sys.malloc (size));
+}
+
+static rpointer
+r_test_oom_calloc (rsize count, rsize size)
+{
+  return r_test_oom_fails () ? NULL : r_test_oom_count (g__test_oom_sys.calloc (count, size));
+}
+
+static void
+r_test_oom_free (rpointer ptr)
+{
+  if (ptr != NULL)
+    g__test_oom_live--;
+  g__test_oom_sys.free (ptr);
+}
+
+static RBuffer *
+r_test_oom_new_alloc (RBuffer * buf)
+{
+  RBuffer * ret;
+  RMemAllocationParams params = { R_MEM_FLAG_ZERO_PREFIXED | R_MEM_FLAG_ZERO_PADDED, 0x3f, 16, 16 };
+  ruint8 data[R_TEST_OOM_SIZE];
+
+  if ((ret = r_buffer_new_alloc (NULL, sizeof (data), &params)) != NULL) {
+    r_buffer_extract (buf, 0, data, sizeof (data));
+    r_buffer_fill (ret, 0, data, sizeof (data));
+  }
+
+  return ret;
+}
+
+static RBuffer *
+r_test_oom_new_dup (RBuffer * buf)
+{
+  ruint8 data[R_TEST_OOM_SIZE];
+
+  r_buffer_extract (buf, 0, data, sizeof (data));
+  return r_buffer_new_dup (data, sizeof (data));
+}
+
+static RBuffer *
+r_test_oom_copy (RBuffer * buf)
+{
+  return r_buffer_copy (buf, 0, -1);
+}
+
+static RBuffer *
+r_test_oom_view (RBuffer * buf)
+{
+  return r_buffer_view (buf, 0, -1);
+}
+
+static RBuffer *
+r_test_oom_map (RBuffer * buf)
+{
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+
+  if (!r_buffer_map (buf, &info, R_MEM_MAP_READ))
+    return NULL;
+
+  r_buffer_unmap (buf, &info);
+  return r_buffer_ref (buf);
+}
+
+static RBuffer *
+r_test_oom_replace_in_segment (RBuffer * buf, ruint idx)
+{
+  RBuffer * from, * ret;
+  rsize offset = idx * R_TEST_OOM_SEGSIZE + 1;
+
+  if ((from = r_buffer_view (buf, offset, 1)) == NULL)
+    return NULL;
+  ret = r_buffer_replace_byte_range (buf, offset, 1, from);
+  r_buffer_unref (from);
+
+  return ret;
+}
+
+/* The segments after the split one don't fit. */
+static RBuffer *
+r_test_oom_replace_first (RBuffer * buf)
+{
+  return r_test_oom_replace_in_segment (buf, 0);
+}
+
+/* The rest of the split segment is the first that doesn't fit. */
+static RBuffer *
+r_test_oom_replace_near_end (RBuffer * buf)
+{
+  return r_test_oom_replace_in_segment (buf, R_TEST_OOM_SEGMENTS - 2);
+}
+
+static const RTestOomFunc g__test_oom_funcs[] = {
+  r_test_oom_new_alloc,
+  r_test_oom_new_dup,
+  r_test_oom_copy,
+  r_test_oom_view,
+  r_test_oom_map,
+  r_test_oom_replace_first,
+  r_test_oom_replace_near_end,
+};
+
+static const rboolean g__test_oom_onces[] = { FALSE, TRUE };
+
+RTEST_LOOP (rbuffer, out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (g__test_oom_funcs) * R_N_ELEMENTS (g__test_oom_onces))
+{
+  RTestOomFunc func = g__test_oom_funcs[__i / R_N_ELEMENTS (g__test_oom_onces)];
+  RMemVTable hook;
+  ruint8 data[R_TEST_OOM_SIZE];
+  ruint i, n, failed;
+
+  for (i = 0; i < sizeof (data); i++)
+    data[i] = (ruint8)i;
+
+  r_mem_get_vtable (&g__test_oom_sys);
+  hook = g__test_oom_sys;
+  hook.malloc = r_test_oom_malloc;
+  hook.calloc = r_test_oom_calloc;
+  hook.free = r_test_oom_free;
+  g__test_oom_once = g__test_oom_onces[__i % R_N_ELEMENTS (g__test_oom_onces)];
+
+  n = 0;
+  do {
+    RBuffer * buf, * ret;
+    RMem * mem;
+    rboolean input, output;
+
+    g__test_oom_live = 0;
+    g__test_oom_left = RUINT_MAX;
+    r_mem_set_vtable (&hook);
+
+    r_assert_cmpptr ((buf = r_buffer_new ()), !=, NULL);
+    for (i = 0; i < R_TEST_OOM_SEGMENTS; i++) {
+      r_assert_cmpptr ((mem = r_mem_new_take (R_MEM_FLAG_NONE,
+              r_memdup (&data[i * R_TEST_OOM_SEGSIZE], R_TEST_OOM_SEGSIZE),
+              R_TEST_OOM_SEGSIZE, R_TEST_OOM_SEGSIZE, 0)), !=, NULL);
+      r_assert (r_buffer_mem_append (buf, mem));
+      r_mem_unref (mem);
+    }
+
+    g__test_oom_failed = 0;
+    g__test_oom_left = n++;
+    ret = func (buf);
+    g__test_oom_left = RUINT_MAX;
+    failed = g__test_oom_failed;
+
+    input = r_buffer_get_size (buf) == sizeof (data) &&
+      r_buffer_memcmp (buf, 0, data, sizeof (data)) == 0;
+    output = ret != NULL && r_buffer_get_size (ret) == sizeof (data) &&
+      r_buffer_memcmp (ret, 0, data, sizeof (data)) == 0;
+    if (ret != NULL)
+      r_buffer_unref (ret);
+    r_buffer_unref (buf);
+    r_mem_set_vtable (&g__test_oom_sys);
+
+    r_assert (input);
+    if (failed > 0)
+      r_assert_cmpptr (ret, ==, NULL);
+    else
+      r_assert (output);
+    r_assert_cmpint (g__test_oom_live, ==, 0);
+  } while (failed > 0);
+
+  r_assert_cmpuint (n, >, 1);
+}
+RTEST_END;

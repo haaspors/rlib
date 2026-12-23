@@ -102,7 +102,8 @@ r_buffer_view (RBuffer * from, rsize offset, rssize size)
   if (r_buffer_mem_find (from, offset, size, &i, &c, &o, &s)) {
     RMem * mem;
 
-    ret = r_buffer_new ();
+    if ((ret = r_buffer_new ()) == NULL)
+      return NULL;
 
     if (c > 1) {
       if ((mem = r_mem_view (from->mem[i++], o, -1)) != NULL) {
@@ -148,7 +149,8 @@ r_buffer_copy (RBuffer * from, rsize offset, rssize size)
   if (r_buffer_mem_find (from, offset, size, &i, &c, &o, &s)) {
     RMem * mem;
 
-    ret = r_buffer_new ();
+    if ((ret = r_buffer_new ()) == NULL)
+      return NULL;
 
     if (c > 1) {
       if ((mem = r_mem_copy (from->mem[i++], o, -1)) != NULL) {
@@ -624,14 +626,19 @@ r_buffer_replace_byte_range (RBuffer * buffer, rsize offset, rssize size,
 
       if (i < buffer->mem_count) {
         if (skip > 0) {
+          rboolean appended;
           if ((mem = r_mem_view (buffer->mem[i++], skip, -1)) == NULL)
             goto error;
-          r_buffer_mem_append (ret, mem);
+          appended = r_buffer_mem_append (ret, mem);
           r_mem_unref (mem);
+          if (!appended)
+            goto error;
         }
 
-        for (; i < buffer->mem_count; i++)
-          r_buffer_mem_append (ret, buffer->mem[i]);
+        for (; i < buffer->mem_count; i++) {
+          if (!r_buffer_mem_append (ret, buffer->mem[i]))
+            goto error;
+        }
       }
     }
   }
