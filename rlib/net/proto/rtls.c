@@ -24,6 +24,7 @@
 
 #include <rlib/rtime.h>
 
+#include <rlib/crypto/rrsa.h>
 #include <rlib/crypto/rx509.h>
 #include <rlib/crypto/recc.h>
 #include <rlib/crypto/rxdh.h>
@@ -44,7 +45,7 @@ _r_parse_u48 (const ruint8 * ptr)
          ((ruint64)ptr[3] << 16) | ((ruint64)ptr[4] <<  8) | ((ruint64)ptr[5]);
 }
 
-rboolean
+static rboolean
 r_tls_sign_scheme_to_md (RTLSSignatureScheme scheme, RMsgDigestType * md)
 {
   switch (scheme) {
@@ -73,12 +74,13 @@ r_tls_sign_scheme_to_md (RTLSSignatureScheme scheme, RMsgDigestType * md)
   }
 }
 
-RTLSSignatureScheme
-r_tls_sign_scheme_for_key (const RCryptoKey * key)
+static RTLSSignatureScheme
+r_tls_sign_scheme_for_key (const RCryptoKey * key, rboolean tls13)
 {
   switch (r_crypto_key_get_algo (key)) {
+    case R_CRYPTO_ALGO_RSA:
+      return tls13 ? R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 : R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256;
     case R_CRYPTO_ALGO_ECDSA:
-      /* The ECDSA schemes bind the curve to a digest (RFC 8446 4.2.3). */
       switch (r_ecc_key_get_curve (key)) {
         case R_ECURVE_ID_SECP384R1: return R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384;
         case R_ECURVE_ID_SECP521R1: return R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512;
@@ -89,8 +91,154 @@ r_tls_sign_scheme_for_key (const RCryptoKey * key)
     case R_CRYPTO_ALGO_ED448:
       return R_TLS_SIGN_SCHEME_ED448;
     default:
-      return R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256;
+      return R_TLS_SIGN_SCHEME_NONE;
   }
+}
+
+static rboolean
+r_tls_sign_scheme_fits_key (RTLSSignatureScheme scheme, const RCryptoKey * key, rboolean tls13)
+{
+  RCryptoAlgorithm algo = r_crypto_key_get_algo (key);
+
+  switch (scheme) {
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512:
+      return algo == R_CRYPTO_ALGO_RSA && !tls13;
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA512:
+      return algo == R_CRYPTO_ALGO_RSA;
+    case R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256:
+      return algo == R_CRYPTO_ALGO_ECDSA &&
+          (!tls13 || r_ecc_key_get_curve (key) == R_ECURVE_ID_SECP256R1);
+    case R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384:
+      return algo == R_CRYPTO_ALGO_ECDSA &&
+          (!tls13 || r_ecc_key_get_curve (key) == R_ECURVE_ID_SECP384R1);
+    case R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512:
+      return algo == R_CRYPTO_ALGO_ECDSA &&
+          (!tls13 || r_ecc_key_get_curve (key) == R_ECURVE_ID_SECP521R1);
+    case R_TLS_SIGN_SCHEME_ED25519:
+      return algo == R_CRYPTO_ALGO_ED25519;
+    case R_TLS_SIGN_SCHEME_ED448:
+      return algo == R_CRYPTO_ALGO_ED448;
+    default:
+      return FALSE;
+  }
+}
+
+RTLSSignatureScheme
+r_tls_sign_scheme_choose (const RCryptoKey * key, rboolean tls13,
+    const ruint8 * list, rsize count)
+{
+  RTLSSignatureScheme scheme, best = r_tls_sign_scheme_for_key (key, tls13);
+  rsize i;
+
+  if (list == NULL)
+    return best;
+
+  for (i = 0; i < count; i++) {
+    if ((RTLSSignatureScheme) r_load_be16 (list + i * sizeof (ruint16)) == best)
+      return best;
+  }
+  for (i = 0; i < count; i++) {
+    scheme = (RTLSSignatureScheme) r_load_be16 (list + i * sizeof (ruint16));
+    if (r_tls_sign_scheme_fits_key (scheme, key, tls13))
+      return scheme;
+  }
+
+  return R_TLS_SIGN_SCHEME_NONE;
+}
+
+/* Replace @data with its hash, unless @scheme signs the data itself: PureEdDSA does. */
+static RTLSError
+r_tls_sign_scheme_digest (RTLSSignatureScheme scheme, RMsgDigestType * mdtype,
+    const ruint8 ** data, rsize * size, ruint8 digest[64])
+{
+  RMsgDigest * md;
+  rsize dlen;
+  rboolean ok;
+
+  if (!r_tls_sign_scheme_to_md (scheme, mdtype))
+    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  if (*mdtype == R_MSG_DIGEST_TYPE_NONE)
+    return R_TLS_ERROR_OK;
+
+  if ((md = r_msg_digest_new (*mdtype)) == NULL)
+    return R_TLS_ERROR_OOM;
+  dlen = r_msg_digest_size (md);
+  ok = r_msg_digest_update (md, *data, *size) &&
+      r_msg_digest_get_data (md, digest, dlen, NULL);
+  r_msg_digest_free (md);
+  *data = digest;
+  *size = dlen;
+
+  return ok ? R_TLS_ERROR_OK : R_TLS_ERROR_HANDSHAKE_FAILURE;
+}
+
+/* The padding goes by the scheme, whatever is set on the key. */
+RTLSError
+r_tls_sign (const RCryptoKey * key, RPrng * prng, RTLSSignatureScheme scheme,
+    const ruint8 * data, rsize size, ruint8 * sig, rsize * sigsize)
+{
+  ruint8 digest[64];
+  RMsgDigestType md;
+  RCryptoResult res;
+  RTLSError err;
+
+  if ((err = r_tls_sign_scheme_digest (scheme, &md, &data, &size, digest)) != R_TLS_ERROR_OK)
+    return err;
+
+  switch (scheme) {
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA512:
+      res = r_rsa_pss_sign_hash (key, prng, md, data, size, sig, sigsize);
+      break;
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512:
+      res = r_rsa_pkcs1v1_5_sign_msg_hash (key, prng, md, data, size, sig, sigsize);
+      break;
+    default:
+      res = r_crypto_key_sign (key, prng, md, data, size, sig, sigsize);
+      break;
+  }
+
+  return res == R_CRYPTO_OK ? R_TLS_ERROR_OK : R_TLS_ERROR_HANDSHAKE_FAILURE;
+}
+
+RTLSError
+r_tls_verify (const RCryptoKey * key, rboolean tls13, RTLSSignatureScheme scheme,
+    const ruint8 * data, rsize size, const ruint8 * sig, rsize sigsize)
+{
+  ruint8 digest[64];
+  RMsgDigestType md;
+  RCryptoResult res;
+  RTLSError err;
+
+  if (!r_tls_sign_scheme_fits_key (scheme, key, tls13))
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  if ((err = r_tls_sign_scheme_digest (scheme, &md, &data, &size, digest)) != R_TLS_ERROR_OK)
+    return err;
+
+  switch (scheme) {
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA512:
+      res = r_rsa_pss_verify_hash (key, md, data, size, sig, sigsize);
+      break;
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512:
+      res = r_rsa_pkcs1v1_5_verify_msg_with_hash (key, md, data, size, sig, sigsize);
+      break;
+    default:
+      res = r_crypto_key_verify (key, md, data, size, sig, sigsize);
+      break;
+  }
+
+  return res == R_CRYPTO_OK ? R_TLS_ERROR_OK : R_TLS_ERROR_HS_VERIFICATION_FAILED;
 }
 
 rboolean

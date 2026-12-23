@@ -26,6 +26,34 @@
 
 #include <stdarg.h>
 
+void
+r_tls_hs_messages_add (RTLSHsMessages * msgs, const ruint8 * msg, rsize size)
+{
+  if (!msgs->keep)
+    return;
+
+  if (size > msgs->alloc - msgs->size) {
+    rsize alloc = MAX (2 * msgs->alloc, msgs->size + size);
+    ruint8 * data;
+
+    if ((data = r_realloc (msgs->data, alloc)) == NULL) {
+      r_tls_hs_messages_clear (msgs);
+      return;
+    }
+    msgs->data = data;
+    msgs->alloc = alloc;
+  }
+  r_memcpy (msgs->data + msgs->size, msg, size);
+  msgs->size += size;
+}
+
+void
+r_tls_hs_messages_clear (RTLSHsMessages * msgs)
+{
+  r_free (msgs->data);
+  r_memset (msgs, 0, sizeof (RTLSHsMessages));
+}
+
 rboolean
 r_tls_prf_and_hash_for (RMsgDigestType hash, RTLSPrfFunc * prf, RMsgDigest ** hshash)
 {
