@@ -59,22 +59,23 @@ r_asn1_der_parse_length (const ruint8 * ptr, rsize * lensize, rsize * ret)
 static RAsn1DecoderStatus
 r_asn1_der_tlv_init (RAsn1BinTLV * tlv, const ruint8 * start, rsize size)
 {
-  rsize lensize;
+  rsize lensize, len;
   RAsn1DecoderStatus ret;
 
   if (size < 2)
     return R_ASN1_DECODER_OVERFLOW;
 
   lensize = size - 1;
-  if ((ret = r_asn1_der_parse_length (start + 1, &lensize, &tlv->len)) ==
+  if ((ret = r_asn1_der_parse_length (start + 1, &lensize, &len)) ==
       R_ASN1_DECODER_OK) {
     /* The declared content length must fit in the surrounding buffer.
      * Compare via subtraction so pointer/size arithmetic can't overflow
      * on adversarial lengths (e.g. 2^64 - 1 from a fabricated long-form
      * length octet). */
-    if (1 + lensize > size || tlv->len > size - 1 - lensize)
+    if (1 + lensize > size || len > size - 1 - lensize)
       return R_ASN1_DECODER_OVERFLOW;
     tlv->start = start;
+    tlv->len = len;
     tlv->value = start + 1 + lensize;
   }
   return ret;

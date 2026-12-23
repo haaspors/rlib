@@ -398,3 +398,24 @@ RTEST (rasn1ber, length_long_form_truncated, RTEST_FAST)
 }
 RTEST_END;
 
+
+/* What contains the last element is longer than what there is, as is that element. */
+RTEST (rasn1ber, out_of_element_past_the_end, RTEST_FAST)
+{
+  static const ruint8 encoded[] = { 0x30, 0x80, 0x7f, 0x80, 0x00, 0x00, 0x02, 0x04 };
+  ruint8 * heap;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+  r_assert_cmpptr ((heap = r_memdup (encoded, sizeof (encoded))), !=, NULL);
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_BER, heap, sizeof (encoded))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_OVERFLOW);
+  r_assert_cmpptr (tlv.value + tlv.len, <=, heap + sizeof (encoded));
+  r_asn1_bin_decoder_out (dec, &tlv);
+  r_asn1_bin_decoder_unref (dec);
+  r_free (heap);
+}
+RTEST_END;

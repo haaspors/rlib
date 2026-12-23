@@ -857,3 +857,36 @@ RTEST (rasn1der, parse_string_bmp_universal, RTEST_FAST)
 }
 RTEST_END;
 
+
+RTEST (rasn1der, tlv_kept_when_length_does_not_fit, RTEST_FAST)
+{
+  static const ruint8 encoded[] = { 0x02, 0x01, 0x2a, 0x02, 0x84, 0x7f, 0xff, 0xff, 0xff };
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, encoded, sizeof (encoded))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OVERFLOW);
+  r_assert_cmpptr (tlv.start, ==, encoded);
+  r_assert_cmpptr (tlv.value, ==, encoded + 2);
+  r_assert_cmpuint (tlv.len, ==, 1);
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;
+
+RTEST (rasn1der, no_id_at_the_end, RTEST_FAST)
+{
+  static const ruint8 encoded[] = { 0x02, 0x01, 0x2a };
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, encoded, sizeof (encoded))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert (R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_INTEGER));
+  r_assert (R_ASN1_BIN_TLV_ID_IS_TAG (&tlv, R_ASN1_ID_INTEGER));
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_EOS);
+  r_assert (!R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_EOC));
+  r_assert (!R_ASN1_BIN_TLV_ID_IS_TAG (&tlv, R_ASN1_ID_EOC));
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;

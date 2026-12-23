@@ -156,11 +156,12 @@ typedef enum {
 
 /* ASN.1 binary Type-Length-Value */
 #define R_ASN1_BIN_TLV_INIT           { NULL, 0, NULL }
-#define R_ASN1_BIN_TLV_ID_CLASS(tlv)  (*(tlv)->start & R_ASN1_ID_CLASS_MASK)
-#define R_ASN1_BIN_TLV_ID_PC(tlv)     (*(tlv)->start & R_ASN1_ID_PC_MASK)
-#define R_ASN1_BIN_TLV_ID_TAG(tlv)    (*(tlv)->start & R_ASN1_ID_TAG_MASK)
-#define R_ASN1_BIN_TLV_IS_ID(tlv, tag)(*(tlv)->start == (tag))
-#define R_ASN1_BIN_TLV_ID_IS_TAG(tlv, tag)  (R_ASN1_BIN_TLV_ID_TAG (tlv) == (tag))
+/* At the end of the data there is no TLV: these are 0 then, and the tests below FALSE. */
+#define R_ASN1_BIN_TLV_ID_CLASS(tlv)  ((tlv)->start != NULL ? *(tlv)->start & R_ASN1_ID_CLASS_MASK : 0)
+#define R_ASN1_BIN_TLV_ID_PC(tlv)     ((tlv)->start != NULL ? *(tlv)->start & R_ASN1_ID_PC_MASK : 0)
+#define R_ASN1_BIN_TLV_ID_TAG(tlv)    ((tlv)->start != NULL ? *(tlv)->start & R_ASN1_ID_TAG_MASK : 0)
+#define R_ASN1_BIN_TLV_IS_ID(tlv, tag)      ((tlv)->start != NULL && *(tlv)->start == (tag))
+#define R_ASN1_BIN_TLV_ID_IS_TAG(tlv, tag)  ((tlv)->start != NULL && R_ASN1_BIN_TLV_ID_TAG (tlv) == (tag))
 
 /**
  * @brief One ASN.1 Tag-Length-Value record located inside the

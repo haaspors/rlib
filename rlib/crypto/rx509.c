@@ -628,7 +628,8 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec)
             ver < R_X509_VERSION_V1 || ver > R_X509_VERSION_SUPPORTED)
           goto beach;
         cert->version = ver;
-        r_asn1_bin_decoder_out (dec, &tlv);
+        if (r_asn1_bin_decoder_out (dec, &tlv) != R_ASN1_DECODER_OK)
+          goto beach;
       } else {
         cert->version = R_X509_VERSION_V1; /* Default value*/
       }
