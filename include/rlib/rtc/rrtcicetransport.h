@@ -95,7 +95,15 @@ R_API RRtcError r_rtc_ice_transport_start (RRtcIceTransport * ice, REvLoop * loo
  */
 R_API RRtcError r_rtc_ice_transport_close (RRtcIceTransport * ice);
 
-/** @brief The transport's current ICE connectivity state (@ref RRtcIceState). */
+/**
+ * @brief The transport's current ICE connectivity state (@ref RRtcIceState).
+ *
+ * A transport connected over TCP is disconnected when it loses the connection,
+ * and nothing can be sent. With an active candidate it dials the peer again,
+ * and fails if several attempts don't work; with a passive one it waits for the
+ * peer to dial. It is connected again once a check over the new connection
+ * has succeeded.
+ */
 R_API RRtcIceState r_rtc_ice_transport_get_state (const RRtcIceTransport * ice);
 
 /**
