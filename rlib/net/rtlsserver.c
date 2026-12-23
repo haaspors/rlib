@@ -196,6 +196,7 @@ struct RTLSServer {
   rboolean ph_auth_pending;             /* a post-handshake CertificateRequest is outstanding */
 
   RBuffer * inbuf;
+  RTLSHsReassembler hsreasm;            /* a TLS handshake message in several records */
   RQueue qsend;
   RQueue deferred13;                    /* DTLS 1.3 next-epoch records awaiting keys */
 };
@@ -283,6 +284,7 @@ r_tls_server_free (RTLSServer * server)
   r_free (server->server.fixediv);
   r_msg_digest_free (server->hshash);
   r_tls_hs_messages_clear (&server->hsmsgs);
+  r_tls_hs_reassembler_clear (&server->hsreasm);
   r_dtls13_reassembler_free (server->reasm13);
 
   if (server->inbuf != NULL)
@@ -4549,7 +4551,7 @@ r_tls_server_takes_plaintext13 (const RTLSServer * server, const RTLSParser * pa
       (server->early13_draining || server->rk_read.seq == 0);
 }
 
-/* Hand each handshake message of a record to the state that takes it. */
+/* Hand each handshake message that a record ends to the state that takes it. */
 static RTLSError
 r_tls_server_recv_handshake (RTLSServer * server, const RTLSParser * parser,
     const RTLSServerStateFunc * statefuncs)
@@ -4559,7 +4561,15 @@ r_tls_server_recv_handshake (RTLSServer * server, const RTLSParser * parser,
   RTLSError err;
 
   do {
-    r_tls_parser_handshake_at (parser, &off, &msg);
+    if (r_tls_parser_is_dtls (parser)) {
+      r_tls_parser_handshake_at (parser, &off, &msg);
+    } else if ((err = r_tls_hs_reassembler_next (&server->hsreasm, parser, &off, &msg)) != R_TLS_ERROR_OK) {
+      if (err == R_TLS_ERROR_BUF_TOO_SMALL)     /* the rest is still to come */
+        return R_TLS_ERROR_OK;
+      r_tls_server_send_alert (server, err == R_TLS_ERROR_OOM ?
+          R_TLS_ALERT_TYPE_INTERNAL_ERROR : R_TLS_ALERT_TYPE_DECODE_ERROR);
+      return err;
+    }
     do {
       err = statefuncs[server->state] (server, &msg);
     } while (err == R_TLS_ERROR_NOT_NEEDED);
@@ -4944,6 +4954,10 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
       err = r_tls_server_dtls13_handshake (server, &parser, statefuncs);
     } else if (parser.content == R_TLS_CONTENT_TYPE_HANDSHAKE) {
       err = r_tls_server_recv_handshake (server, &parser, statefuncs);
+    } else if (server->hsreasm.size > 0) {
+      /* Nothing can come between the records of a message (RFC 8446 5.1). */
+      r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+      err = R_TLS_ERROR_WRONG_TYPE;
     } else {
       do {
         err = statefuncs[server->state] (server, &parser);
