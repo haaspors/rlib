@@ -24,6 +24,7 @@
 
 #include <rlib/rtypes.h>
 
+#include <rlib/crypto/rhmac.h>
 #include <rlib/crypto/rkey.h>
 #include <rlib/crypto/rcert.h>
 #include <rlib/crypto/rcipher.h>
@@ -89,6 +90,16 @@ struct RCryptoCert {
 /* A digest that goes on from where md is. */
 R_API_HIDDEN RMsgDigest * r_msg_digest_dup (const RMsgDigest * md);
 
+#define R_HMAC_MAX_SIZE       64
+#define R_HMAC_TLS_HDR_SIZE   13
+
+/* The HMAC of the 13 bytes of header and the size bytes of data, in a time
+ * that doesn't tell size. Only the total size of the data, the MAC and at
+ * least one byte of padding after it is public. For SHA-1 and SHA-2, with a
+ * key that isn't longer than the digest's block. */
+R_API_HIDDEN rboolean r_hmac_tls_cbc (RHmac * hmac, const ruint8 * header,
+    const ruint8 * data, rsize size, rsize total, ruint8 * out);
+
 R_API_HIDDEN void r_crypto_key_destroy (RCryptoKey * key);
 /* A DSA private key from its domain parameters and x alone; y is computed.
  * Returns NULL unless x is in [1, q-1]. */
@@ -134,6 +145,16 @@ R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_aes_256_ccm;
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_chacha20;
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_chacha20_poly1305;
 
+/* Hides from the compiler that v is a mask, or it may branch on it. */
+static inline ruint32
+r_ct_u32_barrier (ruint32 v)
+{
+#if defined (__GNUC__)
+  __asm__ ("" : "+r" (v));
+#endif
+  return v;
+}
+
 /* Branchless u32 equality: 0xFFFFFFFF if a == b, 0 otherwise.
  *
  *   x = a ^ b           is zero iff a == b
@@ -147,7 +168,15 @@ static inline ruint32
 r_ct_u32_eq (ruint32 a, ruint32 b)
 {
   ruint32 x = a ^ b;
-  return (((x | ((~x) + 1u)) >> 31) - 1u);
+  return r_ct_u32_barrier (((x | ((~x) + 1u)) >> 31) - 1u);
+}
+
+/* Branchless u32 comparison: 0xFFFFFFFF if a < b, 0 otherwise. The top bit
+ * of a - b is the borrow, unless the top bits of a and b differ. */
+static inline ruint32
+r_ct_u32_lt (ruint32 a, ruint32 b)
+{
+  return r_ct_u32_barrier (0u - ((a ^ ((a ^ b) | ((a - b) ^ b))) >> 31));
 }
 
 /* Same shape, treating a single byte as a 32-bit value for mask

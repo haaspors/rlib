@@ -17,6 +17,7 @@
  */
 #include "config.h"
 #include "../rcrypto-backend-private.h"
+#include "../rcrypto-private.h"
 
 #include <rlib/rmem.h>
 
@@ -26,6 +27,7 @@
 typedef struct {
   RMsgDigest * inner;
   RMsgDigest * outer;
+  RMsgDigestType type;
   rsize blocksize;
   ruint8 keyblock[R_HMAC_BUILTIN_MAX_BLOCK];
 } RHmacBuiltin;
@@ -39,6 +41,7 @@ r_hmac_builtin_setup (rpointer state, RMsgDigestType type, rconstpointer key,
   if ((s->inner = r_msg_digest_new (type)) == NULL ||
       (s->outer = r_msg_digest_new (type)) == NULL)
     return FALSE;
+  s->type = type;
   s->blocksize = r_msg_digest_blocksize (s->inner);
   if (s->blocksize == 0 || s->blocksize > sizeof (s->keyblock))
     return FALSE;
@@ -92,6 +95,93 @@ r_hmac_builtin_final (rpointer state, ruint8 * out, rsize size)
     r_msg_digest_get_data (s->outer, out, size, NULL);
 }
 
+/* Where the digest's message ends is a secret, so every block it can end in
+ * is made and hashed as if it did, and the state after the right one is
+ * picked with a mask. */
+static rboolean
+r_hmac_builtin_tls_cbc (rconstpointer state, const ruint8 * header,
+    const ruint8 * data, rsize size, rsize total, ruint8 * out, rsize outsize)
+{
+  const RHmacBuiltin * s = state;
+  const RMsgDigestOps * ops = r_msg_digest_builtin_ops (s->type);
+  const rsize blocksize = s->blocksize;
+  ruint8 block[128], inner[R_HMAC_MAX_SIZE] = { 0 }, digest[R_HMAC_MAX_SIZE];
+  rsize min, max, lensize, i, j, blocks;
+  ruint32 end, last, bits;
+  ruint shift;
+  rpointer md;
+  rboolean ok;
+
+  switch (s->type) {
+    case R_MSG_DIGEST_TYPE_SHA1:
+    case R_MSG_DIGEST_TYPE_SHA224:
+    case R_MSG_DIGEST_TYPE_SHA256:
+      shift = 6;
+      break;
+    case R_MSG_DIGEST_TYPE_SHA384:
+    case R_MSG_DIGEST_TYPE_SHA512:
+      shift = 7;
+      break;
+    default:
+      return FALSE;
+  }
+  lensize = blocksize / 8;
+
+  /* The most and least there can be of header and data, given 1 to 256 bytes
+   * of padding. The whole blocks in the least are hashed as usual. */
+  max = R_HMAC_TLS_HDR_SIZE + total - outsize - 1;
+  min = R_HMAC_TLS_HDR_SIZE;
+  if (max > min + 255)
+    min = max - 255;
+  min = (min >> shift) << shift;
+
+  md = r_alloca (ops->statesize);
+  for (i = 0; i < blocksize; i++)
+    block[i] = s->keyblock[i] ^ 0x36;
+  ok = ops->init (md) && ops->update (md, block, blocksize);
+  if (min > 0) {
+    ok = ok && ops->update (md, header, R_HMAC_TLS_HDR_SIZE) &&
+      ops->update (md, data, min - R_HMAC_TLS_HDR_SIZE);
+  }
+
+  end = (ruint32) (R_HMAC_TLS_HDR_SIZE + size - min);
+  last = (end + (ruint32) lensize) >> shift;
+  bits = (ruint32) (blocksize + R_HMAC_TLS_HDR_SIZE + size) * 8;
+  blocks = ((max - min + lensize) >> shift) + 1;
+  for (i = 0; i < blocks; i++) {
+    ruint32 is_last = r_ct_u32_eq ((ruint32) i, last);
+
+    for (j = 0; j < blocksize; j++) {
+      rsize pos = (i << shift) + j, idx = min + pos;
+      ruint32 v = 0;
+
+      if (idx < max)
+        v = (idx < R_HMAC_TLS_HDR_SIZE) ? header[idx] : data[idx - R_HMAC_TLS_HDR_SIZE];
+      v = (v & r_ct_u32_lt ((ruint32) pos, end)) |
+        (0x80 & r_ct_u32_eq ((ruint32) pos, end));
+      if (j >= blocksize - sizeof (ruint32))
+        v |= (bits >> (8 * (blocksize - 1 - j))) & is_last;
+      block[j] = (ruint8) v;
+    }
+    ok = ok && ops->update (md, block, blocksize) &&
+      ops->get (md, digest, sizeof (digest), NULL);
+    for (j = 0; j < outsize; j++)
+      inner[j] |= (ruint8) (digest[j] & is_last);
+  }
+
+  for (i = 0; i < blocksize; i++)
+    block[i] = s->keyblock[i] ^ 0x5c;
+  ok = ok && ops->init (md) && ops->update (md, block, blocksize) &&
+    ops->update (md, inner, outsize) && ops->final (md) &&
+    ops->get (md, out, outsize, NULL);
+
+  r_memclear_secure (md, ops->statesize);
+  r_memclear_secure (block, sizeof (block));
+  r_memclear_secure (inner, sizeof (inner));
+  r_memclear_secure (digest, sizeof (digest));
+  return ok;
+}
+
 static void
 r_hmac_builtin_clear (rpointer state)
 {
@@ -107,6 +197,7 @@ static const RHmacOps r_hmac_builtin = {
   r_hmac_builtin_init,
   r_hmac_builtin_update,
   r_hmac_builtin_final,
+  r_hmac_builtin_tls_cbc,
   r_hmac_builtin_clear,
 };
 

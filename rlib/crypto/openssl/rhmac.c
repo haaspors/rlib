@@ -17,6 +17,7 @@
  */
 #include "config.h"
 #include "rossl-private.h"
+#include "../rcrypto-private.h"
 
 #include <openssl/core_names.h>
 
@@ -82,6 +83,31 @@ r_ossl_hmac_final (rpointer state, ruint8 * out, rsize size)
     len == size;
 }
 
+/* Given the total size, the MAC takes the header and the data as one update
+ * each. The size stays set, so that is done on a copy. */
+static rboolean
+r_ossl_hmac_tls_cbc (rconstpointer state, const ruint8 * header,
+    const ruint8 * data, rsize size, rsize total, ruint8 * out, rsize outsize)
+{
+  EVP_MAC_CTX * ctx;
+  OSSL_PARAM params[2];
+  size_t maxsize = total, len = 0;
+  rboolean ok;
+
+  params[0] = OSSL_PARAM_construct_size_t (OSSL_MAC_PARAM_TLS_DATA_SIZE, &maxsize);
+  params[1] = OSSL_PARAM_construct_end ();
+
+  ERR_set_mark ();
+  ok = (ctx = EVP_MAC_CTX_dup (((const ROsslHmac *) state)->ctx)) != NULL &&
+    EVP_MAC_CTX_set_params (ctx, params) == 1 &&
+    EVP_MAC_update (ctx, header, R_HMAC_TLS_HDR_SIZE) == 1 &&
+    EVP_MAC_update (ctx, data, size) == 1 &&
+    EVP_MAC_final (ctx, out, &len, outsize) == 1 && len == outsize;
+  EVP_MAC_CTX_free (ctx);
+  r_ossl_err_discard ();
+  return ok;
+}
+
 static void
 r_ossl_hmac_clear (rpointer state)
 {
@@ -94,6 +120,7 @@ static const RHmacOps r_ossl_hmac = {
   r_ossl_hmac_init,
   r_ossl_hmac_update,
   r_ossl_hmac_final,
+  r_ossl_hmac_tls_cbc,
   r_ossl_hmac_clear,
 };
 

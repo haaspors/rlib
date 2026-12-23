@@ -1744,6 +1744,197 @@ RTEST_LOOP (rtls, parse_empty_handshake, RTEST_FAST, 0, R_N_ELEMENTS (r_test_emp
   r_tls_parser_clear (&parser);
 }
 RTEST_END;
+
+/* A TLS or DTLS 1.2 record of size bytes, sealed with AES-CBC and padding
+ * bytes of padding. The byte flip from the end of what is encrypted is changed
+ * after the MAC is made, unless flip is 0. */
+static rsize
+r_test_tls_cbc_record (ruint8 * rec, const RCryptoCipher * cipher, RHmac * hmac,
+    rboolean dtls, rboolean etm, rsize size, rsize padding, rsize flip)
+{
+  rsize hdrsize = dtls ? R_DTLS_RECORD_HDR_SIZE : R_TLS_RECORD_HDR_SIZE;
+  rsize macsize = r_hmac_size (hmac), ivsize = cipher->info->ivsize, n, i;
+  ruint16 version = dtls ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_TLS_1_2;
+  ruint8 header[13] = { 0 }, iv[16], * p = rec + hdrsize;
+
+  r_memset (rec, 0, hdrsize);
+  header[8] = rec[0] = R_TLS_CONTENT_TYPE_APPLICATION_DATA;
+  r_store_be16 (rec + 1, version);
+  r_store_be16 (header + 9, version);
+  if (dtls)
+    header[1] = rec[4] = 1; /* epoch */
+
+  r_memset (iv, 0x1e, ivsize);
+  r_memcpy (p, iv, ivsize);
+  n = ivsize;
+  for (i = 0; i < size; i++)
+    p[n++] = (ruint8) (i * 7 + 3);
+  r_hmac_reset (hmac);
+  if (!etm) {
+    r_store_be16 (header + 11, (ruint16) size);
+    r_assert (r_hmac_update (hmac, header, sizeof (header)));
+    r_assert (r_hmac_update (hmac, p + ivsize, size));
+    r_assert (r_hmac_get_data (hmac, p + n, macsize, NULL));
+    n += macsize;
+  }
+  r_memset (p + n, (int) padding - 1, padding);
+  n += padding;
+  if (flip > 0)
+    p[n - flip] ^= 0x10;
+
+  r_assert_cmpuint ((n - ivsize) % ivsize, ==, 0);
+  r_assert_cmpint (r_crypto_cipher_encrypt (cipher, p + ivsize, n - ivsize,
+        p + ivsize, iv, ivsize), ==, R_CRYPTO_CIPHER_OK);
+  if (etm) {
+    r_store_be16 (header + 11, (ruint16) n);
+    r_assert (r_hmac_update (hmac, header, sizeof (header)));
+    r_assert (r_hmac_update (hmac, p, n));
+    r_assert (r_hmac_get_data (hmac, p + n, macsize, NULL));
+    n += macsize;
+  }
+  r_store_be16 (rec + hdrsize - 2, (ruint16) n);
+  return hdrsize + n;
+}
+
+static RTLSError
+r_test_tls_cbc_open (const ruint8 * rec, rsize recsize, const RCryptoCipher * cipher,
+    RHmac * hmac, rboolean etm, rsize size)
+{
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSError ret;
+  rsize i, bad = 0;
+
+  r_assert_cmpint (r_tls_parser_init (&parser, rec, recsize), ==, R_TLS_ERROR_OK);
+  if ((ret = r_tls_parser_decrypt (&parser, cipher, hmac, etm, NULL)) == R_TLS_ERROR_OK) {
+    r_assert_cmpuint (parser.fragment.size, ==, size);
+    for (i = 0; i < size; i++)
+      bad += parser.fragment.data[i] != (ruint8) (i * 7 + 3);
+    r_assert_cmpuint (bad, ==, 0);
+  }
+  r_tls_parser_clear (&parser);
+  return ret;
+}
+
+static const RMsgDigestType g__cbc_digests[] = {
+  R_MSG_DIGEST_TYPE_SHA1, R_MSG_DIGEST_TYPE_SHA224, R_MSG_DIGEST_TYPE_SHA256,
+  R_MSG_DIGEST_TYPE_SHA384, R_MSG_DIGEST_TYPE_SHA512,
+};
+
+/* Every length of padding that is allowed, after contents that end anywhere
+ * in a block of the digest. */
+RTEST_LOOP (rtls, cbc_padding_lengths, RTEST_FAST, 0, R_N_ELEMENTS (g__cbc_digests))
+{
+  static const ruint8 key[16] = { 0x0f }, mackey[32] = { 0x2d };
+  static const rsize offsets[] = { 0, 1000, 16384 - 140 };
+  ruint8 * rec = r_malloc (R_DTLS_RECORD_HDR_SIZE + 16 + 16384 + 64 + 256);
+  RCryptoCipher * cipher;
+  RHmac * hmac;
+  rsize i, j, size, padding;
+
+  r_assert_cmpptr (rec, !=, NULL);
+  r_assert_cmpptr ((cipher = r_cipher_aes_128_cbc_new (key)), !=, NULL);
+  r_assert_cmpptr ((hmac = r_hmac_new (g__cbc_digests[__i], mackey, sizeof (mackey))), !=, NULL);
+
+  for (i = 0; i < R_N_ELEMENTS (offsets); i++) {
+    for (j = 0; j <= 140; j += (i == 0) ? 1 : 9) {
+      size = offsets[i] + j;
+      for (padding = 16 - (size + r_hmac_size (hmac)) % 16; padding <= 256; padding += 16) {
+        rsize n = r_test_tls_cbc_record (rec, cipher, hmac, (padding & 16) != 0,
+            FALSE, size, padding, 0);
+        r_assert_cmpint (r_test_tls_cbc_open (rec, n, cipher, hmac, FALSE, size),
+            ==, R_TLS_ERROR_OK);
+      }
+    }
+  }
+
+  r_crypto_cipher_unref (cipher);
+  r_hmac_free (hmac);
+  r_free (rec);
+}
+RTEST_END;
+
+/* A wrong byte in the padding is refused wherever it is, and can't be told
+ * from one in the MAC. */
+RTEST_LOOP (rtls, cbc_junk_padding, RTEST_FAST, 0, 4)
+{
+  static const ruint8 key[16] = { 0x0f }, mackey[32] = { 0x2d };
+  static const rsize sizes[] = { 0, 1, 60, 300 };
+  rboolean dtls = (__i & 1) != 0, etm = (__i & 2) != 0;
+  RTLSError bad = etm ? R_TLS_ERROR_CORRUPT_RECORD : R_TLS_ERROR_INVALID_MAC;
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + 16 + 300 + 32 + 256];
+  RCryptoCipher * cipher;
+  RHmac * hmac;
+  rsize i, n, size, padding, flip, macsize;
+
+  r_assert_cmpptr ((cipher = r_cipher_aes_128_cbc_new (key)), !=, NULL);
+  r_assert_cmpptr ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_SHA256, mackey, sizeof (mackey))), !=, NULL);
+  macsize = etm ? 0 : r_hmac_size (hmac);
+
+  for (i = 0; i < R_N_ELEMENTS (sizes); i++) {
+    size = sizes[i];
+    for (padding = 16 - (size + macsize) % 16; padding <= 256; padding += 80) {
+      for (flip = 0; flip <= padding + macsize; flip++) {
+        n = r_test_tls_cbc_record (rec, cipher, hmac, dtls, etm, size, padding, flip);
+        r_assert_cmpint (r_test_tls_cbc_open (rec, n, cipher, hmac, etm, size),
+            ==, flip == 0 ? R_TLS_ERROR_OK : bad);
+      }
+    }
+  }
+
+  r_crypto_cipher_unref (cipher);
+  r_hmac_free (hmac);
+}
+RTEST_END;
+
+/* A record of one repeated byte, which also is all of its padding: there is
+ * room for less than that when the byte is large. */
+RTEST (rtls, cbc_padding_longer_than_record, RTEST_FAST)
+{
+  static const ruint8 key[16] = { 0x0f }, mackey[32] = { 0x2d };
+  ruint8 rec[R_TLS_RECORD_HDR_SIZE + 16 + 64], * ct = rec + R_TLS_RECORD_HDR_SIZE + 16;
+  RCryptoCipher * cipher;
+  RHmac * hmac;
+  rsize size, pad;
+
+  r_assert_cmpptr ((cipher = r_cipher_aes_128_cbc_new (key)), !=, NULL);
+  r_assert_cmpptr ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_SHA256, mackey, sizeof (mackey))), !=, NULL);
+
+  for (size = 16; size <= 64; size += 16) {
+    for (pad = 0; pad < 256; pad++) {
+      RTLSParser parser = R_TLS_PARSER_INIT;
+      ruint8 iv[16] = { 0 };
+
+      r_memclear (rec, sizeof (rec));
+      rec[0] = R_TLS_CONTENT_TYPE_APPLICATION_DATA;
+      r_store_be16 (rec + 1, R_TLS_VERSION_TLS_1_2);
+      r_store_be16 (rec + 3, (ruint16) (sizeof (iv) + size));
+      r_memset (ct, (int) pad, size);
+      r_assert_cmpint (r_crypto_cipher_encrypt (cipher, ct, size, ct, iv, sizeof (iv)),
+          ==, R_CRYPTO_CIPHER_OK);
+
+      r_assert_cmpint (r_tls_parser_init (&parser, rec, (rsize) (ct - rec) + size), ==, R_TLS_ERROR_OK);
+      r_assert_cmpint (r_tls_parser_decrypt (&parser, cipher, hmac, FALSE, NULL),
+          ==, R_TLS_ERROR_INVALID_MAC);
+      r_tls_parser_clear (&parser);
+
+      r_assert_cmpint (r_tls_parser_init (&parser, rec, (rsize) (ct - rec) + size), ==, R_TLS_ERROR_OK);
+      if (pad < size) {
+        r_assert_cmpint (r_tls_parser_decrypt (&parser, cipher, NULL, FALSE, NULL),
+            ==, R_TLS_ERROR_OK);
+        r_assert_cmpuint (parser.fragment.size, ==, size - pad - 1);
+      } else {
+        r_assert_cmpint (r_tls_parser_decrypt (&parser, cipher, NULL, FALSE, NULL),
+            ==, R_TLS_ERROR_CORRUPT_RECORD);
+      }
+      r_tls_parser_clear (&parser);
+    }
+  }
+
+  r_crypto_cipher_unref (cipher);
+  r_hmac_free (hmac);
+}
+RTEST_END;
+
 RTEST (rtls, parser_decrypt_fragment_shorter_than_iv, RTEST_FAST)
 {
   /* fragment.size (8) < ivsize (16): a naive subtraction wraps rsize and

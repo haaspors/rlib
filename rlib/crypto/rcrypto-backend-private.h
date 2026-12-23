@@ -70,7 +70,8 @@ R_API_HIDDEN const RMsgDigestOps * r_msg_digest_builtin_ops (RMsgDigestType type
  * header and calls setup once with the key, then init on creation and every
  * reset. final writes size bytes, the digest size of type. clear releases
  * what setup acquired, before the front-end wipes. setup fails for a digest
- * the backend can't key an HMAC with. */
+ * the backend can't key an HMAC with. tls_cbc is r_hmac_tls_cbc, and leaves
+ * the state as it is. */
 typedef struct {
   rsize statesize;
   rboolean (*setup)  (rpointer state, RMsgDigestType type, rconstpointer key,
@@ -78,6 +79,8 @@ typedef struct {
   rboolean (*init)   (rpointer state);
   rboolean (*update) (rpointer state, rconstpointer data, rsize size);
   rboolean (*final)  (rpointer state, ruint8 * out, rsize size);
+  rboolean (*tls_cbc) (rconstpointer state, const ruint8 * header,
+      const ruint8 * data, rsize size, rsize total, ruint8 * out, rsize outsize);
   void     (*clear)  (rpointer state);
 } RHmacOps;
 
