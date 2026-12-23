@@ -2227,10 +2227,9 @@ r_tls_client_verify_certificate_verify13 (RTLSClient * client,
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
   }
 
-  if (pss)
-    r_rsa_pub_key_set_padding (pub, R_RSA_PADDING_PKCS1_V21);
-  err = (r_crypto_key_verify (pub, mdtype, digest, dlen,
-            sig, sigsize) == R_CRYPTO_OK) ?
+  err = ((pss ?
+        r_rsa_pss_verify_hash (pub, mdtype, digest, dlen, sig, sigsize) :
+        r_crypto_key_verify (pub, mdtype, digest, dlen, sig, sigsize)) == R_CRYPTO_OK) ?
       R_TLS_ERROR_OK : R_TLS_ERROR_HS_VERIFICATION_FAILED;
   r_crypto_key_unref (pub);
   return err;
@@ -3531,10 +3530,10 @@ r_tls_client_sign_certificate_verify13 (RTLSClient * client, const ruint8 * th,
   if (!ok)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
-  if (*scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA256)
-    r_rsa_priv_key_set_padding (client->privkey, R_RSA_PADDING_PKCS1_V21);
-  if (r_crypto_key_sign (client->privkey, client->prng, mdtype,
-        digest, dlen, sig, siglen) != R_CRYPTO_OK)
+  /* The padding of the key itself stays as it is, for the 1.2 connections that share it. */
+  if ((*scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 ?
+        r_rsa_pss_sign_hash (client->privkey, client->prng, mdtype, digest, dlen, sig, siglen) :
+        r_crypto_key_sign (client->privkey, client->prng, mdtype, digest, dlen, sig, siglen)) != R_CRYPTO_OK)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
   return R_TLS_ERROR_OK;
