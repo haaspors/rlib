@@ -1439,6 +1439,23 @@ RTEST (rrsa, private_exponent_of_another_key, RTEST_FAST)
 RTEST_END;
 #endif
 
+RTEST (rrsa, raw_output_buffer_too_small, RTEST_FAST)
+{
+  ruint8 in[sizeof (rsa_encrypted)] = { 0 }, * out;
+  RCryptoKey * key;
+  rsize size = sizeof (in) - 1;
+
+  in[sizeof (in) - 1] = 2;
+  r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert_cmpptr ((out = r_malloc (size)), !=, NULL);
+  r_assert_cmpint (r_rsa_raw_encrypt (key, NULL, in, sizeof (in), out, &size), ==, R_CRYPTO_BUFFER_TOO_SMALL);
+  r_assert_cmpint (r_rsa_raw_decrypt (key, in, sizeof (in), out, &size), ==, R_CRYPTO_BUFFER_TOO_SMALL);
+  r_assert_cmpuint (size, ==, sizeof (in) - 1);
+  r_free (out);
+  r_crypto_key_unref (key);
+}
+RTEST_END;
+
 RTEST (rrsa, crt_primes_too_wide, RTEST_FAST)
 {
   /* Each prime fits a field element, but the product doesn't. */
