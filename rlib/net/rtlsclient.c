@@ -3976,6 +3976,7 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
                 client->rk_read.iv, client->rk_read.ivlen,
                 client->rk_read.seq)) != R_TLS_ERROR_OK) {
           R_LOG_WARNING ("1.3 record unprotect returned: %d", err);
+          r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
           continue;
         }
         client->rk_read.seq++;
@@ -4004,6 +4005,8 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
       if ((err = client->decrypt (&parser, client->server.cipher, client->server.hmac,
               client->encrypt_then_mac, client->server.fixediv)) != R_TLS_ERROR_OK) {
         R_LOG_WARNING ("Decryption returned: %d", err);
+        if (!dtls)
+          r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
         continue;
       }
     }
@@ -4083,9 +4086,16 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
     /* The rest of the record is still to come. */
     if (!held && !r_tls_inbuf_hold (&client->inbuf))
       r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
-  } else if (client->inbuf != NULL) {
-    r_buffer_unref (client->inbuf);
-    client->inbuf = NULL;
+  } else {
+    if (err < R_TLS_ERROR_OK && !dtls)      /* the record layer failed */
+      r_tls_client_send_alert (client,
+          err == R_TLS_ERROR_VERSION ? R_TLS_ALERT_TYPE_PROTOCOL_VERSION :
+          err == R_TLS_ERROR_RECORD_OVERFLOW ? R_TLS_ALERT_TYPE_RECORD_OVERFLOW :
+          R_TLS_ALERT_TYPE_DECODE_ERROR);
+    if (client->inbuf != NULL) {
+      r_buffer_unref (client->inbuf);
+      client->inbuf = NULL;
+    }
   }
   r_tls_client_send_out (client);
   r_tls_client_replay_deferred13 (client);

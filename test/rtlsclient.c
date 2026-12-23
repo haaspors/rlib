@@ -3359,14 +3359,13 @@ RTEST_LOOP_F (rtlsclient, tls13_forged_record, RTEST_FAST, 0, 2 * 2 * 4)
   } else {
     r_assert (!fixture->srv_closed && !fixture->cli_closed);
     r_assert (r_queue_is_empty (&fixture->srv_app) && r_queue_is_empty (&fixture->cli_app));
-    /* Without a type of its own it is a protected one that doesn't decrypt. */
-    if (forged->ct != R_TLS_CONTENT_TYPE_APPLICATION_DATA) {
-      r_assert (server ? fixture->srv_error : fixture->cli_error);
-      r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==,
-          R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
-      r_test_tls_forge (fixture, server, version, 0, forged);
-      r_assert_cmpuint (r_queue_size (out), ==, 1);
-    }
+    r_assert (server ? fixture->srv_error : fixture->cli_error);
+    /* What says that it is protected just doesn't decrypt. */
+    r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==,
+        forged->ct == R_TLS_CONTENT_TYPE_APPLICATION_DATA ? R_TLS_ALERT_TYPE_BAD_RECORD_MAC :
+        R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+    r_test_tls_forge (fixture, server, version, 0, forged);
+    r_assert_cmpuint (r_queue_size (out), ==, 1);
   }
 }
 RTEST_END;
@@ -3401,11 +3400,10 @@ RTEST_LOOP_F (rtlsclient, tls_forged_record_of_other_transport, RTEST_FAST, 0, 4
     r_test_tls_forge (fixture, server, R_TLS_VERSION_DTLS_1_2, 7, forged);
     r_assert (!fixture->srv_closed && !fixture->cli_closed);
     r_assert (r_queue_is_empty (&fixture->srv_app) && r_queue_is_empty (&fixture->cli_app));
-    if (version == R_TLS_VERSION_TLS_1_2) {
-      r_assert (server ? fixture->srv_error : fixture->cli_error);
+    r_assert (server ? fixture->srv_error : fixture->cli_error);
+    if (version == R_TLS_VERSION_TLS_1_2)
       r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==,
           R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
-    }
   }
 }
 RTEST_END;
@@ -3577,6 +3575,31 @@ RTEST_LOOP_F (rtlsclient, dtls13_record_before_hello, RTEST_FAST, 0, 5)
   r_test_tls_loopback_pump (fixture);
   r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
   r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* There is no way back into a stream after something that isn't a record or that doesn't
+ * decrypt (RFC 5246, section 7.2.2; RFC 8446, section 5.2). */
+RTEST_LOOP_F (rtlsclient, tls_broken_record, RTEST_FAST, 0, 2 * 2 * 4)
+{
+  static const struct { ruint8 data[32]; rsize size; RTLSAlertType alert; } broken[] = {
+    { { 'H', 'T', 'T', 'P', '/', '1', '.', '1' }, 8, R_TLS_ALERT_TYPE_DECODE_ERROR },
+    { { R_TLS_CONTENT_TYPE_APPLICATION_DATA, 0, 0, 0, 1, 0 }, 6, R_TLS_ALERT_TYPE_PROTOCOL_VERSION },
+    { { R_TLS_CONTENT_TYPE_APPLICATION_DATA, 3, 3, 0xff, 0xff, 0 }, 6, R_TLS_ALERT_TYPE_RECORD_OVERFLOW },
+    { { R_TLS_CONTENT_TYPE_APPLICATION_DATA, 3, 3, 0, 27, 0 }, 32, R_TLS_ALERT_TYPE_BAD_RECORD_MAC },
+  };
+  rboolean server = __i / 2 % 2 == 0;
+  const ruint8 * data = broken[__i / 4].data;
+  rsize size = broken[__i / 4].size;
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+
+  r_test_tls_connect (fixture, r_test_tls_versions[2 * (__i % 2)]);
+  r_test_tls_deliver (fixture, server, data, size);
+  r_assert (server ? fixture->srv_error : fixture->cli_error);
+  r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, broken[__i / 4].alert);
+  r_test_tls_deliver (fixture, server, data, size);
+  r_assert_cmpuint (r_queue_size (out), ==, 1);
+  r_assert (r_queue_is_empty (server ? &fixture->srv_app : &fixture->cli_app));
 }
 RTEST_END;
 
