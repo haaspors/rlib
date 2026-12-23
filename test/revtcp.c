@@ -1253,6 +1253,42 @@ RTEST (revtcp, recv_stop_in_notify, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* No socket is better than one that listens somewhere else. */
+RTEST (revtcp, new_bind_fails, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+#ifndef R_OS_WIN32
+  REvTCP * server;
+  ruint count = 0;
+#endif
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr (r_ev_tcp_new_bind (NULL, loop), ==, NULL);
+
+  /* TEST-NET, so not an address of ours. */
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (203, 0, 113, 1, 0)), !=, NULL);
+  r_assert_cmpptr (r_ev_tcp_new_bind (addr, loop), ==, NULL);
+  r_socket_address_unref (addr);
+
+  /* Windows lets SO_REUSEADDR take over a port that is listened on. */
+#ifndef R_OS_WIN32
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((server = r_ev_tcp_new_bind (addr, loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (server, 1, connection_counted, &count, NULL), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (server)), !=, NULL);
+  r_assert_cmpptr (r_ev_tcp_new_bind (addr, loop), ==, NULL);
+  r_socket_address_unref (addr);
+  r_assert (r_ev_tcp_close (server, NULL, NULL, NULL));
+  r_ev_tcp_unref (server);
+#endif
+
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* A connection that arrives just before the listener closes must not reach the
  * callback, nor keep the loop alive. */
 RTEST (revtcp, close_listener_with_connection_pending, RTEST_FAST | RTEST_SYSTEM)

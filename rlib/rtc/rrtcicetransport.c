@@ -2353,7 +2353,7 @@ r_rtc_ice_transport_setup_tcp_passive (RRtcIceTransport * ice,
   REvTCP * tcp;
 
   if ((tcp = r_ev_tcp_new_bind (candidate->addr, ice->loop)) == NULL)
-    return R_RTC_OOM;
+    return R_RTC_WRONG_STATE;
 
   if (r_ev_tcp_listen (tcp, 8, r_rtc_ice_tcp_on_accept, ice, NULL) != R_SOCKET_OK) {
     r_ev_tcp_unref (tcp);

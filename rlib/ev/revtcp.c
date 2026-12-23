@@ -218,8 +218,12 @@ r_ev_tcp_new_bind (const RSocketAddress * addr, REvLoop * loop)
 
   if (R_UNLIKELY (addr == NULL)) return NULL;
 
-  if ((ret = r_ev_tcp_new (r_socket_address_get_family (addr), loop)) != NULL)
-    r_socket_bind (ret->socket, addr, TRUE);
+  if ((ret = r_ev_tcp_new (r_socket_address_get_family (addr), loop)) != NULL &&
+      r_socket_bind (ret->socket, addr, TRUE) != R_SOCKET_OK) {
+    R_LOG_WARNING ("loop %p evio "R_EV_IO_FORMAT" bind failed", loop, R_EV_IO_ARGS (ret));
+    r_ev_tcp_unref (ret);
+    ret = NULL;
+  }
 
   return ret;
 }
