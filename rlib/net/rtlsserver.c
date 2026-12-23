@@ -78,6 +78,7 @@ struct RTLSServer {
   RBuffer * hellobuf;
 
   RMsgDigest * hshash;
+  RTLSHsMessages hsmsgs;                /* 1.2 with a client certificate: what CertificateVerify signs */
   ruint8 mastersecret[48];
   ruint8 servrandom[R_TLS_HELLO_RANDOM_BYTES];
   rboolean servrandompinned;
@@ -281,6 +282,7 @@ r_tls_server_free (RTLSServer * server)
     r_crypto_cipher_unref (server->server.cipher);
   r_free (server->server.fixediv);
   r_msg_digest_free (server->hshash);
+  r_tls_hs_messages_clear (&server->hsmsgs);
   r_dtls13_reassembler_free (server->reasm13);
 
   if (server->inbuf != NULL)
@@ -960,6 +962,18 @@ r_tls_server_write_hs_ext_record_size_limit (const RTLSServer * server, ruint8 *
   return 6;
 }
 
+/* Fold a handshake message -- in its on-the-wire form -- into the
+ * transcript. DTLS 1.3 excludes the handshake header's message_seq /
+ * fragment_offset / fragment_length fields (RFC 9147 5.2), so for DTLS only the
+ * TLS-shaped header (the first four bytes) and body are hashed; TLS folds the
+ * message as-is. Used for both sent and received messages. */
+static void
+r_tls_server_hs_fold (RTLSServer * server, const ruint8 * msg, rsize len)
+{
+  r_dtls13_hs_fold (server->hshash, server->dtls13, msg, len);
+  r_tls_hs_messages_add (&server->hsmsgs, msg, len);
+}
+
 static RTLSError
 r_tls_server_write_hello (RTLSServer * server)
 {
@@ -1041,7 +1055,7 @@ r_tls_server_write_hello (RTLSServer * server)
       if (ret == R_TLS_ERROR_OK) {
         R_LOG_TRACE ("Updating HS hash with ServerHello %u bytes",
             (ruint)(size - hdrsize));
-        r_msg_digest_update (server->hshash, info.data + hdrsize, size - hdrsize);
+        r_tls_server_hs_fold (server, info.data + hdrsize, size - hdrsize);
       }
     }
     r_buffer_unmap (buf, &info);
@@ -1086,7 +1100,7 @@ r_tls_server_write_hello_done (RTLSServer * server)
     if (ret == R_TLS_ERROR_OK) {
       R_LOG_TRACE ("Updating HS hash with ServerHelloDone %u bytes",
           (ruint)(size - hdrsize));
-      r_msg_digest_update (server->hshash, info.data + hdrsize, size - hdrsize);
+      r_tls_server_hs_fold (server, info.data + hdrsize, size - hdrsize);
     }
     r_buffer_unmap (buf, &info);
     r_buffer_set_size (buf, size);
@@ -1140,7 +1154,7 @@ r_tls_server_write_certificate (RTLSServer * server)
       _r_write_u24 (&info.data[size], (ruint32)(24 / 8 + certsize)); size += 24 / 8;
       _r_write_u24 (&info.data[size],          (ruint32)certsize); size += 24 / 8;
 
-      r_msg_digest_update (server->hshash, info.data + hdrsize, size - hdrsize);
+      r_tls_server_hs_fold (server, info.data + hdrsize, size - hdrsize);
 
       r_buffer_unmap (buf, &info);
       r_buffer_set_size (buf, size);
@@ -1149,7 +1163,7 @@ r_tls_server_write_certificate (RTLSServer * server)
       r_buffer_map (certbuf, &info, R_MEM_MAP_READ);
       R_LOG_TRACE ("Updating HS hash with ServerCertificate %u bytes",
           (ruint)(size - hdrsize + info.size));
-      r_msg_digest_update (server->hshash, info.data, info.size);
+      r_tls_server_hs_fold (server, info.data, info.size);
       r_buffer_unmap (certbuf, &info);
 
       ret = r_tls_server_send_record (server, buf);
@@ -1173,13 +1187,10 @@ r_tls_server_write_key_exchange (RTLSServer * server)
   RMemMapInfo info;
   ruint8 point[R_TLS_ECDHE_POINT_MAX];  /* SEC 1 uncompressed, up to P-521 */
   ruint8 tbs[2 * R_TLS_HELLO_RANDOM_BYTES + 4 + sizeof (point)];
-  ruint8 hash[64];
   ruint8 sig[512];
-  rsize tbslen = 0, hashsize, sigsize = sizeof (sig);
+  rsize tbslen = 0, sigsize = sizeof (sig);
   ruint8 pointlen;
-  RMsgDigest * md;
   RTLSSupportedGroup named_curve;
-  RTLSSignatureScheme sigscheme;
 
   /* Only ephemeral (ECDHE) suites send a ServerKeyExchange; static RSA does
    * not, and the orchestrator only bumps the message sequence when we do. */
@@ -1207,22 +1218,9 @@ r_tls_server_write_key_exchange (RTLSServer * server)
   tbs[tbslen++] = pointlen;
   r_memcpy (tbs + tbslen, point, pointlen); tbslen += pointlen;
 
-  if ((md = r_sha256_new ()) == NULL)
-    return R_TLS_ERROR_OOM;
-  r_msg_digest_update (md, tbs, tbslen);
-  hashsize = r_msg_digest_size (md);
-  if (!r_msg_digest_get_data (md, hash, hashsize, NULL)) {
-    r_msg_digest_free (md);
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
-  }
-  r_msg_digest_free (md);
-
-  /* The signature scheme follows the certificate key (RSA or ECDSA); both hash
-   * with SHA-256, so the digest above is unchanged. */
-  sigscheme = r_tls_sign_scheme_for_key (server->privkey);
-  if (r_crypto_key_sign (server->privkey, server->prng, R_MSG_DIGEST_TYPE_SHA256,
-        hash, hashsize, sig, &sigsize) != R_CRYPTO_OK)
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  if ((ret = r_tls_sign (server->privkey, server->prng, server->cv_scheme,
+          tbs, tbslen, sig, &sigsize)) != R_TLS_ERROR_OK)
+    return ret;
 
   R_LOG_DEBUG ("%p - server key exchange (ECDHE)", server);
 
@@ -1249,9 +1247,9 @@ r_tls_server_write_key_exchange (RTLSServer * server)
     if (ret == R_TLS_ERROR_OK &&
         (ret = r_tls_write_hs_server_key_exchange_ecdhe (info.data + hssize,
             info.size - hssize, &bodylen, R_TLS_EC_TYPE_NAMED_CURVE, named_curve,
-            point, pointlen, sigscheme,
+            point, pointlen, server->cv_scheme,
             sig, (ruint16)sigsize)) == R_TLS_ERROR_OK) {
-      r_msg_digest_update (server->hshash, info.data + hdrsize,
+      r_tls_server_hs_fold (server, info.data + hdrsize,
           (hssize + bodylen) - hdrsize);
       r_buffer_unmap (buf, &info);
       r_buffer_set_size (buf, hssize + bodylen);
@@ -1272,8 +1270,7 @@ r_tls_server_write_cert_req (RTLSServer * server)
 {
   static const ruint8 certtypes[] = {
     R_TLS_CLIENT_CERT_TYPE_ECDSA_SIGN, R_TLS_CLIENT_CERT_TYPE_RSA_SIGN };
-  static const RTLSSignatureScheme schemes[] = {
-    R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256 };
+  static const RTLSSignatureScheme schemes[] = { R_TLS_SIGN_SCHEMES };
   RBuffer * buf;
   RTLSError ret;
   RMemMapInfo info;
@@ -1309,7 +1306,7 @@ r_tls_server_write_cert_req (RTLSServer * server)
         (ret = r_tls_write_hs_certificate_request (info.data + hssize,
             info.size - hssize, &bodylen, certtypes, R_N_ELEMENTS (certtypes),
             schemes, R_N_ELEMENTS (schemes), NULL, 0)) == R_TLS_ERROR_OK) {
-      r_msg_digest_update (server->hshash, info.data + hdrsize,
+      r_tls_server_hs_fold (server, info.data + hdrsize,
           (hssize + bodylen) - hdrsize);
       r_buffer_unmap (buf, &info);
       r_buffer_set_size (buf, hssize + bodylen);
@@ -1463,7 +1460,7 @@ r_tls_server_write_new_session_ticket (RTLSServer * server)
             server->ticket, server->ticketsize)) == R_TLS_ERROR_OK) {
         /* The NewSessionTicket precedes the server Finished, so it is part of
          * that Finished's transcript hash. */
-        r_msg_digest_update (server->hshash, info.data + hdrsize,
+        r_tls_server_hs_fold (server, info.data + hdrsize,
             hssize + ntsize - hdrsize);
         r_buffer_unmap (buf, &info);
         r_buffer_set_size (buf, hssize + ntsize);
@@ -1532,7 +1529,7 @@ r_tls_server_write_finished (RTLSServer * server)
          * will be verified against (resume path only; the full path has
          * already finalized the digest). */
         if (server->resumed)
-          r_msg_digest_update (server->hshash, info.data + hdrsize,
+          r_tls_server_hs_fold (server, info.data + hdrsize,
               (size + verifysize) - hdrsize);
         r_buffer_unmap (buf, &info);
         size += verifysize;
@@ -1943,10 +1940,9 @@ decline:
 static RTLSError
 r_tls_server_nego_hello13 (RTLSServer * server)
 {
-  RTLSHelloExt sv = R_TLS_HELLO_EXT_INIT, ks = R_TLS_HELLO_EXT_INIT;
+  RTLSHelloExt sv = R_TLS_HELLO_EXT_INIT, ks = R_TLS_HELLO_EXT_INIT, sa = R_TLS_HELLO_EXT_INIT;
   RTLSKeyShareEntry entry = R_TLS_KEY_SHARE_ENTRY_INIT;
   RTLSCipherSuite cs13 = R_TLS_CS_NONE;
-  RCryptoAlgorithm certalgo;
   RTLSError r;
   ruint16 i, ncs;
 
@@ -2015,17 +2011,11 @@ r_tls_server_nego_hello13 (RTLSServer * server)
   if (!r_tls_ecdhe_group_to_curve (server->ks_group, &server->ecdhe_curve))
     server->ecdhe_curve = R_ECURVE_ID_NONE;   /* ffdhe: no curve */
 
-  /* CertificateVerify scheme follows the certificate key: ECDSA binds the curve
-   * to its digest (secp256r1/384r1/521r1), ed25519 / ed448 are PureEdDSA, RSA
-   * uses rsa_pss_rsae_sha256. */
-  certalgo = r_crypto_key_get_algo (server->privkey);
-  if (certalgo == R_CRYPTO_ALGO_ECDSA || certalgo == R_CRYPTO_ALGO_ED25519 ||
-      certalgo == R_CRYPTO_ALGO_ED448)
-    server->cv_scheme = r_tls_sign_scheme_for_key (server->privkey);
-  else if (certalgo == R_CRYPTO_ALGO_RSA)
-    server->cv_scheme = R_TLS_SIGN_SCHEME_RSA_PSS_SHA256;
-  else
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  /* The certificate has to be one that the client can check (RFC 8446 4.4.2.2). */
+  server->cv_scheme = r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS, &sa) ?
+      r_tls_sign_scheme_choose (server->privkey, TRUE,
+          sa.data + sizeof (ruint16), r_tls_hello_ext_sign_scheme_count (&sa)) :
+      R_TLS_SIGN_SCHEME_NONE;
 
   /* Echo the client's legacy_session_id in the ServerHello. */
   server->session_id_len =
@@ -2054,6 +2044,9 @@ r_tls_server_nego_hello13 (RTLSServer * server)
     if (rr != R_TLS_ERROR_OK && rr != R_TLS_ERROR_NOT_NEEDED)
       return rr;
   }
+  if (server->cv_scheme == R_TLS_SIGN_SCHEME_NONE && !server->resumed13 &&
+      server->ks_peer_pub != NULL)
+    return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
   /* A client that offered early_data we did not accept has already put its
    * 0-RTT records on the wire; they must be discarded rather than fed to the
@@ -2160,9 +2153,6 @@ r_tls_server_nego_hello13 (RTLSServer * server)
 }
 
 /* ServerHello supported_versions: selects 0x0304. */
-static void r_tls_server_hs_fold13 (RTLSServer * server,
-    const ruint8 * msg, rsize len);
-
 static ruint16
 r_tls_server_write_ext13_supported_versions (RTLSServer * server, ruint8 * p)
 {
@@ -2287,7 +2277,7 @@ r_tls_server_write_hrr (RTLSServer * server)
             (ruint16) (size - hssize));
     }
     if (ret == R_TLS_ERROR_OK) {
-      r_tls_server_hs_fold13 (server, info.data + hdrsize, size - hdrsize);
+      r_tls_server_hs_fold (server, info.data + hdrsize, size - hdrsize);
       if (dtls)
         server->server.msgseq++;
     }
@@ -2334,7 +2324,7 @@ r_tls_server_nego_hello13_retry (RTLSServer * server)
 
   if ((r = r_tls_server_try_resume13 (server)) != R_TLS_ERROR_NOT_NEEDED)
     return r;
-  return R_TLS_ERROR_OK;
+  return server->cv_scheme != R_TLS_SIGN_SCHEME_NONE ? R_TLS_ERROR_OK : R_TLS_ERROR_HANDSHAKE_FAILURE;
 }
 
 static RTLSError
@@ -2399,7 +2389,7 @@ r_tls_server_write_hello13 (RTLSServer * server)
             (ruint16) (size - hssize));
     }
     if (ret == R_TLS_ERROR_OK) {
-      r_tls_server_hs_fold13 (server, info.data + hdrsize, size - hdrsize);
+      r_tls_server_hs_fold (server, info.data + hdrsize, size - hdrsize);
       if (dtls)
         server->server.msgseq++;
     }
@@ -2514,17 +2504,6 @@ r_tls_server_protect_record13 (RTLSServer * server, RTLSContentType ct,
   return R_TLS_ERROR_OK;
 }
 
-/* Fold a handshake message -- in its on-the-wire form -- into the 1.3
- * transcript. DTLS 1.3 excludes the handshake header's message_seq /
- * fragment_offset / fragment_length fields (RFC 9147 5.2), so for DTLS only the
- * TLS-shaped header (the first four bytes) and body are hashed; TLS folds the
- * message as-is. Used for both sent and received messages. */
-static void
-r_tls_server_hs_fold13 (RTLSServer * server, const ruint8 * msg, rsize len)
-{
-  r_dtls13_hs_fold (server->hshash, server->dtls13, msg, len);
-}
-
 /* Frame @body[@bodylen] as a handshake message, fold it into the transcript,
  * and send it protected with the current write key. For DTLS the wire message
  * carries the DTLS handshake header (RFC 9147 5.2). */
@@ -2554,7 +2533,7 @@ r_tls_server_send_hs13 (RTLSServer * server, RTLSHandshakeType type,
   r_memcpy (msg + hdrlen, body, bodylen);
 
   /* Transcript folds the whole message once, regardless of fragmentation. */
-  r_tls_server_hs_fold13 (server, msg, msglen);
+  r_tls_server_hs_fold (server, msg, msglen);
 
   if (server->dtls13 && server->dtls13_hs_frag > 0 &&
       bodylen > server->dtls13_hs_frag) {
@@ -2615,44 +2594,13 @@ static RTLSError
 r_tls_server_sign_certificate_verify13 (RTLSServer * server,
     const ruint8 * th, rsize hlen, ruint8 * sig, rsize * siglen)
 {
-  ruint8 tbs[R_TLS13_CERT_VERIFY_TBS_MAX], digest[64];  /* up to SHA-512 */
-  rsize tbslen = 0, dlen;
-  RMsgDigestType mdtype;
-  RMsgDigest * md;
-  rboolean ok;
+  ruint8 tbs[R_TLS13_CERT_VERIFY_TBS_MAX];
+  rsize tbslen = 0;
 
   if (!r_tls13_cert_verify_tbs (TRUE, th, hlen, tbs, sizeof (tbs), &tbslen))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
-  /* The digest is the negotiated scheme's (e.g. SHA-384 for
-   * ecdsa_secp384r1_sha384), independent of the cipher-suite hash. */
-  if (!r_tls_sign_scheme_to_md (server->cv_scheme, &mdtype))
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
-
-  if (mdtype == R_MSG_DIGEST_TYPE_NONE) {
-    /* PureEdDSA signs the content directly, without a pre-hash. */
-    if (r_crypto_key_sign (server->privkey, server->prng, mdtype,
-          tbs, tbslen, sig, siglen) != R_CRYPTO_OK)
-      return R_TLS_ERROR_HANDSHAKE_FAILURE;
-    return R_TLS_ERROR_OK;
-  }
-
-  if ((md = r_msg_digest_new (mdtype)) == NULL)
-    return R_TLS_ERROR_OOM;
-  dlen = r_msg_digest_size (md);
-  ok = r_msg_digest_update (md, tbs, tbslen) &&
-       r_msg_digest_get_data (md, digest, dlen, NULL);
-  r_msg_digest_free (md);
-  if (!ok)
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
-
-  /* The padding of the key itself stays as it is, for the 1.2 connections that share it. */
-  if ((server->cv_scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 ?
-        r_rsa_pss_sign_hash (server->privkey, server->prng, mdtype, digest, dlen, sig, siglen) :
-        r_crypto_key_sign (server->privkey, server->prng, mdtype, digest, dlen, sig, siglen)) != R_CRYPTO_OK)
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
-
-  return R_TLS_ERROR_OK;
+  return r_tls_sign (server->privkey, server->prng, server->cv_scheme, tbs, tbslen, sig, siglen);
 }
 
 /* Build the leaf CertificateEntry Extension list (RFC 8446 4.4.2.1): an OCSP
@@ -2914,7 +2862,7 @@ r_tls_server_finished13 (RTLSServer * server, const RTLSParser * parser)
 
   /* Fold the client Finished and derive the resumption master secret over
    * Transcript-Hash(ClientHello..client Finished) for any tickets we issue. */
-  r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+  r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
   if (!r_msg_digest_get_data (server->hshash, th, hlen, NULL) ||
       !r_tls13_schedule_resumption (&server->sched13, th))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
@@ -3128,9 +3076,10 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
       kx = pi->key_exchange;
 
       /* The suite's authentication must match the certificate key: ECDHE_ECDSA
-       * needs an ECDSA cert; RSA / ECDHE_RSA need an RSA cert. */
+       * needs an ECDSA or EdDSA cert (RFC 8422 5.10); RSA / ECDHE_RSA need an RSA cert. */
       if (kx == R_KEY_EXCHANGE_ECDHE_ECDSA) {
-        if (certalgo != R_CRYPTO_ALGO_ECDSA)
+        if (certalgo != R_CRYPTO_ALGO_ECDSA && certalgo != R_CRYPTO_ALGO_ED25519 &&
+            certalgo != R_CRYPTO_ALGO_ED448)
           continue;
       } else if (kx == R_KEY_EXCHANGE_RSA || kx == R_KEY_EXCHANGE_ECDHE_RSA) {
         if (certalgo != R_CRYPTO_ALGO_RSA)
@@ -3165,6 +3114,7 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
        * every suite except the AES-256-GCM ones, which are SHA-384). */
       if (!r_tls_prf_and_hash_for (server->csinfo->prf, &server->prf, &server->hshash))
         return R_TLS_ERROR_HANDSHAKE_FAILURE;
+      server->hsmsgs.keep = server->client_cert_mode != R_TLS_CLIENT_CERT_MODE_NONE;
       break;
     default:
       return R_TLS_ERROR_VERSION;
@@ -3177,6 +3127,8 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
   server->dtls_srtp_profile = R_SRTP_CS_NONE;
   server->alpn_selected = NULL;
   server->max_fragment = 0;
+  if (server->ecdhe)
+    server->cv_scheme = r_tls_sign_scheme_choose (server->privkey, FALSE, NULL, 0);
 
   for (r = r_tls_hello_msg_extension_first (&server->hello, &hsext);
       r == R_TLS_ERROR_OK;
@@ -3208,24 +3160,11 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
         server->support_ext_master_secret = TRUE;
         break;
       case R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS:
-        /* Honour the client's signature_algorithms for the schemes we actually
-         * sign with (ServerKeyExchange on ECDHE suites). If the client offered
-         * the extension but not our certificate's scheme, we cannot satisfy it.
-         * An absent extension means no constraint (RFC 5246 7.4.1.4.1). */
-        if (server->ecdhe && server->privkey != NULL) {
-          RTLSSignatureScheme want = r_tls_sign_scheme_for_key (server->privkey);
-          rboolean ok = FALSE;
-
-          count = r_tls_hello_ext_sign_scheme_count (&hsext);
-          for (i = 0; i < count; i++) {
-            if (r_tls_hello_ext_sign_scheme (&hsext, i) == want) {
-              ok = TRUE;
-              break;
-            }
-          }
-          if (!ok)
-            return R_TLS_ERROR_HANDSHAKE_FAILURE;
-        }
+        /* What we sign is the ServerKeyExchange of an ECDHE suite. An absent
+         * extension means no constraint. */
+        if (server->ecdhe && (server->cv_scheme = r_tls_sign_scheme_choose (server->privkey, FALSE,
+                hsext.data + sizeof (ruint16), r_tls_hello_ext_sign_scheme_count (&hsext))) == R_TLS_SIGN_SCHEME_NONE)
+          return R_TLS_ERROR_HANDSHAKE_FAILURE;
         break;
       case R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION:
         /* Select the first of our configured protocols the client also offered
@@ -3311,18 +3250,14 @@ r_tls_server_parse_client_certificate (RTLSServer * server,
 }
 
 /* Verify the client's CertificateVerify: its signature covers the handshake
- * transcript through ClientKeyExchange (a snapshot of hshash, taken before this
- * message is folded in). */
+ * messages through ClientKeyExchange (this one isn't folded in yet). */
 static RTLSError
 r_tls_server_parse_certificate_verify (RTLSServer * server, const RTLSParser * parser)
 {
   RTLSSignatureScheme scheme;
   const ruint8 * sig;
   ruint16 sigsize;
-  RMsgDigestType md;
   RTLSError err;
-  rsize hashsize;
-  ruint8 * hash;
 
   if (R_UNLIKELY (server->peer_pubkey == NULL))   /* CertVerify with no cert */
     return R_TLS_ERROR_WRONG_STATE;
@@ -3330,19 +3265,13 @@ r_tls_server_parse_certificate_verify (RTLSServer * server, const RTLSParser * p
   if ((err = r_tls_parser_parse_certificate_verify (parser, &scheme, &sig, &sigsize))
         != R_TLS_ERROR_OK)
     return err;
-  if (!r_tls_sign_scheme_to_md (scheme, &md))
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  if (server->hsmsgs.data == NULL)
+    return R_TLS_ERROR_OOM;
 
-  hashsize = r_msg_digest_size (server->hshash);
-  hash = r_alloca (hashsize);
-  if (!r_msg_digest_get_data (server->hshash, hash, hashsize, NULL))
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
-
-  if (r_crypto_key_verify (server->peer_pubkey, md, hash, hashsize, sig, sigsize)
-        != R_CRYPTO_OK)
-    return R_TLS_ERROR_HS_VERIFICATION_FAILED;     /* -> decrypt_error */
-
-  return R_TLS_ERROR_OK;
+  err = r_tls_verify (server->peer_pubkey, FALSE, scheme,
+      server->hsmsgs.data, server->hsmsgs.size, sig, sigsize);
+  r_tls_hs_messages_clear (&server->hsmsgs);
+  return err;
 }
 
 static RTLSError
@@ -3832,7 +3761,7 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
      * holds message_hash(CH1) || HelloRetryRequest, so validate the retry, fold
      * CH2 and run the 1.3 flight. */
     if ((err = r_tls_server_nego_hello13_retry (server)) == R_TLS_ERROR_OK) {
-      r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+      r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
       if ((err = r_tls_server_write_flight13 (server)) == R_TLS_ERROR_OK)
         err = r_tls_server_change_state (server, R_TLS_SERVER_FINISHED);
     }
@@ -3910,7 +3839,7 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
 
       R_LOG_TRACE ("Updating HS hash with ClientHello %u bytes",
           (ruint)parser->fragment.size);
-      r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+      r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
 
       if (server->tls13) {
         /* Send ServerHello..Finished, then await the client Finished. */
@@ -3973,7 +3902,7 @@ r_tls_server_state_certificate (RTLSServer * server, const RTLSParser * parser)
     case R_TLS_ERROR_OK:
       R_LOG_TRACE ("Updating HS hash with ClientCertificate %u bytes",
           (ruint)parser->fragment.size);
-      r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+      r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
       break;
     case R_TLS_ERROR_NOT_NEEDED:
       break;
@@ -4001,7 +3930,7 @@ r_tls_server_state_key_exchange (RTLSServer * server, const RTLSParser * parser)
       R_LOG_TRACE ("Updating HS hash with ClientKeyExchange %u bytes",
           (ruint)parser->fragment.size);
       /* hash CKE first: the extended-master-secret session hash covers it */
-      r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+      r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
       if ((err = r_tls_server_derive_master_secret (server, pms, pmslen)) != R_TLS_ERROR_OK ||
           (err = r_tls_server_expand_master_secret (server)) != R_TLS_ERROR_OK)
         r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
@@ -4036,7 +3965,7 @@ r_tls_server_state_certificate_verify (RTLSServer * server, const RTLSParser * p
           (ruint)parser->fragment.size);
       /* Fold only after verifying its own signature, so the client Finished
        * (which covers CertificateVerify) still checks out. */
-      r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+      r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
       break;
     default:
       r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
@@ -4115,7 +4044,7 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
           r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
           return R_TLS_ERROR_WRONG_TYPE;
         }
-        r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+        r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
         server->early13_draining = FALSE;
         if (!r_tls_server_install_keys13 (server, &server->rk_read, server->sched13.chs,
               R_DTLS13_EPOCH_HANDSHAKE)) {
@@ -4160,7 +4089,7 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
     case R_TLS_ERROR_OK:
       R_LOG_TRACE ("Updating HS hash with ClientFinished %u bytes",
           (ruint)parser->fragment.size);
-      r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+      r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
 
       /* On a resumed handshake the server already sent its flight (Finished
        * first) from state_hello; here it only verifies the client Finished. */
@@ -4172,6 +4101,7 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
 
       r_msg_digest_free (server->hshash);
       server->hshash = NULL;
+      r_tls_hs_messages_clear (&server->hsmsgs);
       if (server->cb.handshake_done != NULL)
         server->cb.handshake_done (server->userdata, server);
       break;
@@ -4250,17 +4180,7 @@ r_tls_server_recv_key_update13 (RTLSServer * server, const RTLSParser * parser)
   return R_TLS_ERROR_OK;
 }
 
-/* The signature schemes that r_tls_server_verify_certificate_verify13 takes. */
-static const RTLSSignatureScheme r_tls_server_auth13_schemes[] = {
-  R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256,
-  R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384,
-  R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512,
-  R_TLS_SIGN_SCHEME_ED25519,
-  R_TLS_SIGN_SCHEME_ED448,
-  R_TLS_SIGN_SCHEME_RSA_PSS_SHA256,
-  R_TLS_SIGN_SCHEME_RSA_PSS_SHA384,
-  R_TLS_SIGN_SCHEME_RSA_PSS_SHA512,
-};
+static const RTLSSignatureScheme r_tls_server_auth13_schemes[] = { R_TLS_SIGN_SCHEMES13 };
 
 /* Send a CertificateRequest (RFC 8446 4.3.2). A post-handshake one (4.6.2) has a fresh
  * certificate_request_context of @ctxlen bytes, which binds the client's answer to it.
@@ -4377,20 +4297,16 @@ r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser *
 
 /* Verify the client's CertificateVerify: its signature covers the content over
  * Transcript-Hash(..Certificate) with the client context string. The scheme has to be
- * one that we listed (RFC 8446 4.4.3), and one for the key. */
+ * one for the key (RFC 8446 4.4.3), and we listed all of those. */
 static RTLSError
 r_tls_server_verify_certificate_verify13 (RTLSServer * server, const RTLSParser * parser)
 {
   RTLSSignatureScheme scheme;
   const ruint8 * sig;
   ruint16 sigsize;
-  ruint8 th[R_TLS13_SECRET_MAX], tbs[R_TLS13_CERT_VERIFY_TBS_MAX], digest[64];
-  rsize hlen = r_msg_digest_type_size (server->cs13_hash), tbslen = 0, dlen;
-  RMsgDigestType mdtype;
-  RMsgDigest * md;
-  rboolean pss, ok;
+  ruint8 th[R_TLS13_SECRET_MAX], tbs[R_TLS13_CERT_VERIFY_TBS_MAX];
+  rsize hlen = r_msg_digest_type_size (server->cs13_hash), tbslen = 0;
   RTLSError err;
-  ruint i;
 
   if (R_UNLIKELY (server->peer_pubkey == NULL))
     return R_TLS_ERROR_WRONG_STATE;
@@ -4398,42 +4314,11 @@ r_tls_server_verify_certificate_verify13 (RTLSServer * server, const RTLSParser 
         != R_TLS_ERROR_OK)
     return err;
 
-  for (i = 0; i < R_N_ELEMENTS (r_tls_server_auth13_schemes); i++) {
-    if (r_tls_server_auth13_schemes[i] == scheme)
-      break;
-  }
-  pss = scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 ||
-      scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA384 ||
-      scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA512;
-  if (i == R_N_ELEMENTS (r_tls_server_auth13_schemes) ||
-      (r_crypto_key_get_algo (server->peer_pubkey) == R_CRYPTO_ALGO_RSA ? !pss :
-       scheme != r_tls_sign_scheme_for_key (server->peer_pubkey)))
-    return R_TLS_ERROR_ILLEGAL_PARAMETER;
-  if (!r_tls_sign_scheme_to_md (scheme, &mdtype))
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
-
   if (!r_msg_digest_get_data (server->hshash, th, hlen, NULL) ||
       !r_tls13_cert_verify_tbs (FALSE, th, hlen, tbs, sizeof (tbs), &tbslen))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
-  if (mdtype == R_MSG_DIGEST_TYPE_NONE)
-    return (r_crypto_key_verify (server->peer_pubkey, mdtype, tbs, tbslen,
-              sig, sigsize) == R_CRYPTO_OK) ?
-        R_TLS_ERROR_OK : R_TLS_ERROR_HS_VERIFICATION_FAILED;
-
-  if ((md = r_msg_digest_new (mdtype)) == NULL)
-    return R_TLS_ERROR_OOM;
-  dlen = r_msg_digest_size (md);
-  ok = r_msg_digest_update (md, tbs, tbslen) &&
-       r_msg_digest_get_data (md, digest, dlen, NULL);
-  r_msg_digest_free (md);
-  if (!ok)
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
-
-  return ((pss ?
-        r_rsa_pss_verify_hash (server->peer_pubkey, mdtype, digest, dlen, sig, sigsize) :
-        r_crypto_key_verify (server->peer_pubkey, mdtype, digest, dlen, sig, sigsize)) == R_CRYPTO_OK) ?
-      R_TLS_ERROR_OK : R_TLS_ERROR_HS_VERIFICATION_FAILED;
+  return r_tls_verify (server->peer_pubkey, TRUE, scheme, tbs, tbslen, sig, sigsize);
 }
 
 /* Take the Certificate or CertificateVerify that answers our CertificateRequest, and
@@ -4465,7 +4350,7 @@ r_tls_server_recv_client_auth13 (RTLSServer * server, const RTLSParser * parser)
     server->auth13 = R_TLS_SERVER_AUTH13_NONE;
   }
 
-  r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+  r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
   return R_TLS_ERROR_OK;
 }
 
@@ -4518,7 +4403,7 @@ r_tls_server_recv_post_handshake_auth13 (RTLSServer * server,
     if (hstype != R_TLS_HANDSHAKE_TYPE_FINISHED) {
       err = R_TLS_ERROR_WRONG_TYPE;
     } else if ((err = r_tls_server_ph_finished13 (server, parser)) == R_TLS_ERROR_OK) {
-      r_tls_server_hs_fold13 (server, parser->fragment.data, parser->fragment.size);
+      r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
       /* Clean completion: report whether a certificate was authenticated (an
        * empty answer under REQUEST authenticates no one). Verification and
        * policy failures instead abort below via the error path. */

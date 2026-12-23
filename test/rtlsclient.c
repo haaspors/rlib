@@ -3034,20 +3034,31 @@ r_test_tls13_peer_connect (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
 }
 
 /* The server has to prove that the certificate is its own. */
-RTEST_LOOP_F (rtlsclient, tls13_client_bad_certificate_verify, RTEST_FAST, 0, 2 * 2)
+RTEST_LOOP_F (rtlsclient, tls13_client_bad_certificate_verify, RTEST_FAST, 0, 2 * 4)
 {
+  static const struct {
+    const rchar * cert, * key;
+    RTLSSignatureScheme scheme;
+    RTLSAlertType alert;
+  } bad[] = {
+    /* The signature of another key, or one of PKCS#1 v1.5 by the name of PSS. */
+    { testcertpem_ecdsa, NULL, R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256, R_TLS_ALERT_TYPE_DECRYPT_ERROR },
+    { testcertpem, testpkpem, R_TLS_SIGN_SCHEME_RSA_PSS_SHA256, R_TLS_ALERT_TYPE_DECRYPT_ERROR },
+    /* Good ones, but only until 1.3: PKCS#1 v1.5, and the hash of another curve. */
+    { testcertpem, testpkpem, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+    { testcertpem_ecdsa384, testpkpem_ecdsa384, R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256,
+      R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  };
   RTestTls13Peer peer;
-  rboolean rsa = __i / 2 == 1;
+  rsize what = __i / 2;
   RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, r_test_tls_versions[2 + __i % 2]);
 
   r_test_tls13_peer_answer (fixture, &peer, ch);
-  r_test_tls13_peer_send_certificate (fixture, &peer, rsa ? testcertpem : testcertpem_ecdsa, NULL, 0);
+  r_test_tls13_peer_send_certificate (fixture, &peer, bad[what].cert, NULL, 0);
   r_assert (!fixture->cli_error);
-  /* The signature of another key, or one of PKCS#1 v1.5 by the name of PSS. */
-  r_test_tls13_peer_send_certificate_verify (fixture, &peer, rsa ? testpkpem : NULL, rsa ?
-      R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 : R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256);
+  r_test_tls13_peer_send_certificate_verify (fixture, &peer, bad[what].key, bad[what].scheme);
   r_assert (fixture->cli_error);
-  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_DECRYPT_ERROR);
+  r_assert_cmpint (fixture->cli_alert, ==, bad[what].alert);
   r_assert (!fixture->cli_hs_done);
   r_buffer_unref (ch);
   r_test_tls13_peer_clear (&peer);
@@ -3422,6 +3433,18 @@ r_test_tls_assert_works (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
   r_test_tls_assert_appdata (&fixture->cli_app, data, sizeof (data));
   r_assert (!fixture->srv_error && !fixture->cli_error);
   r_assert (!fixture->srv_closed && !fixture->cli_closed);
+}
+
+/* Bring over what one end has sent. */
+static void
+r_test_tls_relay (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server)
+{
+  RBuffer * buf;
+
+  while ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)) != NULL) {
+    r_test_tls_deliver_buffer (fixture, server, buf);
+    r_buffer_unref (buf);
+  }
 }
 
 /* SRTP is negotiated with DTLS, and with nothing else. */
@@ -6292,6 +6315,33 @@ RTEST_F (rtlsclient, dtls_mtls_loopback, RTEST_FAST)
 }
 RTEST_END;
 
+/* A server asks for a certificate once (RFC 5246 7.4.4). */
+RTEST_F (rtlsclient, tls12_repeated_certificate_request, RTEST_FAST)
+{
+  RBuffer * buf;
+  ruint8 type = 0;
+
+  r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_OK);
+  r_test_tls_relay (fixture, TRUE);
+
+  while (type != R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST) {
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_assert_cmpuint (r_buffer_extract (buf, R_TEST_TLS_HS (R_TLS_VERSION_TLS_1_2), &type, 1), ==, 1);
+    r_test_tls_deliver_buffer (fixture, FALSE, buf);
+    r_assert (!fixture->cli_error);
+    if (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST)
+      r_test_tls_client_refuses (fixture, r_buffer_ref (buf), R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+    r_buffer_unref (buf);
+  }
+}
+RTEST_END;
+
 RTEST_LOOP_F (rtlsclient, tls13_mtls_loopback, RTEST_FAST, 0, 2 * 6)
 {
   static const ruint8 data[] = { 'p', 'i', 'n', 'g' };
@@ -7311,6 +7361,337 @@ RTEST_F (rtlsclient, tls_ecdsa_mutual, RTEST_FAST)
   r_assert (!fixture->srv_error);
   r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), !=, NULL);
   r_assert_cmpptr (r_tls_client_get_peer_cert (fixture->client), !=, NULL);
+}
+RTEST_END;
+
+/* Certificates of each kind, and the scheme that their key usually signs with in 1.2. */
+static const struct {
+  const rchar * cert, * key;
+  RTLSSignatureScheme scheme;
+} r_test_tls_certs[] = {
+  { testcertpem, testpkpem, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256 },
+  { testcertpem_ecdsa, testpkpem_ecdsa, R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256 },
+  { testcertpem_ecdsa384, testpkpem_ecdsa384, R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384 },
+  { testcertpem_ecdsa521, testpkpem_ecdsa521, R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512 },
+  { testcertpem_ed25519, testpkpem_ed25519, R_TLS_SIGN_SCHEME_ED25519 },
+  { testcertpem_ed448, testpkpem_ed448, R_TLS_SIGN_SCHEME_ED448 },
+};
+
+static void
+r_test_tls_set_server_cert (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rsize kind)
+{
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (r_test_tls_certs[kind].cert, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (r_test_tls_certs[kind].key, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_cert (fixture->server, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+}
+
+/* What goes over the wire in the clear in a 1.2 handshake. Both ends hash with the same
+ * code, so what they sign is checked here once more. */
+typedef struct {
+  rsize srvcert, clicert;             /* in r_test_tls_certs */
+  ruint8 randoms[2 * R_TLS_HELLO_RANDOM_BYTES];
+  ruint8 msgs[16 * 1024];             /* the messages up to CertificateVerify */
+  rsize size;
+  RTLSSignatureScheme ske, cv;        /* what they are signed with, if they are seen */
+  rboolean empty_cert;                /* the last Certificate had none in it */
+} RTestTls12Tap;
+
+static void
+r_test_tls12_tap_check (rsize kind, RTLSSignatureScheme scheme, const ruint8 * data, rsize size,
+    const ruint8 * sig, rsize sigsize)
+{
+  RCryptoCert * cert;
+  RCryptoKey * key;
+  RMsgDigestType type = R_MSG_DIGEST_TYPE_NONE;
+  RMsgDigest * md;
+  ruint8 hash[64];
+  RCryptoResult res;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (r_test_tls_certs[kind].cert, -1)), !=, NULL);
+  r_assert_cmpptr ((key = r_crypto_cert_get_public_key (cert)), !=, NULL);
+  r_crypto_cert_unref (cert);
+
+  switch (scheme) {
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA256:
+    case R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256:
+      type = R_MSG_DIGEST_TYPE_SHA256;
+      break;
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA384:
+    case R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384:
+      type = R_MSG_DIGEST_TYPE_SHA384;
+      break;
+    case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_SHA512:
+    case R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512:
+      type = R_MSG_DIGEST_TYPE_SHA512;
+      break;
+    default:
+      break;
+  }
+  if (type != R_MSG_DIGEST_TYPE_NONE) {
+    r_assert_cmpptr ((md = r_msg_digest_new (type)), !=, NULL);
+    r_assert (r_msg_digest_update (md, data, size));
+    size = r_msg_digest_size (md);
+    r_assert (r_msg_digest_get_data (md, hash, size, NULL));
+    r_msg_digest_free (md);
+    data = hash;
+  }
+  if (scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 || scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA384 ||
+      scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA512)
+    res = r_rsa_pss_verify_hash (key, type, data, size, sig, sigsize);
+  else
+    res = r_crypto_key_verify (key, type, data, size, sig, sigsize);
+  r_assert_cmpint (res, ==, R_CRYPTO_OK);
+  r_crypto_key_unref (key);
+}
+
+static void
+r_test_tls12_tap (RTestTls12Tap * tap, RBuffer * buf)
+{
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSHandshakeType type;
+  RTLSEcCurveType curve_type;
+  RTLSSupportedGroup group;
+  const ruint8 * point, * sig, * params;
+  ruint8 pointlen, tbs[256];
+  ruint16 sigsize;
+  rsize hdr, paramslen;
+
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+  if (tap->cv == 0 && parser.content == R_TLS_CONTENT_TYPE_HANDSHAKE && parser.epoch == 0 &&
+      r_tls_parser_parse_handshake_peek_type (&parser, &type) == R_TLS_ERROR_OK) {
+    hdr = r_tls_version_is_dtls (parser.version) ? 12 : 4;
+    switch (type) {
+      case R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO:
+      case R_TLS_HANDSHAKE_TYPE_SERVER_HELLO:
+        r_memcpy (tap->randoms + (type == R_TLS_HANDSHAKE_TYPE_SERVER_HELLO ? R_TLS_HELLO_RANDOM_BYTES : 0),
+            parser.fragment.data + hdr + 2, R_TLS_HELLO_RANDOM_BYTES);
+        break;
+      case R_TLS_HANDSHAKE_TYPE_CERTIFICATE:
+        tap->empty_cert = parser.fragment.size == hdr + 3;
+        break;
+      case R_TLS_HANDSHAKE_TYPE_SERVER_KEY_EXCHANGE:
+        r_assert_cmpint (r_tls_parser_parse_server_key_exchange_ecdhe (&parser, &curve_type, &group,
+              &point, &pointlen, &tap->ske, &sig, &sigsize, &params, &paramslen), ==, R_TLS_ERROR_OK);
+        r_memcpy (tbs, tap->randoms, sizeof (tap->randoms));
+        r_assert_cmpuint (paramslen, <=, sizeof (tbs) - sizeof (tap->randoms));
+        r_memcpy (tbs + sizeof (tap->randoms), params, paramslen);
+        r_test_tls12_tap_check (tap->srvcert, tap->ske, tbs, sizeof (tap->randoms) + paramslen, sig, sigsize);
+        break;
+      case R_TLS_HANDSHAKE_TYPE_CERTIFICATE_VERIFY:
+        r_assert_cmpint (r_tls_parser_parse_certificate_verify (&parser, &tap->cv, &sig, &sigsize),
+            ==, R_TLS_ERROR_OK);
+        r_test_tls12_tap_check (tap->clicert, tap->cv, tap->msgs, tap->size, sig, sigsize);
+        break;
+      default:
+        break;
+    }
+    r_assert_cmpuint (parser.fragment.size, <=, sizeof (tap->msgs) - tap->size);
+    r_memcpy (tap->msgs + tap->size, parser.fragment.data, parser.fragment.size);
+    tap->size += parser.fragment.size;
+  }
+  r_tls_parser_clear (&parser);
+}
+
+/* Bring over what one end has sent, with a look at it. */
+static void
+r_test_tls12_tap_deliver (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTestTls12Tap * tap, rboolean server)
+{
+  RBuffer * buf;
+
+  while ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)) != NULL) {
+    r_test_tls12_tap (tap, buf);
+    r_test_tls_deliver_buffer (fixture, server, buf);
+    r_buffer_unref (buf);
+  }
+}
+
+static void
+r_test_tls12_tap_start (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTestTls12Tap * tap,
+    RTLSVersion version, rsize srvcert, rsize clicert)
+{
+  r_memclear (tap, sizeof (RTestTls12Tap));
+  tap->srvcert = srvcert;
+  tap->clicert = clicert;
+  r_test_tls_set_server_cert (fixture, srvcert);
+  r_test_tls_set_client_cert (fixture, r_test_tls_certs[clicert].cert, r_test_tls_certs[clicert].key);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
+      ==, R_TLS_ERROR_OK);
+}
+
+/* Every kind of key on both ends. What is hashed for a signature goes by its scheme, not
+ * by the hash of the cipher suite. */
+RTEST_LOOP_F (rtlsclient, tls12_signatures, RTEST_FAST, 0, 2 * 2 * 6)
+{
+  static const RTLSCipherSuite suites[][2] = {
+    { R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, R_TLS_CS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 },
+    { R_TLS_CS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, R_TLS_CS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 } };
+  rsize kind = __i / 4;
+  RTestTls12Tap tap;
+
+  fixture->force_suite = suites[kind > 0][__i / 2 % 2];
+  r_test_tls12_tap_start (fixture, &tap, r_test_tls_versions[__i % 2], kind, kind);
+  while (!r_queue_is_empty (&fixture->cli_out)) {
+    r_test_tls12_tap_deliver (fixture, &tap, TRUE);
+    r_test_tls12_tap_deliver (fixture, &tap, FALSE);
+  }
+
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmphex (tap.ske, ==, r_test_tls_certs[kind].scheme);
+  r_assert_cmphex (tap.cv, ==, r_test_tls_certs[kind].scheme);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* Have a ClientHello or CertificateRequest list just one scheme, in place of all of ours. */
+static void
+r_test_tls_list_sign_scheme (RBuffer * buf, RTLSSignatureScheme scheme)
+{
+  static const ruint8 list[] = { 0x00, 0x16, 0x04, 0x03, 0x05, 0x03, 0x06, 0x03 };
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  rsize i, off;
+
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_WRITE));
+  for (off = 0; off + 2 + 0x16 <= info.size && r_memcmp (info.data + off, list, sizeof (list)) != 0; off++);
+  r_assert_cmpuint (off + 2 + 0x16, <=, info.size);
+  for (i = 0; i < 0x16; i += 2)
+    r_store_be16 (info.data + off + 2 + i, (ruint16) scheme);
+  r_assert (r_buffer_unmap (buf, &info));
+}
+
+/* What the other end lists, for a key of this kind. */
+static const struct {
+  rsize kind;
+  RTLSSignatureScheme listed;
+  rboolean tls12, tls13;              /* whether the key can sign with that */
+} r_test_tls_listed[] = {
+  { 0, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512, TRUE, FALSE },
+  { 0, R_TLS_SIGN_SCHEME_RSA_PSS_SHA256, TRUE, TRUE },
+  { 0, R_TLS_SIGN_SCHEME_RSA_PSS_SHA384, TRUE, TRUE },
+  { 0, R_TLS_SIGN_SCHEME_RSA_PSS_SHA512, TRUE, TRUE },
+  { 0, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA1, FALSE, FALSE },
+  { 0, R_TLS_SIGN_SCHEME_ED25519, FALSE, FALSE },
+  { 1, R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512, TRUE, FALSE },
+  { 2, R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256, TRUE, FALSE },
+  { 2, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256, FALSE, FALSE },
+  { 4, R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256, FALSE, FALSE },
+  { 4, R_TLS_SIGN_SCHEME_ED448, FALSE, FALSE },
+};
+
+/* The server signs with a scheme that the client lists, or gives up. */
+RTEST_LOOP_F (rtlsclient, tls_server_sign_scheme, RTEST_FAST, 0, 4 * 11)
+{
+  RTLSVersion version = r_test_tls_versions[__i % 4];
+  rsize what = __i / 4;
+  rboolean ok = __i % 4 < 2 ? r_test_tls_listed[what].tls12 : r_test_tls_listed[what].tls13;
+  RTestTls12Tap tap;
+  RBuffer * buf;
+
+  r_assert_cmpuint (R_N_ELEMENTS (r_test_tls_listed), ==, 11);
+  r_test_tls12_tap_start (fixture, &tap, version, r_test_tls_listed[what].kind, 0);
+  r_assert_cmpptr ((buf = r_queue_peek (&fixture->cli_out)), !=, NULL);
+  r_test_tls_list_sign_scheme (buf, r_test_tls_listed[what].listed);
+  if (__i % 4 >= 2) {
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+    r_test_tls_deliver_buffer (fixture, TRUE, buf);
+    r_buffer_unref (buf);
+  } else {
+    r_test_tls12_tap_deliver (fixture, &tap, TRUE);
+    r_test_tls12_tap_deliver (fixture, &tap, FALSE);
+    /* And the client takes that. */
+    r_assert (ok ? !fixture->cli_error : fixture->cli_error);
+    r_assert_cmpint (r_queue_is_empty (&fixture->cli_out), ==, !ok);
+    r_assert_cmphex (tap.ske, ==, ok ? r_test_tls_listed[what].listed : 0);
+  }
+  r_assert_cmpint (fixture->srv_error, ==, !ok);
+  if (!ok)
+    r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+}
+RTEST_END;
+
+/* So does the client, or else it answers with an empty certificate (RFC 5246 7.4.6). */
+RTEST_LOOP_F (rtlsclient, tls12_client_sign_scheme, RTEST_FAST, 0, 2 * 11)
+{
+  rsize what = __i / 2;
+  rboolean ok = r_test_tls_listed[what].tls12;
+  RTestTls12Tap tap;
+  RBuffer * buf;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RTLSVersion version = r_test_tls_versions[__i % 2];
+
+  r_test_tls12_tap_start (fixture, &tap, version, 0, r_test_tls_listed[what].kind);
+  r_test_tls12_tap_deliver (fixture, &tap, TRUE);
+  while ((buf = r_queue_pop (&fixture->srv_out)) != NULL) {
+    r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+    if (info.data[R_TEST_TLS_HS (version)] == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST) {
+      r_assert (r_buffer_unmap (buf, &info));
+      r_test_tls_list_sign_scheme (buf, r_test_tls_listed[what].listed);
+    } else {
+      r_assert (r_buffer_unmap (buf, &info));
+    }
+    r_test_tls12_tap (&tap, buf);
+    r_test_tls_deliver_buffer (fixture, FALSE, buf);
+    r_buffer_unref (buf);
+  }
+
+  r_assert (!fixture->cli_error);
+  while ((buf = r_queue_pop (&fixture->cli_out)) != NULL) {
+    r_test_tls12_tap (&tap, buf);
+    r_buffer_unref (buf);
+    if (tap.cv != 0 || (!ok && tap.empty_cert))
+      break;
+  }
+  r_assert_cmphex (tap.cv, ==, ok ? r_test_tls_listed[what].listed : 0);
+  r_assert_cmpint (tap.empty_cert, ==, !ok);
+}
+RTEST_END;
+
+/* A signature has to have a scheme for its key, and be right. */
+RTEST_LOOP_F (rtlsclient, tls12_relabelled_signature, RTEST_FAST, 0, 2 * 2 * 3)
+{
+  static const RTLSSignatureScheme schemes[] = { R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256,
+    R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA1, R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 };
+  RTLSVersion version = r_test_tls_versions[__i % 2];
+  rboolean server = __i / 2 % 2 == 1, seen = FALSE;
+  RTLSHandshakeType type = server ? R_TLS_HANDSHAKE_TYPE_CERTIFICATE_VERIFY :
+      R_TLS_HANDSHAKE_TYPE_SERVER_KEY_EXCHANGE;
+  RTestTls12Tap tap;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RBuffer * buf;
+
+  r_test_tls12_tap_start (fixture, &tap, version, 0, 0);
+  r_test_tls12_tap_deliver (fixture, &tap, TRUE);
+  if (server)
+    r_test_tls12_tap_deliver (fixture, &tap, FALSE);
+  while (!seen && (buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)) != NULL) {
+    r_assert (r_buffer_map (buf, &info, R_MEM_MAP_WRITE));
+    if ((seen = info.data[R_TEST_TLS_HS (version)] == type)) {
+      rsize off = R_TEST_TLS_HS_BODY (version);
+      if (!server)
+        off += 4 + info.data[off + 3];
+      r_store_be16 (info.data + off, (ruint16) schemes[__i / 4]);
+    }
+    r_assert (r_buffer_unmap (buf, &info));
+    r_assert (!fixture->srv_error && !fixture->cli_error);
+    r_test_tls_deliver_buffer (fixture, server, buf);
+    r_buffer_unref (buf);
+  }
+
+  r_assert (seen);
+  r_assert (server ? fixture->srv_error : fixture->cli_error);
+  r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, __i / 4 == 2 ?
+      R_TLS_ALERT_TYPE_DECRYPT_ERROR : R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
 }
 RTEST_END;
 

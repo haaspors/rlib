@@ -223,17 +223,55 @@ r_tls13_cipher_suite_is_supported (RTLSCipherSuite cs)
 R_API_HIDDEN void r_tls_parser_handshake_at (const RTLSParser * parser, rsize * off,
     RTLSParser * msg);
 
-/* Map a TLS signature scheme to the message-digest its hash uses. This cut
- * only handles rsa_pkcs1_sha256 (SHA-256) - the scheme used for both the mTLS
- * CertificateVerify and the ECDHE ServerKeyExchange signature. Returns FALSE
- * for any other scheme. */
-R_API_HIDDEN rboolean r_tls_sign_scheme_to_md (RTLSSignatureScheme scheme,
-    RMsgDigestType * md);
+/* --- Signatures --------------------------------------------------------------
+ * A key signs with several schemes. Until TLS 1.3 those of ECDSA are for any curve,
+ * and RSA has PKCS#1 v1.5 too (RFC 8446 4.2.3). */
+#define R_TLS_SIGN_SCHEME_NONE    ((RTLSSignatureScheme) 0)
 
-/* Choose the TLS 1.2 signature scheme matching a signing key's algorithm:
- * ecdsa_secp256r1_sha256 for an ECDSA key, rsa_pkcs1_sha256 otherwise. Both
- * hash with SHA-256, so the caller's transcript/params hash is unchanged. */
-R_API_HIDDEN RTLSSignatureScheme r_tls_sign_scheme_for_key (const RCryptoKey * key);
+/* The schemes we can check, most preferred first. PKCS#1 v1.5 is for certificates in
+ * TLS 1.3, and for the handshake too in 1.2. */
+#define R_TLS_SIGN_SCHEMES13                                                   \
+    R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256,                                  \
+    R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384,                                  \
+    R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512,                                  \
+    R_TLS_SIGN_SCHEME_ED25519,                                                 \
+    R_TLS_SIGN_SCHEME_ED448,                                                   \
+    R_TLS_SIGN_SCHEME_RSA_PSS_SHA256,                                          \
+    R_TLS_SIGN_SCHEME_RSA_PSS_SHA384,                                          \
+    R_TLS_SIGN_SCHEME_RSA_PSS_SHA512
+#define R_TLS_SIGN_SCHEMES                                                     \
+    R_TLS_SIGN_SCHEMES13,                                                      \
+    R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256,                                        \
+    R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA384,                                        \
+    R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512
+
+/* The scheme to sign with, of the @count that the peer has at @list: the usual one for
+ * @key, or else the peer's first that fits it. R_TLS_SIGN_SCHEME_NONE if there is none.
+ * Any will do if @list is NULL. */
+R_API_HIDDEN RTLSSignatureScheme r_tls_sign_scheme_choose (const RCryptoKey * key,
+    rboolean tls13, const ruint8 * list, rsize count);
+
+/* Sign @data, not its hash: that is up to the scheme. */
+R_API_HIDDEN RTLSError r_tls_sign (const RCryptoKey * key, RPrng * prng,
+    RTLSSignatureScheme scheme, const ruint8 * data, rsize size,
+    ruint8 * sig, rsize * sigsize);
+/* Check a signature of @data. ILLEGAL_PARAMETER if @scheme isn't for @key, and
+ * HS_VERIFICATION_FAILED if the signature is wrong. */
+R_API_HIDDEN RTLSError r_tls_verify (const RCryptoKey * key, rboolean tls13,
+    RTLSSignatureScheme scheme, const ruint8 * data, rsize size,
+    const ruint8 * sig, rsize sigsize);
+
+/* The handshake messages that a TLS 1.2 CertificateVerify signs: which hash that takes,
+ * if any, is not known before it is time to sign (RFC 5246 7.4.8). */
+typedef struct {
+  rboolean keep;                          /* whether to keep any at all */
+  ruint8 * data;
+  rsize size, alloc;
+} RTLSHsMessages;
+
+/* Without the memory for it nothing is kept from there on, and @data is NULL. */
+R_API_HIDDEN void r_tls_hs_messages_add (RTLSHsMessages * msgs, const ruint8 * msg, rsize size);
+R_API_HIDDEN void r_tls_hs_messages_clear (RTLSHsMessages * msgs);
 
 /* Select the TLS 1.2 PRF and a fresh handshake-transcript digest for a cipher
  * suite's hash (@ref RTLSCipherSuiteInfo.prf): SHA-256 or SHA-384. Writes the

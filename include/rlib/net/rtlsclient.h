@@ -96,9 +96,9 @@ R_API RTLSClient * r_tls_client_new (const RTLSCallbacks * cb,
  * proves possession of it with @p privkey; without this the client answers a
  * CertificateRequest with an empty certificate.
  *
- * TLS 1.2 takes RSA and P-256 keys, 1.3 also those for P-384, P-521, Ed25519 and
- * Ed448. If a 1.3 server doesn't list the signature scheme of the key (of an RSA key
- * that is rsa_pss_rsae_sha256), the certificate is left empty.
+ * The key is an RSA key or one for P-256, P-384, P-521, Ed25519 or Ed448. If the
+ * server doesn't list a signature scheme for it (of an RSA key in 1.3 that is
+ * rsa_pss_rsae_sha256), the certificate is left empty.
  *
  * The handshake of a 1.3 client is done before the server has seen the certificate.
  * If the server refuses it, or requires one that it didn't get, that comes after
