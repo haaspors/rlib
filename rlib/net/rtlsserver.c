@@ -154,8 +154,6 @@ struct RTLSServer {
   ruint8 cid_txlen;
   rboolean cid_negotiated;              /* CIDs are in use for this connection */
 
-  RDtls13Reassembler * reasm13;         /* incoming handshake reassembly (DTLS 1.3) */
-  ruint16 recv_hello_msgseq;            /* message_seq of the last plaintext Hello received */
   ruint16 dtls13_hs_frag;               /* max handshake fragment body per record; 0 = whole */
 
   /* DTLS 1.3 flight retransmission (RFC 9147 5.8) + ACKs (7). */
@@ -198,8 +196,10 @@ struct RTLSServer {
 
   RBuffer * inbuf;
   RTLSHsReassembler hsreasm;            /* a TLS handshake message in several records */
+  RDtlsReassembler * reasm;             /* DTLS handshake messages in fragments or out of order */
+  rboolean ccs_held;                    /* DTLS 1.2, a ChangeCipherSpec came ahead of its turn */
   RQueue qsend;
-  RQueue deferred13;                    /* DTLS 1.3 next-epoch records awaiting keys */
+  RQueue deferred;                      /* DTLS records that came ahead of their turn */
 };
 
 R_LOG_CATEGORY_DEFINE_STATIC (tlsservcat, "tlsserver", "RLib TLS Server",
@@ -286,7 +286,7 @@ r_tls_server_free (RTLSServer * server)
   r_msg_digest_free (server->hshash);
   r_tls_hs_messages_clear (&server->hsmsgs);
   r_tls_hs_reassembler_clear (&server->hsreasm);
-  r_dtls13_reassembler_free (server->reasm13);
+  r_dtls_reassembler_free (server->reasm);
 
   if (server->inbuf != NULL)
     r_buffer_unref (server->inbuf);
@@ -296,7 +296,7 @@ r_tls_server_free (RTLSServer * server)
   if (server->ticket_keys != NULL)
     r_tls_session_ticket_keys_unref (server->ticket_keys);
   r_queue_clear (&server->qsend, r_buffer_unref);
-  r_queue_clear (&server->deferred13, r_buffer_unref);
+  r_queue_clear (&server->deferred, r_buffer_unref);
   r_dtls13_rtx_clear (&server->rtx, server->loop);
   /* Scrub key material before releasing the struct. */
   r_memclear_secure (server->mastersecret, sizeof (server->mastersecret));
@@ -336,7 +336,7 @@ r_tls_server_new (const RTLSCallbacks * cb, rpointer userdata, RDestroyNotify no
     ret->userdata = userdata;
     ret->notify = notify;
     r_queue_init (&ret->qsend);
-    r_queue_init (&ret->deferred13);
+    r_queue_init (&ret->deferred);
     r_dtls13_rtx_init (&ret->rtx);
     ret->decrypt = r_tls_server_null_decrypt;
     ret->encrypt = r_tls_server_null_encrypt;
@@ -4552,7 +4552,7 @@ r_tls_server_takes_plaintext13 (const RTLSServer * server, const RTLSParser * pa
       (server->early13_draining || server->rk_read.seq == 0);
 }
 
-/* Hand each handshake message that a record ends to the state that takes it. */
+/* Hand each handshake message that a TLS record ends to the state that takes it. */
 static RTLSError
 r_tls_server_recv_handshake (RTLSServer * server, const RTLSParser * parser,
     const RTLSServerStateFunc * statefuncs)
@@ -4562,9 +4562,7 @@ r_tls_server_recv_handshake (RTLSServer * server, const RTLSParser * parser,
   RTLSError err;
 
   do {
-    if (r_tls_parser_is_dtls (parser)) {
-      r_tls_parser_handshake_at (parser, &off, &msg);
-    } else if ((err = r_tls_hs_reassembler_next (&server->hsreasm, parser, &off, &msg)) != R_TLS_ERROR_OK) {
+    if ((err = r_tls_hs_reassembler_next (&server->hsreasm, parser, &off, &msg)) != R_TLS_ERROR_OK) {
       if (err == R_TLS_ERROR_BUF_TOO_SMALL)     /* the rest is still to come */
         return R_TLS_ERROR_OK;
       r_tls_server_send_alert (server, err == R_TLS_ERROR_OOM ?
@@ -4584,93 +4582,107 @@ r_tls_server_recv_handshake (RTLSServer * server, const RTLSParser * parser,
   return R_TLS_ERROR_WRONG_TYPE;
 }
 
-/* Route a DTLS 1.3 handshake record. Plaintext ClientHello records (before read
- * keys) go straight to the state machine; the encrypted flight is reassembled --
- * its fragmented / reordered messages buffered and delivered in message_seq
- * order. */
+/* It has no message_seq to go by, so if it comes ahead of the client's flight it is held
+ * until all of that is there. */
 static RTLSError
-r_tls_server_dtls13_handshake (RTLSServer * server, RTLSParser * parser,
+r_tls_server_recv_dtls12_change_cipher (RTLSServer * server, const RTLSParser * parser)
+{
+  RTLSError err;
+
+  if (server->state != R_TLS_SERVER_CHANGE_CIPHER) {
+    server->ccs_held = server->state > R_TLS_SERVER_HELLO;
+    return R_TLS_ERROR_OK;
+  }
+  if ((err = r_tls_server_state_change_cipher (server, parser)) == R_TLS_ERROR_OK)
+    r_dtls_reassembler_reset (server->reasm);
+  return err;
+}
+
+/* Hand the messages of a DTLS handshake record to the state that takes them, in
+ * message_seq order and once all of each is there. */
+static RTLSError
+r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser,
     const RTLSServerStateFunc * statefuncs)
 {
   RTLSParser msg;
-  rsize off = 0;
   RTLSHandshakeType type;
-  ruint32 len = 0, foff = 0, flen = 0;
-  ruint16 mseq = 0;
+  ruint16 msgseq;
   RTLSError err;
 
-  if (server->rk_read.cipher == NULL) {
-    if ((err = r_tls_parser_parse_handshake_full (parser, NULL, NULL, &mseq,
-            NULL, NULL)) != R_TLS_ERROR_OK)
+  /* A client that starts over in 1.2 does so from message_seq 0. */
+  if (!server->dtls13 && server->state >= R_TLS_SERVER_APPDATA)
+    return statefuncs[server->state] (server, parser);
+
+  if (server->reasm == NULL && (server->reasm = r_dtls_reassembler_new ()) == NULL)
+    return R_TLS_ERROR_OOM;
+
+  /* The first ClientHello that we see can be the second one that the client sent, for want
+   * of a cookie. */
+  if (server->state == R_TLS_SERVER_HELLO && !server->hrr_sent) {
+    if ((err = r_tls_parser_parse_handshake_full (parser, &type, NULL, &msgseq, NULL, NULL)) != R_TLS_ERROR_OK)
       return err;
-    /* ClientHello (initial or the retry after an HRR): a dedicated state func
-     * handles it; note its message_seq so the reassembler starts right after. */
-    server->recv_hello_msgseq = mseq;
-    r_dtls13_rtx_cancel (&server->rtx, server->loop);         /* a retry acks our HRR */
-    return r_tls_server_recv_handshake (server, parser, statefuncs);
+    if (type == R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO)
+      r_dtls_reassembler_goto (server->reasm, msgseq);
   }
 
-  if (server->reasm13 == NULL) {
-    if ((server->reasm13 = r_dtls13_reassembler_new ()) == NULL)
-      return R_TLS_ERROR_OOM;
-    server->reasm13->next = (ruint16) (server->recv_hello_msgseq + 1);
-  }
-  do {
-    r_tls_parser_handshake_at (parser, &off, &msg);
-    if ((err = r_tls_parser_parse_handshake_full (&msg, &type, &len, &mseq,
-            &foff, &flen)) != R_TLS_ERROR_OK)
-      return err;
-    if (msg.fragment.size < (rsize) R_DTLS_HS_HDR_SIZE + flen)
-      return R_TLS_ERROR_CORRUPT_RECORD;
-    if ((err = r_dtls13_reassembler_push (server->reasm13, (ruint8) type, mseq,
-            msg.epoch, len, foff, msg.fragment.data + R_DTLS_HS_HDR_SIZE,
-            flen)) != R_TLS_ERROR_OK)
-      return err;
-  } while (off < parser->fragment.size);
+  if ((err = r_dtls_reassembler_add (server->reasm, parser)) != R_TLS_ERROR_OK)
+    return err;
   /* Remember the record number for the ACK we send once the flight completes. */
-  if (server->rx_nacks < R_DTLS13_ACK_MAX) {
+  if (server->rk_read.cipher != NULL && server->rx_nacks < R_DTLS13_ACK_MAX) {
     server->rx_acks[server->rx_nacks].epoch = server->rk_read.epoch;
     server->rx_acks[server->rx_nacks].seq = parser->seqno;
     server->rx_nacks++;
   }
 
-  for (;;) {
-    RTLSParser hp;
-    ruint8 * rmsg;
-    rsize rlen = 0;
+  /* What comes after a ChangeCipherSpec has to come under the keys, so it isn't here yet. */
+  while (server->state != R_TLS_SERVER_CHANGE_CIPHER &&
+      (err = r_dtls_reassembler_next (server->reasm, parser->version, &msg)) == R_TLS_ERROR_OK) {
+    rboolean plain = server->rk_read.cipher == NULL;
 
-    if ((rmsg = r_dtls13_reassembler_next (server->reasm13, &rlen)) == NULL)
-      break;
     r_dtls13_rtx_cancel (&server->rtx, server->loop);         /* progress: our flight was received */
-    if ((err = r_dtls_parser_init_handshake13 (&hp, rmsg, rlen)) != R_TLS_ERROR_OK)
-      return err;
     do {
-      err = statefuncs[server->state] (server, &hp);
+      err = statefuncs[server->state] (server, &msg);
     } while (err == R_TLS_ERROR_NOT_NEEDED);
-    r_tls_parser_clear (&hp);
+    r_tls_parser_clear (&msg);
     if (err < R_TLS_ERROR_OK)
       return err;
+    if (plain && server->rk_read.cipher != NULL)
+      r_dtls_reassembler_reset (server->reasm);
+
+    if (server->ccs_held && server->state == R_TLS_SERVER_CHANGE_CIPHER) {
+      RTLSParser ccs = R_TLS_PARSER_INIT;
+      ccs.content = R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC;
+      if ((err = r_tls_server_recv_dtls12_change_cipher (server, &ccs)) != R_TLS_ERROR_OK)
+        return err;
+    }
   }
+  if (err != R_TLS_ERROR_OK && err != R_TLS_ERROR_BUF_TOO_SMALL)
+    return err;
 
   /* The client's final flight completed the handshake with no response to send:
    * ACK it so the client stops retransmitting its Finished. */
-  if (server->state == R_TLS_SERVER_APPDATA && r_queue_size (&server->qsend) == 0)
+  if (server->dtls13 && server->state == R_TLS_SERVER_APPDATA && r_queue_size (&server->qsend) == 0)
     r_tls_server_send_ack13 (server);
   return R_TLS_ERROR_OK;
 }
 
-/* Replay next-epoch records that were buffered before their keys existed, now
- * that the read epoch may have advanced (RFC 9147 4.2.1). Records still ahead of
- * the installed epoch are left queued for a later advance. */
+/* Replay records that were buffered before their keys existed, now that the read
+ * epoch may have advanced (RFC 9147 4.2.1). Records still ahead of the installed
+ * epoch are left queued for a later advance. In 1.2 that is once we read with keys,
+ * and once we are done if it is application data. */
 static void
-r_tls_server_replay_deferred13 (RTLSServer * server)
+r_tls_server_replay_deferred (RTLSServer * server, RTLSServerState oldstate)
 {
   RQueue ready = R_QUEUE_INIT;
   RBuffer * rec;
 
-  if (server->rk_read.cipher == NULL)
-    return;
-  r_dtls13_take_deferred (&server->deferred13, server->rk_read.epoch, &ready);
+  if (server->rk_read.cipher != NULL) {
+    r_dtls13_take_deferred (&server->deferred, server->rk_read.epoch, &ready);
+  } else if (server->state != oldstate &&
+      (server->state == R_TLS_SERVER_FINISHED || server->state == R_TLS_SERVER_APPDATA)) {
+    while ((rec = r_queue_pop (&server->deferred)) != NULL)
+      r_queue_push (&ready, rec);
+  }
   while ((rec = r_queue_pop (&ready)) != NULL) {
     r_tls_server_incoming_data (server, rec);
     r_buffer_unref (rec);
@@ -4711,11 +4723,14 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
   /* Zero-init: a record that fails init_buffer never sets parser.buf, and the
    * post-loop r_tls_parser_clear must not free an uninitialised pointer. */
   RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSServerState oldstate;
   RTLSError err;
   rboolean dtls, held;
 
   if (R_UNLIKELY (server == NULL)) return FALSE;
   if (R_UNLIKELY (buffer == NULL)) return FALSE;
+
+  oldstate = server->state;
 
   /* It takes a ClientHello to know the transport. If it is a datagram, what is held
    * was all there is of another one. */
@@ -4784,7 +4799,7 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
           rk = &server->rk_read_prev;
         } else {
           if (parser.epoch == ((server->rk_read.epoch + 1) & 0x03))
-            r_dtls13_defer_record (&server->deferred13, &parser);
+            r_dtls_defer_record (&server->deferred, &parser);
           continue;
         }
         if ((err = r_dtls_parser_unprotect13 (&parser, rk)) != R_TLS_ERROR_OK) {
@@ -4849,8 +4864,17 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
           r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
         continue;
       }
-      if (dtls && parser.epoch != server->client.epoch)
+      if (dtls && parser.epoch != server->client.epoch) {
+        if (parser.epoch == 1)
+          r_dtls_defer_record (&server->deferred, &parser);
         continue;
+      }
+      /* It can overtake the Finished, but has to wait for it (RFC 6347 4.2.4). */
+      if (dtls && parser.content == R_TLS_CONTENT_TYPE_APPLICATION_DATA &&
+          server->state == R_TLS_SERVER_FINISHED) {
+        r_dtls_defer_record (&server->deferred, &parser);
+        continue;
+      }
 
       /* TLS carries no explicit record sequence number; feed the running read
        * counter to the MAC. (DTLS reads epoch/seqno from the record header.) */
@@ -4954,11 +4978,12 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
       continue;
     }
 
-    if (server->version == R_TLS_VERSION_DTLS_1_3 &&
-        parser.content == R_TLS_CONTENT_TYPE_HANDSHAKE) {
-      err = r_tls_server_dtls13_handshake (server, &parser, statefuncs);
-    } else if (parser.content == R_TLS_CONTENT_TYPE_HANDSHAKE) {
-      err = r_tls_server_recv_handshake (server, &parser, statefuncs);
+    if (parser.content == R_TLS_CONTENT_TYPE_HANDSHAKE) {
+      err = dtls ? r_tls_server_recv_dtls_handshake (server, &parser, statefuncs) :
+          r_tls_server_recv_handshake (server, &parser, statefuncs);
+    } else if (dtls && !server->dtls13 && server->state <= R_TLS_SERVER_CHANGE_CIPHER &&
+        parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC) {
+      err = r_tls_server_recv_dtls12_change_cipher (server, &parser);
     } else if (server->hsreasm.size > 0) {
       /* Nothing can come between the records of a message (RFC 8446 5.1). */
       r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
@@ -4994,7 +5019,7 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
     }
   }
   r_tls_server_send_out (server);
-  r_tls_server_replay_deferred13 (server);
+  r_tls_server_replay_deferred (server, oldstate);
 
   return err >= R_TLS_ERROR_OK || err == R_TLS_ERROR_BUF_TOO_SMALL;
 }

@@ -87,12 +87,12 @@ R_API_HIDDEN rsize r_dtls13_rtx_ack (RDtls13Rtx * rtx, const ruint8 * ack,
 R_API_HIDDEN void r_dtls13_rtx_reschedule (RDtls13Rtx * rtx, REvLoop * loop,
     REvFunc fire, rpointer ep);
 
-/* --- DTLS 1.3 handshake reassembly (RFC 9147 5.5) ----------------------------
+/* --- DTLS handshake reassembly (RFC 6347 4.2.3, RFC 9147 5.5) -----------------
  * Buffers fragmented / out-of-order handshake messages keyed by message_seq and
  * hands them to the state machine as complete messages in message_seq order. */
-#define R_DTLS13_REASM_SLOTS      8       /* concurrent pending messages */
-#define R_DTLS13_REASM_RANGES     16      /* fragment intervals per message */
-#define R_DTLS13_MAX_HANDSHAKE    0x10000 /* cap a reassembled message (64 KiB) */
+#define R_DTLS_REASM_SLOTS      8       /* concurrent pending messages */
+#define R_DTLS_REASM_RANGES     16      /* fragment intervals per message */
+#define R_DTLS_MAX_HANDSHAKE    0x10000 /* cap a reassembled message (64 KiB) */
 
 typedef struct {
   rboolean active;
@@ -103,35 +103,32 @@ typedef struct {
   ruint32 len;                            /* total message body length */
   ruint8 * msg;                           /* R_DTLS_HS_HDR_SIZE + len; header + body */
   ruint32 nranges;                        /* covered body intervals (merged) */
-  ruint32 rstart[R_DTLS13_REASM_RANGES];
-  ruint32 rend[R_DTLS13_REASM_RANGES];
-} RDtls13ReasmSlot;
+  ruint32 rstart[R_DTLS_REASM_RANGES];
+  ruint32 rend[R_DTLS_REASM_RANGES];
+} RDtlsReasmSlot;
 
 typedef struct {
   ruint16 next;                           /* next message_seq to deliver */
-  RDtls13ReasmSlot slots[R_DTLS13_REASM_SLOTS];
-} RDtls13Reassembler;
+  RDtlsReasmSlot slots[R_DTLS_REASM_SLOTS];
+} RDtlsReassembler;
 
-R_API_HIDDEN RDtls13Reassembler * r_dtls13_reassembler_new (void);
-R_API_HIDDEN void r_dtls13_reassembler_free (RDtls13Reassembler * r);
-/* Insert one fragment of message @msgseq (total body @len) covering
- * [@foff, @foff+@flen) of the body, received under epoch bits @epoch. Duplicates,
- * already-delivered messages, and fragments whose epoch disagrees with the
- * message in progress (RFC 9147: a handshake message belongs to one epoch) are
- * ignored. */
-R_API_HIDDEN RTLSError r_dtls13_reassembler_push (RDtls13Reassembler * r,
-    ruint8 type, ruint16 msgseq, ruint16 epoch, ruint32 len, ruint32 foff,
-    const ruint8 * frag, ruint32 flen);
-/* Pop the next in-order fully-reassembled message (a complete DTLS handshake
- * message, header included), or NULL if it is not ready. The caller owns the
- * returned buffer and frees it (e.g. via r_tls_parser_clear after
- * r_dtls_parser_init_handshake13). */
-R_API_HIDDEN ruint8 * r_dtls13_reassembler_next (RDtls13Reassembler * r,
-    rsize * outlen);
-/* Set up @parser over the reassembled handshake message @msg (@msglen bytes),
- * taking ownership of @msg. r_tls_parser_clear releases it. */
-R_API_HIDDEN RTLSError r_dtls_parser_init_handshake13 (RTLSParser * parser,
-    ruint8 * msg, rsize msglen);
+R_API_HIDDEN RDtlsReassembler * r_dtls_reassembler_new (void);
+R_API_HIDDEN void r_dtls_reassembler_free (RDtlsReassembler * r);
+/* Add the messages in the handshake record of @parser, or the fragments that it has of
+ * them. Duplicates, already-delivered messages, and fragments whose epoch disagrees with
+ * the message in progress are ignored: a message is sent again in the epoch that it was
+ * sent in first (RFC 9147 4.2.1). */
+R_API_HIDDEN RTLSError r_dtls_reassembler_add (RDtlsReassembler * r,
+    const RTLSParser * parser);
+/* Set up @msg over the next message in order once all of it is there, in a record of
+ * @version. BUF_TOO_SMALL if it isn't. r_tls_parser_clear releases it. */
+R_API_HIDDEN RTLSError r_dtls_reassembler_next (RDtlsReassembler * r,
+    RTLSVersion version, RTLSParser * msg);
+/* Forget what is there of messages that are still to come. It arrived before the keys
+ * that they have to come under. */
+R_API_HIDDEN void r_dtls_reassembler_reset (RDtlsReassembler * r);
+/* Go on with message @msgseq, whatever was to come next. */
+R_API_HIDDEN void r_dtls_reassembler_goto (RDtlsReassembler * r, ruint16 msgseq);
 
 /* --- Records that are received in pieces ------------------------------------
  * TLS runs over a stream, so a record can end in what is received later. What there is
@@ -141,15 +138,15 @@ R_API_HIDDEN rboolean r_tls_inbuf_add (RBuffer ** inbuf, RBuffer * buffer);
 /* Hold what is left of the buffer that r_tls_inbuf_add started with. */
 R_API_HIDDEN rboolean r_tls_inbuf_hold (RBuffer ** inbuf);
 
-/* --- DTLS 1.3 next-epoch record buffering (RFC 9147 4.2.1) -------------------
+/* --- DTLS record buffering (RFC 6347 4.1, RFC 9147 4.2.1) --------------------
  * A record for the epoch about to be installed can arrive before its keys are
  * derived (reordering). Rather than drop it, buffer the raw record and replay it
  * once the read epoch advances. Bounded so a peer cannot force unbounded growth
  * with unauthenticated future-epoch records. */
-#define R_DTLS13_DEFER_MAX        8       /* next-epoch records buffered at once */
+#define R_DTLS_DEFER_MAX        8       /* next-epoch records buffered at once */
 /* Buffer a copy of @parser's current raw record, dropping the oldest past the
  * cap. */
-R_API_HIDDEN void r_dtls13_defer_record (RQueue * q, const RTLSParser * parser);
+R_API_HIDDEN void r_dtls_defer_record (RQueue * q, const RTLSParser * parser);
 /* Move the records in @deferred whose low epoch bits match @epoch into @ready
  * (the caller re-feeds them); records still for a future epoch stay in
  * @deferred. */
