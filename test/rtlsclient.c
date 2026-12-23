@@ -4035,7 +4035,8 @@ RTEST_LOOP_F (rtlsclient, tls13_server_alert_in_the_clear, RTEST_FAST, 2, 4)
 
   r_test_tls13_peer_connect (fixture, &peer, version);
   r_test_tls_forge (fixture, TRUE, version, 0, &r_test_tls_forged[0]);
-  r_assert (!fixture->srv_error);
+  r_assert (fixture->srv_error);
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
   r_test_tls13_peer_send_finished (fixture, &peer);
   r_assert (!fixture->srv_hs_done);
   r_test_tls13_peer_clear (&peer);
@@ -7048,6 +7049,52 @@ RTEST_LOOP_F (rtlsclient, tls12_after_tls13_with_same_rsa_key, RTEST_FAST, 0, 4)
   r_crypto_key_unref (clipk);
   r_crypto_key_unref (pk);
   r_crypto_cert_unref (cert);
+}
+RTEST_END;
+
+/* The application hears of a fatal alert from the peer, whichever end it is. One
+ * that isn't an alert ends a TLS session, and is dropped by DTLS. */
+RTEST_LOOP_F (rtlsclient, tls_received_fatal_alert, RTEST_FAST, 0, 4 * 2 * 2)
+{
+  RTLSVersion version = r_test_tls_versions[__i % 4];
+  rboolean server = (__i & 4) != 0, whole = (__i & 8) != 0, dtls = r_tls_version_is_dtls (version);
+  rsize hdrsize = dtls ? R_DTLS_RECORD_HDR_SIZE : R_TLS_RECORD_HDR_SIZE;
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + 2] = { R_TLS_CONTENT_TYPE_ALERT };
+  RBuffer * buf;
+
+  r_store_be16 (rec + 1, dtls ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_TLS_1_2);
+  if (dtls)
+    rec[10] = 7;      /* the sequence number */
+  rec[hdrsize - 1] = whole ? 2 : 1;
+  rec[hdrsize] = R_TLS_ALERT_LEVEL_FATAL;
+  rec[hdrsize + 1] = R_TLS_ALERT_TYPE_INSUFFICIENT_SECURITY;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
+      ==, R_TLS_ERROR_OK);
+  if (server) {
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+    r_tls_server_incoming_data (fixture->server, buf);
+    r_buffer_unref (buf);
+  }
+  r_assert_cmpptr ((buf = r_buffer_new_dup (rec, hdrsize + (whole ? 2 : 1))), !=, NULL);
+  if (server)
+    r_tls_server_incoming_data (fixture->server, buf);
+  else
+    r_tls_client_incoming_data (fixture->client, buf);
+  r_buffer_unref (buf);
+
+  if (whole || !dtls) {
+    r_assert (server ? fixture->srv_error : fixture->cli_error);
+    r_assert (!(server ? fixture->cli_error : fixture->srv_error));
+    r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==,
+        whole ? R_TLS_ALERT_TYPE_INSUFFICIENT_SECURITY : R_TLS_ALERT_TYPE_DECODE_ERROR);
+  } else {
+    r_test_tls_loopback_pump (fixture);
+    r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+    r_test_tls_assert_works (fixture);
+  }
 }
 RTEST_END;
 
