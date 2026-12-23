@@ -549,7 +549,7 @@ r_http_chunked_decode (RBuffer * buf, RBuffer ** out, rsize * consumed)
       }
 
       /* need the chunk data plus its trailing CRLF. */
-      if ((ruint64) (end - p) < csize + 2) {
+      if (end - p < 2 || (ruint64) (end - p) - 2 < csize) {
         err = R_HTTP_BUF_TOO_SMALL;
         break;
       }
