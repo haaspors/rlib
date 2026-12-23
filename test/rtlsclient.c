@@ -5740,6 +5740,110 @@ RTEST_F (rtlsclient, dtls13_retransmit_lost_flight, RTEST_FAST)
 }
 RTEST_END;
 
+/* Bring over what both ends send until neither has more, but lose the records whose bit is
+ * set in @lost, counting from @count. */
+static void
+r_test_dtls_pump_lossy (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, ruint64 lost, rsize * count)
+{
+  RBuffer * buf;
+  rboolean server;
+
+  do {
+    server = !r_queue_is_empty (&fixture->cli_out);
+    if ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)) == NULL)
+      break;
+    if (*count >= 64 || ((lost >> *count) & 1) == 0)
+      r_test_tls_deliver_buffer (fixture, server, buf);
+    (*count)++;
+    r_buffer_unref (buf);
+  } while (TRUE);
+}
+
+static void
+r_test_tls_wait (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RClockTimeDiff time)
+{
+  r_assert (r_test_clock_update_time (fixture->clock, r_clock_get_time (fixture->clock) + time));
+  r_ev_loop_run (fixture->evloop, R_EV_LOOP_RUN_NOWAIT);
+}
+
+/* After a while neither end has anything left to say about the handshake. */
+static void
+r_test_dtls_assert_settles (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
+{
+  rsize i, count = 64;
+
+  for (i = 0; i < 20; i++) {
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+    r_assert (i < 2 || (r_queue_is_empty (&fixture->cli_out) && r_queue_is_empty (&fixture->srv_out)));
+    r_test_dtls_pump_lossy (fixture, 0, &count);
+  }
+  r_assert (!fixture->cli_error && !fixture->srv_error);
+  r_test_tls_assert_works (fixture);
+}
+
+/* Whatever record is lost, the one that sent it sends it again (RFC 9147 5.8). */
+RTEST_LOOP_F (rtlsclient, dtls_lost_record, RTEST_FAST, 0, 3 * 16)
+{
+  rsize i, count = 0;
+
+  if (__i % 3 == 1)
+    r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server,
+          R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
+  if (__i % 3 == 2) {
+    r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+    r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+          R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  }
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+
+  r_test_dtls_pump_lossy (fixture, RUINT64_CONSTANT (1) << (__i / 3), &count);
+  for (i = 0; i < 2 && !(fixture->cli_hs_done && fixture->srv_hs_done); i++) {
+    r_test_tls_wait (fixture, 2 * R_SECOND);
+    r_test_dtls_pump_lossy (fixture, 0, &count);
+  }
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* Once the session is over there is nothing left to send again, or to give up on. */
+RTEST_LOOP_F (rtlsclient, dtls_no_retransmit_when_over, RTEST_FAST, 0, 2)
+{
+  rboolean server = __i % 2 == 0;
+  RQueue * q = server ? &fixture->srv_out : &fixture->cli_out;
+  rboolean * error = server ? &fixture->srv_error : &fixture->cli_error;
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + 2];
+  RBuffer * buf;
+  rsize size, i;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  if (server)
+    r_test_tls_relay (fixture, TRUE);
+  r_queue_clear (q, r_buffer_unref);
+  r_test_tls_wait (fixture, 2 * R_SECOND);
+  r_assert_cmpuint (r_queue_size (q), >, 0);
+  r_queue_clear (q, r_buffer_unref);
+
+  r_assert_cmpint (r_dtls_write_alert (rec, sizeof (rec), &size, R_TLS_VERSION_DTLS_1_2, 0, 9,
+        R_TLS_ALERT_LEVEL_FATAL, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (rec, size)), !=, NULL);
+  r_test_tls_deliver_buffer (fixture, server, buf);
+  r_buffer_unref (buf);
+  r_assert (*error);
+  *error = FALSE;
+
+  for (i = 0; i < 12; i++) {
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+    r_assert_cmpuint (r_queue_size (q), ==, 0);
+  }
+  r_assert (!*error);
+}
+RTEST_END;
+
 /* DTLS silently discards records that fail to deprotect (RFC 9147 4.5.2): an
  * injected / corrupt datagram must not tear down an established session. */
 RTEST_F (rtlsclient, dtls13_corrupt_record_dropped, RTEST_FAST)

@@ -162,6 +162,7 @@ struct RTLSClient {
   RTLS13Schedule sched13;               /* 1-RTT key schedule */
   RTLS13RecordKeys rk_write, rk_read;   /* installed 1.3 record keys */
   RTLS13RecordKeys rk_read_prev;        /* previous read epoch (DTLS 1.3 demux) */
+  RTLS13RecordKeys rk_write_prev;       /* previous write epoch, to send a flight again */
   const RCryptoCipherInfo * cs13_cipher;/* AEAD for the 1.3 suite */
   RTLSCipherSuite cs13_suite;           /* 0x1301 / 0x1302 */
   RMsgDigestType cs13_hash;             /* SHA-256 / SHA-384 */
@@ -275,6 +276,8 @@ r_tls_client_free (RTLSClient * client)
     r_crypto_cipher_unref (client->rk_read.cipher);
   if (client->rk_read_prev.cipher != NULL)
     r_crypto_cipher_unref (client->rk_read_prev.cipher);
+  if (client->rk_write_prev.cipher != NULL)
+    r_crypto_cipher_unref (client->rk_write_prev.cipher);
   if (client->client.hmac != NULL)
     r_hmac_free (client->client.hmac);
   if (client->client.cipher != NULL)
@@ -390,6 +393,8 @@ r_tls_client_change_state (RTLSClient * client, RTLSClientState state)
   if (state > client->state) {
     R_LOG_DEBUG ("%p - state change %u -> %u", client, client->state, state);
     client->state = state;
+    if (state >= R_TLS_CLIENT_CLOSED)
+      r_dtls13_rtx_cancel (&client->rtx, client->loop);
     return R_TLS_ERROR_OK;
   }
 
@@ -667,26 +672,58 @@ r_tls_client_send_record (RTLSClient * client, RBuffer * buf)
 
 /* Re-emit the buffered flight and re-arm with doubled backoff (RFC 9147 5.8.1);
  * give up after R_DTLS13_RTX_TRIES attempts. */
+static RTLSError r_tls_client_protect_record13_with (RTLSClient * client,
+    RTLS13RecordKeys * keys, RTLSContentType ct, const ruint8 * plain, rsize plainlen);
+static void r_tls_client_send_out (RTLSClient * client);
+
+/* Send a record of our flight again, under the keys that it had. */
+static RTLSError
+r_tls_client_resend_record (RTLSClient * client, RDtls13FlightRec * fr)
+{
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RTLS13RecordKeys * keys;
+  RBuffer * buf;
+  RTLSError ret;
+
+  if (fr->epoch == 0) {
+    r_dtls13_rtx_sent (fr, client->client.seqno);
+    if ((buf = r_dtls_record_renumber (fr->rec, client->client.seqno)) == NULL)
+      return R_TLS_ERROR_OOM;
+    ret = r_tls_client_send_record (client, buf);
+    r_buffer_unref (buf);
+    return ret;
+  }
+
+  keys = fr->epoch == client->rk_write.epoch ? &client->rk_write : &client->rk_write_prev;
+  if (R_UNLIKELY (keys->cipher == NULL || keys->epoch != fr->epoch))
+    return R_TLS_ERROR_WRONG_STATE;
+  if (!r_buffer_map (fr->rec, &info, R_MEM_MAP_READ))
+    return R_TLS_ERROR_OOM;
+  r_dtls13_rtx_sent (fr, keys->seq);
+  ret = r_tls_client_protect_record13_with (client, keys, R_TLS_CONTENT_TYPE_HANDSHAKE,
+      info.data, info.size);
+  r_buffer_unmap (fr->rec, &info);
+  return ret;
+}
+
 static void
 r_tls_client_rtx_fire (rpointer data, REvLoop * loop)
 {
   RTLSClient * client = data;
-  rsize i, n = r_ptr_array_size (&client->rtx.flight);
+  rsize i;
+  (void) loop;
 
   client->rtx.timer = NULL;                 /* one-shot: it has fired */
-  if (n == 0)
-    return;
-  if (client->rtx.tries >= R_DTLS13_RTX_TRIES) {
+  if (!r_dtls13_rtx_retry (&client->rtx)) {
     if (client->cb.error != NULL)
       client->cb.error (client->userdata, R_TLS_ALERT_TYPE_INTERNAL_ERROR, client);
     r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
     return;
   }
-  for (i = 0; i < n; i++) {                  /* the out callback takes its own ref */
-    RDtls13FlightRec * fr = r_ptr_array_get (&client->rtx.flight, i);
-    client->cb.out (client->userdata, fr->rec, client);
-  }
-  r_dtls13_rtx_reschedule (&client->rtx, loop, r_tls_client_rtx_fire, client);
+
+  for (i = 0; i < r_ptr_array_size (&client->rtx.flight); i++)
+    r_tls_client_resend_record (client, r_ptr_array_get (&client->rtx.flight, i));
+  r_tls_client_send_out (client);
 }
 
 static void
@@ -1590,12 +1627,13 @@ static rboolean
 r_tls_client_install_keys13 (RTLSClient * client, RTLS13RecordKeys * rk,
     const ruint8 * secret, ruint16 epoch)
 {
-  /* Retain the outgoing read key so records still in flight under the previous
-   * epoch keep decrypting after the epoch advances (RFC 9147 6.1). */
-  if (client->dtls13 && rk == &client->rk_read && rk->cipher != NULL) {
-    if (client->rk_read_prev.cipher != NULL)
-      r_crypto_cipher_unref (client->rk_read_prev.cipher);
-    client->rk_read_prev = *rk;         /* transfers the cipher reference */
+  /* Retain the outgoing key so records still in flight under the previous epoch keep
+   * decrypting after the epoch advances (RFC 9147 6.1), and ours can be sent again. */
+  if (client->dtls13 && rk->cipher != NULL) {
+    RTLS13RecordKeys * prev = rk == &client->rk_read ? &client->rk_read_prev : &client->rk_write_prev;
+    if (prev->cipher != NULL)
+      r_crypto_cipher_unref (prev->cipher);
+    *prev = *rk;                        /* transfers the cipher reference */
     rk->cipher = NULL;
   }
   if (rk->cipher != NULL) {
@@ -1609,11 +1647,11 @@ r_tls_client_install_keys13 (RTLSClient * client, RTLS13RecordKeys * rk,
   return r_tls13_traffic_keys (client->cs13_hash, secret, client->cs13_cipher, rk);
 }
 
-/* AEAD-protect @plain[@plainlen] (real content type @ct) under the current
- * write key and queue one application_data record. */
+/* AEAD-protect @plain[@plainlen] (real content type @ct) under @keys and queue
+ * one application_data record. */
 static RTLSError
-r_tls_client_protect_record13_one (RTLSClient * client, RTLSContentType ct,
-    const ruint8 * plain, rsize plainlen)
+r_tls_client_protect_record13_with (RTLSClient * client, RTLS13RecordKeys * keys,
+    RTLSContentType ct, const ruint8 * plain, rsize plainlen)
 {
   RBuffer * rec;
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
@@ -1632,14 +1670,13 @@ r_tls_client_protect_record13_one (RTLSClient * client, RTLSContentType ct,
     if (client->dtls13) {
       /* DTLS 1.3: unified header + AEAD record + masked sequence number. */
       ok = (r_dtls_write_protected_record13 (p, info.size, &reclen,
-              &client->rk_write,
+              keys,
               client->cid_negotiated ? client->cid_tx : NULL,
               client->cid_negotiated ? client->cid_txlen : 0,
               ct, plain, plainlen) == R_TLS_ERROR_OK);
     } else {
       rsize enclen = 0;
-      if (r_tls13_record_protect (client->rk_write.cipher,
-              client->rk_write.iv, client->rk_write.ivlen, client->rk_write.seq,
+      if (r_tls13_record_protect (keys->cipher, keys->iv, keys->ivlen, keys->seq,
               ct, plain, plainlen,
               p + R_TLS_RECORD_HDR_SIZE, info.size - R_TLS_RECORD_HDR_SIZE, &enclen)) {
         p[0] = (ruint8) R_TLS_CONTENT_TYPE_APPLICATION_DATA;
@@ -1653,12 +1690,7 @@ r_tls_client_protect_record13_one (RTLSClient * client, RTLSContentType ct,
     if (ok) {
       r_buffer_set_size (rec, reclen);
       if (r_queue_push (&client->qsend, rec) != NULL) {
-        /* Capture handshake records (not ACKs) for retransmission, tagged with
-         * the record number they were protected under. */
-        if (client->dtls13 && ct == R_TLS_CONTENT_TYPE_HANDSHAKE)
-          r_dtls13_rtx_capture (&client->rtx, rec, client->rk_write.epoch,
-              client->rk_write.seq);
-        client->rk_write.seq++;
+keys->seq++;
         rec = NULL;
         ret = R_TLS_ERROR_OK;
       } else {
@@ -1671,6 +1703,24 @@ r_tls_client_protect_record13_one (RTLSClient * client, RTLSContentType ct,
 
   if (rec != NULL)
     r_buffer_unref (rec);
+  return ret;
+}
+
+static RTLSError
+r_tls_client_protect_record13_one (RTLSClient * client, RTLSContentType ct,
+    const ruint8 * plain, rsize plainlen)
+{
+  RTLSError ret;
+  RBuffer * buf;
+
+  /* Keep handshake records (not ACKs) for as long as the peer can miss them. */
+  if ((ret = r_tls_client_protect_record13_with (client, &client->rk_write, ct, plain, plainlen)) == R_TLS_ERROR_OK &&
+      client->dtls13 && ct == R_TLS_CONTENT_TYPE_HANDSHAKE && client->rtx.capturing &&
+      (buf = r_buffer_new_dup (plain, plainlen)) != NULL) {
+    r_dtls13_rtx_capture (&client->rtx, buf, client->rk_write.epoch, client->rk_write.seq - 1);
+    r_buffer_unref (buf);
+  }
+
   return ret;
 }
 
