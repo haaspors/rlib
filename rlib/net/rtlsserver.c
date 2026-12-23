@@ -166,6 +166,8 @@ struct RTLSServer {
   RTLS13RecordKeys rk_write, rk_read;   /* installed 1.3 record keys */
   RTLS13RecordKeys rk_read_prev;        /* previous read epoch (DTLS 1.3 demux) */
   RTLS13RecordKeys rk_write_prev;       /* previous write epoch, to send a flight again */
+  rboolean ku_pending;                  /* DTLS, our KeyUpdate isn't acknowledged yet */
+  rboolean ku_due;                      /* the peer has asked for one in the meantime */
   const RCryptoCipherInfo * cs13_cipher;/* AEAD for the 1.3 suite */
   RTLSCipherSuite cs13_suite;           /* 0x1301 / 0x1302 / 0x1303 */
   RMsgDigestType cs13_hash;             /* SHA-256 / SHA-384 */
@@ -195,6 +197,7 @@ struct RTLSServer {
   ruint8 auth13_ctxlen;                 /* 0 in the handshake */
   rboolean peer_post_handshake_auth;    /* client offered post_handshake_auth */
   rboolean ph_auth_pending;             /* a post-handshake CertificateRequest is outstanding */
+  ruint8 cap13_prev[R_TLS13_SECRET_MAX]; /* DTLS: the client's secret before its KeyUpdate */
 
   RBuffer * inbuf;
   RTLSHsReassembler hsreasm;            /* a TLS handshake message in several records */
@@ -305,6 +308,7 @@ r_tls_server_free (RTLSServer * server)
   /* Scrub key material before releasing the struct. */
   r_memclear_secure (server->mastersecret, sizeof (server->mastersecret));
   r_memclear_secure (&server->sched13, sizeof (server->sched13));
+  r_memclear_secure (server->cap13_prev, sizeof (server->cap13_prev));
   r_free (server);
 }
 
@@ -4160,16 +4164,32 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
   return err;
 }
 
+static RTLSError
+r_tls_server_rotate_write_keys13 (RTLSServer * server)
+{
+  if (!r_tls13_traffic_update_full (server->cs13_hash, server->version,
+          server->sched13.sap, server->sched13.sap) ||
+      !r_tls_server_install_keys13 (server, &server->rk_write, server->sched13.sap,
+        (ruint16) (server->rk_write.epoch + 1)))
+    return R_TLS_ERROR_ENCRYPTION_FAILED;
+  return R_TLS_ERROR_OK;
+}
+
 /* Send a post-handshake KeyUpdate (RFC 8446 4.6.3) and rotate our sending key.
  * Unlike handshake-phase messages it is framed but not folded into the
  * transcript. It goes out under the current write key; every record after it
- * uses the advanced key, so the rotation follows the queued record. */
+ * uses the advanced key, so the rotation follows the queued record. In DTLS that is
+ * once the peer has acknowledged it, and there can't be another one until then
+ * (RFC 9147 8). */
 static RTLSError
 r_tls_server_send_key_update13 (RTLSServer * server, rboolean request_peer_update)
 {
   ruint8 msg[R_DTLS_HS_HDR_SIZE + 1];
   rsize hdrlen;
   RTLSError ret;
+
+  if (server->ku_pending || server->rk_write.epoch == RUINT16_MAX)
+    return R_TLS_ERROR_NOT_NEEDED;
 
   /* DTLS carries the 12-byte handshake header (message_seq continues past the
    * handshake so the peer reassembles it in order); TLS uses the 4-byte one. */
@@ -4191,12 +4211,36 @@ r_tls_server_send_key_update13 (RTLSServer * server, rboolean request_peer_updat
           msg, hdrlen + 1)) != R_TLS_ERROR_OK)
     return ret;
 
-  if (!r_tls13_traffic_update_full (server->cs13_hash, server->version,
-          server->sched13.sap, server->sched13.sap) ||
-      !r_tls_server_install_keys13 (server, &server->rk_write, server->sched13.sap,
-        (ruint16) (server->rk_write.epoch + 1)))
-    return R_TLS_ERROR_ENCRYPTION_FAILED;
-  return R_TLS_ERROR_OK;
+  if (server->dtls13) {
+    server->ku_pending = r_dtls_rtx_has (&server->rtx, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE);
+    return server->ku_pending ? R_TLS_ERROR_OK : R_TLS_ERROR_OOM;
+  }
+  return r_tls_server_rotate_write_keys13 (server);
+}
+
+/* Go over to our next keys once the peer has all of the flight that our KeyUpdate is in.
+ * If something ahead of it is lost, the peer acknowledges a KeyUpdate that it can't act on
+ * yet, and what is lost has to be sent again under the old keys. */
+static void
+r_tls_server_finish_key_update13 (RTLSServer * server)
+{
+  if (server->ku_pending && r_ptr_array_size (&server->rtx.flight) == 0) {
+    server->ku_pending = FALSE;
+    if (r_tls_server_rotate_write_keys13 (server) != R_TLS_ERROR_OK) {
+      r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+    } else if (server->ku_due) {
+      server->ku_due = FALSE;
+      r_tls_server_send_key_update13 (server, FALSE);
+    }
+  }
+}
+
+/* Drop what the peer has got from the flight. */
+static void
+r_tls_server_recv_ack13 (RTLSServer * server, const RTLSParser * parser)
+{
+  r_dtls_rtx_ack (&server->rtx, server->loop, parser->fragment.data, parser->fragment.size);
+  r_tls_server_finish_key_update13 (server);
 }
 
 /* Handle a peer KeyUpdate (RFC 8446 4.6.3): advance our receiving key to the
@@ -4214,6 +4258,7 @@ r_tls_server_recv_key_update13 (RTLSServer * server, const RTLSParser * parser)
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
   }
 
+  r_memcpy (server->cap13_prev, server->sched13.cap, sizeof (server->cap13_prev));
   if (!r_tls13_traffic_update_full (server->cs13_hash, server->version,
           server->sched13.cap, server->sched13.cap) ||
       !r_tls_server_install_keys13 (server, &server->rk_read, server->sched13.cap,
@@ -4222,8 +4267,13 @@ r_tls_server_recv_key_update13 (RTLSServer * server, const RTLSParser * parser)
     return R_TLS_ERROR_ENCRYPTION_FAILED;
   }
 
-  if (request == R_TLS_KEY_UPDATE_REQUESTED)
-    return r_tls_server_send_key_update13 (server, FALSE);
+  if (request == R_TLS_KEY_UPDATE_REQUESTED) {
+    RTLSError err;
+
+    server->ku_due = server->ku_pending;
+    if ((err = r_tls_server_send_key_update13 (server, FALSE)) != R_TLS_ERROR_NOT_NEEDED)
+      return err;
+  }
   return R_TLS_ERROR_OK;
 }
 
@@ -4386,6 +4436,8 @@ r_tls_server_recv_client_auth13 (RTLSServer * server, const RTLSParser * parser)
       return R_TLS_ERROR_WRONG_TYPE;
     if ((err = r_tls_server_parse_client_certificate13 (server, parser)) != R_TLS_ERROR_OK)
       return err;
+    r_dtls_rtx_answered (&server->rtx, server->loop, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST);
+    r_tls_server_finish_key_update13 (server);
     /* An empty Certificate (no leaf) carries no CertificateVerify. */
     server->auth13 = server->client_cert_received ?
         R_TLS_SERVER_AUTH13_CERTIFICATE_VERIFY : R_TLS_SERVER_AUTH13_NONE;
@@ -4411,27 +4463,42 @@ r_tls_server_fail_client_auth13 (RTLSServer * server, RTLSError err)
       R_TLS_ALERT_TYPE_CERTIFICATE_REQUIRED : r_tls_server_alert_for_error (err));
 }
 
+static rboolean
+r_tls_server_ph_verify_data13 (const RTLSServer * server, const ruint8 * secret,
+    const ruint8 * th, const ruint8 * vd)
+{
+  ruint8 finkey[R_TLS13_SECRET_MAX], expect[R_TLS13_SECRET_MAX];
+  rboolean ret;
+
+  ret = r_tls13_finished_key_full (server->cs13_hash, server->version, secret, finkey) &&
+      r_tls13_verify_data (server->cs13_hash, finkey, th, expect) &&
+      r_memcmp_ct (vd, expect, r_msg_digest_type_size (server->cs13_hash)) == 0;
+  r_memclear_secure (finkey, sizeof (finkey));
+  return ret;
+}
+
 /* Verify the client's post-handshake Finished: verify_data keyed from the client
- * application-traffic secret over Transcript-Hash(..CertificateVerify). */
+ * application-traffic secret over Transcript-Hash(..CertificateVerify). A DTLS client
+ * goes on with the old secret until its KeyUpdate is acknowledged (RFC 9147, section 8). */
 static RTLSError
 r_tls_server_ph_finished13 (RTLSServer * server, const RTLSParser * parser)
 {
   const ruint8 * vd;
   rsize vdsize;
-  ruint8 th[R_TLS13_SECRET_MAX], finkey[R_TLS13_SECRET_MAX], expect[R_TLS13_SECRET_MAX];
+  ruint8 th[R_TLS13_SECRET_MAX];
   rsize hlen = r_msg_digest_type_size (server->cs13_hash);
   RTLSError err;
 
   if ((err = r_tls_parser_parse_finished (parser, &vd, &vdsize)) != R_TLS_ERROR_OK)
     return err;
-  if (!r_msg_digest_get_data (server->hshash, th, hlen, NULL) ||
-      !r_tls13_finished_key_full (server->cs13_hash, server->version,
-        server->sched13.cap, finkey) ||
-      !r_tls13_verify_data (server->cs13_hash, finkey, th, expect))
+  if (!r_msg_digest_get_data (server->hshash, th, hlen, NULL))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
-  if (vdsize != hlen || r_memcmp_ct (vd, expect, hlen) != 0)
-    return R_TLS_ERROR_HS_VERIFICATION_FAILED;
-  return R_TLS_ERROR_OK;
+  if (vdsize == hlen &&
+      (r_tls_server_ph_verify_data13 (server, server->sched13.cap, th, vd) ||
+       (server->dtls13 && server->rk_read.epoch > 3 &&
+        r_tls_server_ph_verify_data13 (server, server->cap13_prev, th, vd))))
+    return R_TLS_ERROR_OK;
+  return R_TLS_ERROR_HS_VERIFICATION_FAILED;
 }
 
 /* Drive the client's post-handshake authentication flight (RFC 8446 4.6.2):
@@ -4567,6 +4634,9 @@ r_tls_server_rtx_fire (rpointer data, REvLoop * loop)
 
   server->rtx.timer = NULL;                 /* one-shot: it has fired */
   if (!r_dtls_rtx_retry (&server->rtx)) {
+    /* The session works without what comes after the handshake. */
+    if (server->state == R_TLS_SERVER_APPDATA)
+      return;
     if (server->cb.error != NULL)
       server->cb.error (server->userdata, R_TLS_ALERT_TYPE_INTERNAL_ERROR, server);
     r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
@@ -4600,9 +4670,6 @@ r_tls_server_send_ack13 (RTLSServer * server)
 
   if (server->rx_nacks == 0)
     return;
-  /* The handshake is complete; stop retransmitting our own flight. */
-  server->rtx.capturing = FALSE;
-  r_dtls_rtx_cancel (&server->rtx, server->loop);
   for (i = 0; i < server->rx_nacks; i += n) {
     n = MIN (server->rx_nacks - i, max);
     if (r_dtls13_write_ack (body, sizeof (body), &bodylen, server->rx_acks + i, n) == R_TLS_ERROR_OK)
@@ -4719,7 +4786,7 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
 
     /* Progress: a new message was reassembled, so our flight was received. 1.2 has no
      * ACKs, so there it is what tells the client that some of the answer is missing. */
-    if (server->dtls13)
+    if (server->dtls13 && server->state < R_TLS_SERVER_APPDATA)
       r_dtls_rtx_cancel (&server->rtx, server->loop);
     do {
       err = statefuncs[server->state] (server, &msg);
@@ -5051,11 +5118,7 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
      * still-armed timer. */
     if (server->version == R_TLS_VERSION_DTLS_1_3 &&
         parser.content == R_TLS_CONTENT_TYPE_ACK) {
-      if (r_dtls_rtx_ack (&server->rtx, parser.fragment.data,
-              parser.fragment.size) == 0) {
-        r_dtls_rtx_cancel (&server->rtx, server->loop);
-        server->rtx.capturing = FALSE;
-      }
+      r_tls_server_recv_ack13 (server, &parser);
       continue;
     }
 

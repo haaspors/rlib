@@ -1398,6 +1398,7 @@ r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec, ruint64 epoch, ruint64 seq)
   fr->seq[0] = seq;
   fr->nseq = 1;
   r_ptr_array_add (&rtx->flight, fr, r_dtls_flight_rec_free);
+  rtx->fresh = TRUE;
 }
 
 void
@@ -1437,17 +1438,17 @@ r_dtls_record_renumber (RBuffer * rec, ruint64 seq)
   return ret;
 }
 
-rsize
-r_dtls_rtx_ack (RDtlsRtx * rtx, const ruint8 * ack, rsize acklen)
+void
+r_dtls_rtx_ack (RDtlsRtx * rtx, REvLoop * loop, const ruint8 * ack, rsize acklen)
 {
   ruint16 bodylen;
   rsize nnums, i;
 
   if (acklen < sizeof (ruint16))
-    return r_ptr_array_size (&rtx->flight);
+    return;
   bodylen = r_load_be16 (ack);
   if ((bodylen % 16) != 0 || sizeof (ruint16) + bodylen > acklen)
-    return r_ptr_array_size (&rtx->flight);
+    return;
   nnums = bodylen / 16;
 
   for (i = 0; i < r_ptr_array_size (&rtx->flight); ) {
@@ -1467,7 +1468,41 @@ r_dtls_rtx_ack (RDtlsRtx * rtx, const ruint8 * ack, rsize acklen)
     else
       i++;
   }
-  return r_ptr_array_size (&rtx->flight);
+  if (r_ptr_array_size (&rtx->flight) == 0)
+    r_dtls_rtx_cancel (rtx, loop);
+}
+
+static rboolean
+r_dtls13_flight_rec_is (const RDtlsFlightRec * fr, RTLSHandshakeType type)
+{
+  ruint8 t;
+
+  return fr->epoch > 0 && r_buffer_extract (fr->rec, 0, &t, sizeof (t)) == sizeof (t) && t == type;
+}
+
+rboolean
+r_dtls_rtx_has (RDtlsRtx * rtx, RTLSHandshakeType type)
+{
+  rsize i;
+
+  for (i = 0; i < r_ptr_array_size (&rtx->flight); i++) {
+    if (r_dtls13_flight_rec_is (r_ptr_array_get (&rtx->flight, i), type))
+      return TRUE;
+  }
+  return FALSE;
+}
+
+void
+r_dtls_rtx_answered (RDtlsRtx * rtx, REvLoop * loop, RTLSHandshakeType type)
+{
+  rsize i;
+
+  for (i = r_ptr_array_size (&rtx->flight); i-- > 0; ) {
+    if (r_dtls13_flight_rec_is (r_ptr_array_get (&rtx->flight, i), type))
+      r_ptr_array_remove_idx (&rtx->flight, i);
+  }
+  if (r_ptr_array_size (&rtx->flight) == 0)
+    r_dtls_rtx_cancel (rtx, loop);
 }
 
 rboolean
@@ -1577,16 +1612,6 @@ r_dtls13_take_deferred (RQueue * deferred, ruint16 epoch, RQueue * ready)
   }
 }
 
-void
-r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, REvFunc fire, rpointer ep)
-{
-  if (!rtx->capturing || loop == NULL || rtx->timer != NULL)
-    return;
-  if (r_ptr_array_size (&rtx->flight) == 0)
-    return;
-  r_ev_loop_add_callback_later (loop, &rtx->timer, rtx->timeout, fire, ep, NULL);
-}
-
 static void
 r_dtls_rtx_disarm (RDtlsRtx * rtx, REvLoop * loop)
 {
@@ -1594,6 +1619,22 @@ r_dtls_rtx_disarm (RDtlsRtx * rtx, REvLoop * loop)
     r_ev_loop_cancel_timer (loop, rtx->timer);
     rtx->timer = NULL;
   }
+}
+
+void
+r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, REvFunc fire, rpointer ep)
+{
+  if (!rtx->capturing || loop == NULL)
+    return;
+  if (rtx->fresh) {
+    r_dtls_rtx_disarm (rtx, loop);
+    rtx->timeout = R_DTLS_RTX_INITIAL;
+    rtx->tries = 0;
+    rtx->fresh = FALSE;
+  }
+  if (rtx->timer != NULL || rtx->tries > R_DTLS_RTX_TRIES || r_ptr_array_size (&rtx->flight) == 0)
+    return;
+  r_ev_loop_add_callback_later (loop, &rtx->timer, rtx->timeout, fire, ep, NULL);
 }
 
 void
@@ -1647,9 +1688,8 @@ r_dtls_rtx_repeat (RDtlsRtx * rtx, REvLoop * loop, const RDtlsReassembler * r,
 rboolean
 r_dtls_rtx_retry (RDtlsRtx * rtx)
 {
-  if (rtx->tries >= R_DTLS_RTX_TRIES)
+  if (++rtx->tries > R_DTLS_RTX_TRIES)
     return FALSE;
-  rtx->tries++;
   rtx->timeout = MIN (rtx->timeout * 2, (RClockTimeDiff) R_DTLS_RTX_MAX);
   return TRUE;
 }

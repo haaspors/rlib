@@ -345,11 +345,16 @@ R_API rboolean r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer)
  * its own @c KeyUpdate, advancing our receiving key too; the reply is processed
  * on the next @ref r_tls_client_incoming_data.
  *
+ * Over DTLS the @c KeyUpdate is sent again until the peer has acknowledged it, and
+ * only then is the new key used. There can be only one at a time (RFC 9147,
+ * section 8).
+ *
  * @param client              An established TLS 1.3 client.
  * @param request_peer_update Ask the peer to rekey its sending direction.
  * @return @c TRUE if the @c KeyUpdate was emitted; @c FALSE if the session is
  *  not an established TLS 1.3 session (@c <=1.2 or not yet in its
- *  application-data state) or the record could not be produced.
+ *  application-data state), an earlier @c KeyUpdate over DTLS isn't acknowledged
+ *  yet, or the record could not be produced.
  */
 R_API rboolean r_tls_client_key_update (RTLSClient * client,
     rboolean request_peer_update);
