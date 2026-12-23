@@ -331,7 +331,12 @@ R_API RTLSError r_tls_client_start (RTLSClient * client, REvLoop * loop,
  * @return @c FALSE if there was something in @p buffer that can't be a record.
  */
 R_API rboolean r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer);
-/** @brief Encrypt and send application data through the session. */
+/**
+ * @brief Encrypt and send application data through the session.
+ *
+ * The data goes out in as many records as it takes, so there is no limit to the
+ * size of @p buffer. For DTLS each of them is a datagram.
+ */
 R_API rboolean r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer);
 /**
  * @brief Rekey an established TLS 1.3 session (RFC 8446, section 4.6.3).
