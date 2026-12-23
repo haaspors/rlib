@@ -22,6 +22,13 @@
 
 #include <rlib/rio.h>
 
+/* Sending to a peer that has gone away must not end the process with SIGPIPE. */
+#ifdef MSG_NOSIGNAL
+#define R_IO_SOCKET_SEND_FLAGS    MSG_NOSIGNAL
+#else
+#define R_IO_SOCKET_SEND_FLAGS    0
+#endif
+
 static inline RSocketStatus
 r_socket_err_to_socket_status (int err)
 {
@@ -94,8 +101,12 @@ r_io_socket (RSocketFamily family, RSocketType type, RSocketProtocol proto)
 #endif
 
   ret = socket (family, type, proto);
-  if (ret != R_IO_HANDLE_INVALID)
+  if (ret != R_IO_HANDLE_INVALID) {
     r_io_unix_set_cloexec (ret, TRUE);
+#ifdef SO_NOSIGPIPE
+    r_io_set_socket_option (ret, SOL_SOCKET, SO_NOSIGPIPE, 1);
+#endif
+  }
 #else
   ret = R_IO_HANDLE_INVALID;
 #endif
@@ -325,6 +336,9 @@ r_io_socket_accept (RIOHandle handle, RSocketStatus * res)
   if (ret != R_IO_HANDLE_INVALID) {
 #ifdef R_OS_UNIX
     r_io_unix_set_cloexec (ret, TRUE);
+#endif
+#ifdef SO_NOSIGPIPE
+    r_io_set_socket_option (ret, SOL_SOCKET, SO_NOSIGPIPE, 1);
 #endif
     if (res != NULL)
       *res = R_SOCKET_OK;
@@ -601,7 +615,7 @@ r_io_socket_send (RIOHandle handle, rconstpointer buffer, rsize size, rsize * se
 
 #if defined (HAVE_WINSOCK2) || defined (HAVE_POSIX_SOCKETS)
   do {
-    res = send (R_IO_HANDLE_TO_SOCKET_HANDLE (handle), buffer, (int)size, 0);
+    res = send (R_IO_HANDLE_TO_SOCKET_HANDLE (handle), buffer, (int)size, R_IO_SOCKET_SEND_FLAGS);
   } while (res < 0 && R_SOCKET_ERRNO == EINTR);
 
   if (res >= 0) {
@@ -633,7 +647,7 @@ r_io_socket_send_to (RIOHandle handle, const RSocketAddress * address, rconstpoi
 
 #if defined (HAVE_WINSOCK2) || defined (HAVE_POSIX_SOCKETS)
   do {
-    res = sendto (R_IO_HANDLE_TO_SOCKET_HANDLE (handle), buffer, (int)size, 0,
+    res = sendto (R_IO_HANDLE_TO_SOCKET_HANDLE (handle), buffer, (int)size, R_IO_SOCKET_SEND_FLAGS,
         (const struct sockaddr *)&address->addr, address->addrlen);
   } while (res < 0 && R_SOCKET_ERRNO == EINTR);
 
@@ -744,7 +758,7 @@ r_io_socket_send_message (RIOHandle handle, const RSocketAddress * address,
     msg.msg_namelen = 0;
   }
   do {
-    res = sendmsg (R_IO_HANDLE_TO_SOCKET_HANDLE (handle), &msg, 0);
+    res = sendmsg (R_IO_HANDLE_TO_SOCKET_HANDLE (handle), &msg, R_IO_SOCKET_SEND_FLAGS);
   } while (res < 0 && R_SOCKET_ERRNO == EINTR);
 
   for (i = 0; i < mem_count; i++) {

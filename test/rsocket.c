@@ -341,6 +341,51 @@ RTEST (rsocket, send_recv, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* Sending to a peer that closed without reading must fail, not end the process. */
+RTEST (rsocket, send_to_closed_peer, RTEST_FAST | RTEST_SYSTEM)
+{
+  RSocket * consock, * lissock, * asock;
+  RSocketAddress * addr;
+  RBuffer * buf;
+  rsize size;
+  ruint i;
+
+  r_assert_cmpptr ((consock = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert_cmpptr ((lissock = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (lissock, addr, TRUE), ==, R_SOCKET_OK);
+  r_assert_cmpint (r_socket_listen (lissock), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_socket_get_local_address (lissock)), !=, NULL);
+  r_assert (r_socket_set_blocking (consock, TRUE));
+  r_assert_cmpint (r_socket_connect (consock, addr), ==, R_SOCKET_OK);
+  r_assert (r_socket_set_blocking (lissock, TRUE));
+  r_assert_cmpptr ((asock = r_socket_accept (lissock, NULL)), !=, NULL);
+  r_socket_address_unref (addr);
+
+  r_assert_cmpint (r_socket_send (asock, (const ruint8 *) "x", 1, &size), ==, R_SOCKET_OK);
+  r_assert_cmpint (r_socket_close (consock), ==, R_SOCKET_OK);
+  for (i = 0; i < 1000; i++) {
+    if (r_socket_send (asock, (const ruint8 *) "x", 1, &size) != R_SOCKET_OK)
+      break;
+    r_thread_usleep (R_USEC_PER_SEC / 1000);
+  }
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup ("x", 1)), !=, NULL);
+  r_assert_cmpint (r_socket_send (asock, (const ruint8 *) "x", 1, &size), !=, R_SOCKET_OK);
+  r_assert_cmpint (r_socket_send_message (asock, NULL, buf, &size), !=, R_SOCKET_OK);
+  r_buffer_unref (buf);
+
+  r_socket_close (lissock);
+  r_socket_close (asock);
+  r_socket_unref (consock);
+  r_socket_unref (lissock);
+  r_socket_unref (asock);
+}
+RTEST_END;
+
 RTEST (rsocket, sendto_recvfrom, RTEST_FAST | RTEST_SYSTEM)
 {
   RSocket * sock1, * sock2;
