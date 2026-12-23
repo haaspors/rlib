@@ -512,8 +512,8 @@ R_API RCryptoResult r_rsa_pss_sign_hash (const RCryptoKey * key, RPrng * prng,
 /**
  * @brief RSASSA-PSS verify over a precomputed digest (RFC 8017, section 8.1).
  *
- * Counterpart to @ref r_rsa_pss_sign_hash: RSAVP1 then EMSA-PSS-VERIFY, MGF1
- * under @p mdtype with @c sLen = @c hLen.
+ * Counterpart to @ref r_rsa_pss_sign_hash. Does RSAVP1 then EMSA-PSS-VERIFY,
+ * MGF1 under @p mdtype with @c sLen = @c hLen.
  *
  * @param key Public (or private) RSA key.
  * @param mdtype Digest that produced @p hash (also the MGF1 hash).

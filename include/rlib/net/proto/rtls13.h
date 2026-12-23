@@ -237,7 +237,7 @@ R_API rboolean r_dtls13_record_protect (const RCryptoCipher * cipher,
 /**
  * @brief Unprotect a DTLS 1.3 record (RFC 9147, section 5).
  *
- * The DTLS counterpart of @ref r_tls13_record_unprotect: @p aad is the unified
+ * The DTLS counterpart of @ref r_tls13_record_unprotect. @p aad is the unified
  * record header (with the plaintext sequence number) and @p seq is the
  * reconstructed record sequence number for the nonce.
  *
@@ -312,7 +312,7 @@ R_API void r_dtls13_hs_fold (RMsgDigest * hshash, rboolean dtls,
  * window in @p keys and, when it is new, records it. Call only after the record
  * authenticates, so a forged sequence number cannot poke a hole in the window.
  *
- * @param keys Read keys carrying the window (@ref replay_max / @ref replay_bitmap).
+ * @param keys Read keys carrying the window (@c replay_max / @c replay_bitmap).
  * @param seq  The reconstructed record sequence number.
  * @return @c TRUE if @p seq is new (and now recorded); @c FALSE if it is a
  *  replay or older than the window.
@@ -622,7 +622,7 @@ R_API rboolean r_tls13_cert_verify_tbs (rboolean server,
  * A HelloRetryRequest is a ServerHello whose @c random is the fixed value
  * @c SHA-256("HelloRetryRequest"); this fills @p out with it.
  *
- * @param out Destination for the @ref R_TLS_HELLO_RANDOM_BYTES-byte value.
+ * @param out Destination for the value, @ref R_TLS_HELLO_RANDOM_BYTES bytes.
  */
 R_API void r_tls13_hello_retry_random (ruint8 * out);
 

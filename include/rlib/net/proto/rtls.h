@@ -916,7 +916,7 @@ static inline const ruint8 * r_tls_hello_ext_connection_id (const RTLSHelloExt *
  * The extension data is @c PskKeyExchangeMode ke_modes<1..255>: a uint8 length
  * then the mode octets, clamped to @p ext's declared length (RFC 8446 4.2.9).
  * @param ext  The psk_key_exchange_modes extension.
- * @param mode The mode to look for (e.g. @ref R_TLS_PSK_KE_MODE_PSK_DHE_KE).
+ * @param mode The mode to look for (e.g. @c R_TLS_PSK_KE_MODE_PSK_DHE_KE).
  * @return @c TRUE if @p mode is listed.
  */
 static inline rboolean r_tls_hello_ext_psk_ke_modes_contains (const RTLSHelloExt * ext,
@@ -1131,8 +1131,8 @@ typedef struct {
  *
  * Emits @c RecordNumber @c record_numbers<0..2^16-1>: a 16-bit byte-count
  * prefix followed by @p count (epoch, sequence_number) pairs, each two 64-bit
- * big-endian values. This is the content of an @c ack (@ref
- * R_TLS_CONTENT_TYPE_ACK) record; the caller frames and protects it.
+ * big-endian values. This is the content of an @c ack
+ * (@c R_TLS_CONTENT_TYPE_ACK) record; the caller frames and protects it.
  *
  * @param data  Destination buffer.
  * @param size  Capacity of @p data in bytes.
