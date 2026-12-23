@@ -2197,7 +2197,7 @@ r_ccm_compute_mac (const RAesCipher * aes,
       block[0] = (ruint8) ((aadsize >> 8) & 0xff);
       block[1] = (ruint8) (aadsize & 0xff);
       prefix_len = 2;
-    } else if (sizeof (rsize) <= 4 || aadsize < ((ruint64) 1 << 32)) {
+    } else if (((ruint64) aadsize >> 32) == 0) {
       block[0] = 0xff; block[1] = 0xfe;
       block[2] = (ruint8) ((aadsize >> 24) & 0xff);
       block[3] = (ruint8) ((aadsize >> 16) & 0xff);
