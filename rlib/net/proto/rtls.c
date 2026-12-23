@@ -2348,6 +2348,7 @@ r_tls_parser_parse_hello (const RTLSParser * parser, RTLSHelloMsg * msg)
         type != R_TLS_HANDSHAKE_TYPE_SERVER_HELLO))
     return R_TLS_ERROR_WRONG_TYPE;
 
+  if (ptr + sizeof (ruint16) > end) return R_TLS_ERROR_CORRUPT_RECORD;
   msg->version = (RTLSVersion)r_load_be16 (ptr);
   ptr += sizeof (ruint16);
 
