@@ -349,7 +349,24 @@ R_API rboolean r_tls_client_key_update (RTLSClient * client,
  */
 R_API rboolean r_tls_client_close (RTLSClient * client);
 
-/** @brief Export RFC 5705 keying material for an application label / context. */
+/**
+ * @brief Export keying material for an application label / context (RFC 5705, and
+ * RFC 8446, section 7.5 for 1.3).
+ *
+ * The peer gets the same bytes for the same label, context and size. It can be
+ * called from @ref RTLSHandshakeDoneCb on.
+ *
+ * @param client   The session.
+ * @param material Destination for the keying material.
+ * @param size     Length of @p material. 1.3 has at most 255 times the output size of
+ *                 the hash in the cipher suite.
+ * @param label    The label, without a terminating NUL.
+ * @param len      Length of @p label, at most 249 bytes in 1.3.
+ * @param ctx      The context, or @c NULL for none.
+ * @param ctxsize  Length of @p ctx. An empty context counts as none.
+ * @return @c R_TLS_ERROR_OK, @c R_TLS_ERROR_INVAL on invalid arguments, or
+ *         @c R_TLS_ERROR_WRONG_STATE if the handshake isn't done or the session failed.
+ */
 R_API RTLSError r_tls_client_export_keying_material (const RTLSClient * client,
     ruint8 * material, rsize size, const rchar * label, rsize len,
     const ruint8 * ctx, rsize ctxsize);

@@ -5066,8 +5066,15 @@ r_tls_server_export_keying_material (const RTLSServer * server,
   if (R_UNLIKELY (size == 0)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (label == NULL)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (len == 0)) return R_TLS_ERROR_INVAL;
-  if (R_UNLIKELY (server->state <= R_TLS_SERVER_HELLO))
+  if (R_UNLIKELY (ctx == NULL && ctxsize != 0)) return R_TLS_ERROR_INVAL;
+  /* Until then there is no secret, or in 1.3 no word from the client that it has it. */
+  if (R_UNLIKELY (server->state < (server->tls13 ? R_TLS_SERVER_APPDATA : R_TLS_SERVER_CHANGE_CIPHER) ||
+        server->state == R_TLS_SERVER_ERROR))
     return R_TLS_ERROR_WRONG_STATE;
+
+  if (server->tls13)
+    return r_tls13_schedule_export (&server->sched13, label, len, ctx, ctxsize,
+        material, size) ? R_TLS_ERROR_OK : R_TLS_ERROR_INVAL;
 
   if (ctxsize == 0)
     ctx = NULL;

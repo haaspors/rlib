@@ -383,6 +383,7 @@ typedef struct {
   ruint8 shs[R_TLS13_SECRET_MAX];        /**< @brief server_handshake_traffic_secret. */
   ruint8 cap[R_TLS13_SECRET_MAX];        /**< @brief client_application_traffic_secret_0. */
   ruint8 sap[R_TLS13_SECRET_MAX];        /**< @brief server_application_traffic_secret_0. */
+  ruint8 exp_master[R_TLS13_SECRET_MAX]; /**< @brief exporter_master_secret. */
   ruint8 res_master[R_TLS13_SECRET_MAX]; /**< @brief resumption_master_secret. */
   ruint8 cet[R_TLS13_SECRET_MAX];        /**< @brief client_early_traffic_secret. */
 } RTLS13Schedule;
@@ -484,10 +485,11 @@ R_API rboolean r_tls13_schedule_handshake (RTLS13Schedule * sched,
     const ruint8 * ecdhe, rsize ecdhelen, const ruint8 * transcript_hash);
 
 /**
- * @brief Derive the Master Secret and the application-traffic secrets.
+ * @brief Derive the Master Secret, the application-traffic secrets and the exporter
+ * master secret.
  *
  * @c Master = HKDF-Extract(Derive-Secret(Handshake, "derived", ""), 0^HashLen);
- * the @c "c ap traffic" / @c "s ap traffic" secrets are bound to
+ * the @c "c ap traffic" / @c "s ap traffic" / @c "exp master" secrets are bound to
  * @p transcript_hash = @c Transcript-Hash(ClientHello..server Finished).
  *
  * @param sched           Schedule, already @ref r_tls13_schedule_handshake.
@@ -496,6 +498,25 @@ R_API rboolean r_tls13_schedule_handshake (RTLS13Schedule * sched,
  */
 R_API rboolean r_tls13_schedule_master (RTLS13Schedule * sched,
     const ruint8 * transcript_hash);
+
+/**
+ * @brief Export keying material for an application (RFC 8446, section 7.5).
+ *
+ * @c HKDF-Expand-Label(Derive-Secret(exporter_master_secret, label, ""),
+ * "exporter", Hash(context), outlen). No context is the same as an empty one.
+ *
+ * @param sched    Schedule, already @ref r_tls13_schedule_master.
+ * @param label    The label, without a terminating NUL.
+ * @param labellen Length of @p label, 1 to 249 bytes.
+ * @param context  The context, or @c NULL if @p ctxlen is 0.
+ * @param ctxlen   Length of @p context.
+ * @param out      Destination for the keying material.
+ * @param outlen   Length of @p out, 1 byte to 255 times @c HashLen.
+ * @return @c TRUE on success; @c FALSE on invalid arguments.
+ */
+R_API rboolean r_tls13_schedule_export (const RTLS13Schedule * sched,
+    const rchar * label, rsize labellen, const ruint8 * context, rsize ctxlen,
+    ruint8 * out, rsize outlen);
 
 /**
  * @brief Derive the resumption master secret (RFC 8446, section 7.1).

@@ -225,6 +225,7 @@ RTEST_FIXTURE_STRUCT (rtlsclient)
 
   rboolean sni_cb_called;        /* server's SNI selection cb fired */
   rchar sni_seen[128];           /* SNI host the server's cb received ("" if NULL) */
+  ruint8 srv_exported[32], cli_exported[32]; /* what they exported when done */
   RCryptoCert * sni_cert;        /* cert the cb installs for the SNI host, or NULL */
   RCryptoKey * sni_key;
 
@@ -256,16 +257,20 @@ static void
 r_tlsclient_test_srv_hs_done (rpointer ctx, rpointer session)
 {
   RTEST_FIXTURE_STRUCT (rtlsclient) * fixture = ctx;
-  (void) session;
   fixture->srv_hs_done = TRUE;
+  r_assert_cmpint (r_tls_server_export_keying_material (session, fixture->srv_exported,
+        sizeof (fixture->srv_exported), R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"),
+        NULL, 0), ==, R_TLS_ERROR_OK);
 }
 
 static void
 r_tlsclient_test_cli_hs_done (rpointer ctx, rpointer session)
 {
   RTEST_FIXTURE_STRUCT (rtlsclient) * fixture = ctx;
-  (void) session;
   fixture->cli_hs_done = TRUE;
+  r_assert_cmpint (r_tls_client_export_keying_material (session, fixture->cli_exported,
+        sizeof (fixture->cli_exported), R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"),
+        NULL, 0), ==, R_TLS_ERROR_OK);
 }
 
 static void
@@ -5993,6 +5998,101 @@ RTEST_F (rtlsclient, gcm_tampered_record, RTEST_FAST)
 
   r_assert (fixture->srv_error);
   r_assert (r_queue_is_empty (&fixture->srv_app));
+}
+RTEST_END;
+
+static RTLSError
+r_test_tls_export (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean client,
+    ruint8 * out, rsize size, const rchar * label, rsize len, const rchar * ctx)
+{
+  rsize ctxsize = ctx != NULL ? r_strlen (ctx) : 0;
+
+  return client ?
+      r_tls_client_export_keying_material (fixture->client, out, size, label, len,
+          (const ruint8 *) ctx, ctxsize) :
+      r_tls_server_export_keying_material (fixture->server, out, size, label, len,
+          (const ruint8 *) ctx, ctxsize);
+}
+
+/* Both ends export the same, and something else for another label or context. */
+RTEST_LOOP_F (rtlsclient, tls_export_keying_material, RTEST_FAST, 0, 4)
+{
+  static const ruint8 bogus[5 + 32] = { 0x17, 0x03, 0x03, 0x00, 0x20 };
+  RTLSVersion version = r_test_tls_versions[__i];
+  ruint8 a[4][100], b[4][100];
+  rchar label[250];
+  RBuffer * buf;
+  ruint i, j;
+
+  for (i = 0; i < 2; i++) {
+    r_assert_cmpint (r_test_tls_export (fixture, i == 1, a[0], 32, "l", 1, NULL), ==,
+        R_TLS_ERROR_WRONG_STATE);
+  }
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
+      ==, R_TLS_ERROR_OK);
+
+  /* The server has sent its flight, and knows no more of the client than its ClientHello. */
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_tls_server_incoming_data (fixture->server, buf);
+  r_buffer_unref (buf);
+  r_assert_cmpint (r_test_tls_export (fixture, FALSE, a[0], 32, "l", 1, NULL), ==,
+      R_TLS_ERROR_WRONG_STATE);
+  r_assert_cmpint (r_test_tls_export (fixture, TRUE, a[0], 32, "l", 1, NULL), ==,
+      R_TLS_ERROR_WRONG_STATE);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+
+  r_assert_cmpmem (fixture->srv_exported, ==, fixture->cli_exported, 32);
+  for (i = 0; i < 2; i++) {
+    ruint8 (* out)[100] = i == 0 ? a : b;
+
+    r_assert_cmpint (r_test_tls_export (fixture, i == 1, out[0], 100,
+          R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"), NULL), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_test_tls_export (fixture, i == 1, out[1], 100,
+          R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"), "context"), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_test_tls_export (fixture, i == 1, out[2], 100,
+          R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"), "contexu"), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_test_tls_export (fixture, i == 1, out[3], 100,
+          R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlic"), "context"), ==, R_TLS_ERROR_OK);
+  }
+  for (i = 0; i < 4; i++) {
+    r_assert_cmpmem (a[i], ==, b[i], 100);
+    for (j = 0; j < i; j++)
+      r_assert_cmpint (r_memcmp (a[i], a[j], 32), !=, 0);
+  }
+
+  if (__i >= 2) {
+    /* New traffic keys don't change it. */
+    r_assert (r_tls_client_key_update (fixture->client, TRUE));
+    r_test_tls_loopback_pump (fixture);
+    r_memset (label, 'l', sizeof (label));
+    for (i = 0; i < 2; i++) {
+      r_assert_cmpint (r_test_tls_export (fixture, i == 1, b[0], 100,
+            R_STR_WITH_SIZE_ARGS ("EXPERIMENTAL-rlib"), NULL), ==, R_TLS_ERROR_OK);
+      r_assert_cmpmem (a[0], ==, b[0], 100);
+      r_assert_cmpint (r_test_tls_export (fixture, i == 1, b[0], 32, label,
+            sizeof (label), NULL), ==, R_TLS_ERROR_INVAL);
+    }
+  }
+  r_assert_cmpint (r_tls_server_export_keying_material (fixture->server, b[0], 32, "l", 1,
+        NULL, 1), ==, R_TLS_ERROR_INVAL);
+  r_assert_cmpint (r_tls_client_export_keying_material (fixture->client, b[0], 32, "l", 1,
+        NULL, 1), ==, R_TLS_ERROR_INVAL);
+
+  /* There is nothing to export from a session that failed. */
+  if (!r_tls_version_is_dtls (version)) {
+    r_assert_cmpptr ((buf = r_buffer_new_dup (bogus, sizeof (bogus))), !=, NULL);
+    r_tls_server_incoming_data (fixture->server, buf);
+    r_buffer_unref (buf);
+    r_test_tls_loopback_pump (fixture);
+    r_assert (fixture->srv_error && fixture->cli_error);
+    for (i = 0; i < 2; i++) {
+      r_assert_cmpint (r_test_tls_export (fixture, i == 1, b[0], 32, "l", 1, NULL), ==,
+          R_TLS_ERROR_WRONG_STATE);
+    }
+  }
 }
 RTEST_END;
 
