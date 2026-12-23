@@ -415,6 +415,29 @@ static const RTLSCallbacks g__r_http_client_tls_callbacks = {
   NULL,                                  /* post_handshake_auth */
 };
 
+/* The name the server chooses its certificate by: a DNS name without the dot that
+ * may end it, and never an address (RFC 6066 3). */
+static void
+r_http_client_conn_set_server_name (RHttpClientConn * conn)
+{
+  RSocketAddress * addr;
+  rchar * name;
+  rsize len;
+
+  if ((len = r_strlen (conn->host)) == 0 || r_strchr (conn->host, ':') != NULL)
+    return;
+  if ((addr = r_socket_address_ipv4_new_from_string (conn->host, 0)) != NULL) {
+    r_socket_address_unref (addr);
+    return;
+  }
+  if (conn->host[len - 1] == '.')
+    len--;
+  if ((name = r_strndup (conn->host, len)) != NULL) {
+    r_tls_client_set_server_name (conn->tls, name);
+    r_free (name);
+  }
+}
+
 static RHttpClientConn *
 r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr,
     const rchar * host, rboolean tls)
@@ -435,10 +458,13 @@ r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr,
     r_http_client_conn_unref (conn);
     return NULL;
   }
-  if (tls && (conn->tls = r_tls_client_new (&g__r_http_client_tls_callbacks,
-          conn, NULL)) == NULL) {
-    r_http_client_conn_unref (conn);
-    return NULL;
+  if (tls) {
+    if ((conn->tls = r_tls_client_new (&g__r_http_client_tls_callbacks,
+            conn, NULL)) == NULL) {
+      r_http_client_conn_unref (conn);
+      return NULL;
+    }
+    r_http_client_conn_set_server_name (conn);
   }
   r_ev_tcp_set_error_handler (conn->evtcp, r_http_client_conn_error, conn, NULL);
   return conn;

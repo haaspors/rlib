@@ -1707,3 +1707,48 @@ RTEST (rhttpclient, https_keepalive_host, RTEST_FAST | RTEST_SYSTEM)
   r_ev_loop_unref (loop);
 }
 RTEST_END;
+
+static const struct { const rchar * vhost, * uri; RHttpClientResult result; } r_test_https_names[] = {
+  { "localhost", "https://localhost/", R_HTTP_CLIENT_OK },
+  { "127.0.0.1", "https://127.0.0.1/", R_HTTP_CLIENT_TLS_FAILED },
+  { "elsewhere.invalid", "https://localhost/", R_HTTP_CLIENT_TLS_FAILED },
+};
+
+/* The server is told the host's name, by which it picks the certificate, but not an
+ * address: one of the vhosts is named so, and would be the only one to pass. */
+RTEST_LOOP (rhttpclient, https_server_name, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_names))
+{
+  REvLoop * loop;
+  RClock * clock;
+  RHttpServer * srv;
+  RHttpClient * client;
+  RTrustStore * store;
+  RSocketAddress * addr;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_clock_unref (clock);
+
+  r_assert_cmpptr ((srv = r_test_http_client_server_tls (loop, "/",
+          R_HTTP_STATUS_OK, &addr)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (rtest_leaf_root_pem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (rtest_leaf_root_key_pem, -1, NULL, 0)), !=, NULL);
+  r_assert (r_http_server_add_vhost (srv, r_test_https_names[__i].vhost, cert, pk));
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+
+  r_assert_cmpptr ((store = r_trust_store_new_certs ()), !=, NULL);
+  r_assert_cmpint (r_trust_store_add_pem (store, rtest_root_pem, -1), ==, 1);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_trust_store (client, store);
+  r_trust_store_unref (store);
+
+  r_assert_cmpint (r_test_https_get (loop, client, r_test_https_names[__i].uri, addr), ==, r_test_https_names[__i].result);
+
+  r_socket_address_unref (addr);
+  r_test_http_client_teardown (loop, client, srv);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
