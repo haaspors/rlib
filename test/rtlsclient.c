@@ -2851,7 +2851,7 @@ r_test_tls13_peer_send_certificate (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
 }
 
 /* A CertificateVerify that says it has that scheme, but is always over SHA-256 and with
- * the default padding. */
+ * the default padding. Without a key it is signed with one that has no certificate. */
 static void
 r_test_tls13_peer_send_certificate_verify (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
     RTestTls13Peer * peer, const rchar * pem, RTLSSignatureScheme scheme)
@@ -2867,7 +2867,10 @@ r_test_tls13_peer_send_certificate_verify (RTEST_FIXTURE_STRUCT (rtlsclient) * f
   r_assert (r_msg_digest_update (md, tbs, size));
   r_assert (r_msg_digest_get_data (md, th, sizeof (th), NULL));
   r_msg_digest_free (md);
-  r_assert_cmpptr ((key = r_pem_parse_key_from_data (pem, -1, NULL, 0)), !=, NULL);
+  key = pem != NULL ? r_pem_parse_key_from_data (pem, -1, NULL, 0) :
+      r_ecdsa_priv_key_new (R_ECURVE_ID_SECP256R1, r_test_p256_pub, sizeof (r_test_p256_pub),
+          r_test_p256_priv, sizeof (r_test_p256_priv));
+  r_assert_cmpptr (key, !=, NULL);
   size = sizeof (sig);
   r_assert_cmpint (r_crypto_key_sign (key, fixture->prng, R_MSG_DIGEST_TYPE_SHA256, th, sizeof (th),
         sig, &size), ==, R_CRYPTO_OK);
@@ -3047,6 +3050,27 @@ r_test_tls13_peer_connect (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_test_tls13_peer_recv (peer, &fixture->srv_out, peer->sched.shs);
   r_test_tls13_peer_set_key (peer, peer->sched.chs, 2);
 }
+
+/* The server has to prove that the certificate is its own. */
+RTEST_LOOP_F (rtlsclient, tls13_client_bad_certificate_verify, RTEST_FAST, 0, 2 * 2)
+{
+  RTestTls13Peer peer;
+  rboolean rsa = __i / 2 == 1;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, r_test_tls_versions[2 + __i % 2]);
+
+  r_test_tls13_peer_answer (fixture, &peer, ch);
+  r_test_tls13_peer_send_certificate (fixture, &peer, rsa ? testcertpem : testcertpem_ecdsa, NULL, 0);
+  r_assert (!fixture->cli_error);
+  /* The signature of another key, or one of PKCS#1 v1.5 by the name of PSS. */
+  r_test_tls13_peer_send_certificate_verify (fixture, &peer, rsa ? testpkpem : NULL, rsa ?
+      R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 : R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256);
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_DECRYPT_ERROR);
+  r_assert (!fixture->cli_hs_done);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
 
 /* Both ends of a loopback derive their keys with the same code. So check each against
  * a peer that has a key schedule with the label prefix for its protocol
@@ -5587,6 +5611,41 @@ RTEST_F (rtlsclient, gcm_tampered_record, RTEST_FAST)
 
   r_assert (fixture->srv_error);
   r_assert (r_queue_is_empty (&fixture->srv_app));
+}
+RTEST_END;
+
+/* The connections of a server share its key object. One of 1.3 signs with RSA-PSS, and
+ * that can't decide what a later one of 1.2 does with the key. */
+RTEST_LOOP_F (rtlsclient, tls12_after_tls13_with_same_rsa_key, RTEST_FAST, 0, 4)
+{
+  static const RTLSCipherSuite suites[] = {
+    R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, R_TLS_CS_RSA_WITH_AES_128_CBC_SHA
+  };
+  RTLSVersion v12 = r_test_tls_versions[__i % 2], v13 = r_test_tls_versions[2 + __i % 2];
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  ruint i;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  for (i = 0; i < 2; i++) {
+    r_tls_client_unref (fixture->client);
+    r_tls_server_unref (fixture->server);
+    r_assert_cmpptr ((fixture->server = r_tls_server_new (&srvcbs, fixture, NULL)), !=, NULL);
+    r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+    r_assert_cmpint (r_tls_server_set_cert (fixture->server, cert, pk), ==, R_TLS_ERROR_OK);
+    fixture->force_suite = i > 0 ? suites[__i / 2] : R_TLS_CS_NONE;
+    fixture->cli_hs_done = fixture->srv_hs_done = FALSE;
+    r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+        ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+          i > 0 ? v12 : v13), ==, R_TLS_ERROR_OK);
+    r_test_tls_loopback_pump (fixture);
+    r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+    r_assert_cmphex (r_tls_client_get_version (fixture->client), ==, i > 0 ? v12 : v13);
+  }
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
 }
 RTEST_END;
 
