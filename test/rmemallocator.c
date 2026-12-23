@@ -19,6 +19,52 @@ RTEST (rmemallocator, find_unknown, RTEST_FAST)
 }
 RTEST_END;
 
+static rpointer
+r_test_mem_realloc_fail (rpointer ptr, rsize size)
+{
+  (void) ptr;
+  (void) size;
+  return NULL;
+}
+
+RTEST (rmemallocator, register_out_of_memory, RTEST_FAST)
+{
+  /* These stay registered */
+  static RMemAllocator allocators[32];
+  static rchar names[32][16];
+  RMemAllocator * a;
+  RMemVTable saved, hook;
+  rboolean ok;
+  ruint i, n;
+
+  r_assert_cmpptr ((a = r_mem_allocator_default ()), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (allocators); i++) {
+    r_snprintf (names[i], sizeof (names[i]), "test-%u", i);
+    allocators[i] = *a;
+    allocators[i].mem_type = names[i];
+  }
+  r_mem_allocator_unref (a);
+
+  /* There is room for some, but not for all */
+  r_mem_get_vtable (&saved);
+  hook = saved;
+  hook.realloc = r_test_mem_realloc_fail;
+  r_mem_set_vtable (&hook);
+  for (n = 0, ok = TRUE; n < R_N_ELEMENTS (allocators) && ok; n++)
+    ok = r_mem_allocator_register (&allocators[n]);
+  r_mem_set_vtable (&saved);
+  r_assert (!ok);
+
+  r_assert_cmpptr (r_mem_allocator_find (names[--n]), ==, NULL);
+  for (; n < R_N_ELEMENTS (allocators); n++)
+    r_assert (r_mem_allocator_register (&allocators[n]));
+  for (i = 0; i < R_N_ELEMENTS (allocators); i++) {
+    r_assert_cmpptr ((a = r_mem_allocator_find (names[i])), ==, &allocators[i]);
+    r_mem_allocator_unref (a);
+  }
+}
+RTEST_END;
+
 RTEST (rmemallocator, alloc, RTEST_FAST)
 {
   RMemAllocator * a;

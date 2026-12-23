@@ -276,21 +276,26 @@ r_mem_allocator_find (const rchar * name)
   return NULL;
 }
 
-void
+rboolean
 r_mem_allocator_register (RMemAllocator * allocator)
 {
-  rsize idx;
-
   r_assert_cmpuint (RSIZE_POPCOUNT (allocator->alignmask), ==,
       sizeof (rsize) * 8 - RSIZE_CLZ (allocator->alignmask));
 
-  if ((idx = g__r_mem_allocator_idx++) >= g__r_mem_allocator_size) {
-    g__r_mem_allocator_size += 16;
-    g__r_mem_allocator = r_realloc (g__r_mem_allocator,
-        g__r_mem_allocator_size * sizeof (RMemAllocator *));
+  if (g__r_mem_allocator_idx >= g__r_mem_allocator_size) {
+    const rsize size = g__r_mem_allocator_size + 16;
+    RMemAllocator ** array;
+
+    if (R_UNLIKELY ((array = r_realloc (g__r_mem_allocator,
+              size * sizeof (RMemAllocator *))) == NULL))
+      return FALSE;
+
+    g__r_mem_allocator = array;
+    g__r_mem_allocator_size = size;
   }
 
-  g__r_mem_allocator[idx] = allocator;
+  g__r_mem_allocator[g__r_mem_allocator_idx++] = allocator;
+  return TRUE;
 }
 
 RMem *
