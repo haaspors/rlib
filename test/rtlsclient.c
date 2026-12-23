@@ -1189,6 +1189,7 @@ typedef struct {
   ruint ngroups;
   RTLSSupportedGroup share;     /* the one group with a key_share, or 0 */
   ruint16 sharelen;
+  rboolean psk, early_data;
 } RTestTlsOffer;
 
 /* The offer in the ClientHello that heads the client's queue and stays there. */
@@ -1226,6 +1227,10 @@ r_test_tls_client_offer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTestTlsOf
       offer->share = entry.group;
       offer->sharelen = entry.len;
       r_assert_cmpint (r_tls_hello_ext_key_share_next (&ext, &entry), ==, R_TLS_ERROR_EOB);
+    } else if (ext.type == R_TLS_EXT_TYPE_PRE_SHARED_KEY) {
+      offer->psk = TRUE;
+    } else if (ext.type == R_TLS_EXT_TYPE_EARLY_DATA) {
+      offer->early_data = TRUE;
     }
   }
 
@@ -2497,6 +2502,141 @@ RTEST_F (rtlsclient, tls13_early_data_accepted, RTEST_FAST)
 
   r_tls_client_session_unref (session);
   r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
+/* Resume a session, offering just suite unless it is R_TLS_CS_NONE, and with
+ * early data if app is set, against a server that answers
+ * the first ClientHello with a HelloRetryRequest. Stops with the second one, and
+ * all that came after it, in the client's queue. */
+static void
+r_test_tls13_resume_with_hrr (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTLSVersion version, RTLSCipherSuite suite, RBuffer * app)
+{
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, keys),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_max_early_data_size (fixture->server, 0x4000),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpptr ((session = r_tls_client_get_session (fixture->client)), !=, NULL);
+
+  r_tls_client_unref (fixture->client);
+  r_tls_server_unref (fixture->server);
+  fixture->server = r_test_tls13_new_server (fixture, keys);
+  r_assert_cmpint (r_tls_server_set_max_early_data_size (fixture->server, 0x4000),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server,
+        R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_session (fixture->client, session), ==, R_TLS_ERROR_OK);
+  if (app != NULL)
+    r_assert_cmpint (r_tls_client_set_early_data (fixture->client, app), ==, R_TLS_ERROR_OK);
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
+
+  fixture->cli_hs_done = fixture->srv_hs_done = FALSE;
+  fixture->verify_calls = 0;
+  fixture->force_suite = suite;
+  r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, app != NULL ? 2 : 1);
+  while ((buf = r_queue_pop (&fixture->cli_out)) != NULL) {
+    r_tls_server_incoming_data (fixture->server, buf);
+    r_buffer_unref (buf);
+  }
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 1);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  r_tls_client_incoming_data (fixture->client, buf);
+  r_buffer_unref (buf);
+  r_assert (!fixture->cli_error && !fixture->srv_error);
+}
+
+/* A resumption that the server answers with a HelloRetryRequest, without and
+ * with early data. The second ClientHello may have no early data, nor may any
+ * follow it (RFC 8446 4.2.10), so that isn't accepted and arrives once, after
+ * the handshake. */
+RTEST_LOOP_F (rtlsclient, tls13_resumption_hrr, RTEST_FAST, 0, 4)
+{
+  static const ruint8 early[] = { 'G', 'E', 'T', ' ', '/' };
+  RBuffer * app = NULL;
+  RTestTlsOffer offer;
+
+  if (__i % 2 != 0)
+    r_assert_cmpptr ((app = r_buffer_new_wrapped (R_MEM_FLAG_NONE,
+            (rpointer)early, sizeof (early), sizeof (early), 0, NULL, NULL)), !=, NULL);
+  r_test_tls13_resume_with_hrr (fixture, r_test_tls_versions[2 + __i / 2], R_TLS_CS_NONE, app);
+
+  r_test_tls_client_offer (fixture, &offer);
+  r_assert_cmphex (offer.share, ==, R_TLS_SUPPORTED_GROUP_SECP384R1);
+  r_assert (offer.psk);
+  r_assert (!offer.early_data);
+
+  r_test_tls_loopback_pump (fixture);
+  r_assert (!fixture->cli_error && !fixture->srv_error);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpuint (fixture->verify_calls, ==, 0);
+  r_assert_cmpptr (r_tls_client_get_peer_cert (fixture->client), ==, NULL);
+  r_assert (!r_tls_client_get_early_data_accepted (fixture->client));
+  r_assert (!r_tls_server_get_early_data_accepted (fixture->server));
+  if (app != NULL) {
+    r_test_tls_assert_appdata (&fixture->srv_app, early, sizeof (early));
+    r_buffer_unref (app);
+  }
+  r_assert (r_queue_is_empty (&fixture->srv_app));
+}
+RTEST_END;
+
+/* The binder of the second ClientHello is checked too. */
+RTEST_LOOP_F (rtlsclient, tls13_resumption_hrr_bad_binder, RTEST_FAST, 0, 2)
+{
+  RBuffer * ch;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+
+  r_test_tls13_resume_with_hrr (fixture, r_test_tls_versions[2 + __i], R_TLS_CS_NONE, NULL);
+  r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_assert (r_buffer_map (ch, &info, R_MEM_MAP_WRITE));
+  info.data[info.size - 1] ^= 0x01;
+  r_assert (r_buffer_unmap (ch, &info));
+  r_tls_server_incoming_data (fixture->server, ch);
+  r_buffer_unref (ch);
+  r_assert (fixture->srv_error);
+  r_assert_cmpuint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_DECRYPT_ERROR);
+  r_assert (!fixture->srv_hs_done);
+}
+RTEST_END;
+
+/* A ticket for another hash than that of the suite in the HelloRetryRequest is
+ * of no use, and not offered again (RFC 8446 4.1.4). */
+RTEST_LOOP_F (rtlsclient, tls13_resumption_hrr_other_hash, RTEST_FAST, 0, 2)
+{
+  RTLSVersion version = r_test_tls_versions[2 + __i];
+  RTestTlsOffer offer;
+
+  fixture->force_suite = R_TLS_CS_AES_128_GCM_SHA256;
+  r_test_tls13_resume_with_hrr (fixture, version, R_TLS_CS_AES_256_GCM_SHA384, NULL);
+  r_test_tls_client_offer (fixture, &offer);
+  r_assert_cmphex (offer.cs[0], ==, R_TLS_CS_AES_256_GCM_SHA384);
+  r_assert (!offer.psk);
+
+  r_test_tls_loopback_pump (fixture);
+  r_assert (!fixture->cli_error && !fixture->srv_error);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpuint (fixture->verify_calls, ==, 1);
 }
 RTEST_END;
 

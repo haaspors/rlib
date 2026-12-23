@@ -153,9 +153,12 @@ R_API_HIDDEN ruint8 r_dtls13_record_epoch_bits (RBuffer * rec);
 
 /* Hash the truncated ClientHello [@chstart, @binders) for a PSK binder into
  * @bhash. @chstart is the handshake-message start; for DTLS the handshake
- * header's message_seq / fragment fields are excluded (RFC 9147 5.2). */
+ * header's message_seq / fragment fields are excluded (RFC 9147 5.2). @prior is
+ * NULL, or for a ClientHello after a HelloRetryRequest the transcript up to it
+ * (RFC 8446 4.2.11.2). */
 R_API_HIDDEN rboolean r_dtls13_binder_hash (RMsgDigestType hash, rboolean dtls,
-    const ruint8 * chstart, const ruint8 * binders, ruint8 * bhash);
+    const RMsgDigest * prior, const ruint8 * chstart, const ruint8 * binders,
+    ruint8 * bhash);
 
 /* Write the 12-byte DTLS handshake header (type | length | message_seq |
  * fragment_offset | fragment_length) into @p. */

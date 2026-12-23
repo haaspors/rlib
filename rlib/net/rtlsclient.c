@@ -168,6 +168,7 @@ struct RTLSClient {
   ruint8 cookie[256];                   /* cookie echoed in the retry ClientHello */
   ruint16 cookielen;
   RTLSClientSession * resume;           /* session to offer for resumption, or NULL */
+  rboolean psk13_offered;               /* the last ClientHello had a pre_shared_key for it */
   RTLSClientSession * new_session;      /* session from a received NewSessionTicket */
   rboolean resumed13;                   /* server accepted our pre_shared_key */
   RBuffer * early_data;                 /* 0-RTT payload to offer, or NULL */
@@ -1239,7 +1240,7 @@ r_tls_client_write_hs_ext_pre_shared_key (RTLSClient * client, ruint8 * ptr,
 
 /* Compute the pre_shared_key binder over the truncated ClientHello
  * [@chstart, @binders) with the resumption PSK's binder key (RFC 8446
- * 4.2.11.2). Assumes an empty prior transcript (the non-retry offer). */
+ * 4.2.11.2), after the transcript so far if this is a retry. */
 static rboolean
 r_tls_client_psk_binder (RTLSClient * client, const ruint8 * chstart,
     const ruint8 * binders, ruint8 * out)
@@ -1250,7 +1251,7 @@ r_tls_client_psk_binder (RTLSClient * client, const ruint8 * chstart,
   rboolean ok;
 
   if (!r_dtls13_binder_hash (s->hash, r_tls_version_is_dtls (client->version),
-        chstart, binders, bhash))
+        client->hrr_received ? client->hshash : NULL, chstart, binders, bhash))
     return FALSE;
 
   ok = r_tls13_schedule_init_psk (&sched, s->hash, s->psk, s->psklen) &&
@@ -1474,9 +1475,11 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
       /* early_data (0-RTT) sits before pre_shared_key, which stays last. */
       if (offer_early)
         extsize += r_tls_client_write_hs_ext_early_data (ptr + 2 + extsize);
-      /* pre_shared_key MUST be the last extension. Offered only on the initial
-       * ClientHello (the binder transcript assumes an empty prior transcript). */
-      if (client->resume != NULL && !retry) {
+      /* pre_shared_key MUST be the last extension. A retry leaves it out if its
+       * hash is not that of the suite which the server chose. */
+      client->psk13_offered = client->resume != NULL &&
+          (!retry || client->resume->hash == client->cs13_hash);
+      if (client->psk13_offered) {
         ruint8 * pskptr = ptr + 2 + extsize;
         rsize boff;
         psk_binderlen = (ruint8) r_msg_digest_type_size (client->resume->hash);
@@ -1910,7 +1913,7 @@ r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hell
 
   /* The server accepts resumption by echoing pre_shared_key with the identity
    * it selected; it must be one we offered (we offer a single identity, 0). */
-  if (have_psk && client->resume != NULL) {
+  if (have_psk && client->psk13_offered) {
     if (psk.len != sizeof (ruint16) || r_load_be16 (psk.data) != 0)
       return R_TLS_ERROR_HANDSHAKE_FAILURE;
     client->resumed13 = TRUE;
@@ -2107,6 +2110,14 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
   client->clienthello = NULL;
   client->clienthellolen = 0;
   r_tls_client_hs_fold13 (client, parser->fragment.data, parser->fragment.size);
+
+  /* The early data that was sent is not accepted, and none may follow the second
+   * ClientHello (RFC 8446 4.2.10). */
+  if (client->early13_sent) {
+    client->early13_sent = FALSE;
+    r_crypto_cipher_unref (client->rk_write.cipher);
+    r_memclear_secure (&client->rk_write, sizeof (client->rk_write));
+  }
 
   client->tls13 = TRUE;
   client->hrr_received = TRUE;
