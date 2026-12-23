@@ -132,26 +132,46 @@ r_system_mem_allocator_unmap (RMem * mem, const RMemMapInfo * info)
   return TRUE;
 }
 
+/* Turn a range relative to the visible bytes of @mem, up to their end if @size
+ * is negative, into one of all the bytes, which for a view are its parent's.
+ * FALSE if it isn't within them. */
+static rboolean
+r_system_mem_get_range (const RMem * mem, rssize offset, rssize size,
+    rsize * start, rsize * len)
+{
+  const rsize allocsize = mem->parent != NULL ? mem->parent->allocsize : mem->allocsize;
+
+  *start = mem->offset + (rsize)offset;
+  if (R_UNLIKELY (offset < 0 ? *start > mem->offset : *start < mem->offset))
+    return FALSE;
+
+  if (size >= 0)
+    *len = (rsize)size;
+  else if (R_LIKELY (offset < 0 || (rsize)offset <= mem->size))
+    *len = mem->size - (rsize)offset;
+  else
+    return FALSE;
+
+  return *start <= allocsize && *len <= allocsize - *start;
+}
+
 static RMem *
 r_system_mem_allocator_copy (RMem * mem, rssize offset, rssize size)
 {
   RSystemMem * sysmem = (RSystemMem *) mem;
   RMem * ret;
   RMemAllocationParams params;
+  rsize start, len;
 
-  if (R_UNLIKELY (offset < 0 && (rsize)-offset > mem->offset)) return NULL;
-  if (size < 0) {
-    size = mem->size - offset;
-    if (R_UNLIKELY (size < 0)) return NULL;
-  }
-  if (R_UNLIKELY ((rsize)(offset + size) > mem->allocsize - mem->offset)) return NULL;
+  if (R_UNLIKELY (!r_system_mem_get_range (mem, offset, size, &start, &len)))
+    return NULL;
 
   params.flags = mem->flags & R_MEM_FLAG_SECURE;
   params.prefix = 0;
   params.padding = 0;
   params.alignmask = mem->alignmask;
-  if ((ret = r_system_mem_allocator_alloc (mem->allocator, size, &params)) != NULL)
-    r_memcpy (((RSystemMem *)ret)->data, sysmem->data + mem->offset + offset, size);
+  if ((ret = r_system_mem_allocator_alloc (mem->allocator, len, &params)) != NULL)
+    r_memcpy (((RSystemMem *)ret)->data, sysmem->data + start, len);
 
   return ret;
 }
@@ -161,21 +181,18 @@ r_system_mem_allocator_view (RMem * mem, rssize offset, rssize size)
 {
   RMem * parent;
   RSystemMem * ret;
+  rsize start, len;
 
   if (R_UNLIKELY (mem == NULL)) return NULL;
   parent = mem->parent != NULL ? mem->parent : mem;
 
-  if (R_UNLIKELY (offset < 0 && (rsize)-offset > mem->offset)) return NULL;
-  if (size < 0) {
-    size = mem->size - offset;
-    if (R_UNLIKELY (size < 0)) return NULL;
-  }
-  if (R_UNLIKELY ((rsize)(offset + size) > parent->allocsize - mem->offset)) return NULL;
+  if (R_UNLIKELY (!r_system_mem_get_range (mem, offset, size, &start, &len)))
+    return NULL;
 
   if ((ret = r_mem_new (RSystemMem)) != NULL) {
     r_system_mem_init (ret, parent->flags | R_MEM_FLAG_READONLY,
-        parent->allocator, parent, sizeof (RSystemMem), size, parent->alignmask,
-        mem->offset + offset, ((RSystemMem *) parent)->data, NULL, NULL);
+        parent->allocator, parent, sizeof (RSystemMem), len, parent->alignmask,
+        start, ((RSystemMem *) parent)->data, NULL, NULL);
   }
 
   return (RMem *) ret;

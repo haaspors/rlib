@@ -484,3 +484,81 @@ RTEST (rmem, resize_wraps, RTEST_FAST)
   r_mem_unref (mem);
 }
 RTEST_END;
+
+static void
+r_test_mem_assert_bytes (RMem * mem, const ruint8 * data, rsize size)
+{
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+
+  r_assert_cmpptr (mem, !=, NULL);
+  r_assert_cmpuint (mem->size, ==, size);
+  r_assert (r_mem_map (mem, &info, R_MEM_MAP_READ));
+  r_assert_cmpmem (info.data, ==, data, size);
+  r_assert (r_mem_unmap (mem, &info));
+  r_mem_unref (mem);
+}
+
+RTEST (rmem, ranges, RTEST_FAST)
+{
+  /* The visible bytes are 256 to 768 */
+  ruint8 data[1024];
+  RMem * mem, * view;
+  ruint i;
+
+  for (i = 0; i < sizeof (data); i++)
+    data[i] = (ruint8)(i ^ (i >> 8));
+
+  r_assert_cmpptr ((mem = r_mem_new_wrapped (R_MEM_FLAG_NONE, data, 1024, 512, 256, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((view = r_mem_view (mem, -240, 768)), !=, NULL);
+
+  for (i = 0; i < 2; i++) {
+    RMem * (*func) (RMem *, rssize, rssize) = i == 0 ? r_mem_copy : r_mem_view;
+
+    r_test_mem_assert_bytes (func (mem, 0, -1), &data[256], 512);
+    r_test_mem_assert_bytes (func (mem, 512, -1), &data[768], 0);
+    r_test_mem_assert_bytes (func (mem, -256, -1), &data[0], 768);
+    r_test_mem_assert_bytes (func (mem, -256, 16), &data[0], 16);
+    r_test_mem_assert_bytes (func (mem, 512, 256), &data[768], 256);
+    r_assert_cmpptr (func (mem, 513, -1), ==, NULL);
+    r_assert_cmpptr (func (mem, -257, 16), ==, NULL);
+    r_assert_cmpptr (func (mem, 512, 257), ==, NULL);
+    r_assert_cmpptr (func (mem, 769, 0), ==, NULL);
+
+    r_test_mem_assert_bytes (func (view, 0, -1), &data[16], 768);
+    r_test_mem_assert_bytes (func (view, 512, -1), &data[528], 256);
+    r_test_mem_assert_bytes (func (view, -16, 1024), &data[0], 1024);
+    r_assert_cmpptr (func (view, -17, 1), ==, NULL);
+    r_assert_cmpptr (func (view, 0, 1009), ==, NULL);
+  }
+
+  r_mem_unref (view);
+  r_mem_unref (mem);
+}
+RTEST_END;
+
+RTEST (rmem, range_wraps, RTEST_FAST)
+{
+  ruint8 data[16];
+  RMem * mem;
+
+  r_assert_cmpptr ((mem = r_mem_new_wrapped (R_MEM_FLAG_NONE, data, 16, 8, 4, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr (r_mem_copy (mem, RSSIZE_MAX, 4), ==, NULL);
+  r_assert_cmpptr (r_mem_copy (mem, 4, RSSIZE_MAX), ==, NULL);
+  r_assert_cmpptr (r_mem_copy (mem, RSSIZE_MIN, 4), ==, NULL);
+  r_assert_cmpptr (r_mem_copy (mem, RSSIZE_MIN, -1), ==, NULL);
+  r_assert_cmpptr (r_mem_view (mem, RSSIZE_MAX, 4), ==, NULL);
+  r_assert_cmpptr (r_mem_view (mem, 4, RSSIZE_MAX), ==, NULL);
+  r_assert_cmpptr (r_mem_view (mem, RSSIZE_MIN, 4), ==, NULL);
+  r_assert_cmpptr (r_mem_view (mem, RSSIZE_MIN, -1), ==, NULL);
+  r_mem_unref (mem);
+
+  /* Claims to be all of the address space, so any offset is within it */
+  r_assert_cmpptr ((mem = r_mem_new_wrapped (R_MEM_FLAG_NONE, data, RSIZE_MAX, 8, 4, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr (r_mem_view (mem, -6, 1), ==, NULL);
+  r_mem_unref (mem);
+  r_assert_cmpptr ((mem = r_mem_new_wrapped (R_MEM_FLAG_NONE, data, RSIZE_MAX, 2, RSIZE_MAX - 2, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr (r_mem_view (mem, 4, 1), ==, NULL);
+  r_assert_cmpptr (r_mem_view (mem, 0, 8), ==, NULL);
+  r_mem_unref (mem);
+}
+RTEST_END;
