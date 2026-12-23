@@ -166,6 +166,18 @@ r_crypto_cipher_new (const RCryptoCipherInfo * info, const ruint8 * key)
 }
 
 rboolean
+r_crypto_cipher_is_available (const RCryptoCipherInfo * info)
+{
+  static const ruint8 key[32] = { 0 };
+  RCryptoCipher * cipher;
+
+  if ((cipher = r_crypto_cipher_new (info, key)) == NULL)
+    return FALSE;
+  r_crypto_cipher_unref (cipher);
+  return TRUE;
+}
+
+rboolean
 r_crypto_cipher_is_aead (const RCryptoCipher * cipher)
 {
   if (R_UNLIKELY (cipher == NULL)) return FALSE;
