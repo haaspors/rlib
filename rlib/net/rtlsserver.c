@@ -3579,10 +3579,10 @@ r_tls_server_send_alert (RTLSServer * server, RTLSAlertType alert)
      * send_out in r_tls_server_incoming_data. */
     r_tls_server_send_out (server);
 
+  r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
+
   if (server->cb.error != NULL)
     server->cb.error (server->userdata, alert, server);
-
-  r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
 }
 
 /* Map a handshake error to the alert the peer should receive (RFC 5246 7.2.2).
@@ -4637,9 +4637,9 @@ r_tls_server_rtx_fire (rpointer data, REvLoop * loop)
     /* The session works without what comes after the handshake. */
     if (server->state == R_TLS_SERVER_APPDATA)
       return;
+    r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
     if (server->cb.error != NULL)
       server->cb.error (server->userdata, R_TLS_ALERT_TYPE_INTERNAL_ERROR, server);
-    r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
     return;
   }
 
@@ -5089,9 +5089,9 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
 
         if (alevel == R_TLS_ALERT_LEVEL_FATAL) {
           if (server->state < R_TLS_SERVER_CLOSED) {
+            r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
             if (server->cb.error != NULL)
               server->cb.error (server->userdata, atype, server);
-            r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
           }
         } else if (atype == R_TLS_ALERT_TYPE_CLOSE_NOTIFY &&
             server->state < R_TLS_SERVER_CLOSED) {

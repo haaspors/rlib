@@ -277,7 +277,7 @@ static void
 r_tlsclient_test_srv_error (rpointer ctx, RTLSAlertType alert, rpointer session)
 {
   RTEST_FIXTURE_STRUCT (rtlsclient) * fixture = ctx;
-  (void) session;
+  r_assert (!r_tls_server_close (session));     /* it is over already */
   fixture->srv_error = TRUE;
   fixture->srv_alert = alert;
 }
@@ -286,7 +286,7 @@ static void
 r_tlsclient_test_cli_error (rpointer ctx, RTLSAlertType alert, rpointer session)
 {
   RTEST_FIXTURE_STRUCT (rtlsclient) * fixture = ctx;
-  (void) session;
+  r_assert (!r_tls_client_close (session));     /* it is over already */
   fixture->cli_error = TRUE;
   fixture->cli_alert = alert;
 }

@@ -743,9 +743,9 @@ r_tls_client_rtx_fire (rpointer data, REvLoop * loop)
     if (client->state == R_TLS_CLIENT_APPDATA &&
         (client->rk_read.seq > 0 || client->rk_read.epoch > R_DTLS13_EPOCH_APPLICATION))
       return;
+    r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
     if (client->cb.error != NULL)
       client->cb.error (client->userdata, R_TLS_ALERT_TYPE_INTERNAL_ERROR, client);
-    r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
     return;
   }
 
@@ -830,10 +830,10 @@ r_tls_client_send_alert (RTLSClient * client, RTLSAlertType alert)
       == R_TLS_ERROR_OK)
     r_tls_client_send_out (client);
 
+  r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
+
   if (client->cb.error != NULL)
     client->cb.error (client->userdata, alert, client);
-
-  r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
 }
 
 /* ClientHello offers these extensions unconditionally (the server echoes the
@@ -4102,9 +4102,9 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
         R_LOG_WARNING ("Received Alert, %.2x %.2x", alevel, atype);
         if (alevel == R_TLS_ALERT_LEVEL_FATAL) {
           if (client->state < R_TLS_CLIENT_CLOSED) {
+            r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
             if (client->cb.error != NULL)
               client->cb.error (client->userdata, atype, client);
-            r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
           }
         } else if (atype == R_TLS_ALERT_TYPE_CLOSE_NOTIFY &&
             client->state < R_TLS_CLIENT_CLOSED) {
