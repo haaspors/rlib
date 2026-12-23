@@ -20,11 +20,10 @@
 #include <rlib/crypto/rhmac.h>
 
 #include "rcrypto-backend-private.h"
+#include "rcrypto-private.h"
 
 #include <rlib/rmem.h>
 #include <rlib/rstr.h>
-
-#define R_HMAC_MAX_SIZE   64
 
 /* The backend state follows the header, 16-byte aligned. A finished MAC
  * is kept so it can be read more than once. */
@@ -178,3 +177,12 @@ r_hmac_verify (RHmac * hmac, rconstpointer expected_tag, rsize tag_size)
   return ok;
 }
 
+rboolean
+r_hmac_tls_cbc (RHmac * hmac, const ruint8 * header, const ruint8 * data,
+    rsize size, rsize total, ruint8 * out)
+{
+  if (R_UNLIKELY (total <= hmac->size))
+    return FALSE;
+  return hmac->ops->tls_cbc (R_HMAC_STATE (hmac), header, data, size, total,
+      out, hmac->size);
+}

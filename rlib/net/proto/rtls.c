@@ -557,6 +557,75 @@ r_tls_mac_seed (const RTLSParser * parser, ruint8 scratch[13], rsize length)
   scratch[0x0c] = (length               ) & 0xff;
 }
 
+/* Takes the MAC and the padding off the end of a decrypted CBC fragment (RFC
+ * 5246, 6.2.3.2), or the padding only when mac is NULL. An attacker who can
+ * tell junk padding from a wrong MAC, by the time it takes too, can decrypt
+ * records, so nothing before the verdict branches on the padding's length or
+ * uses it as an index, and the verdict is the same for both. */
+static rboolean
+r_tls_parser_cbc_unpad (const RTLSParser * parser, RHmac * mac,
+    const ruint8 * data, rsize size, rsize * contentsize)
+{
+  rsize macsize = (mac != NULL) ? r_hmac_size (mac) : 0;
+  ruint8 header[R_HMAC_TLS_HDR_SIZE];
+  ruint8 expected[R_HMAC_MAX_SIZE], found[2][R_HMAC_MAX_SIZE], * cur, * next;
+  ruint32 padding, good, content, rotate;
+  rsize i, j, n;
+
+  if (size < macsize + 1 || macsize > R_HMAC_MAX_SIZE)
+    return FALSE;
+
+  padding = (ruint32) data[size - 1] + 1;
+  good = ~r_ct_u32_lt ((ruint32) (size - macsize), padding);
+  n = MIN (size, 256);
+  for (i = 0; i < n; i++) {
+    good &= r_ct_byte_eq (data[size - 1 - i], data[size - 1]) |
+      ~r_ct_u32_lt ((ruint32) i, padding);
+  }
+  /* Go on as if junk were a single byte, for the MAC to take as long. */
+  padding = r_ct_u32_select (good, padding, 1);
+  content = (ruint32) (size - macsize) - padding;
+
+  if (mac != NULL) {
+    r_tls_mac_seed (parser, header, content);
+    if (!r_hmac_tls_cbc (mac, header, data, content, size, expected))
+      return FALSE;
+
+    /* Read all that can be the MAC into a ring of its size, and turn that
+     * by a power of two at a time until the MAC starts at the front. */
+    cur = found[0];
+    next = found[1];
+    r_memset (cur, 0, macsize);
+    rotate = 0;
+    n = (size > macsize + 256) ? size - macsize - 256 : 0;
+    for (i = n, j = 0; i < size; i++) {
+      ruint32 pos = (ruint32) i;
+
+      rotate |= (ruint32) j & r_ct_u32_eq (pos, content);
+      cur[j] |= (ruint8) (data[i] & ~r_ct_u32_lt (pos, content) &
+          r_ct_u32_lt (pos, content + (ruint32) macsize));
+      if (++j == macsize)
+        j = 0;
+    }
+    for (n = 1; n < macsize; n <<= 1, rotate >>= 1) {
+      ruint32 mask = r_ct_u32_eq (rotate & 1, 1);
+      ruint8 * tmp = cur;
+
+      for (i = 0; i < macsize; i++)
+        next[i] = (ruint8) r_ct_u32_select (mask, cur[(i + n) % macsize], cur[i]);
+      cur = next;
+      next = tmp;
+    }
+    good &= r_ct_u32_eq ((ruint32) r_memcmp_ct (cur, expected, macsize), 0);
+
+    r_memclear_secure (expected, sizeof (expected));
+    r_memclear_secure (found, sizeof (found));
+  }
+
+  *contentsize = content;
+  return good != 0;
+}
+
 /* RFC 7366 encrypt-then-MAC decrypt: the fragment is IV || ciphertext || MAC.
  * Verify the MAC over the IV and ciphertext first, then decrypt and strip
  * the CBC padding. */
@@ -568,7 +637,7 @@ r_tls_parser_decrypt_etm (RTLSParser * parser,
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
   rsize ivsize = cipher->info->ivsize;
   rsize macsize = r_hmac_size (mac);
-  rsize ctlen, contentsize, padding;
+  rsize ctlen, contentsize;
   ruint8 scratch[sizeof (ruint64) + sizeof (ruint8) + 2 * sizeof (ruint16)];
   ruint8 * iv;
 
@@ -601,13 +670,11 @@ r_tls_parser_decrypt_etm (RTLSParser * parser,
     return R_TLS_ERROR_CORRUPT_RECORD;
   }
 
-  padding = 1 + info.data[info.size - 1];
-  if (padding > ctlen) {
+  if (!r_tls_parser_cbc_unpad (parser, NULL, info.data, info.size, &contentsize)) {
     r_buffer_unmap (buf, &info);
     r_buffer_unref (buf);
     return R_TLS_ERROR_CORRUPT_RECORD;
   }
-  contentsize = ctlen - padding;
   r_buffer_unmap (buf, &info);
   r_buffer_resize (buf, 0, contentsize);
 
@@ -1362,59 +1429,14 @@ r_tls_parser_decrypt (RTLSParser * parser,
   }
 
   if (cipher->info->mode == R_CRYPTO_CIPHER_MODE_CBC) {
-    rsize padding;   /* 1 + pad-length byte; widened so a 0xff trailing
-                      * byte (256) can't truncate to 0 in ruint8 */
-    rsize macsize = (mac != NULL) ? r_hmac_size (mac) : 0;
+    rboolean ok = r_tls_parser_cbc_unpad (parser, mac, info.data, info.size, &contentsize);
 
-    if (info.size < macsize + 1) {
-      r_buffer_unmap (buf, &info);
+    r_buffer_unmap (buf, &info);
+    if (!ok) {
       r_buffer_unref (buf);
-      return R_TLS_ERROR_CORRUPT_RECORD;
+      return mac != NULL ? R_TLS_ERROR_INVALID_MAC : R_TLS_ERROR_CORRUPT_RECORD;
     }
-    contentsize -= macsize;
-    if ((padding = 1 + info.data[info.size - 1]) <= contentsize) {
-      contentsize -= padding;
-
-      if (mac != NULL) {
-        ruint8 scratch[sizeof (ruint64) + sizeof (ruint8) + sizeof (ruint16) + sizeof (ruint16)];
-
-        r_hmac_reset (mac);
-        if (r_tls_parser_is_dtls (parser)) {
-          scratch[0x00] = (parser->epoch  >> 8) & 0xff;
-          scratch[0x01] = (parser->epoch      ) & 0xff;
-        } else {
-          scratch[0x00] = (parser->seqno >> 56) & 0xff;
-          scratch[0x01] = (parser->seqno >> 48) & 0xff;
-        }
-        scratch[0x02] = (parser->seqno   >> 40) & 0xff;
-        scratch[0x03] = (parser->seqno   >> 32) & 0xff;
-        scratch[0x04] = (parser->seqno   >> 24) & 0xff;
-        scratch[0x05] = (parser->seqno   >> 16) & 0xff;
-        scratch[0x06] = (parser->seqno   >>  8) & 0xff;
-        scratch[0x07] = (parser->seqno        ) & 0xff;
-        scratch[0x08] = (parser->content      ) & 0xff;
-        scratch[0x09] = (parser->version >>  8) & 0xff;
-        scratch[0x0a] = (parser->version      ) & 0xff;
-        scratch[0x0b] = (contentsize     >>  8) & 0xff;
-        scratch[0x0c] = (contentsize          ) & 0xff;
-
-        r_hmac_update (mac, &scratch, sizeof (scratch));
-        r_hmac_update (mac, info.data, contentsize);
-
-        if (!r_hmac_verify (mac, &info.data[contentsize], macsize)) {
-          r_buffer_unmap (buf, &info);
-          r_buffer_unref (buf);
-          return R_TLS_ERROR_INVALID_MAC;
-        }
-      }
-
-      r_buffer_unmap (buf, &info);
-      r_buffer_resize (buf, 0, contentsize);
-    } else {
-      r_buffer_unmap (buf, &info);
-      r_buffer_unref (buf);
-      return R_TLS_ERROR_CORRUPT_RECORD;
-    }
+    r_buffer_resize (buf, 0, contentsize);
   } else if (cipher->info->mode == R_CRYPTO_CIPHER_MODE_STREAM) {
     r_buffer_unmap (buf, &info);
   } else {
