@@ -1694,7 +1694,9 @@ RTEST (rtls, dtls_encrypt_then_mac, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST_LOOP (rtls, decrypt_empty_record, RTEST_FAST, 0, 2)
+static const rboolean r_test_tls_etm[] = { FALSE, TRUE };
+
+RTEST_LOOP (rtls, decrypt_empty_record, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_etm))
 {
   static const ruint8 key[20] = { 0x0f }, iv[16] = { 0x1e };
   static const ruint8 plaintxt[] = { R_TLS_CONTENT_TYPE_APPLICATION_DATA, 0x03, 0x03, 0x00, 0x00 };
@@ -1712,11 +1714,11 @@ RTEST_LOOP (rtls, decrypt_empty_record, RTEST_FAST, 0, 2)
   r_assert_cmpint (r_tls_parser_init_next (&parser, NULL), ==, R_TLS_ERROR_EOB);
   r_tls_parser_clear (&parser);
 
-  r_assert_cmpptr ((encbuf = r_tls_encrypt_buffer (buf, 0, cipher, iv, hmac, __i == 1)), !=, NULL);
+  r_assert_cmpptr ((encbuf = r_tls_encrypt_buffer (buf, 0, cipher, iv, hmac, r_test_tls_etm[__i])), !=, NULL);
   r_buffer_unref (buf);
   r_assert_cmpint (r_tls_parser_init_buffer (&parser, encbuf), ==, R_TLS_ERROR_OK);
   r_buffer_unref (encbuf);
-  r_assert_cmpint (r_tls_parser_decrypt (&parser, cipher, hmac, __i == 1, NULL), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_decrypt (&parser, cipher, hmac, r_test_tls_etm[__i], NULL), ==, R_TLS_ERROR_OK);
   r_assert_cmpuint (parser.fragment.size, ==, 0);
   r_assert_cmpint (r_tls_parser_init_next (&parser, NULL), ==, R_TLS_ERROR_EOB);
   r_tls_parser_clear (&parser);
@@ -1853,13 +1855,17 @@ RTEST_LOOP (rtls, cbc_padding_lengths, RTEST_FAST, 0, R_N_ELEMENTS (g__cbc_diges
 }
 RTEST_END;
 
+static const struct { rboolean dtls, etm; } r_test_tls_cbc_modes[] = {
+  { FALSE, FALSE }, { TRUE, FALSE }, { FALSE, TRUE }, { TRUE, TRUE }
+};
+
 /* A wrong byte in the padding is refused wherever it is, and can't be told
  * from one in the MAC. */
-RTEST_LOOP (rtls, cbc_junk_padding, RTEST_FAST, 0, 4)
+RTEST_LOOP (rtls, cbc_junk_padding, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_cbc_modes))
 {
   static const ruint8 key[16] = { 0x0f }, mackey[32] = { 0x2d };
   static const rsize sizes[] = { 0, 1, 60, 300 };
-  rboolean dtls = (__i & 1) != 0, etm = (__i & 2) != 0;
+  rboolean dtls = r_test_tls_cbc_modes[__i].dtls, etm = r_test_tls_cbc_modes[__i].etm;
   RTLSError bad = etm ? R_TLS_ERROR_CORRUPT_RECORD : R_TLS_ERROR_INVALID_MAC;
   ruint8 rec[R_DTLS_RECORD_HDR_SIZE + 16 + 300 + 32 + 256];
   RCryptoCipher * cipher;
