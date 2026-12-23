@@ -4050,6 +4050,52 @@ r_test_tls_connect_kind (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rsize kind
   return TRUE;
 }
 
+/* What arrives twice counts once, and what is older than the window not at all, also
+ * when it arrives after others (RFC 6347 4.1.2.6). */
+RTEST_LOOP_F (rtlsclient, dtls_replay, RTEST_FAST, 0, 2 * R_N_ELEMENTS (r_test_tls_kinds))
+{
+  rboolean server = __i % 2 == 0;
+  RQueue * out = server ? &fixture->cli_out : &fixture->srv_out;
+  RQueue * app = server ? &fixture->srv_app : &fixture->cli_app;
+  RBuffer * recs[R_DTLS13_REPLAY_WINDOW + 2];
+  ruint8 i;
+
+  if (!r_tls_version_is_dtls (r_test_tls_kinds[__i / 2].version))
+    return;
+  if (!r_test_tls_connect_kind (fixture, __i / 2))
+    return;
+
+  for (i = 0; i < R_N_ELEMENTS (recs); i++) {
+    RBuffer * data;
+    r_assert_cmpptr ((data = r_buffer_new_dup (&i, 1)), !=, NULL);
+    r_assert (server ? r_tls_client_send_appdata (fixture->client, data) :
+        r_tls_server_send_appdata (fixture->server, data));
+    r_buffer_unref (data);
+    r_assert_cmpptr ((recs[i] = r_queue_pop (out)), !=, NULL);
+  }
+
+  r_test_tls_deliver_buffer (fixture, server, recs[2]);
+  r_test_tls_deliver_buffer (fixture, server, recs[2]);
+  i = 2;
+  r_test_tls_assert_appdata (app, &i, 1);
+  r_test_tls_deliver_buffer (fixture, server, recs[1]);
+  r_test_tls_deliver_buffer (fixture, server, recs[1]);
+  i = 1;
+  r_test_tls_assert_appdata (app, &i, 1);
+
+  for (i = 3; i < R_N_ELEMENTS (recs); i++) {
+    r_test_tls_deliver_buffer (fixture, server, recs[i]);
+    r_test_tls_assert_appdata (app, &i, 1);
+  }
+  for (i = 0; i < R_N_ELEMENTS (recs); i++) {
+    r_test_tls_deliver_buffer (fixture, server, recs[i]);
+    r_buffer_unref (recs[i]);
+    r_assert_cmpuint (r_queue_size (app), ==, 0);
+  }
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
 /* A record can hold 2^14 bytes, to which every kind of protection adds something. */
 RTEST_LOOP_F (rtlsclient, tls_full_record, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_kinds))
 {

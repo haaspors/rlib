@@ -563,28 +563,30 @@ r_dtls13_hs_fold (RMsgDigest * hshash, rboolean dtls, const ruint8 * msg, rsize 
 }
 
 rboolean
-r_dtls13_replay_check (RTLS13RecordKeys * keys, ruint64 seq)
+r_dtls_replay_check (ruint64 * max, ruint64 * bitmap, ruint64 seq)
 {
-  if (R_UNLIKELY (keys == NULL))
-    return FALSE;
-
-  if (seq > keys->replay_max) {
+  if (seq > *max) {
     /* Advance the window to the new high-water mark. */
-    ruint64 diff = seq - keys->replay_max;
-    keys->replay_bitmap = (diff < R_DTLS13_REPLAY_WINDOW) ?
-        (keys->replay_bitmap << diff) : 0;
-    keys->replay_bitmap |= 1;                 /* bit 0 marks replay_max itself */
-    keys->replay_max = seq;
+    ruint64 diff = seq - *max;
+    *bitmap = (diff < R_DTLS13_REPLAY_WINDOW) ? (*bitmap << diff) : 0;
+    *bitmap |= 1;                             /* bit 0 marks max itself */
+    *max = seq;
     return TRUE;
   } else {
-    ruint64 diff = keys->replay_max - seq;
+    ruint64 diff = *max - seq;
     if (diff >= R_DTLS13_REPLAY_WINDOW)       /* older than the window */
       return FALSE;
-    if ((keys->replay_bitmap & (RUINT64_CONSTANT (1) << diff)) != 0)
+    if ((*bitmap & (RUINT64_CONSTANT (1) << diff)) != 0)
       return FALSE;                           /* already seen */
-    keys->replay_bitmap |= (RUINT64_CONSTANT (1) << diff);
+    *bitmap |= (RUINT64_CONSTANT (1) << diff);
     return TRUE;
   }
+}
+
+rboolean
+r_dtls13_replay_check (RTLS13RecordKeys * keys, ruint64 seq)
+{
+  return keys != NULL && r_dtls_replay_check (&keys->replay_max, &keys->replay_bitmap, seq);
 }
 
 rboolean
