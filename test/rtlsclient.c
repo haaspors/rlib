@@ -5781,24 +5781,33 @@ r_test_dtls_assert_settles (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
   r_test_tls_assert_works (fixture);
 }
 
-/* Whatever record is lost, the one that sent it sends it again (RFC 9147 5.8). */
-RTEST_LOOP_F (rtlsclient, dtls_lost_record, RTEST_FAST, 0, 3 * 16)
-{
-  rsize i, count = 0;
+#define R_TEST_DTLS_HANDSHAKES 5
 
-  if (__i % 3 == 1)
+/* Start one of the handshakes that don't have the same flights. */
+static void
+r_test_dtls_start_handshake (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rsize which)
+{
+  if (which == 1)
     r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server,
           R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
-  if (__i % 3 == 2) {
+  if (which == 2 || which == 4) {
     r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
     r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
           R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
   }
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+        which < 3 ? R_TLS_VERSION_DTLS_1_3 : R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
+}
 
-  r_test_dtls_pump_lossy (fixture, RUINT64_CONSTANT (1) << (__i / 3), &count);
+/* Whatever record is lost, the one that sent it sends it again (RFC 6347 4.2.4, RFC 9147
+ * 5.8). */
+RTEST_LOOP_F (rtlsclient, dtls_lost_record, RTEST_FAST, 0, R_TEST_DTLS_HANDSHAKES * 16)
+{
+  rsize i, count = 0;
+
+  r_test_dtls_start_handshake (fixture, __i % R_TEST_DTLS_HANDSHAKES);
+  r_test_dtls_pump_lossy (fixture, RUINT64_CONSTANT (1) << (__i / R_TEST_DTLS_HANDSHAKES), &count);
   for (i = 0; i < 2 && !(fixture->cli_hs_done && fixture->srv_hs_done); i++) {
     r_test_tls_wait (fixture, 2 * R_SECOND);
     r_test_dtls_pump_lossy (fixture, 0, &count);
@@ -5808,8 +5817,92 @@ RTEST_LOOP_F (rtlsclient, dtls_lost_record, RTEST_FAST, 0, 3 * 16)
 }
 RTEST_END;
 
+/* The same with a quarter of all records, those that are sent again included. */
+RTEST_LOOP_F (rtlsclient, dtls_lost_records, RTEST_FAST, 0, R_TEST_DTLS_HANDSHAKES * 32)
+{
+  ruint64 lost, x = (ruint64) __i + 1;
+  rsize i, j, count;
+
+  r_test_dtls_start_handshake (fixture, __i % R_TEST_DTLS_HANDSHAKES);
+  for (i = 0; i < 9 && !(fixture->cli_hs_done && fixture->srv_hs_done); i++) {
+    for (j = 0, lost = RUINT64_MAX; j < 2; j++) {
+      x = x * RUINT64_CONSTANT (6364136223846793005) + RUINT64_CONSTANT (1442695040888963407);
+      lost &= x ^ (x >> 32);
+    }
+    count = 0;
+    r_test_dtls_pump_lossy (fixture, lost, &count);
+    r_test_tls_wait (fixture, 61 * R_SECOND);
+  }
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* An end that sends its flight once more hasn't got the answer to it, so that is sent
+ * again right away, in records of their own (RFC 6347 4.2.4). It takes the last message to
+ * tell, and without keys there is an end to it. */
+RTEST_F (rtlsclient, dtls12_repeated_flight, RTEST_FAST)
+{
+  RBuffer * hello, * done = NULL, * last, * buf;
+  ruint64 seq = 0;
+  ruint8 hdr[R_DTLS_RECORD_HDR_SIZE];
+  rsize flight, i, count;
+
+  r_test_dtls_start_handshake (fixture, 3);
+  r_assert_cmpptr ((hello = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_test_tls_deliver_buffer (fixture, TRUE, hello);
+  r_assert_cmpuint ((flight = r_queue_size (&fixture->srv_out)), >=, 3);
+  for (i = 1; i < 12; i++) {
+    r_test_tls_deliver_buffer (fixture, TRUE, hello);
+    r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, flight * MIN (i + 1, 9));
+  }
+  r_buffer_unref (hello);
+
+  for (i = 0; (buf = r_queue_pop (&fixture->srv_out)) != NULL; i++) {
+    r_assert_cmpuint (r_buffer_extract (buf, 0, hdr, sizeof (hdr)), ==, sizeof (hdr));
+    r_assert_cmpuint (r_load_be64 (hdr + 3), ==, seq++);
+    if (i < flight)
+      r_test_tls_deliver_buffer (fixture, FALSE, buf);
+    if (i == flight)
+      r_assert_cmpuint ((count = r_queue_size (&fixture->cli_out)), ==, 3);
+    if (i >= flight && i < 2 * flight) {
+      r_test_tls_deliver_buffer (fixture, FALSE, buf);
+      r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, i == 2 * flight - 1 ? 6 : 3);
+    }
+    if (i == 2 * flight - 1)
+      done = r_buffer_ref (buf);
+    r_buffer_unref (buf);
+  }
+
+  /* The client's flight, which the server answers with its last. */
+  for (i = 0; i < 6; i++) {
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+    r_test_tls_deliver_buffer (fixture, TRUE, buf);
+    r_buffer_unref (buf);
+    r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, i < 2 ? 0 : i < 5 ? 2 : 4);
+  }
+  r_assert (fixture->srv_hs_done);
+
+  /* It is the answer to a Finished, which the client goes on with until it gets one. */
+  for (i = 0; i < 12; i++) {
+    r_queue_clear (&fixture->srv_out, r_buffer_unref);
+    r_test_tls_deliver_buffer (fixture, FALSE, done);
+    if (r_queue_size (&fixture->cli_out) == 0)
+      break;
+    while ((last = r_queue_pop (&fixture->cli_out)) != NULL) {
+      r_test_tls_deliver_buffer (fixture, TRUE, last);
+      r_buffer_unref (last);
+    }
+    r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 2);
+  }
+  r_assert_cmpuint (i, ==, 7);
+  r_buffer_unref (done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
 /* Once the session is over there is nothing left to send again, or to give up on. */
-RTEST_LOOP_F (rtlsclient, dtls_no_retransmit_when_over, RTEST_FAST, 0, 2)
+RTEST_LOOP_F (rtlsclient, dtls_no_retransmit_when_over, RTEST_FAST, 0, 2 * 2)
 {
   rboolean server = __i % 2 == 0;
   RQueue * q = server ? &fixture->srv_out : &fixture->cli_out;
@@ -5820,7 +5913,7 @@ RTEST_LOOP_F (rtlsclient, dtls_no_retransmit_when_over, RTEST_FAST, 0, 2)
 
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+        __i / 2 == 0 ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
   if (server)
     r_test_tls_relay (fixture, TRUE);
   r_queue_clear (q, r_buffer_unref);
