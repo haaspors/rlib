@@ -666,9 +666,11 @@ r_buffer_resize_fast (RBuffer * buffer, rsize offset, rsize size)
 {
   ruint i;
   RMem * mem;
+  rsize allocsize;
 
   if (R_UNLIKELY (!r_buffer_is_all_writable (buffer))) return FALSE;
-  if (R_UNLIKELY (r_buffer_get_allocsize (buffer) < offset + size))
+  allocsize = r_buffer_get_allocsize (buffer);
+  if (R_UNLIKELY (offset > allocsize || size > allocsize - offset))
     return FALSE;
 
   for (i = 0; i < buffer->mem_count; i++) {

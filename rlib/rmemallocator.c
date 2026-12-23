@@ -64,17 +64,31 @@ r_system_mem_init (RSystemMem * mem, RMemFlags flags,
   mem->usernotify = usernotify;
 }
 
+/* FALSE if the sum doesn't fit */
+static rboolean
+r_mem_size_add (rsize * sum, rsize size)
+{
+  if (R_UNLIKELY (size > RSIZE_MAX - *sum)) return FALSE;
+
+  *sum += size;
+  return TRUE;
+}
+
 static RMem *
 r_system_mem_allocator_alloc (RMemAllocator * allocator, rsize size,
     const RMemAllocationParams * params)
 {
-  rsize allocsize = size + params->prefix + params->padding;
   rsize align = allocator->alignmask | params->alignmask;
+  rsize allocsize = size, total = sizeof (RSystemMem);
   RSystemMem * sysmem;
   ruint8 * data;
   rsize aoff;
 
-  if (R_UNLIKELY ((sysmem = r_malloc (sizeof (RSystemMem) + allocsize + align)) == NULL))
+  if (R_UNLIKELY (!r_mem_size_add (&allocsize, params->prefix) ||
+        !r_mem_size_add (&allocsize, params->padding) ||
+        !r_mem_size_add (&total, align) || !r_mem_size_add (&total, allocsize)))
+    return NULL;
+  if (R_UNLIKELY ((sysmem = r_malloc (total)) == NULL))
     return NULL;
 
   data = (ruint8 *)(sysmem + 1);
@@ -178,7 +192,8 @@ r_system_mem_allocator_merge (const RMemAllocationParams * params,
   ruint i;
 
   for (i = 0, size = 0; i < count; i++) {
-    size += mems[i]->size;
+    if (R_UNLIKELY (!r_mem_size_add (&size, mems[i]->size)))
+      return NULL;
     p.flags |= mems[i]->flags & R_MEM_FLAG_SECURE;
   }
 
@@ -306,7 +321,7 @@ r_mem_resize (RMem * mem, rsize offset, rsize size)
 {
   if (R_UNLIKELY (mem == NULL)) return FALSE;
   if (R_UNLIKELY (r_mem_is_readonly (mem))) return FALSE;
-  if (R_UNLIKELY (offset + size > mem->allocsize)) return FALSE;
+  if (R_UNLIKELY (offset > mem->allocsize || size > mem->allocsize - offset)) return FALSE;
 
   if (offset > mem->offset)
     mem->flags &= ~R_MEM_FLAG_ZERO_PREFIXED;
@@ -376,7 +391,7 @@ r_mem_new_wrapped (RMemFlags flags, rpointer data, rsize allocsize,
 {
   RSystemMem * sysmem;
 
-  if (R_UNLIKELY (data == NULL || size + offset > allocsize))
+  if (R_UNLIKELY (data == NULL || offset > allocsize || size > allocsize - offset))
     goto fail;
 
   if (R_UNLIKELY ((sysmem = r_mem_new (RSystemMem)) == NULL))
