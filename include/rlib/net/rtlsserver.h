@@ -417,7 +417,16 @@ R_API RTLSError r_tls_server_set_random (RTLSServer * server,
 R_API RTLSError r_tls_server_start (RTLSServer * server, REvLoop * loop,
     RPrng * prng) R_ATTR_WARN_UNUSED_RESULT;
 
-/** @brief Feed received ciphertext bytes into the session. */
+/**
+ * @brief Feed received ciphertext bytes into the session.
+ *
+ * For DTLS @p buffer is a datagram. What can't be read or authenticated in it is
+ * dropped and doesn't affect the session, whereas TLS ends the session with a
+ * fatal alert. So does a server that hasn't got a DTLS record yet, as it can't
+ * tell which of the two it is.
+ *
+ * @return @c FALSE if there was something in @p buffer that can't be a record.
+ */
 R_API rboolean r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer);
 /** @brief Encrypt and send application data through the session. */
 R_API rboolean r_tls_server_send_appdata (RTLSServer * server, RBuffer * buffer);
