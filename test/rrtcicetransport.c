@@ -3122,6 +3122,29 @@ RTEST (rrtcicetransport, close_on_tcp_packet, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* A candidate that can't be bound is refused, rather than listen elsewhere. */
+RTEST (rrtcicetransport, unbindable_candidate, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestSrflxIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+  RSocketAddress * addr;
+  RRtcIceCandidate * cand;
+
+  test_ice_id_setup (ctx, test_ice_silent_recv, &st);
+  /* TEST-NET, so not an address of ours. */
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_from_string ("203.0.113.1", 0)), !=, NULL);
+  r_assert_cmpptr ((cand = test_ice_host_candidate ("2", addr)), !=, NULL);
+  r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (ctx->ice, cand), ==, R_RTC_WRONG_STATE);
+  r_rtc_ice_candidate_unref (cand);
+  r_assert_cmpptr ((cand = test_ice_tcp_candidate ("3", addr, "passive")), !=, NULL);
+  r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (ctx->ice, cand), ==, R_RTC_WRONG_STATE);
+  r_rtc_ice_candidate_unref (cand);
+  r_socket_address_unref (addr);
+
+  test_ice_id_teardown (ctx);
+}
+RTEST_END;
+
 static const rboolean test_ice_tcp_selected[] = { FALSE, TRUE };
 
 /* A peer that loses its connection dials again from the same port, before it

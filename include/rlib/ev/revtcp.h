@@ -72,7 +72,12 @@ typedef void (*REvTCPErrorFunc) (rpointer data, REvTCP * evtcp, RSocketStatus er
 
 /** @brief Create an unconnected TCP socket of @p family on @p loop. */
 R_API REvTCP * r_ev_tcp_new (RSocketFamily family, REvLoop * loop);
-/** @brief Create a TCP socket already bound to @p addr. */
+/**
+ * @brief Create a TCP socket already bound to @p addr.
+ *
+ * @return The socket, or @c NULL if it can't be created or can't be bound,
+ *         e.g. because the port is taken.
+ */
 R_API REvTCP * r_ev_tcp_new_bind (const RSocketAddress * addr, REvLoop * loop);
 /**
  * @brief Close the connection gracefully: flush, half-close, then finish.

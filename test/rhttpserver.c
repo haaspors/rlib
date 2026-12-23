@@ -89,6 +89,26 @@ RTEST (rhttpserver, listen, RTEST_FAST)
 }
 RTEST_END;
 
+/* The server says so if it can't listen where it is asked to. */
+RTEST (rhttpserver, listen_fails, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RHttpServer * srv;
+  RSocketAddress * addr;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  /* TEST-NET, so not an address of ours. */
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (203, 0, 113, 1, 0)), !=, NULL);
+  r_assert (!r_http_server_add_listen_addr (srv, addr));
+  r_assert_cmpptr (r_http_server_get_local_address (srv), ==, NULL);
+  r_socket_address_unref (addr);
+
+  r_http_server_unref (srv);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 static void
 r_test_http_response_ready (rpointer data, RHttpResponse * res, RHttpServer * server)
 {
