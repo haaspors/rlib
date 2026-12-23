@@ -257,10 +257,6 @@ r_mem_allocator_init (void)
 void
 r_mem_allocator_deinit (void)
 {
-  rsize i;
-  for (i = 0; i < g__r_mem_allocator_idx; i++)
-    r_mem_allocator_unref (g__r_mem_allocator[i]);
-
   r_free (g__r_mem_allocator);
 }
 

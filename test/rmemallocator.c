@@ -2,6 +2,12 @@
 
 #include "wipewitness.h"
 
+#ifdef R_OS_UNIX
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 RTEST (rmemallocator, default, RTEST_FAST)
 {
   RMemAllocator * a;
@@ -18,6 +24,62 @@ RTEST (rmemallocator, find_unknown, RTEST_FAST)
   r_assert_cmpptr (r_mem_allocator_find ("no such allocator"), ==, NULL);
 }
 RTEST_END;
+
+#ifdef R_OS_UNIX
+static int g__test_exit_fd;
+
+static void
+r_test_mem_allocator_free (rpointer data)
+{
+  (void) data;
+  if (write (g__test_exit_fd, "F", 1) != 1)
+    _exit (1);
+}
+
+RTEST (rmemallocator, not_released_at_exit, RTEST_FAST)
+{
+  /* The registry takes no reference, so it has none to drop when rlib is
+   * unloaded. */
+  static RMemAllocator allocator;
+  RMemAllocator * a;
+  rchar got[8];
+  int fds[2], null;
+  rssize res;
+  rsize size;
+  pid_t pid;
+
+  r_assert_cmpptr ((a = r_mem_allocator_default ()), !=, NULL);
+  r_assert_cmpint (pipe (fds), ==, 0);
+  r_assert_cmpint ((null = open ("/dev/null", O_WRONLY)), >=, 0);
+  r_assert_cmpint ((pid = fork ()), >=, 0);
+
+  if (pid == 0) {
+    g__test_exit_fd = fds[1];
+    allocator = *a;
+    allocator.mem_type = "exit";
+    r_ref_init (&allocator, r_test_mem_allocator_free);
+    if (!r_mem_allocator_register (&allocator) || write (fds[1], "R", 1) != 1)
+      _exit (1);
+
+    /* exit () writes out what the test runner has buffered */
+    dup2 (null, STDOUT_FILENO);
+    dup2 (null, STDERR_FILENO);
+    exit (0);
+  }
+
+  close (null);
+  close (fds[1]);
+  for (size = 0; size < sizeof (got) - 1 &&
+      (res = read (fds[0], &got[size], sizeof (got) - 1 - size)) > 0; )
+    size += (rsize)res;
+  got[size] = 0;
+  close (fds[0]);
+  r_assert_cmpint (waitpid (pid, NULL, 0), ==, pid);
+  r_assert_cmpstr (got, ==, "R");
+  r_mem_allocator_unref (a);
+}
+RTEST_END;
+#endif
 
 static rpointer
 r_test_mem_realloc_fail (rpointer ptr, rsize size)
