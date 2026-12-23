@@ -3014,6 +3014,84 @@ RTEST_F (rtlsclient, dtls13_server_key_schedule, RTEST_FAST)
 }
 RTEST_END;
 
+/* Answer a ClientHello with a HelloRetryRequest that has these extensions. */
+static void
+r_test_tls13_peer_send_hrr (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTestTls13Peer * peer, RBuffer * ch, const ruint8 * ext, rsize extsize)
+{
+  ruint8 mh[4 + 32] = { 0xfe, 0x00, 0x00, 0x20 }, random[R_TLS_HELLO_RANDOM_BYTES];
+
+  /* The transcript has just the hash of the first ClientHello (RFC 8446 4.4.1). */
+  r_test_tls13_fold_record (peer->md, ch);
+  r_assert (r_msg_digest_get_data (peer->md, mh + 4, 32, NULL));
+  r_msg_digest_reset (peer->md);
+  r_assert (r_msg_digest_update (peer->md, mh, sizeof (mh)));
+
+  r_tls13_hello_retry_random (random);
+  r_test_tls13_peer_send_hello (fixture, peer, random, ext, extsize);
+}
+
+/* A server that only wants to see that the client gets what it sends asks for a retry
+ * with just a cookie (RFC 9147 5.1). That is all that the second ClientHello has more,
+ * and its key_share is the same (RFC 8446 4.1.2). */
+RTEST_LOOP_F (rtlsclient, tls13_hrr_cookie_only, RTEST_FAST, 2, 4)
+{
+  static const ruint8 cookie[] = { 0x00, 0x2c, 0x00, 0x07, 0x00, 0x05, 'c', 'r', 'u', 'm', 'b' };
+  RTLSVersion version = r_test_tls_versions[__i];
+  RTestTls13Peer peer;
+  RBuffer * ch[2];
+  RMemMapInfo info[2] = { R_MEM_MAP_INFO_INIT, R_MEM_MAP_INFO_INIT };
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSHelloMsg hello;
+  const ruint8 * a, * b, * p;
+  rsize body = R_TEST_TLS_HS_BODY (version), ext;
+
+  ch[0] = r_test_tls13_peer_start (fixture, &peer, version);
+  r_test_tls13_peer_send_hrr (fixture, &peer, ch[0], cookie, sizeof (cookie));
+  r_assert (!fixture->cli_error);
+  r_assert_cmpptr ((ch[1] = r_queue_pop (&fixture->cli_out)), !=, NULL);
+
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, ch[0]), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
+  ext = R_TEST_TLS_HS (version) + RPOINTER_TO_SIZE (hello.ext) - RPOINTER_TO_SIZE (parser.fragment.data);
+  r_tls_parser_clear (&parser);
+
+  r_assert (r_buffer_map (ch[0], &info[0], R_MEM_MAP_READ));
+  r_assert (r_buffer_map (ch[1], &info[1], R_MEM_MAP_READ));
+  a = info[0].data;
+  b = info[1].data;
+  r_assert_cmpuint (info[1].size, ==, info[0].size + sizeof (cookie));
+  r_assert_cmpptr ((p = r_mem_scan_data (b, info[1].size, cookie, sizeof (cookie))), !=, NULL);
+  r_assert_cmpmem (b + body, ==, a + body, ext - 2 - body);
+  r_assert_cmpuint (r_load_be16 (b + ext - 2), ==, r_load_be16 (a + ext - 2) + sizeof (cookie));
+  r_assert_cmpmem (b + ext, ==, a + ext, (rsize) (p - b) - ext);
+  r_assert_cmpmem (p + sizeof (cookie), ==, a + (p - b), info[0].size - (rsize) (p - b));
+  r_assert (r_buffer_unmap (ch[0], &info[0]));
+  r_assert (r_buffer_unmap (ch[1], &info[1]));
+
+  r_test_tls13_peer_finish (fixture, &peer, ch[1]);
+  r_buffer_unref (ch[0]);
+  r_buffer_unref (ch[1]);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* A retry has to be for something, and a cookie isn't empty (RFC 8446 4.1.4, 4.2.2). */
+RTEST_LOOP_F (rtlsclient, tls13_hrr_without_change, RTEST_FAST, 0, 4)
+{
+  static const ruint8 empty[] = { 0x00, 0x2c, 0x00, 0x02, 0x00, 0x00 };
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, r_test_tls_versions[2 + __i / 2]);
+
+  r_test_tls13_peer_send_hrr (fixture, &peer, ch, empty, __i % 2 == 0 ? 0 : sizeof (empty));
+  r_assert (fixture->cli_error);
+  r_assert_cmpuint (fixture->cli_alert, ==, __i % 2 == 0 ?
+      R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER : R_TLS_ALERT_TYPE_DECODE_ERROR);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 /* Get a session for version, then start afresh with a server that can open its
  * ticket. */
 static RTLSClientSession *

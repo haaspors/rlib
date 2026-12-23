@@ -2036,7 +2036,7 @@ r_tls_client_setup_keys13 (RTLSClient * client)
 
 /* Handle a HelloRetryRequest (a ServerHello carrying the HRR-sentinel random):
  * rewrite the transcript to message_hash(CH1) || HRR, regenerate the key_share
- * for the group the server selected, and send the second ClientHello. */
+ * if the server selected another group for it, and send the second ClientHello. */
 static RTLSError
 r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
     const RTLSParser * parser)
@@ -2044,7 +2044,7 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
   RTLSHelloExt ext, sv = R_TLS_HELLO_EXT_INIT, ks = R_TLS_HELLO_EXT_INIT,
       ck = R_TLS_HELLO_EXT_INIT;
   rboolean have_sv = FALSE, have_ks = FALSE, have_ck = FALSE;
-  RTLSSupportedGroup selected;
+  RTLSSupportedGroup selected = 0;
   RTLSCipherSuite cs;
   ruint8 mh[4 + R_TLS13_SECRET_MAX];
   rsize mhlen = 0;
@@ -2064,15 +2064,18 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
         (r_tls_version_is_dtls (client->version) ? R_TLS_VERSION_DTLS_1_3
                                                  : R_TLS_VERSION_TLS_1_3))
     return R_TLS_ERROR_VERSION;
-  if (!have_ks)
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  /* Without either, the second ClientHello would be the same (RFC 8446 4.1.4). */
+  if (!have_ks && !have_ck)
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
 
   /* The selected group must be one we offered and must differ from the one we
    * already sent a share for, otherwise the server should not have retried
    * (RFC 8446 4.2.8). */
-  selected = r_tls_hello_ext_key_share_group (&ks);
-  if (!r_tls_client_offers_group (client, selected) || selected == client->ks_group)
-    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  if (have_ks) {
+    selected = r_tls_hello_ext_key_share_group (&ks);
+    if (!r_tls_client_offers_group (client, selected) || selected == client->ks_group)
+      return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  }
 
   /* Cipher suite from the HelloRetryRequest. */
   if (hello->cslen != sizeof (ruint16))
@@ -2091,13 +2094,16 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
   if (have_ck) {
     ruint16 clen;
     const ruint8 * c = r_tls_hello_ext_cookie (&ck, &clen);
-    if (c == NULL || clen > sizeof (client->cookie))
+    if (c == NULL || clen == 0)
+      return R_TLS_ERROR_CORRUPT_RECORD;
+    if (clen > sizeof (client->cookie))
       return R_TLS_ERROR_HANDSHAKE_FAILURE;
     r_memcpy (client->cookie, c, clen);
     client->cookielen = clen;
   }
 
-  if ((r = r_tls_client_choose_key_share (client, selected)) != R_TLS_ERROR_OK)
+  /* A server that only wants to see its cookie takes the key_share it has got. */
+  if (have_ks && (r = r_tls_client_choose_key_share (client, selected)) != R_TLS_ERROR_OK)
     return r;
 
   /* Transcript rewrite (RFC 8446 4.4.1): the first ClientHello is replaced by
