@@ -1819,6 +1819,22 @@ r_tls_parser_parse_handshake_internal (const RTLSParser * parser,
   return R_TLS_ERROR_OK;
 }
 
+void
+r_tls_parser_handshake_at (const RTLSParser * parser, rsize * off, RTLSParser * msg)
+{
+  rsize left = parser->fragment.size - *off;
+  rsize hdrlen = r_tls_parser_is_dtls (parser) ? R_DTLS_HS_HDR_SIZE : R_TLS_HS_HDR_SIZE;
+
+  *msg = *parser;
+  msg->offset += *off;
+  msg->fragment.data += *off;
+  /* Either header ends with the length of what follows it. */
+  if (left > hdrlen)
+    left = MIN (left, hdrlen + _r_parse_u24 (msg->fragment.data + hdrlen - 3));
+  msg->fragment.size = left;
+  *off += left;
+}
+
 RTLSError
 r_tls_parser_parse_handshake_peek_type (const RTLSParser * parser,
     RTLSHandshakeType * type)
