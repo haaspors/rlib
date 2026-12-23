@@ -951,3 +951,34 @@ RTEST (rcryptocert, x509_path_len, RTEST_FAST)
   r_crypto_cert_unref (leaf);
 }
 RTEST_END;
+
+/* Certificates that end too early, with lengths that fit what there is. Each is in a
+ * buffer of its own size, for the sanitizers. */
+static const rchar * const r_test_cert_cut_short[] = {
+  "30073005a003020102",                         /* after the version */
+  "300d300ba00302010202847fffffff",             /* in the length of the serial number */
+  "300a3008a003020102020101",                   /* after the serial number */
+  "3011300fa003020102020101300506032b6570",     /* after the signature algorithm */
+  "301f301da003020102020101300506032b6570300c310a300806035504030c0178",   /* after the issuer */
+  "303f303da003020102020101300506032b6570300c310a300806035504030c0178301e170d32353031303130303030"
+    "30305a170d3335303130313030303030305a",      /* after the validity */
+  "304d304ba003020102020101300506032b6570300c310a300806035504030c0178301e170d32353031303130303030"
+    "30305a170d3335303130313030303030305a300c310a300806035504030c0178",   /* after the subject */
+  "30563054a003020102020101300506032b6570300c310a300806035504030c0178301e170d32353031303130303030"
+    "30305a170d3335303130313030303030305a300c310a300806035504030c01783007300506032b6570",
+                                                /* after the key's algorithm */
+  "30793077a003020102020101300506032b6570300c310a300806035504030c0178301e170d32353031303130303030"
+    "30305a170d3335303130313030303030305a300c310a300806035504030c0178302a300506032b6570032100010203"
+    "0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",         /* after the key */
+};
+
+RTEST_LOOP (rcryptocert, x509_cut_short, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_cut_short))
+{
+  ruint8 * der;
+  rsize size;
+
+  r_assert_cmpptr ((der = r_str_hex_mem (r_test_cert_cut_short[__i], &size)), !=, NULL);
+  r_assert_cmpptr (r_crypto_x509_cert_new (der, size), ==, NULL);
+  r_free (der);
+}
+RTEST_END;

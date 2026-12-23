@@ -1367,3 +1367,17 @@ RTEST (rcryptopem, privkey_writer_rejects_pub_only, RTEST_FAST)
   r_mpint_clear (&e);
 }
 RTEST_END;
+
+/* Public keys that end right after the algorithm. */
+static const rchar * const r_test_pub_key_cut_short[] = {
+  "-----BEGIN PUBLIC KEY-----\nMIAwgAYJKoZIhvcNAQEB\n-----END PUBLIC KEY-----\n", /* RSA */
+  "-----BEGIN PUBLIC KEY-----\nMBUwEwYHKoZIzj0CAQYIKoZIzj0DAQc=\n-----END PUBLIC KEY-----\n", /* EC */
+  "-----BEGIN PUBLIC KEY-----\nMIAwgAYJKoZIhvcNAQMB\n-----END PUBLIC KEY-----\n", /* DH */
+  "-----BEGIN PUBLIC KEY-----\nMIAwgAYHKoZIzjgEAQ==\n-----END PUBLIC KEY-----\n", /* DSA */
+};
+
+RTEST_LOOP (rcryptopem, public_key_cut_short, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pub_key_cut_short))
+{
+  r_assert_cmpptr (r_pem_parse_key_from_data (r_test_pub_key_cut_short[__i], -1, NULL, 0), ==, NULL);
+}
+RTEST_END;
