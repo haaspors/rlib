@@ -56,8 +56,7 @@
  * shorter than 2048 bits is always refused (RFC 9325, section 4.5), before
  * @c verify_cert is called.
  *
- * Mirrors @ref r_tls_server with the roles reversed; the initial capability
- * matches it (TLS / DTLS 1.2, RSA key exchange).
+ * Mirrors @ref r_tls_server with the roles reversed, for TLS and DTLS 1.2 and 1.3.
  *
  * @{
  */
@@ -243,7 +242,8 @@ R_API const ruint8 * r_tls_client_get_sct_list (const RTLSClient * client,
  * 1.2 (the common modern default) and starting at 1.2 offers 1.2 only; setting
  * @c [1.3, 1.3] pins the client to 1.3 with no downgrade. When set, the version
  * passed to @ref r_tls_client_start only selects TLS versus DTLS. Must be called
- * before @ref r_tls_client_start; DTLS is fixed at 1.2 and unaffected.
+ * before @ref r_tls_client_start. DTLS is unaffected: the version passed there is
+ * the only one that is offered.
  */
 R_API RTLSError r_tls_client_set_version_range (RTLSClient * client,
     RTLSVersion min, RTLSVersion max);
@@ -255,7 +255,9 @@ R_API RTLSError r_tls_client_set_random (RTLSClient * client,
  *
  * The ClientHello will carry the session's ticket in a @c pre_shared_key
  * extension (with @c psk_dhe_ke); if the server accepts, the handshake is
- * abbreviated and no server certificate is exchanged. Must be called before
+ * abbreviated and no server certificate is exchanged, so @c verify_cert isn't
+ * called. Offer it only to the host whose certificate was checked when
+ * @p session came about: the client can't tell. Must be called before
  * @ref r_tls_client_start and only applies when that offers the protocol which
  * @p session came from: @c R_TLS_VERSION_TLS_1_3 or @c R_TLS_VERSION_DTLS_1_3.
  * A pre-shared key is not the same for both, so @p session is dropped if not. The

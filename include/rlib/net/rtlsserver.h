@@ -84,8 +84,9 @@ typedef rboolean (*RTLSPreferredCipherSuitesCb) (rpointer ctx, RTLSVersion ver, 
 /**
  * @brief Callback fired when the session aborts with a fatal alert.
  *
- * @p alert is the alert description sent to the peer or received from it. The session
- * has moved to its error state; the callback may fire more than once for a
+ * @p alert is the alert description sent to the peer or received from it, or
+ * @c R_TLS_ALERT_TYPE_INTERNAL_ERROR when a DTLS peer has stopped answering. The
+ * session has moved to its error state; the callback may fire more than once for a
  * session, so it should be idempotent (e.g. tear the transport down
  * only once). May be @c NULL. @p session is the @ref RTLSServer or
  * @ref RTLSClient the bundle is attached to.
@@ -209,8 +210,8 @@ R_API RTLSError r_tls_server_set_cert (RTLSServer * server,
  * the server a genuine 1.2-only peer: it ignores a client's 1.3 offer and,
  * being no longer 1.3-capable, does not stamp the RFC 8446 4.1.3 downgrade
  * sentinel, so a 1.3-capable client falls back to 1.2 without treating it as an
- * attack. Must be set before the handshake starts; DTLS is fixed at 1.2 and
- * unaffected.
+ * attack. Must be set before the handshake starts. For DTLS only @p max matters:
+ * below @c R_TLS_VERSION_TLS_1_3 the server does DTLS 1.2 only.
  */
 R_API RTLSError r_tls_server_set_version_range (RTLSServer * server,
     RTLSVersion min, RTLSVersion max);
