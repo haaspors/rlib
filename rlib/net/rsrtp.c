@@ -34,6 +34,7 @@
 #define R_SRTP_MAX_SALT_SIZE      16
 #define R_SRTP_WINDOW_SIZE        1024
 #define R_SRTCP_E_BIT             0x80000000
+#define R_SRTCP_HDR_SIZE          (2 * sizeof (ruint32))  /* up to and including the sender SSRC */
 
 /* EKT (RFC 8870). The FullEKTField is EKTCiphertext || SPI(2) || Epoch(2) ||
  * Length(2) || MessageType(1); the ShortEKTField is a single 0x00 byte. */
@@ -1734,8 +1735,13 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     RRTCPPacket * rtcppacket;
     RSRTPStream * stream;
 
-    if ((rtcppacket = r_rtcp_buffer_get_first_packet (&rtcp)) != NULL &&
-        (stream = r_srtp_get_stream (ctx, r_rtcp_packet_get_ssrc (rtcppacket),
+    if (R_UNLIKELY ((rtcppacket = r_rtcp_buffer_get_first_packet (&rtcp)) == NULL ||
+          r_rtcp_packet_get_length (rtcppacket) < R_SRTCP_HDR_SIZE)) {
+      err = R_SRTP_ERROR_BAD_RTP_HDR;
+      goto beach_map;
+    }
+
+    if ((stream = r_srtp_get_stream (ctx, r_rtcp_packet_get_ssrc (rtcppacket),
             R_SRTP_DIRECTION_OUTBOUND)) != NULL) {
       rsize tagsize, newsize, srtcplen, ektlen = 0;
       const RSRTPEktKey * ektkey = NULL;
@@ -1787,20 +1793,20 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           ruint8 * iv = r_alloca0 (ivsize);
           ruint8 * ptr = info.data;
 
-          r_memcpy (ptr, rtcp.info.data, 2 * sizeof (ruint32));
-          ptr += 2 * sizeof (ruint32);
+          r_memcpy (ptr, rtcp.info.data, R_SRTCP_HDR_SIZE);
+          ptr += R_SRTCP_HDR_SIZE;
 
           r_srtp_state_create_iv (iv, ivsize, stream->rtcp.salt,
               stream->rtcp.saltsize, stream->ssrc, idx);
 
-          R_LOG_TRACE ("Encrypting %u bytes", (ruint)(rtcp.info.size - 2 * sizeof (ruint32)));
+          R_LOG_TRACE ("Encrypting %u bytes", (ruint)(rtcp.info.size - R_SRTCP_HDR_SIZE));
           if (R_UNLIKELY (r_crypto_cipher_encrypt (stream->rtcp.cipher, ptr,
-                  rtcp.info.size - 2 * sizeof (ruint32),
-                  rtcp.info.data + 2 * sizeof (ruint32), iv, ivsize) != R_CRYPTO_CIPHER_OK)) {
+                  rtcp.info.size - R_SRTCP_HDR_SIZE,
+                  rtcp.info.data + R_SRTCP_HDR_SIZE, iv, ivsize) != R_CRYPTO_CIPHER_OK)) {
             err = R_SRTP_ERROR_INTERNAL;
             goto beach_map;
           }
-          ptr += rtcp.info.size - 2 * sizeof (ruint32);
+          ptr += rtcp.info.size - R_SRTCP_HDR_SIZE;
 
           if (stream->rtcp.cipher->info->type > R_CRYPTO_CIPHER_ALGO_NULL)
             *(ruint32 *)ptr = RUINT32_TO_BE ((ruint32)idx | R_SRTCP_E_BIT);
@@ -1924,8 +1930,13 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     RRTCPPacket * rtcppacket;
     RSRTPStream * stream;
 
-    if ((rtcppacket = r_rtcp_buffer_get_first_packet (&rtcp)) != NULL &&
-        (stream = r_srtp_get_stream (ctx, r_rtcp_packet_get_ssrc (rtcppacket),
+    if (R_UNLIKELY ((rtcppacket = r_rtcp_buffer_get_first_packet (&rtcp)) == NULL ||
+          r_rtcp_packet_get_length (rtcppacket) < R_SRTCP_HDR_SIZE)) {
+      err = R_SRTP_ERROR_BAD_RTP_HDR;
+      goto beach_map;
+    }
+
+    if ((stream = r_srtp_get_stream (ctx, r_rtcp_packet_get_ssrc (rtcppacket),
             R_SRTP_DIRECTION_INBOUND)) != NULL) {
       rsize tagsize = stream->cctx->csinfo->srtp_tagbits / 8;
       const ruint8 * authtag;
@@ -1933,7 +1944,8 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       ruint32 idx;
       rboolean ebit;
 
-      if (R_UNLIKELY (rtcp.info.size < tagsize + stream->rtpmkisize + sizeof (ruint32))) {
+      if (R_UNLIKELY (rtcp.info.size < R_SRTCP_HDR_SIZE + sizeof (ruint32) +
+            stream->rtpmkisize + tagsize)) {
         err = R_SRTP_ERROR_INVAL;
         goto beach_map;
       }
@@ -2027,12 +2039,12 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
                 stream->rtcp.saltsize, stream->ssrc, idx);
 
             /* Copy header and ssrc */
-            r_memcpy (info.data, rtcp.info.data, 2 * sizeof (ruint32));
+            r_memcpy (info.data, rtcp.info.data, R_SRTCP_HDR_SIZE);
 
             R_LOG_TRACE ("Decrypting %u bytes", (ruint)info.size);
             if (R_UNLIKELY (r_crypto_cipher_decrypt (stream->rtcp.cipher,
-                    info.data + 2 * sizeof (ruint32), info.size - 2 * sizeof (ruint32),
-                    rtcp.info.data + 2 * sizeof (ruint32), iv, ivsize) != R_CRYPTO_CIPHER_OK)) {
+                    info.data + R_SRTCP_HDR_SIZE, info.size - R_SRTCP_HDR_SIZE,
+                    rtcp.info.data + R_SRTCP_HDR_SIZE, iv, ivsize) != R_CRYPTO_CIPHER_OK)) {
               err = R_SRTP_ERROR_INTERNAL;
               goto beach_map;
             }

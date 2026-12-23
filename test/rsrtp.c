@@ -1,4 +1,6 @@
 #include <rlib/rnet.h>
+#include <rlib/crypto/raes.h>
+#include <rlib/crypto/rhmac.h>
 
 #ifdef R_OS_LINUX
 #include <sys/mman.h>
@@ -1084,6 +1086,117 @@ RTEST (rsrtcp, encrypt_aes_128_cm, RTEST_FAST)
   r_buffer_unref (res);
 
   r_buffer_unref (buf);
+  r_srtp_ctx_unref (ctx);
+}
+RTEST_END;
+
+/* SRTCP needs the sender SSRC, which some packet types can be without. */
+RTEST (rsrtcp, encrypt_without_ssrc, RTEST_FAST)
+{
+  static const ruint8 bye[] = {
+    0x80, 0xcb, 0x00, 0x00,                             /* no sources */
+    0x80, 0xc9, 0x00, 0x01, 0xb4, 0x76, 0x82, 0x3a
+  };
+  RSRTPCtx * ctx;
+  RBuffer * buf;
+  RSRTPError err;
+  rsize size;
+
+  r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_with_filter (ctx, R_SRTP_FILTER_ANY,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+
+  for (size = 4; size <= sizeof (bye); size += 4) {
+    r_assert_cmpptr ((buf = r_buffer_new_dup (bye, size)), !=, NULL);
+    r_assert_cmpptr (r_srtp_encrypt_rtcp (ctx, buf, &err), ==, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_BAD_RTP_HDR);
+    r_buffer_unref (buf);
+  }
+
+  r_srtp_ctx_unref (ctx);
+}
+RTEST_END;
+
+/* What a peer that has the keys can send: @data, which isn't encrypted, with
+ * whatever comes after it in an SRTCP packet, and a valid tag. */
+static RBuffer *
+test_srtcp_seal (const ruint8 * data, rsize size, const ruint8 * mki, rsize mkisize)
+{
+  static const ruint8 idx[] = { 0x80, 0x00, 0x00, 0x01 };
+  RCryptoCipher * kdf;
+  RHmac * hmac;
+  RBuffer * ret;
+  ruint8 iv[16] = { 0 }, authkey[20] = { 0 }, tag[20], pkt[64];
+  rsize tagsize;
+
+  /* The SRTCP authentication key has label 4 (RFC 3711 4.3.2). */
+  r_memcpy (iv, masterkey + 16, 14);
+  iv[7] ^= 0x04;
+  r_assert_cmpptr ((kdf = r_cipher_aes_128_ctr_new (masterkey)), !=, NULL);
+  r_assert_cmpint (r_crypto_cipher_encrypt (kdf, authkey, sizeof (authkey), authkey,
+        iv, sizeof (iv)), ==, R_CRYPTO_CIPHER_OK);
+  r_crypto_cipher_unref (kdf);
+
+  r_assert_cmpuint (size + sizeof (idx) + mkisize + 10, <=, sizeof (pkt));
+  r_memcpy (pkt, data, size);
+  r_memcpy (pkt + size, idx, sizeof (idx));
+  size += sizeof (idx);
+  r_assert_cmpptr ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_SHA1, authkey, sizeof (authkey))), !=, NULL);
+  r_assert (r_hmac_update (hmac, pkt, size));
+  r_assert (r_hmac_get_data (hmac, tag, sizeof (tag), &tagsize));
+  r_hmac_free (hmac);
+  r_memcpy (pkt + size, mki, mkisize);
+  size += mkisize;
+  r_memcpy (pkt + size, tag, 10);
+  size += 10;
+
+  r_assert_cmpptr ((ret = r_buffer_new_dup (pkt, size)), !=, NULL);
+  return ret;
+}
+
+static const ruint8 test_srtcp_mki_sizes[] = { 0, sizeof (mki4_one) };
+
+/* Without and with an MKI. */
+RTEST_LOOP (rsrtcp, decrypt_without_ssrc, RTEST_FAST, 0, R_N_ELEMENTS (test_srtcp_mki_sizes))
+{
+  static const ruint8 rr[] = { 0x80, 0xc9, 0x00, 0x01, 0xb4, 0x76, 0x82, 0x3a };
+  static const ruint8 bye[] = { 0x80, 0xcb, 0x00, 0x00, 0x80, 0xcb, 0x00, 0x00 };
+  ruint8 mkisize = test_srtcp_mki_sizes[__i];
+  RSRTPCtx * ctx;
+  RBuffer * buf, * res;
+  RSRTPError err;
+  rsize size;
+
+  r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
+  err = mkisize == 0 ?
+      r_srtp_add_crypto_context_with_filter (ctx, R_SRTP_FILTER_ANY,
+          R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey) :
+      r_srtp_add_crypto_context_with_filter_with_mki (ctx, R_SRTP_FILTER_ANY,
+          R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, mkisize, masterkey, masterkey, mki4_one);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+
+  /* A header that says it has an SSRC, but is cut off before the end of it. */
+  for (size = 0; size < sizeof (rr); size++) {
+    buf = test_srtcp_seal (rr, size, mki4_one, mkisize);
+    r_assert_cmpptr (r_srtp_decrypt_rtcp (ctx, buf, &err), ==, NULL);
+    r_assert_cmpint (err, !=, R_SRTP_ERROR_OK);
+    r_buffer_unref (buf);
+  }
+
+  /* One that says it has none. */
+  buf = test_srtcp_seal (bye, sizeof (bye), mki4_one, mkisize);
+  r_assert_cmpptr (r_srtp_decrypt_rtcp (ctx, buf, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_BAD_RTP_HDR);
+  r_buffer_unref (buf);
+
+  /* The shortest there is. */
+  buf = test_srtcp_seal (rr, sizeof (rr), mki4_one, mkisize);
+  r_assert_cmpptr ((res = r_srtp_decrypt_rtcp (ctx, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+  r_assert_cmpbufmem (res, 0, -1, ==, rr, sizeof (rr));
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+
   r_srtp_ctx_unref (ctx);
 }
 RTEST_END;
