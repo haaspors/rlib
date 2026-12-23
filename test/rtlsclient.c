@@ -1965,6 +1965,145 @@ RTEST_F (rtlsclient, tls13_hrr_serverhello_suite_mismatch, RTEST_FAST)
 }
 RTEST_END;
 
+/* Where the handshake header of a single plaintext record starts, and where its
+ * body does. */
+#define R_TEST_TLS_HS(ver)      (r_tls_version_is_dtls (ver) ? 13 : 5)
+#define R_TEST_TLS_HS_BODY(ver) (r_tls_version_is_dtls (ver) ? 13 + 12 : 5 + 4)
+
+/* Put another cipher suite in a ServerHello, or in a HelloRetryRequest. */
+static void
+r_test_tls_server_hello_set_suite (RBuffer * sh, RTLSVersion version, RTLSCipherSuite cs)
+{
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  rsize off = R_TEST_TLS_HS_BODY (version) + 2 + R_TLS_HELLO_RANDOM_BYTES;
+
+  r_assert (r_buffer_map (sh, &info, R_MEM_MAP_WRITE));
+  r_assert_cmpuint (info.data[R_TEST_TLS_HS (version)], ==, R_TLS_HANDSHAKE_TYPE_SERVER_HELLO);
+  off += 1 + info.data[off];
+  r_store_be16 (info.data + off, (ruint16) cs);
+  r_assert (r_buffer_unmap (sh, &info));
+}
+
+/* Start both ends and return the first record from the server. */
+static RBuffer *
+r_test_tls_first_server_record (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion version)
+{
+  RBuffer * buf;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_tls_server_incoming_data (fixture->server, buf);
+  r_buffer_unref (buf);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  return buf;
+}
+
+static void
+r_test_tls_client_refuses (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RBuffer * buf,
+    RTLSAlertType alert)
+{
+  r_tls_client_incoming_data (fixture->client, buf);
+  r_buffer_unref (buf);
+  r_assert (fixture->cli_error);
+  r_assert_cmpuint (fixture->cli_alert, ==, alert);
+  r_assert (!fixture->cli_hs_done);
+}
+
+/* A suite that the ClientHello didn't offer is illegal_parameter, though rlib
+ * has it (RFC 8446 4.1.3). */
+RTEST_LOOP_F (rtlsclient, server_hello_suite_not_offered, RTEST_FAST, 0, 4)
+{
+  RTLSVersion version = r_test_tls_versions[__i];
+  RBuffer * sh;
+
+  fixture->force_suite = __i < 2 ? R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 :
+      R_TLS_CS_AES_128_GCM_SHA256;
+  sh = r_test_tls_first_server_record (fixture, version);
+  r_test_tls_server_hello_set_suite (sh, version, __i < 2 ?
+      R_TLS_CS_ECDHE_RSA_WITH_AES_128_CBC_SHA256 : R_TLS_CS_AES_256_GCM_SHA384);
+  r_test_tls_client_refuses (fixture, sh, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+}
+RTEST_END;
+
+/* Nor may a server choose to have no encryption. */
+RTEST_LOOP_F (rtlsclient, server_hello_null_cipher, RTEST_FAST, 0, 2)
+{
+  RTLSVersion version = r_test_tls_versions[__i];
+  RBuffer * sh = r_test_tls_first_server_record (fixture, version);
+
+  r_test_tls_server_hello_set_suite (sh, version, R_TLS_CS_RSA_WITH_NULL_SHA256);
+  r_test_tls_client_refuses (fixture, sh, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+}
+RTEST_END;
+
+/* A 1.3 suite is offered along with the 1.2 ones, but is not for 1.2. */
+RTEST_F (rtlsclient, tls12_server_hello_tls13_suite, RTEST_FAST)
+{
+  RBuffer * sh;
+
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_OK);
+  sh = r_test_tls_first_server_record (fixture, R_TLS_VERSION_TLS_1_3);
+  r_test_tls_server_hello_set_suite (sh, R_TLS_VERSION_TLS_1_2, R_TLS_CS_AES_128_GCM_SHA256);
+  r_test_tls_client_refuses (fixture, sh, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, tls13_hrr_suite_not_offered, RTEST_FAST)
+{
+  RBuffer * hrr;
+
+  fixture->force_suite = R_TLS_CS_AES_128_GCM_SHA256;
+  hrr = r_test_tls13_hrr_drive (fixture);
+  r_test_tls_server_hello_set_suite (hrr, R_TLS_VERSION_TLS_1_3, R_TLS_CS_AES_256_GCM_SHA384);
+  r_test_tls_client_refuses (fixture, hrr, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+}
+RTEST_END;
+
+/* A retry has to be for a group that the client offered, and other than the one
+ * it already sent a key_share for (RFC 8446 4.2.8). */
+RTEST_LOOP_F (rtlsclient, tls13_hrr_bad_group, RTEST_FAST, 0, 2)
+{
+  static const ruint8 ext[] = { 0x00, 0x33, 0x00, 0x02 };
+  RBuffer * hrr = r_test_tls13_hrr_drive (fixture);
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint8 * p;
+
+  r_assert (r_buffer_map (hrr, &info, R_MEM_MAP_WRITE));
+  r_assert_cmpptr ((p = r_mem_scan_data (info.data, info.size, ext, sizeof (ext))), !=, NULL);
+  r_assert_cmphex (r_load_be16 (p + 4), ==, R_TLS_SUPPORTED_GROUP_SECP384R1);
+  r_store_be16 (p + 4, __i == 0 ? R_TLS_SUPPORTED_GROUP_SECP256K1 : R_TLS_SUPPORTED_GROUP_SECP256R1);
+  r_assert (r_buffer_unmap (hrr, &info));
+  r_test_tls_client_refuses (fixture, hrr, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+}
+RTEST_END;
+
+/* The same goes for the curve of a 1.2 ServerKeyExchange. */
+RTEST_LOOP_F (rtlsclient, ske_curve_not_offered, RTEST_FAST, 0, 2)
+{
+  RTLSVersion version = r_test_tls_versions[__i];
+  RBuffer * buf = r_test_tls_first_server_record (fixture, version);
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint i;
+
+  for (i = 0; i < 2; i++) {     /* ServerHello, Certificate */
+    r_tls_client_incoming_data (fixture->client, buf);
+    r_buffer_unref (buf);
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  }
+  r_assert (!fixture->cli_error);
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_WRITE));
+  r_assert_cmpuint (info.data[R_TEST_TLS_HS (version)], ==, R_TLS_HANDSHAKE_TYPE_SERVER_KEY_EXCHANGE);
+  r_assert_cmpuint (info.data[R_TEST_TLS_HS_BODY (version)], ==, R_TLS_EC_TYPE_NAMED_CURVE);
+  r_store_be16 (info.data + R_TEST_TLS_HS_BODY (version) + 1, R_TLS_SUPPORTED_GROUP_SECP256K1);
+  r_assert (r_buffer_unmap (buf, &info));
+  r_test_tls_client_refuses (fixture, buf, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+}
+RTEST_END;
+
 /* The retry ClientHello must echo the HelloRetryRequest cookie verbatim; a
  * corrupted echo is rejected by the server with illegal_parameter. */
 RTEST_F (rtlsclient, tls13_hrr_cookie_mismatch, RTEST_FAST)

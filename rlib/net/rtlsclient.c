@@ -1328,6 +1328,31 @@ r_tls_client_choose_offer (RTLSClient * client, rboolean v13)
   return client->offered_ncs > 0 ? R_TLS_ERROR_OK : R_TLS_ERROR_HANDSHAKE_FAILURE;
 }
 
+/* What a server picks must be what the ClientHello offered. */
+static rboolean
+r_tls_client_offers_cipher_suite (const RTLSClient * client, RTLSCipherSuite cs)
+{
+  rsize i;
+
+  for (i = 0; i < client->offered_ncs; i++) {
+    if (client->offered_cs[i] == cs)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+static rboolean
+r_tls_client_offers_group (const RTLSClient * client, RTLSSupportedGroup group)
+{
+  rsize i;
+
+  for (i = 0; i < client->offered_ngroups; i++) {
+    if (client->offered_groups[i] == group)
+      return TRUE;
+  }
+  return FALSE;
+}
+
 /* Make a fresh (EC)DHE / ffdhe key_share for @group. */
 static RTLSError
 r_tls_client_choose_key_share (RTLSClient * client, RTLSSupportedGroup group)
@@ -1899,12 +1924,13 @@ r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hell
    * committed to (RFC 8446 4.1.4); a changed suite is illegal_parameter. */
   if (client->hrr_received && cs != client->cs13_suite)
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  if (!r_tls13_cipher_suite_is_known (cs) || !r_tls_client_offers_cipher_suite (client, cs))
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
   /* The 1.3 suites carry a table entry (key_exchange NULL, the AEAD cipher and
    * the HKDF/transcript hash); record it as the negotiated suite so the public
    * accessors report it, and take the cipher and hash from it. */
   if ((client->csinfo = r_tls_cipher_suite_get_info (cs)) == NULL ||
-      client->csinfo->cipher == NULL ||
-      !r_tls13_cipher_suite_is_supported (cs))
+      client->csinfo->cipher == NULL)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
   client->cs13_suite = cs;
   client->cs13_cipher = client->csinfo->cipher;
@@ -2013,19 +2039,21 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
   if (!have_ks)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
-  /* The selected group must be one we support and must differ from the one we
-   * already sent a share for (otherwise the server should not have retried). */
+  /* The selected group must be one we offered and must differ from the one we
+   * already sent a share for, otherwise the server should not have retried
+   * (RFC 8446 4.2.8). */
   selected = r_tls_hello_ext_key_share_group (&ks);
-  if (!r_tls_ke_group_supported (selected) || selected == client->ks_group)
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  if (!r_tls_client_offers_group (client, selected) || selected == client->ks_group)
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
 
   /* Cipher suite from the HelloRetryRequest. */
   if (hello->cslen != sizeof (ruint16))
     return R_TLS_ERROR_CORRUPT_RECORD;
   cs = (RTLSCipherSuite) r_load_be16 (hello->cs);
+  if (!r_tls13_cipher_suite_is_known (cs) || !r_tls_client_offers_cipher_suite (client, cs))
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
   if ((client->csinfo = r_tls_cipher_suite_get_info (cs)) == NULL ||
-      client->csinfo->cipher == NULL ||
-      !r_tls13_cipher_suite_is_supported (cs))
+      client->csinfo->cipher == NULL)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
   client->cs13_suite = cs;
   client->cs13_cipher = client->csinfo->cipher;
@@ -2360,6 +2388,7 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
 {
   RTLSHelloMsg hello;
   RTLSHelloExt ext;
+  RTLSCipherSuite cs;
   RTLSError r;
   rboolean v13 = (client->version == R_TLS_VERSION_TLS_1_3 ||
       client->version == R_TLS_VERSION_DTLS_1_3);
@@ -2403,9 +2432,11 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
   if (hello.cslen != sizeof (ruint16))
     return R_TLS_ERROR_CORRUPT_RECORD;
 
-  if ((client->csinfo = r_tls_cipher_suite_get_info (
-          (RTLSCipherSuite) r_load_be16 (hello.cs))) == NULL ||
-      !r_tls_cipher_suite_is_supported (client->csinfo->suite))
+  /* A 1.3 suite may have been offered too, but not for this version. */
+  cs = (RTLSCipherSuite) r_load_be16 (hello.cs);
+  if (r_tls13_cipher_suite_is_known (cs) || !r_tls_client_offers_cipher_suite (client, cs))
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  if ((client->csinfo = r_tls_cipher_suite_get_info (cs)) == NULL)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
   /* The suite (hence its PRF / transcript hash) is now known: start the
@@ -3144,7 +3175,9 @@ r_tls_client_parse_server_key_exchange (RTLSClient * client, const RTLSParser * 
     return err;
 
   if (curve_type != R_TLS_EC_TYPE_NAMED_CURVE ||
-      !r_tls_ecdhe_group_to_curve (named_curve, &curve) ||
+      !r_tls_client_offers_group (client, named_curve))
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  if (!r_tls_ecdhe_group_to_curve (named_curve, &curve) ||
       !r_tls_sign_scheme_to_md (scheme, &md))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
   if (signed_params_len > sizeof (tbs) - 2 * R_TLS_HELLO_RANDOM_BYTES)
@@ -3209,8 +3242,10 @@ r_tls_client_state_server_hello_done (RTLSClient * client, const RTLSParser * pa
       /* ECDHE: verify the signed EC params before folding into the transcript.
        * The static-RSA path never sends this, so it is unexpected there. */
       if ((err = r_tls_client_parse_server_key_exchange (client, parser)) != R_TLS_ERROR_OK) {
-        r_tls_client_send_alert (client, (err == R_TLS_ERROR_HS_VERIFICATION_FAILED) ?
-            R_TLS_ALERT_TYPE_DECRYPT_ERROR : R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+        r_tls_client_send_alert (client,
+            err == R_TLS_ERROR_HS_VERIFICATION_FAILED ? R_TLS_ALERT_TYPE_DECRYPT_ERROR :
+            err == R_TLS_ERROR_ILLEGAL_PARAMETER ? R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER :
+            R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
         return err;
       }
       r_tls_client_hs_fold13 (client, parser->fragment.data, parser->fragment.size);
