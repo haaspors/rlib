@@ -249,9 +249,11 @@ R_API RTLSError r_tls_client_set_random (RTLSClient * client,
  * The ClientHello will carry the session's ticket in a @c pre_shared_key
  * extension (with @c psk_dhe_ke); if the server accepts, the handshake is
  * abbreviated and no server certificate is exchanged. Must be called before
- * @ref r_tls_client_start and only applies when starting with
- * @c R_TLS_VERSION_TLS_1_3. The client takes its own reference; pass @c NULL to
- * clear. A server that declines simply runs a full handshake.
+ * @ref r_tls_client_start and only applies when that offers the protocol which
+ * @p session came from: @c R_TLS_VERSION_TLS_1_3 or @c R_TLS_VERSION_DTLS_1_3.
+ * A pre-shared key is not the same for both, so @p session is dropped if not. The
+ * client takes its own reference; pass @c NULL to clear. A server that declines
+ * simply runs a full handshake.
  */
 R_API RTLSError r_tls_client_set_session (RTLSClient * client,
     RTLSClientSession * session);

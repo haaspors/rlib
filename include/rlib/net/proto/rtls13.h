@@ -62,6 +62,29 @@ R_API rboolean r_tls13_expand_label (RMsgDigestType hash,
     const ruint8 * context, rsize ctxlen, ruint8 * out, rsize outlen);
 
 /**
+ * @brief HKDF-Expand-Label for TLS 1.3 or DTLS 1.3.
+ *
+ * As @ref r_tls13_expand_label, but DTLS 1.3 has the prefix @c "dtls13" in place
+ * of @c "tls13 " (RFC 9147, section 5.9). So no key or secret is the same for
+ * both, and all those of one connection have to be derived for its protocol.
+ *
+ * @param hash     Digest of the cipher suite.
+ * @param version  @c R_TLS_VERSION_TLS_1_3 or @c R_TLS_VERSION_DTLS_1_3.
+ * @param secret   The secret to expand; @c HashLen bytes.
+ * @param label    Label without the prefix; 1..249 bytes.
+ * @param labellen Length of @p label in bytes.
+ * @param context  Context bytes; may be @c NULL when @p ctxlen is 0.
+ * @param ctxlen   Length of @p context, at most 255.
+ * @param out      Destination for @p outlen bytes.
+ * @param outlen   Number of bytes to derive; 1..65535.
+ * @return @c TRUE on success; @c FALSE on invalid arguments.
+ */
+R_API rboolean r_tls13_expand_label_full (RMsgDigestType hash,
+    RTLSVersion version, const ruint8 * secret, const rchar * label,
+    rsize labellen, const ruint8 * context, rsize ctxlen, ruint8 * out,
+    rsize outlen);
+
+/**
  * @brief Derive-Secret (RFC 8446, section 7.1).
  *
  * @c HKDF-Expand-Label(secret, label, transcript_hash, HashLen): derive a new
@@ -78,6 +101,25 @@ R_API rboolean r_tls13_expand_label (RMsgDigestType hash,
 R_API rboolean r_tls13_derive_secret (RMsgDigestType hash,
     const ruint8 * secret, const rchar * label, rsize labellen,
     const ruint8 * transcript_hash, ruint8 * out);
+
+/**
+ * @brief Derive-Secret for TLS 1.3 or DTLS 1.3.
+ *
+ * As @ref r_tls13_derive_secret, with the label prefix of @p version; see
+ * @ref r_tls13_expand_label_full.
+ *
+ * @param hash            Digest of the cipher suite.
+ * @param version         @c R_TLS_VERSION_TLS_1_3 or @c R_TLS_VERSION_DTLS_1_3.
+ * @param secret          The input secret; @c HashLen bytes.
+ * @param label           Label without the prefix.
+ * @param labellen        Length of @p label in bytes.
+ * @param transcript_hash @c Transcript-Hash(messages); @c HashLen bytes.
+ * @param out             Destination for the @c HashLen-byte derived secret.
+ * @return @c TRUE on success; @c FALSE on invalid arguments.
+ */
+R_API rboolean r_tls13_derive_secret_full (RMsgDigestType hash,
+    RTLSVersion version, const ruint8 * secret, const rchar * label,
+    rsize labellen, const ruint8 * transcript_hash, ruint8 * out);
 
 /** @brief AEAD authentication tag size for the 1.3 cipher suites, in bytes. */
 #define R_TLS13_AEAD_TAG_SIZE     16
@@ -168,8 +210,9 @@ R_API rboolean r_tls13_record_unprotect (const RCryptoCipher * cipher,
 /**
  * @brief Derive the DTLS 1.3 record-number protection key (RFC 9147, 4.2.3).
  *
- * @c sn_key = HKDF-Expand-Label(secret, "sn", "", key_length): a key, the same
- * length as the AEAD key, that masks the on-the-wire record sequence number.
+ * @c sn_key = HKDF-Expand-Label(secret, "sn", "", key_length) with the prefix of
+ * DTLS 1.3 (@ref r_tls13_expand_label_full): a key, the same length as the AEAD
+ * key, that masks the on-the-wire record sequence number.
  *
  * @param hash   Digest of the cipher suite.
  * @param secret The traffic secret to expand; @c HashLen bytes.
@@ -320,16 +363,18 @@ R_API void r_dtls13_hs_fold (RMsgDigest * hshash, rboolean dtls,
 R_API rboolean r_dtls13_replay_check (RTLS13RecordKeys * keys, ruint64 seq);
 
 /**
- * @brief TLS 1.3 1-RTT key schedule (RFC 8446, section 7.1).
+ * @brief TLS 1.3 and DTLS 1.3 1-RTT key schedule (RFC 8446, section 7.1).
  *
  * Carries the extract/derive secrets, hash-agnostic so the same struct serves
  * the SHA-256 (@c TLS_AES_128_GCM_SHA256) and SHA-384
  * (@c TLS_AES_256_GCM_SHA384) cipher suites. Drive it with
- * @ref r_tls13_schedule_init, then @ref r_tls13_schedule_handshake (after the
- * ServerHello) and @ref r_tls13_schedule_master (after the server Finished).
+ * @ref r_tls13_schedule_init, or @ref r_tls13_schedule_init_full for DTLS 1.3,
+ * then @ref r_tls13_schedule_handshake (after the ServerHello) and
+ * @ref r_tls13_schedule_master (after the server Finished).
  */
 typedef struct {
   RMsgDigestType hash;                /**< @brief Cipher-suite hash. */
+  RTLSVersion version;                /**< @brief TLS 1.3 or DTLS 1.3. */
   rsize hlen;                         /**< @brief @p hash output length. */
   ruint8 early[R_TLS13_SECRET_MAX];      /**< @brief Early Secret. */
   ruint8 handshake[R_TLS13_SECRET_MAX];  /**< @brief Handshake Secret. */
@@ -370,6 +415,23 @@ R_API rboolean r_tls13_schedule_init (RTLS13Schedule * sched, RMsgDigestType has
  */
 R_API rboolean r_tls13_schedule_init_psk (RTLS13Schedule * sched,
     RMsgDigestType hash, const ruint8 * psk, rsize psklen);
+
+/**
+ * @brief Initialise the key schedule for TLS 1.3 or DTLS 1.3, with or without a
+ * PSK.
+ *
+ * All that is derived with @p sched afterwards has the label prefix of
+ * @p version; see @ref r_tls13_expand_label_full.
+ *
+ * @param sched   Schedule to initialise.
+ * @param hash    Cipher-suite hash (SHA-256 / SHA-384).
+ * @param version @c R_TLS_VERSION_TLS_1_3 or @c R_TLS_VERSION_DTLS_1_3.
+ * @param psk     The pre-shared key, or @c NULL for none.
+ * @param psklen  Length of @p psk; 0 for none.
+ * @return @c TRUE on success; @c FALSE on an unsupported hash.
+ */
+R_API rboolean r_tls13_schedule_init_full (RTLS13Schedule * sched,
+    RMsgDigestType hash, RTLSVersion version, const ruint8 * psk, rsize psklen);
 
 /**
  * @brief Derive the resumption binder key (RFC 8446, section 7.1).
@@ -473,6 +535,24 @@ R_API rboolean r_tls13_resumption_psk (RMsgDigestType hash,
     ruint8 * out);
 
 /**
+ * @brief Expand a per-ticket resumption PSK for TLS 1.3 or DTLS 1.3.
+ *
+ * As @ref r_tls13_resumption_psk, with the label prefix of @p version; see
+ * @ref r_tls13_expand_label_full.
+ *
+ * @param hash       Cipher-suite hash.
+ * @param version    @c R_TLS_VERSION_TLS_1_3 or @c R_TLS_VERSION_DTLS_1_3.
+ * @param res_master The resumption master secret; @c HashLen bytes.
+ * @param nonce      The ticket_nonce; may be @c NULL when @p noncelen is 0.
+ * @param noncelen   Length of @p nonce, at most 255.
+ * @param out        Destination for the @c HashLen-byte PSK.
+ * @return @c TRUE on success; @c FALSE on invalid arguments.
+ */
+R_API rboolean r_tls13_resumption_psk_full (RMsgDigestType hash,
+    RTLSVersion version, const ruint8 * res_master, const ruint8 * nonce,
+    rsize noncelen, ruint8 * out);
+
+/**
  * @brief Derive the @c "key" / @c "iv" traffic keys from a traffic secret.
  *
  * Instantiates @p out->cipher for @p info keyed with
@@ -491,7 +571,8 @@ R_API rboolean r_tls13_traffic_keys (RMsgDigestType hash, const ruint8 * secret,
 /**
  * @brief Derive DTLS 1.3 record keys, including the sequence-number key.
  *
- * As @ref r_tls13_traffic_keys, and additionally stamps @p out->epoch and
+ * As @ref r_tls13_traffic_keys, but with the label prefix of DTLS 1.3
+ * (@ref r_tls13_expand_label_full), and additionally stamps @p out->epoch and
  * derives @p out->sn_key (@ref r_dtls13_sn_key). A non-zero @c out->sn_keylen
  * marks these keys as DTLS 1.3 for the record-protection paths.
  *
@@ -567,6 +648,22 @@ R_API rboolean r_tls13_traffic_update (RMsgDigestType hash,
     const ruint8 * secret, ruint8 * out);
 
 /**
+ * @brief Advance an application-traffic secret of TLS 1.3 or DTLS 1.3.
+ *
+ * As @ref r_tls13_traffic_update, with the label prefix of @p version; see
+ * @ref r_tls13_expand_label_full.
+ *
+ * @param hash    Cipher-suite hash.
+ * @param version @c R_TLS_VERSION_TLS_1_3 or @c R_TLS_VERSION_DTLS_1_3.
+ * @param secret  The current application-traffic secret; @c HashLen bytes.
+ * @param out     Destination for the next-generation secret; may alias @p secret.
+ * @return @c TRUE on success; @c FALSE on invalid arguments or a derivation
+ *  failure.
+ */
+R_API rboolean r_tls13_traffic_update_full (RMsgDigestType hash,
+    RTLSVersion version, const ruint8 * secret, ruint8 * out);
+
+/**
  * @brief Derive a Finished key from a handshake-traffic secret.
  *
  * @c finished_key = HKDF-Expand-Label(secret, "finished", "", HashLen).
@@ -578,6 +675,21 @@ R_API rboolean r_tls13_traffic_update (RMsgDigestType hash,
  */
 R_API rboolean r_tls13_finished_key (RMsgDigestType hash, const ruint8 * secret,
     ruint8 * out);
+
+/**
+ * @brief Derive a Finished key for TLS 1.3 or DTLS 1.3.
+ *
+ * As @ref r_tls13_finished_key, with the label prefix of @p version; see
+ * @ref r_tls13_expand_label_full.
+ *
+ * @param hash    Cipher-suite hash.
+ * @param version @c R_TLS_VERSION_TLS_1_3 or @c R_TLS_VERSION_DTLS_1_3.
+ * @param secret  The handshake-traffic secret or binder key (@c HashLen bytes).
+ * @param out     Destination for the @c HashLen-byte Finished key.
+ * @return @c TRUE on success.
+ */
+R_API rboolean r_tls13_finished_key_full (RMsgDigestType hash,
+    RTLSVersion version, const ruint8 * secret, ruint8 * out);
 
 /**
  * @brief Compute Finished verify_data (RFC 8446, section 4.4.4).

@@ -188,6 +188,7 @@ struct RTLSClientSession {
   rsize ticketlen;
   ruint8 psk[R_TLS13_SECRET_MAX];
   rsize psklen;
+  RTLSVersion version;          /* the PSK is only good for the same protocol */
   RTLSCipherSuite suite;
   RMsgDigestType hash;
   ruint32 age_add;
@@ -1254,9 +1255,10 @@ r_tls_client_psk_binder (RTLSClient * client, const ruint8 * chstart,
         client->hrr_received ? client->hshash : NULL, chstart, binders, bhash))
     return FALSE;
 
-  ok = r_tls13_schedule_init_psk (&sched, s->hash, s->psk, s->psklen) &&
+  ok = r_tls13_schedule_init_full (&sched, s->hash, client->version,
+          s->psk, s->psklen) &&
        r_tls13_binder_key (&sched, bk) &&
-       r_tls13_finished_key (s->hash, bk, finkey) &&
+       r_tls13_finished_key_full (s->hash, client->version, bk, finkey) &&
        r_tls13_verify_data (s->hash, finkey, bhash, out);
   r_memclear_secure (&sched, sizeof (sched));
   return ok;
@@ -1604,6 +1606,11 @@ r_tls_client_start (RTLSClient * client, REvLoop * loop, RPrng * prng,
   client->version = client->max_version;
   client->dtls13 = (client->version == R_TLS_VERSION_DTLS_1_3);
 
+  if (client->resume != NULL && client->resume->version != client->version) {
+    r_tls_client_session_unref (client->resume);
+    client->resume = NULL;
+  }
+
   /* The PRF and transcript hash depend on the suite the server selects, which
    * is not known until its ServerHello. The ClientHello is buffered and the
    * transcript started in nego_server_hello. */
@@ -1769,7 +1776,8 @@ r_tls_client_setup_early_keys13 (RTLSClient * client)
 
   client->cs13_hash = s->hash;
   client->cs13_cipher = info->cipher;
-  return r_tls13_schedule_init_psk (&client->sched13, s->hash, s->psk, s->psklen) &&
+  return r_tls13_schedule_init_full (&client->sched13, s->hash, client->version,
+          s->psk, s->psklen) &&
       r_tls13_schedule_early (&client->sched13, th) &&
       r_tls_client_install_keys13 (client, &client->rk_write, client->sched13.cet,
           R_DTLS13_EPOCH_EARLY);
@@ -1986,9 +1994,10 @@ r_tls_client_setup_keys13 (RTLSClient * client)
   /* On an accepted resumption the Early Secret comes from the ticket PSK
    * (psk_dhe_ke); otherwise it is the PSK-less zero value. */
   if (!(client->resumed13 ?
-          r_tls13_schedule_init_psk (&client->sched13, client->cs13_hash,
-              client->resume->psk, client->resume->psklen) :
-          r_tls13_schedule_init (&client->sched13, client->cs13_hash)) ||
+          r_tls13_schedule_init_full (&client->sched13, client->cs13_hash,
+              client->version, client->resume->psk, client->resume->psklen) :
+          r_tls13_schedule_init_full (&client->sched13, client->cs13_hash,
+              client->version, NULL, 0)) ||
       !r_tls13_schedule_handshake (&client->sched13, ecdhe, ecdhelen, th)) {
     r_memclear_secure (ecdhe, sizeof (ecdhe));
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
@@ -2326,7 +2335,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
 
       /* Verify the server Finished over Transcript-Hash(..CertificateVerify). */
       if (!r_msg_digest_get_data (client->hshash, th, hlen, NULL) ||
-          !r_tls13_finished_key (client->cs13_hash, client->sched13.shs, finkey) ||
+          !r_tls13_finished_key_full (client->cs13_hash, client->version,
+              client->sched13.shs, finkey) ||
           !r_tls13_verify_data (client->cs13_hash, finkey, th, expect))
         return R_TLS_ERROR_HANDSHAKE_FAILURE;
       if (vdsize != hlen || r_memcmp_ct (vd, expect, hlen) != 0)
@@ -2360,7 +2370,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
       }
 
       /* Client Finished under the client handshake-traffic key. */
-      if (!r_tls13_finished_key (client->cs13_hash, client->sched13.chs, finkey) ||
+      if (!r_tls13_finished_key_full (client->cs13_hash, client->version,
+              client->sched13.chs, finkey) ||
           !r_tls13_verify_data (client->cs13_hash, finkey, th, cvd))
         return R_TLS_ERROR_HANDSHAKE_FAILURE;
       if ((err = r_tls_write_hs_finished (body, sizeof (body), &bodylen,
@@ -3365,13 +3376,14 @@ r_tls_client_store_ticket13 (RTLSClient * client, const RTLSParser * parser)
     return;
   }
   s->ticketlen = ticketsize;
+  s->version = client->version;
   s->suite = client->cs13_suite;
   s->hash = client->cs13_hash;
   s->age_add = age_add;
   s->max_early_data = max_early_data;
   s->obtained = r_tls_client_now (client);
-  if (!r_tls13_resumption_psk (client->cs13_hash, client->sched13.res_master,
-        nonce, noncelen, s->psk)) {
+  if (!r_tls13_resumption_psk_full (client->cs13_hash, client->version,
+        client->sched13.res_master, nonce, noncelen, s->psk)) {
     r_memclear_secure (s->psk, sizeof (s->psk));
     r_free (s->ticket);
     r_free (s);
@@ -3416,8 +3428,8 @@ r_tls_client_send_key_update13 (RTLSClient * client, rboolean request_peer_updat
           msg, hdrlen + 1)) != R_TLS_ERROR_OK)
     return ret;
 
-  if (!r_tls13_traffic_update (client->cs13_hash, client->sched13.cap,
-          client->sched13.cap) ||
+  if (!r_tls13_traffic_update_full (client->cs13_hash, client->version,
+          client->sched13.cap, client->sched13.cap) ||
       !r_tls_client_install_keys13 (client, &client->rk_write, client->sched13.cap,
         (ruint16) (client->rk_write.epoch + 1)))
     return R_TLS_ERROR_ENCRYPTION_FAILED;
@@ -3439,8 +3451,8 @@ r_tls_client_recv_key_update13 (RTLSClient * client, const RTLSParser * parser)
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
   }
 
-  if (!r_tls13_traffic_update (client->cs13_hash, client->sched13.sap,
-          client->sched13.sap) ||
+  if (!r_tls13_traffic_update_full (client->cs13_hash, client->version,
+          client->sched13.sap, client->sched13.sap) ||
       !r_tls_client_install_keys13 (client, &client->rk_read, client->sched13.sap,
         (ruint16) (client->rk_read.epoch + 1))) {
     r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
@@ -3588,7 +3600,8 @@ r_tls_client_recv_certificate_request13 (RTLSClient * client, const RTLSParser *
     rsize finlen = 0;
 
     if (!r_msg_digest_get_data (client->hshash, th, hlen, NULL) ||
-        !r_tls13_finished_key (client->cs13_hash, client->sched13.cap, finkey) ||
+        !r_tls13_finished_key_full (client->cs13_hash, client->version,
+          client->sched13.cap, finkey) ||
         !r_tls13_verify_data (client->cs13_hash, finkey, th, cvd)) {
       err = R_TLS_ERROR_HANDSHAKE_FAILURE;
       goto beach;

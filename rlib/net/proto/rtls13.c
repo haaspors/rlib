@@ -30,13 +30,15 @@
  * opaque_type=application_data | legacy_record_version=0x0303 | length. */
 #define R_TLS13_RECORD_AAD_SIZE   5
 
+/* Without a space for DTLS (RFC 9147 5.9), so both are the same length. */
 #define R_TLS13_LABEL_PREFIX      "tls13 "
+#define R_DTLS13_LABEL_PREFIX     "dtls13"
 #define R_TLS13_LABEL_PREFIX_LEN  6
 
 rboolean
-r_tls13_expand_label (RMsgDigestType hash, const ruint8 * secret,
-    const rchar * label, rsize labellen, const ruint8 * context, rsize ctxlen,
-    ruint8 * out, rsize outlen)
+r_tls13_expand_label_full (RMsgDigestType hash, RTLSVersion version,
+    const ruint8 * secret, const rchar * label, rsize labellen,
+    const ruint8 * context, rsize ctxlen, ruint8 * out, rsize outlen)
 {
   /* HkdfLabel: uint16 length | opaque label<7..255> | opaque context<0..255>.
    * Max = 2 + 1 + (6 + 249) + 1 + 255. */
@@ -52,7 +54,8 @@ r_tls13_expand_label (RMsgDigestType hash, const ruint8 * secret,
   info[n++] = (ruint8) (outlen >> 8);
   info[n++] = (ruint8) outlen;
   info[n++] = (ruint8) (R_TLS13_LABEL_PREFIX_LEN + labellen);
-  r_memcpy (info + n, R_TLS13_LABEL_PREFIX, R_TLS13_LABEL_PREFIX_LEN);
+  r_memcpy (info + n, r_tls_version_is_dtls (version) ?
+      R_DTLS13_LABEL_PREFIX : R_TLS13_LABEL_PREFIX, R_TLS13_LABEL_PREFIX_LEN);
   n += R_TLS13_LABEL_PREFIX_LEN;
   r_memcpy (info + n, label, labellen);
   n += labellen;
@@ -66,9 +69,18 @@ r_tls13_expand_label (RMsgDigestType hash, const ruint8 * secret,
 }
 
 rboolean
-r_tls13_derive_secret (RMsgDigestType hash, const ruint8 * secret,
-    const rchar * label, rsize labellen, const ruint8 * transcript_hash,
-    ruint8 * out)
+r_tls13_expand_label (RMsgDigestType hash, const ruint8 * secret,
+    const rchar * label, rsize labellen, const ruint8 * context, rsize ctxlen,
+    ruint8 * out, rsize outlen)
+{
+  return r_tls13_expand_label_full (hash, R_TLS_VERSION_TLS_1_3, secret,
+      label, labellen, context, ctxlen, out, outlen);
+}
+
+rboolean
+r_tls13_derive_secret_full (RMsgDigestType hash, RTLSVersion version,
+    const ruint8 * secret, const rchar * label, rsize labellen,
+    const ruint8 * transcript_hash, ruint8 * out)
 {
   rsize hlen = r_msg_digest_type_size (hash);
 
@@ -77,8 +89,17 @@ r_tls13_derive_secret (RMsgDigestType hash, const ruint8 * secret,
 
   /* Derive-Secret(Secret, Label, Messages) =
    *   HKDF-Expand-Label(Secret, Label, Transcript-Hash(Messages), HashLen). */
-  return r_tls13_expand_label (hash, secret, label, labellen,
+  return r_tls13_expand_label_full (hash, version, secret, label, labellen,
       transcript_hash, hlen, out, hlen);
+}
+
+rboolean
+r_tls13_derive_secret (RMsgDigestType hash, const ruint8 * secret,
+    const rchar * label, rsize labellen, const ruint8 * transcript_hash,
+    ruint8 * out)
+{
+  return r_tls13_derive_secret_full (hash, R_TLS_VERSION_TLS_1_3, secret,
+      label, labellen, transcript_hash, out);
 }
 
 rboolean
@@ -239,8 +260,8 @@ rboolean
 r_dtls13_sn_key (RMsgDigestType hash, const ruint8 * secret,
     rsize keylen, ruint8 * sn_key)
 {
-  return r_tls13_expand_label (hash, secret, R_STR_WITH_SIZE_ARGS ("sn"),
-      NULL, 0, sn_key, keylen);
+  return r_tls13_expand_label_full (hash, R_TLS_VERSION_DTLS_1_3, secret,
+      R_STR_WITH_SIZE_ARGS ("sn"), NULL, 0, sn_key, keylen);
 }
 
 rboolean
@@ -310,37 +331,37 @@ r_tls13_empty_transcript (RMsgDigestType hash, ruint8 * out, rsize hlen)
 }
 
 rboolean
-r_tls13_schedule_init (RTLS13Schedule * sched, RMsgDigestType hash)
+r_tls13_schedule_init_full (RTLS13Schedule * sched, RMsgDigestType hash,
+    RTLSVersion version, const ruint8 * psk, rsize psklen)
 {
-  ruint8 zero[R_TLS13_SECRET_MAX];
+  static const ruint8 zero[R_TLS13_SECRET_MAX] = { 0 };
   rsize hlen = r_msg_digest_type_size (hash);
 
-  if (R_UNLIKELY (sched == NULL || hlen == 0 || hlen > R_TLS13_SECRET_MAX))
+  if (R_UNLIKELY (sched == NULL || (psk == NULL) != (psklen == 0) ||
+        hlen == 0 || hlen > R_TLS13_SECRET_MAX))
     return FALSE;
 
   sched->hash = hash;
+  sched->version = version;
   sched->hlen = hlen;
 
-  /* Early Secret = HKDF-Extract(0, 0^HashLen): no PSK. */
-  r_memset (zero, 0, hlen);
-  return r_hkdf_extract (hash, NULL, 0, zero, hlen, sched->early);
+  /* Early Secret = HKDF-Extract(0, PSK), or HKDF-Extract(0, 0^HashLen). */
+  return r_hkdf_extract (hash, NULL, 0, psk != NULL ? psk : zero,
+      psk != NULL ? psklen : hlen, sched->early);
+}
+
+rboolean
+r_tls13_schedule_init (RTLS13Schedule * sched, RMsgDigestType hash)
+{
+  return r_tls13_schedule_init_full (sched, hash, R_TLS_VERSION_TLS_1_3, NULL, 0);
 }
 
 rboolean
 r_tls13_schedule_init_psk (RTLS13Schedule * sched, RMsgDigestType hash,
     const ruint8 * psk, rsize psklen)
 {
-  rsize hlen = r_msg_digest_type_size (hash);
-
-  if (R_UNLIKELY (sched == NULL || psk == NULL || psklen == 0 ||
-        hlen == 0 || hlen > R_TLS13_SECRET_MAX))
-    return FALSE;
-
-  sched->hash = hash;
-  sched->hlen = hlen;
-
-  /* Early Secret = HKDF-Extract(0, PSK). */
-  return r_hkdf_extract (hash, NULL, 0, psk, psklen, sched->early);
+  return psk != NULL &&
+      r_tls13_schedule_init_full (sched, hash, R_TLS_VERSION_TLS_1_3, psk, psklen);
 }
 
 rboolean
@@ -353,7 +374,7 @@ r_tls13_binder_key (const RTLS13Schedule * sched, ruint8 * out)
 
   /* binder_key = Derive-Secret(Early, "res binder", ""). */
   return r_tls13_empty_transcript (sched->hash, emptyhash, sched->hlen) &&
-      r_tls13_derive_secret (sched->hash, sched->early,
+      r_tls13_derive_secret_full (sched->hash, sched->version, sched->early,
           R_STR_WITH_SIZE_ARGS ("res binder"), emptyhash, out);
 }
 
@@ -365,7 +386,7 @@ r_tls13_schedule_early (RTLS13Schedule * sched, const ruint8 * transcript_hash)
 
   /* client_early_traffic_secret = Derive-Secret(Early, "c e traffic",
    *   Transcript-Hash(ClientHello)). */
-  return r_tls13_derive_secret (sched->hash, sched->early,
+  return r_tls13_derive_secret_full (sched->hash, sched->version, sched->early,
       R_STR_WITH_SIZE_ARGS ("c e traffic"), transcript_hash, sched->cet);
 }
 
@@ -381,7 +402,7 @@ r_tls13_schedule_handshake (RTLS13Schedule * sched, const ruint8 * ecdhe,
 
   /* derived = Derive-Secret(Early, "derived", ""). */
   if (!r_tls13_empty_transcript (sched->hash, emptyhash, sched->hlen) ||
-      !r_tls13_derive_secret (sched->hash, sched->early,
+      !r_tls13_derive_secret_full (sched->hash, sched->version, sched->early,
           R_STR_WITH_SIZE_ARGS ("derived"), emptyhash, derived))
     return FALSE;
 
@@ -390,9 +411,9 @@ r_tls13_schedule_handshake (RTLS13Schedule * sched, const ruint8 * ecdhe,
         sched->handshake))
     return FALSE;
 
-  return r_tls13_derive_secret (sched->hash, sched->handshake,
+  return r_tls13_derive_secret_full (sched->hash, sched->version, sched->handshake,
             R_STR_WITH_SIZE_ARGS ("c hs traffic"), transcript_hash, sched->chs) &&
-         r_tls13_derive_secret (sched->hash, sched->handshake,
+         r_tls13_derive_secret_full (sched->hash, sched->version, sched->handshake,
             R_STR_WITH_SIZE_ARGS ("s hs traffic"), transcript_hash, sched->shs);
 }
 
@@ -407,7 +428,7 @@ r_tls13_schedule_master (RTLS13Schedule * sched, const ruint8 * transcript_hash)
 
   /* Master Secret = HKDF-Extract(Derive-Secret(Handshake, "derived", ""), 0). */
   if (!r_tls13_empty_transcript (sched->hash, emptyhash, sched->hlen) ||
-      !r_tls13_derive_secret (sched->hash, sched->handshake,
+      !r_tls13_derive_secret_full (sched->hash, sched->version, sched->handshake,
           R_STR_WITH_SIZE_ARGS ("derived"), emptyhash, derived))
     return FALSE;
 
@@ -416,9 +437,9 @@ r_tls13_schedule_master (RTLS13Schedule * sched, const ruint8 * transcript_hash)
         sched->master))
     return FALSE;
 
-  return r_tls13_derive_secret (sched->hash, sched->master,
+  return r_tls13_derive_secret_full (sched->hash, sched->version, sched->master,
             R_STR_WITH_SIZE_ARGS ("c ap traffic"), transcript_hash, sched->cap) &&
-         r_tls13_derive_secret (sched->hash, sched->master,
+         r_tls13_derive_secret_full (sched->hash, sched->version, sched->master,
             R_STR_WITH_SIZE_ARGS ("s ap traffic"), transcript_hash, sched->sap);
 }
 
@@ -431,13 +452,13 @@ r_tls13_schedule_resumption (RTLS13Schedule * sched,
 
   /* resumption_master_secret = Derive-Secret(Master, "res master",
    *   Transcript-Hash(ClientHello..client Finished)). */
-  return r_tls13_derive_secret (sched->hash, sched->master,
+  return r_tls13_derive_secret_full (sched->hash, sched->version, sched->master,
       R_STR_WITH_SIZE_ARGS ("res master"), transcript_hash, sched->res_master);
 }
 
 rboolean
-r_tls13_resumption_psk (RMsgDigestType hash, const ruint8 * res_master,
-    const ruint8 * nonce, rsize noncelen, ruint8 * out)
+r_tls13_resumption_psk_full (RMsgDigestType hash, RTLSVersion version,
+    const ruint8 * res_master, const ruint8 * nonce, rsize noncelen, ruint8 * out)
 {
   rsize hlen = r_msg_digest_type_size (hash);
 
@@ -446,13 +467,21 @@ r_tls13_resumption_psk (RMsgDigestType hash, const ruint8 * res_master,
 
   /* PSK = HKDF-Expand-Label(resumption_master_secret, "resumption",
    *   ticket_nonce, HashLen). */
-  return r_tls13_expand_label (hash, res_master,
+  return r_tls13_expand_label_full (hash, version, res_master,
       R_STR_WITH_SIZE_ARGS ("resumption"), nonce, noncelen, out, hlen);
 }
 
 rboolean
-r_tls13_traffic_keys (RMsgDigestType hash, const ruint8 * secret,
-    const RCryptoCipherInfo * info, RTLS13RecordKeys * out)
+r_tls13_resumption_psk (RMsgDigestType hash, const ruint8 * res_master,
+    const ruint8 * nonce, rsize noncelen, ruint8 * out)
+{
+  return r_tls13_resumption_psk_full (hash, R_TLS_VERSION_TLS_1_3, res_master,
+      nonce, noncelen, out);
+}
+
+static rboolean
+r_tls13_key_and_iv (RMsgDigestType hash, RTLSVersion version,
+    const ruint8 * secret, const RCryptoCipherInfo * info, RTLS13RecordKeys * out)
 {
   ruint8 key[32];
   rsize keylen;
@@ -464,10 +493,10 @@ r_tls13_traffic_keys (RMsgDigestType hash, const ruint8 * secret,
         info->ivsize == 0 || info->ivsize > R_TLS13_AEAD_NONCE_MAX))
     return FALSE;
 
-  if (!r_tls13_expand_label (hash, secret, R_STR_WITH_SIZE_ARGS ("key"),
-          NULL, 0, key, keylen) ||
-      !r_tls13_expand_label (hash, secret, R_STR_WITH_SIZE_ARGS ("iv"),
-          NULL, 0, out->iv, info->ivsize)) {
+  if (!r_tls13_expand_label_full (hash, version, secret,
+          R_STR_WITH_SIZE_ARGS ("key"), NULL, 0, key, keylen) ||
+      !r_tls13_expand_label_full (hash, version, secret,
+          R_STR_WITH_SIZE_ARGS ("iv"), NULL, 0, out->iv, info->ivsize)) {
     r_memclear (key, sizeof (key));
     return FALSE;
   }
@@ -479,6 +508,13 @@ r_tls13_traffic_keys (RMsgDigestType hash, const ruint8 * secret,
   out->ivlen = info->ivsize;
   out->seq = 0;
   return TRUE;
+}
+
+rboolean
+r_tls13_traffic_keys (RMsgDigestType hash, const ruint8 * secret,
+    const RCryptoCipherInfo * info, RTLS13RecordKeys * out)
+{
+  return r_tls13_key_and_iv (hash, R_TLS_VERSION_TLS_1_3, secret, info, out);
 }
 
 void
@@ -524,7 +560,7 @@ rboolean
 r_dtls13_traffic_keys (RMsgDigestType hash, const ruint8 * secret,
     const RCryptoCipherInfo * info, ruint16 epoch, RTLS13RecordKeys * out)
 {
-  if (!r_tls13_traffic_keys (hash, secret, info, out))
+  if (!r_tls13_key_and_iv (hash, R_TLS_VERSION_DTLS_1_3, secret, info, out))
     return FALSE;
 
   out->epoch = epoch;
@@ -543,7 +579,8 @@ r_dtls13_traffic_keys (RMsgDigestType hash, const ruint8 * secret,
 }
 
 rboolean
-r_tls13_traffic_update (RMsgDigestType hash, const ruint8 * secret, ruint8 * out)
+r_tls13_traffic_update_full (RMsgDigestType hash, RTLSVersion version,
+    const ruint8 * secret, ruint8 * out)
 {
   ruint8 next[R_TLS13_SECRET_MAX];
   rsize hlen = r_msg_digest_type_size (hash);
@@ -555,8 +592,8 @@ r_tls13_traffic_update (RMsgDigestType hash, const ruint8 * secret, ruint8 * out
   /* application_traffic_secret_N+1 = HKDF-Expand-Label(
    *   application_traffic_secret_N, "traffic upd", "", Hash.length). A temporary
    * keeps this correct when @out aliases @secret for an in-place advance. */
-  if (!r_tls13_expand_label (hash, secret, R_STR_WITH_SIZE_ARGS ("traffic upd"),
-        NULL, 0, next, hlen))
+  if (!r_tls13_expand_label_full (hash, version, secret,
+        R_STR_WITH_SIZE_ARGS ("traffic upd"), NULL, 0, next, hlen))
     return FALSE;
   r_memcpy (out, next, hlen);
   r_memclear (next, sizeof (next));
@@ -564,15 +601,28 @@ r_tls13_traffic_update (RMsgDigestType hash, const ruint8 * secret, ruint8 * out
 }
 
 rboolean
-r_tls13_finished_key (RMsgDigestType hash, const ruint8 * secret, ruint8 * out)
+r_tls13_traffic_update (RMsgDigestType hash, const ruint8 * secret, ruint8 * out)
+{
+  return r_tls13_traffic_update_full (hash, R_TLS_VERSION_TLS_1_3, secret, out);
+}
+
+rboolean
+r_tls13_finished_key_full (RMsgDigestType hash, RTLSVersion version,
+    const ruint8 * secret, ruint8 * out)
 {
   rsize hlen = r_msg_digest_type_size (hash);
 
   if (R_UNLIKELY (secret == NULL || out == NULL || hlen == 0))
     return FALSE;
 
-  return r_tls13_expand_label (hash, secret, R_STR_WITH_SIZE_ARGS ("finished"),
-      NULL, 0, out, hlen);
+  return r_tls13_expand_label_full (hash, version, secret,
+      R_STR_WITH_SIZE_ARGS ("finished"), NULL, 0, out, hlen);
+}
+
+rboolean
+r_tls13_finished_key (RMsgDigestType hash, const ruint8 * secret, ruint8 * out)
+{
+  return r_tls13_finished_key_full (hash, R_TLS_VERSION_TLS_1_3, secret, out);
 }
 
 rboolean
