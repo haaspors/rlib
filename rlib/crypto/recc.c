@@ -612,6 +612,7 @@ r_ecc_priv_key_export_with_algo_oid (const RCryptoKey * key,
     r_asn1_bin_encoder_end_constructed (enc);
   }
 
+  r_memclear_secure (ecprivkey_der, ecprivkey_der_size);
   r_free (ecprivkey_der);
   return ret;
 }

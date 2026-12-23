@@ -1431,6 +1431,92 @@ roundtrip_priv_pem (const RCryptoKey * orig, RPemType expected_type)
   return decoded;
 }
 
+static RCryptoKey *
+r_test_pem_get_key (const rchar * pem, rsize size)
+{
+  RPemParser * parser;
+  RPemBlock * block;
+  RCryptoKey * key;
+
+  r_assert_cmpptr ((parser = r_pem_parser_new (pem, size)), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert_cmpptr ((key = r_pem_block_get_key (block, NULL, 0)), !=, NULL);
+  r_pem_block_unref (block);
+  r_pem_parser_unref (parser);
+
+  return key;
+}
+
+/* Each of these keys ends with a secret, so its last bytes, and the last
+ * characters of the base64, must not be left in anything that is freed. */
+static const struct { const rchar * pem; rsize size; } r_test_pem_secrets[] = {
+  { pem_rsa_privkey, sizeof (pem_rsa_privkey) },
+  { pem_dsa_privkey, sizeof (pem_dsa_privkey) },
+  { pem_dh_pkcs8, sizeof (pem_dh_pkcs8) },
+};
+
+RTEST_LOOP (rcryptopem, written_privkey_wiped, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_secrets))
+{
+  RPemParser * parser;
+  RPemBlock * block;
+  RCryptoKey * key;
+  rchar * expected, * pem, * b64, small[64];
+  ruint8 * der;
+  rsize dersize, b64size;
+
+  key = r_test_pem_get_key (r_test_pem_secrets[__i].pem, r_test_pem_secrets[__i].size);
+  r_assert_cmpptr ((expected = r_pem_write_private_key_dup (key, 0, NULL)), !=, NULL);
+  r_assert_cmpptr ((parser = r_pem_parser_new (expected, r_strlen (expected))), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert_cmpptr ((der = r_pem_block_decode_base64 (block, &dersize)), !=, NULL);
+  r_assert_cmpptr ((b64 = r_pem_block_get_base64 (block, NULL)), !=, NULL);
+  b64size = r_strlen (r_str_strip (b64, "\n"));
+  r_assert_cmpuint (dersize, >, 16);
+  r_assert_cmpuint (b64size, >, 16);
+
+  r_wipe_witness_install ();
+  pem = r_pem_write_private_key_dup (key, 0, NULL);
+  r_assert (!r_pem_write_private_key (key, small, sizeof (small), 0, NULL));
+  r_wipe_witness_uninstall ();
+
+  r_assert_cmpstr (pem, ==, expected);
+  r_assert (!r_wipe_witness_freed_contains (der + dersize - 16, 16));
+  r_assert (!r_wipe_witness_freed_contains ((const ruint8 *) b64 + b64size - 16, 16));
+
+  r_free (pem);
+  r_free (b64);
+  r_free (der);
+  r_free (expected);
+  r_pem_block_unref (block);
+  r_pem_parser_unref (parser);
+  r_crypto_key_unref (key);
+}
+RTEST_END;
+
+RTEST (rcryptopem, exported_ec_privkey_wiped, RTEST_FAST)
+{
+  RCryptoKey * key;
+  RAsn1BinEncoder * enc;
+  RBuffer * buf;
+  const ruint8 * scalar = NULL;
+  rsize size = 0;
+
+  key = r_test_pem_get_key (pem_ec_p256_pkcs8, sizeof (pem_ec_p256_pkcs8));
+  r_assert (r_ecc_priv_key_get_scalar (key, &scalar, &size));
+
+  r_wipe_witness_install ();
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_crypto_key_to_asn1 (key, enc), ==, R_CRYPTO_OK);
+  r_assert_cmpint (r_asn1_bin_encoder_get_buffer (enc, &buf), ==, R_ASN1_ENCODER_OK);
+  r_asn1_bin_encoder_unref (enc);
+  r_buffer_unref (buf);
+  r_wipe_witness_uninstall ();
+
+  r_assert (!r_wipe_witness_freed_contains (scalar, size));
+  r_crypto_key_unref (key);
+}
+RTEST_END;
+
 RTEST (rcryptopem, rsa_privkey_writer_roundtrip, RTEST_FAST)
 {
   /* Build a 1024-bit RSA private key, write it as PEM, parse it back,

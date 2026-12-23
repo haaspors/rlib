@@ -22,6 +22,9 @@
 #include <rlib/rstr.h>
 #include <rlib/rtime.h>
 
+/* What is encoded may be a private key */
+static const RMemAllocationParams g__r_asn1_bin_encoder_params = { R_MEM_FLAG_SECURE, 0, 0, 0 };
+
 static void
 r_asn1_bin_encoder_free (RAsn1BinEncoder * enc)
 {
@@ -115,7 +118,7 @@ r_asn1_bin_encoder_map (RAsn1BinEncoder * enc, rsize size)
   ruint8 * ret = NULL;
 
   if (enc->offset + size > r_buffer_get_size (enc->buf)) {
-    RMem * mem = r_mem_allocator_alloc_full (NULL, MAX (size, 4096), NULL);
+    RMem * mem = r_mem_allocator_alloc_full (NULL, MAX (size, 4096), &g__r_asn1_bin_encoder_params);
     if (mem != NULL) {
       if (r_buffer_mem_append (enc->buf, mem)) {
         if (r_buffer_map_byte_range (enc->buf, enc->offset, (rssize)size, &enc->info, R_MEM_MAP_WRITE))
@@ -162,7 +165,7 @@ r_asn1_bin_encoder_begin_constructed (RAsn1BinEncoder * enc, ruint8 id, rsize si
     if ((buf = r_buffer_new ()) == NULL)
       return R_ASN1_ENCODER_OOM;
     if (sizehint > 0) {
-      RMem * mem = r_mem_allocator_alloc_full (NULL, sizehint, NULL);
+      RMem * mem = r_mem_allocator_alloc_full (NULL, sizehint, &g__r_asn1_bin_encoder_params);
       if (mem != NULL) {
         r_buffer_mem_append (buf, mem);
         r_mem_unref (mem);
