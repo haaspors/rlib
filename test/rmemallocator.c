@@ -13,6 +13,12 @@ RTEST (rmemallocator, default, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rmemallocator, find_unknown, RTEST_FAST)
+{
+  r_assert_cmpptr (r_mem_allocator_find ("no such allocator"), ==, NULL);
+}
+RTEST_END;
+
 RTEST (rmemallocator, alloc, RTEST_FAST)
 {
   RMemAllocator * a;

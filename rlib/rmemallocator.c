@@ -268,7 +268,7 @@ RMemAllocator *
 r_mem_allocator_find (const rchar * name)
 {
   rsize i;
-  for (i = 0; i < g__r_mem_allocator_size; i++) {
+  for (i = 0; i < g__r_mem_allocator_idx; i++) {
     if (r_str_equals (g__r_mem_allocator[i]->mem_type, name))
       return r_mem_allocator_ref (g__r_mem_allocator[i]);
   }
