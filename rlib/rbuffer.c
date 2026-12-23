@@ -527,15 +527,21 @@ r_buffer_merge_takev (RBuffer * a, va_list args)
         a->mem_count += from->mem_count;
         from->mem_count = 0;
       } else {
-        ruint count = a->mem_count + from->mem_count;
-        RMem ** mems = r_alloca (count * sizeof (RMem *));
+        RMem * mems[2 * R_BUFFER_MAX_MEM], * mem;
 
         r_memcpy (&mems[           0], a->mem,    a->mem_count * sizeof (RMem *));
         r_memcpy (&mems[a->mem_count], from->mem, from->mem_count * sizeof (RMem *));
 
-        if (!r_buffer_mem_replace_all (a, r_mem_take_array (NULL, mems, count))) {
-          /* WARNING ... */
+        if ((mem = r_mem_merge_array (NULL, mems, a->mem_count + from->mem_count)) == NULL) {
+          do {
+            r_buffer_unref (from);
+          } while ((from = va_arg (args, RBuffer *)) != NULL);
+          r_buffer_unref (a);
+          return NULL;
         }
+
+        r_buffer_mem_clear (a);
+        a->mem[a->mem_count++] = mem;
       }
 
       r_buffer_unref (from);
@@ -549,34 +555,40 @@ RBuffer *
 r_buffer_merge_take_array (RBuffer ** arr, ruint count)
 {
   RBuffer * ret;
+  ruint i;
 
   if ((ret = r_buffer_new ()) != NULL) {
-    ruint mem_count, i;
-    RMem ** mems, ** ptr;
+    ruint mem_count;
+
     for (i = 0, mem_count = 0; i < count; i++)
       mem_count += arr[i]->mem_count;
 
-    mems = r_alloca (mem_count * sizeof (RMem *));
-    for (i = 0, ptr = mems; i < count; i++) {
-      r_memcpy (ptr, arr[i]->mem, arr[i]->mem_count * sizeof (RMem *));
-      ptr += arr[i]->mem_count;
-      arr[i]->mem_count = 0;
-      r_buffer_unref (arr[i]);
-    }
-
     if (mem_count >= R_BUFFER_MAX_MEM / 2) {
-      RMem * mem;
-      if ((mem = r_mem_take_array (NULL, mems, mem_count)) != NULL) {
-        r_buffer_mem_append (ret, mem);
+      RMem ** mems, ** ptr;
+
+      mems = r_alloca (mem_count * sizeof (RMem *));
+      for (i = 0, ptr = mems; i < count; i++) {
+        r_memcpy (ptr, arr[i]->mem, arr[i]->mem_count * sizeof (RMem *));
+        ptr += arr[i]->mem_count;
+      }
+
+      if ((ret->mem[0] = r_mem_merge_array (NULL, mems, mem_count)) != NULL) {
+        ret->mem_count = 1;
       } else {
         r_buffer_unref (ret);
         ret = NULL;
       }
     } else {
-      r_memcpy (ret->mem, mems, mem_count * sizeof (RMem *));
-      ret->mem_count = mem_count;
+      for (i = 0; i < count; i++) {
+        r_memcpy (&ret->mem[ret->mem_count], arr[i]->mem, arr[i]->mem_count * sizeof (RMem *));
+        ret->mem_count += arr[i]->mem_count;
+        arr[i]->mem_count = 0;
+      }
     }
   }
+
+  for (i = 0; i < count; i++)
+    r_buffer_unref (arr[i]);
 
   return ret;
 }

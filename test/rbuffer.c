@@ -724,6 +724,71 @@ RTEST (rbuffer, merge_take, RTEST_FAST)
 }
 RTEST_END;
 
+static RBuffer *
+r_test_buffer_new_bytes (const ruint8 * data, ruint count)
+{
+  RBuffer * ret;
+  RMem * mem;
+  ruint i;
+
+  r_assert_cmpptr ((ret = r_buffer_new ()), !=, NULL);
+  for (i = 0; i < count; i++) {
+    r_assert_cmpptr ((mem = r_mem_new_take (R_MEM_FLAG_NONE, r_memdup (&data[i], 1), 1, 1, 0)), !=, NULL);
+    r_assert (r_buffer_mem_append (ret, mem));
+    r_mem_unref (mem);
+  }
+
+  return ret;
+}
+
+RTEST (rbuffer, merge_take_overflow, RTEST_FAST)
+{
+  RBuffer * a, * b, * c, * merged;
+  ruint8 data[60];
+  ruint i;
+
+  for (i = 0; i < sizeof (data); i++)
+    data[i] = (ruint8)i;
+
+  /* a and b have too many segments for one buffer, c is moved as it is */
+  a = r_test_buffer_new_bytes (&data[0], 20);
+  b = r_test_buffer_new_bytes (&data[20], 20);
+  c = r_test_buffer_new_bytes (&data[40], 20);
+
+  r_assert_cmpptr ((merged = r_buffer_merge_take (a, b, c, NULL)), !=, NULL);
+  r_assert_cmpuint (r_buffer_mem_count (merged), ==, 1 + 20);
+  r_assert_cmpbufmem (merged, 0, -1, ==, data, sizeof (data));
+  r_buffer_unref (merged);
+}
+RTEST_END;
+
+RTEST (rbuffer, merge_take_array, RTEST_FAST)
+{
+  RBuffer * arr[3], * merged;
+  ruint8 data[60];
+  ruint i;
+
+  for (i = 0; i < sizeof (data); i++)
+    data[i] = (ruint8)i;
+
+  /* few segments are moved */
+  for (i = 0; i < 3; i++)
+    arr[i] = r_test_buffer_new_bytes (&data[i * 5], 5);
+  r_assert_cmpptr ((merged = r_buffer_merge_take_array (arr, 3)), !=, NULL);
+  r_assert_cmpuint (r_buffer_mem_count (merged), ==, 15);
+  r_assert_cmpbufmem (merged, 0, -1, ==, data, 15);
+  r_buffer_unref (merged);
+
+  /* many are copied into one */
+  for (i = 0; i < 3; i++)
+    arr[i] = r_test_buffer_new_bytes (&data[i * 20], 20);
+  r_assert_cmpptr ((merged = r_buffer_merge_take_array (arr, 3)), !=, NULL);
+  r_assert_cmpuint (r_buffer_mem_count (merged), ==, 1);
+  r_assert_cmpbufmem (merged, 0, -1, ==, data, sizeof (data));
+  r_buffer_unref (merged);
+}
+RTEST_END;
+
 RTEST (rbuffer, resize, RTEST_FAST)
 {
   RBuffer * buf;
@@ -1360,6 +1425,63 @@ r_test_oom_replace_near_end (RBuffer * buf)
   return r_test_oom_replace_in_segment (buf, R_TEST_OOM_SEGMENTS - 2);
 }
 
+/* Three buffers with a third of the bytes each, in segments of @segsize. */
+static rboolean
+r_test_oom_split (RBuffer * buf, rsize segsize, RBuffer * out[3])
+{
+  ruint8 data[R_TEST_OOM_SIZE];
+  const rsize part = sizeof (data) / 3;
+  rsize i, j;
+
+  r_buffer_extract (buf, 0, data, sizeof (data));
+  for (i = 0; i < 3; i++) {
+    if ((out[i] = r_buffer_new ()) == NULL)
+      goto error;
+
+    for (j = 0; j < part; j += segsize) {
+      RMem * mem;
+
+      if ((mem = r_mem_new_take (R_MEM_FLAG_NONE,
+              r_memdup (&data[i * part + j], segsize), segsize, segsize, 0)) == NULL) {
+        r_buffer_unref (out[i]);
+        goto error;
+      }
+      r_buffer_mem_append (out[i], mem);
+      r_mem_unref (mem);
+    }
+  }
+
+  return TRUE;
+error:
+  while (i > 0)
+    r_buffer_unref (out[--i]);
+  return FALSE;
+}
+
+static RBuffer *
+r_test_oom_merge_take (RBuffer * buf)
+{
+  RBuffer * in[3];
+
+  return r_test_oom_split (buf, 1, in) ? r_buffer_merge_take (in[0], in[1], in[2], NULL) : NULL;
+}
+
+static RBuffer *
+r_test_oom_merge_take_array (RBuffer * buf)
+{
+  RBuffer * in[3];
+
+  return r_test_oom_split (buf, 1, in) ? r_buffer_merge_take_array (in, 3) : NULL;
+}
+
+static RBuffer *
+r_test_oom_merge_take_array_few (RBuffer * buf)
+{
+  RBuffer * in[3];
+
+  return r_test_oom_split (buf, 16, in) ? r_buffer_merge_take_array (in, 3) : NULL;
+}
+
 static const RTestOomFunc g__test_oom_funcs[] = {
   r_test_oom_new_alloc,
   r_test_oom_new_dup,
@@ -1368,6 +1490,9 @@ static const RTestOomFunc g__test_oom_funcs[] = {
   r_test_oom_map,
   r_test_oom_replace_first,
   r_test_oom_replace_near_end,
+  r_test_oom_merge_take,
+  r_test_oom_merge_take_array,
+  r_test_oom_merge_take_array_few,
 };
 
 static const rboolean g__test_oom_onces[] = { FALSE, TRUE };
