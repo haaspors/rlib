@@ -1,5 +1,6 @@
 #include <rlib/rrtc.h>
 #include <rlib/rcrypto.h>
+#include <rlib/rnet.h>
 #include "failprng.h"
 
 static const rchar pemcert[] =
@@ -555,6 +556,154 @@ RTEST (rrtc, secrets_are_not_logged, RTEST_FAST)
   r_rtc_ice_transport_unref (ice);
   r_rtc_session_unref (session);
   r_prng_unref (prng);
+}
+RTEST_END;
+
+/* A DTLS transport, and a DTLS 1.3 client of our own at the other end of ICE. */
+typedef struct {
+  RPrng * prng;
+  RClock * clock;
+  REvLoop * loop;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RRtcIceTransport * a, * b;
+  RRtcSession * session;
+  RRtcCryptoTransport * dtls, * raw;
+  RRtcRtpReceiver * recv;
+  RTLSClient * client;
+  RQueue in;                    /* what has come for the client */
+  ruint ready;
+  rboolean done;
+} TestDtls13Peer;
+
+static void
+test_dtls13_peer_ready (rpointer data, rpointer ctx)
+{
+  (void) ctx;
+  ((TestDtls13Peer *) data)->ready++;
+}
+
+static void
+test_dtls13_client_done (rpointer data, rpointer client)
+{
+  (void) client;
+  ((TestDtls13Peer *) data)->done = TRUE;
+}
+
+static rboolean
+test_dtls13_client_out (rpointer data, RBuffer * buf, rpointer client)
+{
+  (void) client;
+  return r_rtc_crypto_transport_send (((TestDtls13Peer *) data)->raw, buf) == R_RTC_OK;
+}
+
+static rboolean
+test_dtls13_client_appdata (rpointer data, RBuffer * buf, rpointer client)
+{
+  (void) data; (void) buf; (void) client;
+  return TRUE;
+}
+
+static void
+test_dtls13_client_packet (rpointer data, RBuffer * buf, rpointer ctx)
+{
+  (void) ctx;
+  r_assert_cmpptr (r_queue_push (&((TestDtls13Peer *) data)->in, r_buffer_ref (buf)), !=, NULL);
+}
+
+static void
+test_dtls13_peer_setup (TestDtls13Peer * peer, RRtcCryptoRole role, RRtcEventCb ready)
+{
+  static const RTLSCallbacks clicbs = {
+    NULL, test_dtls13_client_done, test_dtls13_client_out,
+    test_dtls13_client_appdata, NULL, NULL, NULL, NULL,
+  };
+  const RRtcRtpReceiverCallbacks cbs = {
+    ready, test_dtls_peer_noop, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf,
+  };
+  RRtcRtpParameters * params;
+
+  r_memset (peer, 0, sizeof (*peer));
+  r_queue_init (&peer->in);
+  r_assert_cmpptr ((peer->prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((peer->clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((peer->loop = r_ev_loop_new_full (peer->clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((peer->cert = r_pem_parse_cert_from_data (R_STR_WITH_SIZE_ARGS (pemcert))), !=, NULL);
+  r_assert_cmpptr ((peer->pk = r_pem_parse_key_from_data (R_STR_WITH_SIZE_ARGS (pempk), NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_rtc_ice_transport_create_fake_pair (&peer->a, &peer->b), ==, R_RTC_OK);
+  r_assert_cmpptr ((peer->session = r_rtc_session_new (peer->prng)), !=, NULL);
+  r_assert_cmpptr ((peer->raw = r_rtc_session_create_raw_transport (peer->session, peer->b)), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (peer->raw,
+        test_dtls13_client_packet, peer, NULL), ==, R_RTC_OK);
+
+  r_assert_cmpptr ((peer->dtls = r_rtc_session_create_dtls_transport (peer->session, peer->a,
+          role, peer->cert, peer->pk)), !=, NULL);
+  r_assert_cmpptr ((peer->recv = r_rtc_session_create_rtp_receiver (peer->session,
+          R_STR_WITH_SIZE_ARGS ("audio"), &cbs, peer, NULL, peer->dtls, peer->dtls)), !=, NULL);
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new (R_STR_WITH_SIZE_ARGS ("audio"))), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (peer->recv, params, peer->loop), ==, R_RTC_OK);
+  r_rtc_rtp_parameters_unref (params);
+
+  if (role == R_RTC_CRYPTO_ROLE_SERVER) {
+    r_assert_cmpptr ((peer->client = r_tls_client_new (&clicbs, peer, NULL)), !=, NULL);
+    r_assert_cmpint (r_tls_client_start (peer->client, peer->loop, peer->prng, R_TLS_VERSION_DTLS_1_3),
+        ==, R_TLS_ERROR_OK);
+  }
+}
+
+static void
+test_dtls13_peer_pump (TestDtls13Peer * peer)
+{
+  RBuffer * buf;
+
+  while ((buf = r_queue_pop (&peer->in)) != NULL) {
+    r_assert (r_tls_client_incoming_data (peer->client, buf));
+    r_buffer_unref (buf);
+  }
+}
+
+static void
+test_dtls13_peer_drop (TestDtls13Peer * peer)
+{
+  r_assert_cmpint (r_rtc_rtp_receiver_stop (peer->recv), ==, R_RTC_OK);
+  r_rtc_rtp_receiver_unref (peer->recv);
+  r_rtc_crypto_transport_unref (peer->dtls);
+  r_rtc_session_unref (peer->session);
+  r_rtc_ice_transport_unref (peer->a);
+  peer->recv = NULL;
+}
+
+static void
+test_dtls13_peer_teardown (TestDtls13Peer * peer)
+{
+  if (peer->recv != NULL)
+    test_dtls13_peer_drop (peer);
+  if (peer->client != NULL)
+    r_tls_client_unref (peer->client);
+  r_queue_clear (&peer->in, r_buffer_unref);
+  r_rtc_crypto_transport_unref (peer->raw);
+  r_rtc_ice_transport_unref (peer->b);
+  r_crypto_key_unref (peer->pk);
+  r_crypto_cert_unref (peer->cert);
+  r_ev_loop_unref (peer->loop);
+  r_clock_unref (peer->clock);
+  r_prng_unref (peer->prng);
+}
+
+/* The records of DTLS 1.3 reach the server, and SRTP comes up. */
+RTEST (rrtc, dtls13_client, RTEST_FAST)
+{
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, test_dtls13_peer_ready);
+  test_dtls13_peer_pump (&peer);
+
+  r_assert (peer.done);
+  r_assert_cmphex (r_tls_client_get_version (peer.client), ==, R_TLS_VERSION_DTLS_1_3);
+  r_assert_cmphex (r_tls_client_get_dtls_srtp_profile (peer.client), ==,
+      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80);
+  r_assert_cmpuint (peer.ready, ==, 1);
+  test_dtls13_peer_teardown (&peer);
 }
 RTEST_END;
 
