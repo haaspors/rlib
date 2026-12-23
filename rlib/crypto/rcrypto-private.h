@@ -86,6 +86,9 @@ struct RCryptoCert {
   RCryptoCertExportAsn1 export;
 };
 
+/* A digest that goes on from where md is. */
+R_API_HIDDEN RMsgDigest * r_msg_digest_dup (const RMsgDigest * md);
+
 R_API_HIDDEN void r_crypto_key_destroy (RCryptoKey * key);
 /* A DSA private key from its domain parameters and x alone; y is computed.
  * Returns NULL unless x is in [1, q-1]. */

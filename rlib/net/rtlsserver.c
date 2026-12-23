@@ -1740,8 +1740,9 @@ r_tls_server_create_session_ticket13 (RTLSServer * server,
 }
 
 /* Compute the pre_shared_key binder over the truncated ClientHello (RFC 8446
- * 4.2.11.2): a fresh transcript from the handshake-message start up to the
- * binders-list length field, with the given PSK's binder key. */
+ * 4.2.11.2): the transcript up to the binders-list length field, which starts
+ * with this message unless a HelloRetryRequest came before it, with the given
+ * PSK's binder key. */
 static rboolean
 r_tls_server_psk_binder (RTLSServer * server, const RTLSHelloExt * psk,
     const ruint8 * chstart, ruint8 * out)
@@ -1755,7 +1756,8 @@ r_tls_server_psk_binder (RTLSServer * server, const RTLSHelloExt * psk,
     return FALSE;
 
   if (!r_dtls13_binder_hash (server->cs13_hash,
-        r_tls_version_is_dtls (server->version), chstart, binders, bhash))
+        r_tls_version_is_dtls (server->version),
+        server->hrr_sent ? server->hshash : NULL, chstart, binders, bhash))
     return FALSE;
 
   ok = r_tls13_schedule_init_psk (&sched, server->cs13_hash,
@@ -1857,13 +1859,14 @@ r_tls_server_try_resume13 (RTLSServer * server)
   server->selected_identity13 = 0;
 
   /* 0-RTT is accepted only for the first identity (this cut offers one), only
-   * when configured (max_early_data13) and offered (early_data extension), only
-   * when the reported ticket age is fresh, and only when this exact ClientHello
-   * has not already been accepted -- the strike register on the shared ticket
-   * store rejects a replayed 0-RTT flight (RFC 8446 8). */
+   * when configured (max_early_data13) and offered (early_data extension), not
+   * after a HelloRetryRequest, only when the reported ticket age is fresh, and
+   * only when this exact ClientHello has not already been accepted -- the strike
+   * register on the shared ticket store rejects a replayed 0-RTT flight
+   * (RFC 8446 8). */
   {
     RTLSHelloExt ed = R_TLS_HELLO_EXT_INIT;
-    if (server->max_early_data13 > 0 &&
+    if (server->max_early_data13 > 0 && !server->hrr_sent &&
         r_tls_server_find_ext (server, R_TLS_EXT_TYPE_EARLY_DATA, &ed) &&
         r_tls_server_early_data_fresh (ident.age, age_add, issued, now) &&
         r_tls_session_ticket_keys_strike (server->ticket_keys, binder, binderlen,
@@ -1984,8 +1987,9 @@ r_tls_server_nego_hello13 (RTLSServer * server)
 
   /* Session resumption via pre_shared_key (psk_dhe_ke): accept the ticket and
    * validate the binder, or decline (NOT_NEEDED) for a full handshake. A fatal
-   * error (bad binder on a valid ticket) aborts. */
-  {
+   * error (bad binder on a valid ticket) aborts. If a HelloRetryRequest follows
+   * it is up to the ClientHello that answers it. */
+  if (server->ks_peer_pub != NULL) {
     RTLSError rr = r_tls_server_try_resume13 (server);
     if (rr != R_TLS_ERROR_OK && rr != R_TLS_ERROR_NOT_NEEDED)
       return rr;
@@ -2237,11 +2241,13 @@ r_tls_server_write_hrr (RTLSServer * server)
 }
 
 /* Validate the second ClientHello after a HelloRetryRequest: it must echo our
- * cookie and now carry a key_share for the group we asked for. */
+ * cookie and now carry a key_share for the group we asked for. It may offer a
+ * ticket, with a new binder. */
 static RTLSError
 r_tls_server_nego_hello13_retry (RTLSServer * server)
 {
   RTLSHelloExt ck = R_TLS_HELLO_EXT_INIT;
+  RTLSError r;
 
   if (server->cookielen > 0) {
     const ruint8 * cookie;
@@ -2258,6 +2264,8 @@ r_tls_server_nego_hello13_retry (RTLSServer * server)
   if (server->ks_peer_pub == NULL)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;   /* still no usable share: no second HRR */
 
+  if ((r = r_tls_server_try_resume13 (server)) != R_TLS_ERROR_NOT_NEEDED)
+    return r;
   return R_TLS_ERROR_OK;
 }
 
@@ -4651,14 +4659,15 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
       /* DTLS 1.3: protected records use the unified header (001 fixed bits in
        * the first byte); the epoch-0 ClientHello before read keys exist is a
        * plaintext DTLSPlaintext that passes through to the state handler. */
-      if (server->rk_read.cipher != NULL &&
-          r_dtls13_is_unified_hdr ((ruint8) parser.content)) {
+      if (r_dtls13_is_unified_hdr ((ruint8) parser.content)) {
         /* Select the read key by the header's epoch bits: the current epoch, or
          * the one just superseded so records still in flight under it keep
          * decrypting after a KeyUpdate (RFC 9147 6.1). A record for the epoch we
          * are about to install is buffered for replay (4.2.1); anything else we
          * cannot key. */
         RTLS13RecordKeys * rk;
+        if (server->rk_read.cipher == NULL)
+          continue;     /* early data ahead of a HelloRetryRequest's answer */
         if (parser.epoch == (server->rk_read.epoch & 0x03)) {
           rk = &server->rk_read;
         } else if (server->rk_read_prev.cipher != NULL &&

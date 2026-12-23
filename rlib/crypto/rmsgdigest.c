@@ -219,6 +219,29 @@ r_msg_digest_squeeze (RMsgDigest * md, ruint8 * data, rsize size)
   return md->ops->squeeze (R_MSG_DIGEST_STATE (md), data, size);
 }
 
+/* dst is mdsize bytes, zeroed. */
+static rboolean
+r_msg_digest_copy (RMsgDigest * dst, const RMsgDigest * md)
+{
+  r_memcpy (dst, md, R_MSG_DIGEST_HDR_SIZE);
+  if (md->ops->copy != NULL)
+    return md->ops->copy (R_MSG_DIGEST_STATE (dst), R_MSG_DIGEST_STATE (md));
+  r_memcpy (R_MSG_DIGEST_STATE (dst), R_MSG_DIGEST_STATE (md), md->ops->statesize);
+  return TRUE;
+}
+
+RMsgDigest *
+r_msg_digest_dup (const RMsgDigest * md)
+{
+  RMsgDigest * ret;
+
+  if ((ret = r_malloc0 (md->mdsize)) != NULL && !r_msg_digest_copy (ret, md)) {
+    r_msg_digest_free (ret);
+    ret = NULL;
+  }
+  return ret;
+}
+
 rboolean
 r_msg_digest_get_data (const RMsgDigest * md, ruint8 * data, rsize size, rsize * out)
 {
@@ -229,21 +252,11 @@ r_msg_digest_get_data (const RMsgDigest * md, ruint8 * data, rsize size, rsize *
 
   if (!md->is_final) {
     RMsgDigest * h = (RMsgDigest *) r_alloca0 (md->mdsize);
-    rboolean ret = FALSE;
+    rboolean ret;
 
     /* Finalise a duplicate so the caller can keep updating md. */
-    r_memcpy (h, md, R_MSG_DIGEST_HDR_SIZE);
-    if (md->ops->copy != NULL) {
-      ret = md->ops->copy (R_MSG_DIGEST_STATE (h), R_MSG_DIGEST_STATE (md));
-    } else {
-      r_memcpy (R_MSG_DIGEST_STATE (h), R_MSG_DIGEST_STATE (md), md->ops->statesize);
-      ret = TRUE;
-    }
-
-    if (ret && r_msg_digest_finish (h))
-      ret = md->ops->get (R_MSG_DIGEST_STATE (h), data, size, out);
-    else
-      ret = FALSE;
+    ret = r_msg_digest_copy (h, md) && r_msg_digest_finish (h) &&
+      md->ops->get (R_MSG_DIGEST_STATE (h), data, size, out);
 
     if (md->ops->clear != NULL)
       md->ops->clear (R_MSG_DIGEST_STATE (h));

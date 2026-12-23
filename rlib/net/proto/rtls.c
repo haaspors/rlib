@@ -1149,7 +1149,7 @@ r_dtls13_rtx_ack (RDtls13Rtx * rtx, const ruint8 * ack, rsize acklen)
 }
 
 rboolean
-r_dtls13_binder_hash (RMsgDigestType hash, rboolean dtls,
+r_dtls13_binder_hash (RMsgDigestType hash, rboolean dtls, const RMsgDigest * prior,
     const ruint8 * chstart, const ruint8 * binders, ruint8 * bhash)
 {
   RMsgDigest * md;
@@ -1160,7 +1160,7 @@ r_dtls13_binder_hash (RMsgDigestType hash, rboolean dtls,
       (dtls && RPOINTER_TO_SIZE (binders) - RPOINTER_TO_SIZE (chstart) <
           R_DTLS_HS_HDR_SIZE))
     return FALSE;
-  if ((md = r_msg_digest_new (hash)) == NULL)
+  if ((md = prior != NULL ? r_msg_digest_dup (prior) : r_msg_digest_new (hash)) == NULL)
     return FALSE;
   if (dtls) {
     /* DTLS 1.3 hashes the TLS-shaped header (type + length) and the body, but
