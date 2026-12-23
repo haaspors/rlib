@@ -1934,6 +1934,40 @@ decline:
   return R_TLS_ERROR_NOT_NEEDED;
 }
 
+/* The suite for 1.3, or R_TLS_CS_NONE: by our order if the application prefers any
+ * of them, otherwise the first the client offered that we support. */
+static RTLSCipherSuite
+r_tls_server_choose_cipher_suite13 (RTLSServer * server)
+{
+  RTLSCipherSuite want[128];
+  rsize n = R_N_ELEMENTS (want), i;
+  ruint16 ncs, c;
+  rboolean named = FALSE;
+
+  if (server->cb.preferred_cipher_suites == NULL ||
+      !server->cb.preferred_cipher_suites (server->userdata, server->version, want, &n))
+    n = 0;
+  for (i = 0; i < n; i++) {
+    if (!r_tls13_cipher_suite_is_known (want[i]))
+      continue;
+    named = TRUE;
+    if (r_tls13_cipher_suite_is_supported (want[i]) &&
+        r_tls_hello_msg_has_cipher_suite (&server->hello, want[i]))
+      return want[i];
+  }
+  if (named)
+    return R_TLS_CS_NONE;
+
+  ncs = (ruint16) (server->hello.cslen / sizeof (ruint16));
+  for (c = 0; c < ncs; c++) {
+    RTLSCipherSuite cs =
+        (RTLSCipherSuite) r_load_be16 (server->hello.cs + c * sizeof (ruint16));
+    if (r_tls13_cipher_suite_is_supported (cs))
+      return cs;
+  }
+  return R_TLS_CS_NONE;
+}
+
 /* Detect and negotiate TLS 1.3 from the parsed ClientHello. Returns
  * R_TLS_ERROR_NOT_NEEDED when 1.3 is not selected, so the caller falls through
  * to the <=1.2 negotiation; otherwise it commits to 1.3 (or fails). */
@@ -1942,9 +1976,8 @@ r_tls_server_nego_hello13 (RTLSServer * server)
 {
   RTLSHelloExt sv = R_TLS_HELLO_EXT_INIT, ks = R_TLS_HELLO_EXT_INIT, sa = R_TLS_HELLO_EXT_INIT;
   RTLSKeyShareEntry entry = R_TLS_KEY_SHARE_ENTRY_INIT;
-  RTLSCipherSuite cs13 = R_TLS_CS_NONE;
+  RTLSCipherSuite cs13;
   RTLSError r;
-  ruint16 i, ncs;
 
   if (!r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SUPPORTED_VERSIONS, &sv) ||
       !r_tls_hello_ext_supported_versions_contains (&sv,
@@ -1956,16 +1989,7 @@ r_tls_server_nego_hello13 (RTLSServer * server)
   if (R_UNLIKELY (server->privkey == NULL || server->cert == NULL))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
-  /* Cipher suite: the first 1.3 suite the client offered that we support. */
-  ncs = (ruint16) (server->hello.cslen / sizeof (ruint16));
-  for (i = 0; i < ncs; i++) {
-    RTLSCipherSuite c =
-        (RTLSCipherSuite) r_load_be16 (server->hello.cs + i * sizeof (ruint16));
-    if (r_tls13_cipher_suite_is_supported (c)) {
-      cs13 = c;
-      break;
-    }
-  }
+  cs13 = r_tls_server_choose_cipher_suite13 (server);
   /* The 1.3 suites carry a table entry (key_exchange NULL, the AEAD cipher and
    * the HKDF/transcript hash); record it as the negotiated suite so the public
    * accessors report it, and take the cipher and hash from it. */

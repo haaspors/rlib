@@ -183,7 +183,8 @@ R_API rboolean r_http_server_set_vhost_client_trust_store (RHttpServer * server,
  *
  * @p suites is copied (@p count entries). The negotiated suite is the server's
  * first preference the client also offers and that the vhost's certificate key
- * supports; an empty intersection fails the handshake. Pass @c NULL / @c 0 to
+ * supports; an empty intersection fails the handshake. A list that names no TLS
+ * 1.3 suite leaves the choice in 1.3 at its defaults. Pass @c NULL / @c 0 to
  * clear it and fall back to the library defaults. @return @c FALSE if @p host is
  * unknown (or on allocation failure).
  */
