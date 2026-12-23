@@ -480,6 +480,27 @@ r_test_tls_loopback_pump (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
   }
 }
 
+static void
+r_test_tls_set_client_cert (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    const rchar * certpem, const rchar * keypem)
+{
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (certpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (keypem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_cert (fixture->client, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+}
+
+static rboolean
+r_test_tls_deliver_buffer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server, RBuffer * buf)
+{
+  return server ? r_tls_server_incoming_data (fixture->server, buf) :
+      r_tls_client_incoming_data (fixture->client, buf);
+}
+
 /* Deliver a batch of out records with the encrypted (unified-header) ones
  * reversed, keeping the plaintext epoch-0 records (e.g. ServerHello) ahead of
  * the flight so keys are installed before the protected records arrive. This
@@ -1582,6 +1603,25 @@ r_test_tls_relay_capped (RQueue * from, ruint16 limit,
   return n;
 }
 
+/* The session is as it should be: data arrives both ways, and nothing but that. */
+static void
+r_test_tls_assert_works (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
+{
+  static const ruint8 data[] = { 'g', 'e', 'n', 'u', 'i', 'n', 'e' };
+  RBuffer * app;
+
+  r_test_tls_loopback_pump (fixture);
+  r_assert_cmpptr ((app = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+  r_assert (r_tls_client_send_appdata (fixture->client, app));
+  r_assert (r_tls_server_send_appdata (fixture->server, app));
+  r_buffer_unref (app);
+  r_test_tls_loopback_pump (fixture);
+  r_test_tls_assert_appdata (&fixture->srv_app, data, sizeof (data));
+  r_test_tls_assert_appdata (&fixture->cli_app, data, sizeof (data));
+  r_assert (!fixture->srv_error && !fixture->cli_error);
+  r_assert (!fixture->srv_closed && !fixture->cli_closed);
+}
+
 /* record_size_limit (RFC 8449): both endpoints advertise a small receive limit;
  * the handshake completes and each direction honours the peer's cap, fragmenting
  * larger application data into multiple records that reassemble to the original.
@@ -1638,6 +1678,51 @@ r_test_tls13_record_size_limit (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
 RTEST_F (rtlsclient, tls13_record_size_limit, RTEST_FAST)
 {
   r_test_tls13_record_size_limit (fixture, 64, 100);
+}
+RTEST_END;
+
+/* The limit goes for every protected record, those of the handshake too. */
+RTEST_LOOP_F (rtlsclient, tls13_record_size_limit_handshake, RTEST_FAST, 0, 2 * 3)
+{
+  static const ruint16 limits[] = { 64, 100, 600 };
+  rboolean dtls = __i % 2 == 1;
+  RTLSVersion version = r_test_tls_versions[2 + __i % 2];
+  ruint16 limit = limits[__i / 2];
+  RQueue * q;
+  RBuffer * buf;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint i, n[2] = { 0, 0 };
+
+  r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_set_record_size_limit (fixture->client, limit), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_record_size_limit (fixture->server, limit), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
+      ==, R_TLS_ERROR_OK);
+
+  for (i = 0; !r_queue_is_empty (&fixture->cli_out) || !r_queue_is_empty (&fixture->srv_out); i = !i) {
+    q = i == 0 ? &fixture->cli_out : &fixture->srv_out;
+    while ((buf = r_queue_pop (q)) != NULL) {
+      r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+      if (dtls ? r_dtls13_is_unified_hdr (info.data[0]) :
+          info.data[0] == R_TLS_CONTENT_TYPE_APPLICATION_DATA) {
+        r_assert_cmpuint (info.size, <=, R_TLS_RECORD_HDR_SIZE + (rsize) limit + R_TLS13_AEAD_TAG_SIZE);
+        n[i]++;
+      }
+      r_buffer_unmap (buf, &info);
+      r_test_tls_deliver_buffer (fixture, i == 0, buf);
+      r_buffer_unref (buf);
+    }
+  }
+
+  r_assert_cmpuint (n[0], >, 3);
+  r_assert_cmpuint (n[1], >, 4);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), !=, NULL);
+  r_test_tls_assert_works (fixture);
 }
 RTEST_END;
 
@@ -2898,7 +2983,8 @@ r_test_tls13_peer_recv (RTestTls13Peer * peer, RQueue * q, const ruint8 * secret
   RTLSHandshakeType type;
   const ruint8 * vd;
   ruint8 expect[32];
-  rsize size;
+  ruint32 len, foff;
+  rsize size, rest = 0;
   RBuffer * buf;
 
   r_memclear (&other, sizeof (other));
@@ -2913,8 +2999,17 @@ r_test_tls13_peer_recv (RTestTls13Peer * peer, RQueue * q, const ruint8 * secret
       r_assert_cmpint (r_tls_parser_unprotect13 (&parser, other.wk.cipher, other.wk.iv,
             other.wk.ivlen, other.wk.seq), ==, R_TLS_ERROR_OK);
     other.wk.seq++;
-    if (parser.content == R_TLS_CONTENT_TYPE_HANDSHAKE) {
-      r_assert_cmpint (r_tls_parser_parse_handshake_peek_type (&parser, &type), ==, R_TLS_ERROR_OK);
+    if (rest > 0) {
+      /* More of a message that didn't fit in a TLS record. */
+      r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
+      r_assert_cmpuint (parser.fragment.size, <=, rest);
+      r_assert (r_msg_digest_update (peer->md, parser.fragment.data, parser.fragment.size));
+      rest -= parser.fragment.size;
+    } else if (parser.content == R_TLS_CONTENT_TYPE_HANDSHAKE) {
+      r_assert_cmpint (r_tls_parser_parse_handshake_full (&parser, &type, &len, NULL, &foff, NULL),
+          ==, R_TLS_ERROR_OK);
+      if (!dtls)
+        rest = R_TLS_HS_HDR_SIZE + len - parser.fragment.size;
       peer->seen |= 1u << type;
       if (type == R_TLS_HANDSHAKE_TYPE_FINISHED) {
         r_test_tls13_peer_verify_data (peer, secret, expect);
@@ -2922,7 +3017,11 @@ r_test_tls13_peer_recv (RTestTls13Peer * peer, RQueue * q, const ruint8 * secret
         r_assert_cmpuint (size, ==, sizeof (expect));
         r_assert_cmpmem (vd, ==, expect, sizeof (expect));
       }
-      r_dtls13_hs_fold (peer->md, dtls, parser.fragment.data, parser.fragment.size);
+      if (foff == 0)
+        r_dtls13_hs_fold (peer->md, dtls, parser.fragment.data, parser.fragment.size);
+      else
+        r_assert (r_msg_digest_update (peer->md, parser.fragment.data + R_DTLS_HS_HDR_SIZE,
+              parser.fragment.size - R_DTLS_HS_HDR_SIZE));
     }
     r_tls_parser_clear (&parser);
   }
@@ -3326,13 +3425,6 @@ RTEST_LOOP_F (rtlsclient, tls13_record_size_limit_incoming_overflow, RTEST_FAST,
 RTEST_END;
 
 static rboolean
-r_test_tls_deliver_buffer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server, RBuffer * buf)
-{
-  return server ? r_tls_server_incoming_data (fixture->server, buf) :
-      r_tls_client_incoming_data (fixture->client, buf);
-}
-
-static rboolean
 r_test_tls_deliver (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server,
     const ruint8 * data, rsize size)
 {
@@ -3408,20 +3500,6 @@ RTEST_LOOP_F (rtlsclient, tls13_record_overflow, RTEST_FAST, 0, 2 * 2 * 4)
 RTEST_END;
 
 static void
-r_test_tls_set_client_cert (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
-    const rchar * certpem, const rchar * keypem)
-{
-  RCryptoCert * cert;
-  RCryptoKey * pk;
-
-  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (certpem, -1)), !=, NULL);
-  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (keypem, -1, NULL, 0)), !=, NULL);
-  r_assert_cmpint (r_tls_client_set_cert (fixture->client, cert, pk), ==, R_TLS_ERROR_OK);
-  r_crypto_key_unref (pk);
-  r_crypto_cert_unref (cert);
-}
-
-static void
 r_test_tls_connect (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion version)
 {
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
@@ -3431,25 +3509,6 @@ r_test_tls_connect (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion ver
   r_test_tls_loopback_pump (fixture);
   r_assert (fixture->cli_hs_done);
   r_assert (fixture->srv_hs_done);
-}
-
-/* The session is as it should be: data arrives both ways, and nothing but that. */
-static void
-r_test_tls_assert_works (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
-{
-  static const ruint8 data[] = { 'g', 'e', 'n', 'u', 'i', 'n', 'e' };
-  RBuffer * app;
-
-  r_test_tls_loopback_pump (fixture);
-  r_assert_cmpptr ((app = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
-  r_assert (r_tls_client_send_appdata (fixture->client, app));
-  r_assert (r_tls_server_send_appdata (fixture->server, app));
-  r_buffer_unref (app);
-  r_test_tls_loopback_pump (fixture);
-  r_test_tls_assert_appdata (&fixture->srv_app, data, sizeof (data));
-  r_test_tls_assert_appdata (&fixture->cli_app, data, sizeof (data));
-  r_assert (!fixture->srv_error && !fixture->cli_error);
-  r_assert (!fixture->srv_closed && !fixture->cli_closed);
 }
 
 /* Bring over what one end has sent. */
