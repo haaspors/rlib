@@ -451,24 +451,30 @@ r_ev_tcp_iocp_send_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
 {
   REvTCP * evtcp = op->data;
   REvTCPSendCtx * ctx = evtcp->iocp_send_ctx;
+  rsize size = evtcp->iocp_send_map.size, sent = 0;
   DWORD err;
   (void) loop;
   (void) bytes;
 
   evtcp->iocp_send_ctx = NULL;
-  err = r_ev_tcp_iocp_result (evtcp, op, NULL);
+  err = r_ev_tcp_iocp_result (evtcp, op, &sent);
   r_buffer_unmap (ctx->buf, &evtcp->iocp_send_map);
+  ctx->sent += sent;
+  if (err == 0 && sent == 0 && ctx->sent < size)
+    err = WSAECONNABORTED;
 
   if (r_queue_peek (&evtcp->qsend) != ctx) {
     r_ev_tcp_send_ctx_free (ctx);
   } else if (err == 0) {
-    r_queue_pop (&evtcp->qsend);
-    if (ctx->done != NULL)
-      ctx->done (ctx->data, ctx->buf, evtcp);
-    r_ev_tcp_send_ctx_clear (ctx);
-    r_free (ctx);
-    /* Re-arm the next queued send; if it cannot be posted (e.g. the buffer
-     * cannot be mapped), report rather than silently stalling the queue. */
+    if (ctx->sent == size) {
+      r_queue_pop (&evtcp->qsend);
+      if (ctx->done != NULL)
+        ctx->done (ctx->data, ctx->buf, evtcp);
+      r_ev_tcp_send_ctx_clear (ctx);
+      r_free (ctx);
+    }
+    /* Post the rest of the buffer, or the next one; if it cannot be posted (e.g.
+     * it cannot be mapped), report rather than silently stalling the queue. */
     if (!(evtcp->evio.flags & R_EV_IO_CLOSED)) {
       rboolean ok = r_ev_tcp_iocp_post_send (evtcp);
 
@@ -506,15 +512,10 @@ r_ev_tcp_iocp_post_send (REvTCP * evtcp)
     return TRUE;
   if (!r_buffer_map (ctx->buf, &evtcp->iocp_send_map, R_MEM_MAP_READ))
     return FALSE;
-  if (evtcp->iocp_send_map.size > (rsize) 0xFFFFFFFFu) {
-    /* Too large for a single WSABUF; the stream send queue does not chunk. */
-    r_buffer_unmap (ctx->buf, &evtcp->iocp_send_map);
-    return FALSE;
-  }
 
   r_ev_iocp_op_init (&evtcp->iocp_send, r_ev_tcp_iocp_send_complete, evtcp);
-  evtcp->iocp_send.wbuf.buf = (CHAR *) evtcp->iocp_send_map.data;
-  evtcp->iocp_send.wbuf.len = (ULONG) evtcp->iocp_send_map.size;
+  evtcp->iocp_send.wbuf.buf = (CHAR *) evtcp->iocp_send_map.data + ctx->sent;
+  evtcp->iocp_send.wbuf.len = r_ev_iocp_wsabuf_len (evtcp->iocp_send_map.size - ctx->sent);
   evtcp->iocp_send_ctx = ctx;
   r_ev_tcp_ref (evtcp);
   r_ev_loop_iocp_submit (evtcp->evio.loop);
