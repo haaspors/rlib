@@ -446,3 +446,41 @@ RTEST (rmem, secure_readonly_left_alone, RTEST_FAST)
   r_assert_cmpmem (data, ==, expected, sizeof (data));
 }
 RTEST_END;
+
+RTEST (rmemallocator, alloc_size_wraps, RTEST_FAST)
+{
+  const rsize huge = RSIZE_MAX - 8;
+  ruint8 byte = 0;
+  RMem * mem, * mems[2];
+
+  r_assert_cmpptr (r_mem_allocator_alloc (NULL, 0, RSIZE_MAX, 0, 0, 0), ==, NULL);
+  r_assert_cmpptr (r_mem_allocator_alloc (NULL, 0, huge, 0, 0, 0), ==, NULL);
+  r_assert_cmpptr (r_mem_allocator_alloc (NULL, 0, 16, huge, 0, 0), ==, NULL);
+  r_assert_cmpptr (r_mem_allocator_alloc (NULL, 0, 16, 0, huge, 0), ==, NULL);
+  r_assert_cmpptr (r_mem_allocator_alloc (NULL, 0, 16, 0, 0, RSIZE_MAX), ==, NULL);
+
+  /* Claims to be half of the address space, so two of them add up to 0 */
+  r_assert_cmpptr ((mem = r_mem_new_wrapped (R_MEM_FLAG_NONE, &byte,
+          RSIZE_MAX / 2 + 1, RSIZE_MAX / 2 + 1, 0, NULL, NULL)), !=, NULL);
+  mems[0] = mems[1] = mem;
+  r_assert_cmpptr (r_mem_merge_array (NULL, mems, 2), ==, NULL);
+  r_mem_unref (mem);
+}
+RTEST_END;
+
+RTEST (rmem, resize_wraps, RTEST_FAST)
+{
+  ruint8 data[16];
+  RMem * mem;
+
+  r_assert_cmpptr (r_mem_new_wrapped (R_MEM_FLAG_NONE, data, 16, 16, RSIZE_MAX - 7, NULL, NULL), ==, NULL);
+  r_assert_cmpptr (r_mem_new_wrapped (R_MEM_FLAG_NONE, data, 16, RSIZE_MAX - 7, 16, NULL, NULL), ==, NULL);
+
+  r_assert_cmpptr ((mem = r_mem_new_wrapped (R_MEM_FLAG_NONE, data, 16, 8, 4, NULL, NULL)), !=, NULL);
+  r_assert (!r_mem_resize (mem, RSIZE_MAX - 7, 16));
+  r_assert (!r_mem_resize (mem, 16, RSIZE_MAX - 7));
+  r_assert_cmpuint (mem->offset, ==, 4);
+  r_assert_cmpuint (mem->size, ==, 8);
+  r_mem_unref (mem);
+}
+RTEST_END;

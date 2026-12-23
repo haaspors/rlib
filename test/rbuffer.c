@@ -864,6 +864,19 @@ RTEST (rbuffer, resize, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rbuffer, resize_wraps, RTEST_FAST)
+{
+  static const ruint8 data[16] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+  RBuffer * buf;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+  r_assert (!r_buffer_resize (buf, RSIZE_MAX - 7, 16));
+  r_assert (!r_buffer_resize (buf, 16, RSIZE_MAX - 7));
+  r_assert_cmpbufmem (buf, 0, -1, ==, data, sizeof (data));
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 RTEST (rbuffer, shrink, RTEST_FAST)
 {
   RBuffer * buf;
