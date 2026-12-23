@@ -763,27 +763,30 @@ r_tls_client_write_hs_ext_encrypt_then_mac (ruint8 * ptr)
   return 4;
 }
 
+/* Offered in this order. The first also gets the key_share of a 1.3 ClientHello,
+ * so it is the one that every 1.3 server has (RFC 8446 9.1). */
+static const RTLSSupportedGroup r_tls_client_groups[] = {
+  R_TLS_SUPPORTED_GROUP_SECP256R1, R_TLS_SUPPORTED_GROUP_X25519,
+  R_TLS_SUPPORTED_GROUP_SECP384R1, R_TLS_SUPPORTED_GROUP_SECP521R1,
+  R_TLS_SUPPORTED_GROUP_X448,
+  /* The finite-field groups rank below the EC groups (a 1.3-only preference:
+   * only a peer selecting ffdhe drives the finite-field key_share path). */
+  R_TLS_SUPPORTED_GROUP_FFDHE2048, R_TLS_SUPPORTED_GROUP_FFDHE3072,
+  R_TLS_SUPPORTED_GROUP_FFDHE4096, R_TLS_SUPPORTED_GROUP_FFDHE6144,
+  R_TLS_SUPPORTED_GROUP_FFDHE8192,
+};
+
 static ruint16
 r_tls_client_write_hs_ext_supported_groups (ruint8 * ptr)
 {
-  static const RTLSSupportedGroup groups[] = {
-    R_TLS_SUPPORTED_GROUP_SECP256R1, R_TLS_SUPPORTED_GROUP_X25519,
-    R_TLS_SUPPORTED_GROUP_SECP384R1, R_TLS_SUPPORTED_GROUP_SECP521R1,
-    R_TLS_SUPPORTED_GROUP_X448,
-    /* The finite-field groups rank below the EC groups (a 1.3-only preference:
-     * only a peer selecting ffdhe drives the finite-field key_share path). */
-    R_TLS_SUPPORTED_GROUP_FFDHE2048, R_TLS_SUPPORTED_GROUP_FFDHE3072,
-    R_TLS_SUPPORTED_GROUP_FFDHE4096, R_TLS_SUPPORTED_GROUP_FFDHE6144,
-    R_TLS_SUPPORTED_GROUP_FFDHE8192,
-  };
-  ruint16 listlen = (ruint16) (R_N_ELEMENTS (groups) * sizeof (ruint16));
+  ruint16 listlen = (ruint16) (R_N_ELEMENTS (r_tls_client_groups) * sizeof (ruint16));
   rsize i;
 
   r_store_be16 (&ptr[0], (ruint16)R_TLS_EXT_TYPE_SUPPORTED_GROUPS);
   r_store_be16 (&ptr[2], (ruint16)(sizeof (ruint16) + listlen));  /* list length + groups */
   r_store_be16 (&ptr[4], listlen);                                /* named-group list length */
-  for (i = 0; i < R_N_ELEMENTS (groups); i++)
-    r_store_be16 (&ptr[6 + i * sizeof (ruint16)], (ruint16) groups[i]);
+  for (i = 0; i < R_N_ELEMENTS (r_tls_client_groups); i++)
+    r_store_be16 (&ptr[6 + i * sizeof (ruint16)], (ruint16) r_tls_client_groups[i]);
   return (ruint16) (6 + listlen);
 }
 
@@ -1319,7 +1322,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
     /* On a retry the group + ephemeral were re-selected for the
      * HelloRetryRequest's group; keep them. */
     if (!retry) {
-      client->ks_group = R_TLS_SUPPORTED_GROUP_X25519;
+      client->ks_group = r_tls_client_groups[0];
       if (!r_tls_ecdhe_group_to_curve (client->ks_group, &client->ecdhe_curve))
         return R_TLS_ERROR_HANDSHAKE_FAILURE;
     }

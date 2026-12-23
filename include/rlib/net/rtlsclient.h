@@ -294,8 +294,11 @@ R_API RTLSError r_tls_client_set_early_data (RTLSClient * client,
 R_API rboolean r_tls_client_get_early_data_accepted (const RTLSClient * client);
 /**
  * @brief Start the session on @p loop, drawing randomness from @p prng, and
- * emit the ClientHello offering @p version (@c R_TLS_VERSION_TLS_1_2 or
- * @c R_TLS_VERSION_DTLS_1_2).
+ * emit the ClientHello offering @p version (TLS or DTLS, 1.2 or 1.3).
+ *
+ * For 1.3 that has a @c key_share for secp256r1, which every server supports. A
+ * server which wants another of the offered groups has to ask for it with a
+ * HelloRetryRequest.
  */
 R_API RTLSError r_tls_client_start (RTLSClient * client, REvLoop * loop,
     RPrng * prng, RTLSVersion version) R_ATTR_WARN_UNUSED_RESULT;

@@ -1169,18 +1169,55 @@ RTEST_F (rtlsclient, tls13_alpn_server_unconfigured, RTEST_FAST)
 }
 RTEST_END;
 
-/* The server requires secp256r1 but the client offers an x25519 key_share, so
- * the server answers with a HelloRetryRequest and the client retries with a
- * secp256r1 share. The handshake can only complete if the retry worked. */
+/* The key_share of the first ClientHello is for the group the client likes best,
+ * and that is the one which every 1.3 server has. */
+RTEST_LOOP_F (rtlsclient, tls13_first_key_share, RTEST_FAST, 0, 2)
+{
+  static const RTLSVersion versions[] = { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_DTLS_1_3 };
+  RBuffer * ch;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSHelloMsg hello;
+  RTLSHelloExt ext, groups = R_TLS_HELLO_EXT_INIT, ks = R_TLS_HELLO_EXT_INIT;
+  RTLSKeyShareEntry entry = R_TLS_KEY_SHARE_ENTRY_INIT;
+  RTLSError e;
+
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        versions[__i]), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
+
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, ch), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
+  for (e = r_tls_hello_msg_extension_first (&hello, &ext); e == R_TLS_ERROR_OK;
+      e = r_tls_hello_msg_extension_next (&hello, &ext)) {
+    if (ext.type == R_TLS_EXT_TYPE_SUPPORTED_GROUPS)
+      groups = ext;
+    else if (ext.type == R_TLS_EXT_TYPE_KEY_SHARE)
+      ks = ext;
+  }
+  r_assert_cmpuint (groups.type, ==, R_TLS_EXT_TYPE_SUPPORTED_GROUPS);
+  r_assert_cmphex (r_tls_hello_ext_supported_group (&groups, 0), ==, R_TLS_SUPPORTED_GROUP_SECP256R1);
+  r_assert_cmpint (r_tls_hello_ext_key_share_first (&ks, &entry), ==, R_TLS_ERROR_OK);
+  r_assert_cmphex (entry.group, ==, R_TLS_SUPPORTED_GROUP_SECP256R1);
+  r_assert_cmpuint (entry.len, ==, 65);
+  r_assert_cmpint (r_tls_hello_ext_key_share_next (&ks, &entry), ==, R_TLS_ERROR_EOB);
+
+  r_tls_parser_clear (&parser);
+  r_buffer_unref (ch);
+}
+RTEST_END;
+
+/* The server requires x25519 but the client offers a secp256r1 key_share, so
+ * the server answers with a HelloRetryRequest and the client retries with an
+ * x25519 share. The handshake can only complete if the retry worked. */
 RTEST_F (rtlsclient, tls13_loopback_hrr, RTEST_FAST)
 {
   r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server,
-        R_TLS_SUPPORTED_GROUP_SECP256R1), ==, R_TLS_ERROR_OK);
+        R_TLS_SUPPORTED_GROUP_X25519), ==, R_TLS_ERROR_OK);
   r_test_tls13_loopback (fixture);
 }
 RTEST_END;
 
-/* The client offers a key_share for x25519 but lists the other supported groups
+/* The client offers a key_share for secp256r1 but lists the other supported groups
  * too; pinning the server to each in turn forces a HelloRetryRequest and drives
  * the client's retry with that group's key_share. The handshake completing
  * exercises keygen / point / ECDH shared-secret for the group end to end -- the
@@ -1601,8 +1638,8 @@ RTEST_F (rtlsclient, tls13_sct_set_validation, RTEST_FAST)
 }
 RTEST_END;
 
-/* Drive CH1 -> HelloRetryRequest with a server that requires secp256r1 while
- * the client first offers x25519. Returns the (still-owned) HRR record and
+/* Drive CH1 -> HelloRetryRequest with a server that requires secp384r1 while
+ * the client first offers secp256r1. Returns the (still-owned) HRR record and
  * leaves the client having consumed nothing yet. */
 static RBuffer *
 r_test_tls13_hrr_drive (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
@@ -1610,7 +1647,7 @@ r_test_tls13_hrr_drive (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
   RBuffer * ch1, * hrr;
 
   r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server,
-        R_TLS_SUPPORTED_GROUP_SECP256R1), ==, R_TLS_ERROR_OK);
+        R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
@@ -1777,8 +1814,8 @@ RTEST_F (rtlsclient, tls13_hrr_retry_missing_share, RTEST_FAST)
   r_assert (r_buffer_unmap (ch2, &info));
 
   r_assert (r_buffer_map (ch2, &info, R_MEM_MAP_WRITE));
-  r_assert_cmpuint (r_load_be16 (info.data + ksoff), ==, R_TLS_SUPPORTED_GROUP_SECP256R1);
-  r_store_be16 (info.data + ksoff, (ruint16) R_TLS_SUPPORTED_GROUP_X25519);
+  r_assert_cmpuint (r_load_be16 (info.data + ksoff), ==, R_TLS_SUPPORTED_GROUP_SECP384R1);
+  r_store_be16 (info.data + ksoff, (ruint16) R_TLS_SUPPORTED_GROUP_SECP256R1);
   r_assert (r_buffer_unmap (ch2, &info));
 
   r_tls_server_incoming_data (fixture->server, ch2);
@@ -2281,15 +2318,15 @@ RTEST_F (rtlsclient, dtls13_loopback_chacha20, RTEST_FAST)
 }
 RTEST_END;
 
-/* DTLS 1.3 HelloRetryRequest: the server requires secp256r1 but the client
- * offers an x25519 key_share, so the server answers with an HRR (return-
- * routability over the DTLS framing) and the client retries with a secp256r1
+/* DTLS 1.3 HelloRetryRequest: the server requires secp384r1 but the client
+ * offers a secp256r1 key_share, so the server answers with an HRR (return-
+ * routability over the DTLS framing) and the client retries with a secp384r1
  * share. Completing the handshake proves the DTLS HRR path -- transcript rewrite
  * (message_hash), cookie echo, and the second ClientHello -- works. */
 RTEST_F (rtlsclient, dtls13_loopback_hrr, RTEST_FAST)
 {
   r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server,
-        R_TLS_SUPPORTED_GROUP_SECP256R1), ==, R_TLS_ERROR_OK);
+        R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
   r_test_tls13_loopback_version (fixture, R_TLS_VERSION_DTLS_1_3);
 }
 RTEST_END;
