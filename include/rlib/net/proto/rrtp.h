@@ -424,7 +424,8 @@ R_API rboolean r_rtcp_packet_has_padding (const RRTCPPacket * packet);
 R_API ruint8 r_rtcp_packet_get_count (const RRTCPPacket * packet);
 /** @brief Return the RTCP packet type of @p packet. */
 R_API RRTCPPacketType r_rtcp_packet_get_type (const RRTCPPacket * packet);
-/** @brief Return the length of @p packet in bytes. */
+/** @brief Return the length of @p packet in bytes, including any padding, which
+ * the functions that read the content leave out. */
 R_API ruint r_rtcp_packet_get_length (const RRTCPPacket * packet);
 /** @brief Return the SSRC of @p packet. */
 R_API ruint32 r_rtcp_packet_get_ssrc (const RRTCPPacket * packet);

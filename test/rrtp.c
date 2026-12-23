@@ -985,6 +985,34 @@ r_test_rtcp_packet_clear (RTestRTCPPacket * t)
   r_buffer_unref (t->buf);
 }
 
+/* One chunk, and 4 or 8 octets of padding that could pass for another. */
+static const struct { ruint8 data[20]; rsize size; } r_test_sdes_padded[] = {
+  { { 0xa1, 0xca, 0x00, 0x03, 0xca, 0xfe, 0xf0, 0x0d, 0x01, 0x01, 0x61, 0x00,
+      0x00, 0x00, 0x00, 0x04 }, 16 },
+  { { 0xa1, 0xca, 0x00, 0x04, 0xca, 0xfe, 0xf0, 0x0d, 0x01, 0x01, 0x61, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08 }, 20 },
+};
+
+RTEST_LOOP (rrtcp, sdes_padding, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdes_padded))
+{
+  RTestRTCPPacket t;
+  RRTCPPacket * packet = r_test_rtcp_packet_init (&t, r_test_sdes_padded[__i].data, r_test_sdes_padded[__i].size);
+  RRTCPSDESChunk * chunk;
+  RRTCPSDESItem item = R_RTCP_SDES_ITEM_INIT;
+
+  r_assert (r_rtcp_packet_has_padding (packet));
+  r_assert_cmpptr ((chunk = r_rtcp_packet_sdes_get_first_chunk (packet)), !=, NULL);
+  r_assert_cmphex (r_rtcp_packet_sdes_chunk_get_ssrc (packet, chunk), ==, 0xcafef00d);
+  r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_OK);
+  r_assert_cmpuint (item.type, ==, R_RTCP_SDES_CNAME);
+  r_assert_cmpmem (item.data, ==, "a", 1);
+  r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_ZERO);
+  r_assert_cmpptr (r_rtcp_packet_sdes_get_next_chunk (packet, chunk), ==, NULL);
+
+  r_test_rtcp_packet_clear (&t);
+}
+RTEST_END;
+
 static const ruint8 r_test_sdes_counts[] = { 0, 1, 2, 3, 4, 31 };
 
 RTEST_LOOP (rrtcp, sdes_chunk_count, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdes_counts))
@@ -1012,6 +1040,236 @@ RTEST_LOOP (rrtcp, sdes_chunk_count, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdes_co
   r_assert_cmpptr (r_rtcp_packet_sdes_get_next_chunk (packet, chunk), ==, NULL);
 
   r_test_rtcp_packet_clear (&t);
+}
+RTEST_END;
+
+RTEST (rrtcp, sdes_only_padding, RTEST_FAST)
+{
+  /* SC=1, but only padding follows. */
+  static const ruint8 pkt[] = { 0xa1, 0xca, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04 };
+  RTestRTCPPacket t;
+
+  r_assert_cmpptr (r_rtcp_packet_sdes_get_first_chunk (
+        r_test_rtcp_packet_init (&t, pkt, sizeof (pkt))), ==, NULL);
+  r_test_rtcp_packet_clear (&t);
+}
+RTEST_END;
+
+RTEST (rrtcp, report_padding, RTEST_FAST)
+{
+  /* An SR and an RR where the last thing announced is only padding. */
+  ruint8 pkt[52] = { 0xa1, 0xc8, 0x00, 0x0c, 0xaa, 0xaa, 0x00, 0x01 };
+  RTestRTCPPacket t;
+  RRTCPPacket * packet;
+  RRTCPSenderInfo info;
+  RRTCPReportBlock rb;
+
+  pkt[51] = 24;
+  packet = r_test_rtcp_packet_init (&t, pkt, 52);
+  r_assert (r_rtcp_packet_sr_get_sender_info (packet, &info));
+  r_assert (!r_rtcp_packet_sr_get_report_block (packet, 0, &rb));
+  r_test_rtcp_packet_clear (&t);
+
+  pkt[3] = 6;
+  pkt[27] = 4;
+  packet = r_test_rtcp_packet_init (&t, pkt, 28);
+  r_assert (!r_rtcp_packet_sr_get_sender_info (packet, &info));
+  r_test_rtcp_packet_clear (&t);
+
+  pkt[1] = 0xc9;
+  pkt[3] = 7;
+  pkt[27] = 0;
+  pkt[31] = 24;
+  packet = r_test_rtcp_packet_init (&t, pkt, 32);
+  r_assert_cmphex (r_rtcp_packet_rr_get_ssrc (packet), ==, 0xaaaa0001);
+  r_assert (!r_rtcp_packet_rr_get_report_block (packet, 0, &rb));
+  r_test_rtcp_packet_clear (&t);
+
+  /* With the block in place, and the padding after it. */
+  pkt[3] = 8;
+  pkt[8] = 0xbb;
+  pkt[31] = 0;
+  pkt[35] = 4;
+  packet = r_test_rtcp_packet_init (&t, pkt, 36);
+  r_assert (r_rtcp_packet_rr_get_report_block (packet, 0, &rb));
+  r_assert_cmphex (rb.ssrc, ==, 0xbb000000);
+  r_test_rtcp_packet_clear (&t);
+}
+RTEST_END;
+
+RTEST (rrtcp, bye_padding, RTEST_FAST)
+{
+  static const ruint8 noreason[] = {
+    0xa1, 0xcb, 0x00, 0x02, 0xaa, 0xaa, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04
+  };
+  static const ruint8 reason[] = {
+    0xa1, 0xcb, 0x00, 0x03, 0xaa, 0xaa, 0x00, 0x01, 0x03, 0x62, 0x79, 0x65,
+    0x00, 0x00, 0x00, 0x04
+  };
+  static const ruint8 overrun[] = {
+    0xa1, 0xcb, 0x00, 0x03, 0xaa, 0xaa, 0x00, 0x01, 0x04, 0x62, 0x79, 0x65,
+    0x00, 0x00, 0x00, 0x04
+  };
+  static const ruint8 nosource[] = {
+    0xa2, 0xcb, 0x00, 0x02, 0xaa, 0xaa, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04
+  };
+  RTestRTCPPacket t;
+  RRTCPPacket * packet;
+  rchar str[16];
+  ruint8 len = 42;
+
+  packet = r_test_rtcp_packet_init (&t, noreason, sizeof (noreason));
+  r_assert_cmphex (r_rtcp_packet_bye_get_ssrc (packet, 0), ==, 0xaaaa0001);
+  r_assert_cmpint (r_rtcp_packet_bye_get_reason (packet, str, sizeof (str), &len), ==, R_RTCP_PARSE_ZERO);
+  r_assert_cmpuint (len, ==, 0);
+  r_test_rtcp_packet_clear (&t);
+
+  packet = r_test_rtcp_packet_init (&t, reason, sizeof (reason));
+  r_assert_cmpint (r_rtcp_packet_bye_get_reason (packet, str, sizeof (str), &len), ==, R_RTCP_PARSE_OK);
+  r_assert_cmpuint (len, ==, 3);
+  r_assert_cmpstr (str, ==, "bye");
+  r_test_rtcp_packet_clear (&t);
+
+  packet = r_test_rtcp_packet_init (&t, overrun, sizeof (overrun));
+  r_assert_cmpint (r_rtcp_packet_bye_get_reason (packet, str, sizeof (str), &len), ==, R_RTCP_PARSE_OVERFLOW);
+  r_test_rtcp_packet_clear (&t);
+
+  packet = r_test_rtcp_packet_init (&t, nosource, sizeof (nosource));
+  r_assert_cmphex (r_rtcp_packet_bye_get_ssrc (packet, 0), ==, 0xaaaa0001);
+  r_assert_cmphex (r_rtcp_packet_bye_get_ssrc (packet, 1), ==, 0);
+  r_test_rtcp_packet_clear (&t);
+}
+RTEST_END;
+
+RTEST (rrtcp, app_padding, RTEST_FAST)
+{
+  static const ruint8 pkt[] = {
+    0xa0, 0xcc, 0x00, 0x04, 0xaa, 0xaa, 0x00, 0x01, 0x74, 0x65, 0x73, 0x74,
+    0x01, 0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x04
+  };
+  static const ruint8 noname[] = {
+    0xa0, 0xcc, 0x00, 0x02, 0xaa, 0xaa, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04
+  };
+  RTestRTCPPacket t;
+  RRTCPPacket * packet;
+  const ruint8 * data;
+  ruint16 size = 0;
+
+  packet = r_test_rtcp_packet_init (&t, pkt, sizeof (pkt));
+  r_assert_cmpmem (r_rtcp_packet_app_get_name (packet), ==, "test", 4);
+  r_assert_cmpptr ((data = r_rtcp_packet_app_get_data (packet, &size)), !=, NULL);
+  r_assert_cmpuint (size, ==, 4);
+  r_assert_cmpmem (data, ==, &pkt[12], 4);
+  r_test_rtcp_packet_clear (&t);
+
+  packet = r_test_rtcp_packet_init (&t, noname, sizeof (noname));
+  r_assert_cmphex (r_rtcp_packet_app_get_ssrc (packet), ==, 0xaaaa0001);
+  r_assert_cmpptr (r_rtcp_packet_app_get_name (packet), ==, NULL);
+  r_assert_cmpptr (r_rtcp_packet_app_get_data (packet, &size), ==, NULL);
+  r_test_rtcp_packet_clear (&t);
+}
+RTEST_END;
+
+RTEST (rrtcp, feedback_padding, RTEST_FAST)
+{
+  static const ruint8 nack[] = {
+    0xa1, 0xcd, 0x00, 0x04, 0xaa, 0xaa, 0x00, 0x01, 0xbb, 0xbb, 0x00, 0x02,
+    0x12, 0x34, 0x00, 0xff, 0x00, 0x00, 0x00, 0x04
+  };
+  static const ruint8 nomedia[] = {
+    0xa1, 0xcd, 0x00, 0x02, 0xaa, 0xaa, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04
+  };
+  RTestRTCPPacket t;
+  RRTCPPacket * packet;
+  const ruint8 * fci;
+  ruint16 size = 0;
+
+  packet = r_test_rtcp_packet_init (&t, nack, sizeof (nack));
+  r_assert_cmphex (r_rtcp_packet_fb_get_media_ssrc (packet), ==, 0xbbbb0002);
+  r_assert_cmpptr ((fci = r_rtcp_packet_fb_get_fci (packet, &size)), !=, NULL);
+  r_assert_cmpuint (size, ==, 4);
+  r_assert_cmpmem (fci, ==, &nack[12], 4);
+  r_test_rtcp_packet_clear (&t);
+
+  packet = r_test_rtcp_packet_init (&t, nomedia, sizeof (nomedia));
+  r_assert_cmphex (r_rtcp_packet_fb_get_sender_ssrc (packet), ==, 0xaaaa0001);
+  r_assert_cmphex (r_rtcp_packet_fb_get_media_ssrc (packet), ==, 0);
+  r_assert_cmpptr (r_rtcp_packet_fb_get_fci (packet, &size), ==, NULL);
+  r_test_rtcp_packet_clear (&t);
+}
+RTEST_END;
+
+RTEST (rrtcp, xr_padding, RTEST_FAST)
+{
+  static const ruint8 pkt[] = {
+    0xa0, 0xcf, 0x00, 0x05, 0xaa, 0xaa, 0x00, 0x01,
+    0x04, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02,
+    0x00, 0x00, 0x00, 0x04
+  };
+  static const ruint8 nossrc[] = {
+    0xa0, 0xcf, 0x00, 0x03, 0xaa, 0xaa, 0x00, 0x01,
+    0x06, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04
+  };
+  RTestRTCPPacket t;
+  RRTCPPacket * packet;
+  RRTCPXRBlock * block;
+
+  packet = r_test_rtcp_packet_init (&t, pkt, sizeof (pkt));
+  r_assert_cmpptr ((block = r_rtcp_packet_xr_get_first_block (packet)), !=, NULL);
+  r_assert_cmpuint (r_rtcp_packet_xr_block_get_type (block), ==, R_RTCP_XR_BT_RRT);
+  r_assert_cmpptr (r_rtcp_packet_xr_get_next_block (packet, block), ==, NULL);
+  r_test_rtcp_packet_clear (&t);
+
+  packet = r_test_rtcp_packet_init (&t, nossrc, sizeof (nossrc));
+  r_assert_cmpptr ((block = r_rtcp_packet_xr_get_first_block (packet)), !=, NULL);
+  r_assert_cmphex (r_rtcp_packet_xr_block_get_ssrc (packet, block, 0), ==, 0);
+  r_test_rtcp_packet_clear (&t);
+}
+RTEST_END;
+
+RTEST (rrtcp, padding_invalid_count, RTEST_FAST)
+{
+  /* Zero, not a multiple of 4, and more than there is after the header */
+  static const ruint8 counts[] = { 0, 1, 3, 5, 20, 255 };
+  ruint8 pkt[] = {
+    0xa1, 0xcd, 0x00, 0x04, 0xaa, 0xaa, 0x00, 0x01, 0xbb, 0xbb, 0x00, 0x02,
+    0x12, 0x34, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (counts); i++) {
+    RTestRTCPPacket t;
+    RRTCPPacket * packet;
+    ruint16 size = 0;
+
+    pkt[sizeof (pkt) - 1] = counts[i];
+    packet = r_test_rtcp_packet_init (&t, pkt, sizeof (pkt));
+    r_assert_cmphex (r_rtcp_packet_fb_get_media_ssrc (packet), ==, 0xbbbb0002);
+    r_assert_cmpptr (r_rtcp_packet_fb_get_fci (packet, &size), !=, NULL);
+    r_assert_cmpuint (size, ==, 8);
+    r_test_rtcp_packet_clear (&t);
+  }
+}
+RTEST_END;
+
+RTEST (rrtcp, padding_leaves_sender_ssrc, RTEST_FAST)
+{
+  /* While a packet is encrypted its last octet isn't a padding count, so it
+   * must not decide if the SSRC of the sender can be read. */
+  static const ruint8 types[] = { 0xc8, 0xc9, 0xcc, 0xcd, 0xce, 0xcf };
+  ruint8 pkt[] = {
+    0xa0, 0x00, 0x00, 0x02, 0xaa, 0xaa, 0x00, 0x01, 0x00, 0x00, 0x00, 0x08
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (types); i++) {
+    RTestRTCPPacket t;
+
+    pkt[1] = types[i];
+    r_assert_cmphex (r_rtcp_packet_get_ssrc (
+          r_test_rtcp_packet_init (&t, pkt, sizeof (pkt))), ==, 0xaaaa0001);
+    r_test_rtcp_packet_clear (&t);
+  }
 }
 RTEST_END;
 
