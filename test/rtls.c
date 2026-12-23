@@ -1694,6 +1694,56 @@ RTEST (rtls, dtls_encrypt_then_mac, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST_LOOP (rtls, decrypt_empty_record, RTEST_FAST, 0, 2)
+{
+  static const ruint8 key[20] = { 0x0f }, iv[16] = { 0x1e };
+  static const ruint8 plaintxt[] = { R_TLS_CONTENT_TYPE_APPLICATION_DATA, 0x03, 0x03, 0x00, 0x00 };
+  RBuffer * buf, * encbuf;
+  RCryptoCipher * cipher;
+  RHmac * hmac;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+
+  r_assert_cmpptr ((cipher = r_cipher_aes_128_cbc_new (key)), !=, NULL);
+  r_assert_cmpptr ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_SHA1, key, sizeof (key))), !=, NULL);
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (plaintxt, sizeof (plaintxt))), !=, NULL);
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (parser.fragment.size, ==, 0);
+  r_assert_cmpint (r_tls_parser_init_next (&parser, NULL), ==, R_TLS_ERROR_EOB);
+  r_tls_parser_clear (&parser);
+
+  r_assert_cmpptr ((encbuf = r_tls_encrypt_buffer (buf, 0, cipher, iv, hmac, __i == 1)), !=, NULL);
+  r_buffer_unref (buf);
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, encbuf), ==, R_TLS_ERROR_OK);
+  r_buffer_unref (encbuf);
+  r_assert_cmpint (r_tls_parser_decrypt (&parser, cipher, hmac, __i == 1, NULL), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (parser.fragment.size, ==, 0);
+  r_assert_cmpint (r_tls_parser_init_next (&parser, NULL), ==, R_TLS_ERROR_EOB);
+  r_tls_parser_clear (&parser);
+
+  r_crypto_cipher_unref (cipher);
+  r_hmac_free (hmac);
+}
+RTEST_END;
+
+static const struct { ruint8 data[R_DTLS_RECORD_HDR_SIZE]; rsize size; } r_test_empty_handshakes[] = {
+  { { R_TLS_CONTENT_TYPE_HANDSHAKE, 0x03, 0x03, 0, 0 }, R_TLS_RECORD_HDR_SIZE },
+  { { R_TLS_CONTENT_TYPE_HANDSHAKE, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 }, R_DTLS_RECORD_HDR_SIZE },
+};
+
+/* A record without a message in it has no type of message. */
+RTEST_LOOP (rtls, parse_empty_handshake, RTEST_FAST, 0, R_N_ELEMENTS (r_test_empty_handshakes))
+{
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSHandshakeType type;
+
+  r_assert_cmpint (r_tls_parser_init (&parser, r_test_empty_handshakes[__i].data,
+        r_test_empty_handshakes[__i].size), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (parser.fragment.size, ==, 0);
+  r_assert_cmpint (r_tls_parser_parse_handshake_peek_type (&parser, &type), ==, R_TLS_ERROR_BUF_TOO_SMALL);
+  r_tls_parser_clear (&parser);
+}
+RTEST_END;
 RTEST (rtls, parser_decrypt_fragment_shorter_than_iv, RTEST_FAST)
 {
   /* fragment.size (8) < ivsize (16): a naive subtraction wraps rsize and

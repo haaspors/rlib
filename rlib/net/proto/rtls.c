@@ -366,6 +366,19 @@ r_tls_parser_init (RTLSParser * parser, rconstpointer buf, rsize size)
   return ret;
 }
 
+/* A record can be empty, but there is nothing to map at the end of a buffer. */
+static rboolean
+r_tls_parser_map_fragment (RTLSParser * parser, RBuffer * buf, rsize size)
+{
+  if (size == 0) {
+    r_memclear (&parser->fragment, sizeof (parser->fragment));
+    return TRUE;
+  }
+
+  return r_buffer_map_byte_range (buf, parser->offset, (rssize) size,
+      &parser->fragment, R_MEM_MAP_READ);
+}
+
 RTLSError
 r_tls_parser_init_buffer (RTLSParser * parser, RBuffer * buf)
 {
@@ -403,8 +416,7 @@ r_tls_parser_init_buffer (RTLSParser * parser, RBuffer * buf)
     if (ret != R_TLS_ERROR_OK)
       return ret;
 
-    if (!r_buffer_map_byte_range (buf, parser->offset, (rssize) hdr.length,
-          &parser->fragment, R_MEM_MAP_READ))
+    if (!r_tls_parser_map_fragment (parser, buf, hdr.length))
       return R_TLS_ERROR_BUF_TOO_SMALL;
     parser->buf = r_buffer_ref (buf);
     parser->recsize = parser->offset + hdr.length;
@@ -457,8 +469,7 @@ r_tls_parser_init_buffer (RTLSParser * parser, RBuffer * buf)
     ret = R_TLS_ERROR_RECORD_OVERFLOW;
     goto beach;
   }
-  if (!r_buffer_map_byte_range (buf, parser->offset, (rssize)fraglen,
-        &parser->fragment, R_MEM_MAP_READ)) {
+  if (!r_tls_parser_map_fragment (parser, buf, fraglen)) {
     ret = R_TLS_ERROR_BUF_TOO_SMALL;
     goto beach;
   }
@@ -608,8 +619,7 @@ r_tls_parser_decrypt_etm (RTLSParser * parser,
   parser->buf = replace;
   parser->recsize = parser->offset + contentsize;
 
-  if (!r_buffer_map_byte_range (parser->buf, parser->offset, (rssize)contentsize,
-        &parser->fragment, R_MEM_MAP_READ))
+  if (!r_tls_parser_map_fragment (parser, parser->buf, contentsize))
     return R_TLS_ERROR_BUF_TOO_SMALL;
 
   return R_TLS_ERROR_OK;
@@ -678,8 +688,7 @@ r_tls_parser_decrypt_aead (RTLSParser * parser, const RCryptoCipher * cipher,
   parser->buf = replace;
   parser->recsize = parser->offset + ctlen;
 
-  if (!r_buffer_map_byte_range (parser->buf, parser->offset, (rssize)ctlen,
-        &parser->fragment, R_MEM_MAP_READ))
+  if (!r_tls_parser_map_fragment (parser, parser->buf, ctlen))
     return R_TLS_ERROR_BUF_TOO_SMALL;
 
   return R_TLS_ERROR_OK;
@@ -745,8 +754,7 @@ r_tls_parser_decrypt_aead_7905 (RTLSParser * parser, const RCryptoCipher * ciphe
   parser->buf = replace;
   parser->recsize = parser->offset + ctlen;
 
-  if (!r_buffer_map_byte_range (parser->buf, parser->offset, (rssize)ctlen,
-        &parser->fragment, R_MEM_MAP_READ))
+  if (!r_tls_parser_map_fragment (parser, parser->buf, ctlen))
     return R_TLS_ERROR_BUF_TOO_SMALL;
 
   return R_TLS_ERROR_OK;
@@ -797,8 +805,7 @@ r_tls_parser_unprotect13 (RTLSParser * parser, const RCryptoCipher * cipher,
   parser->recsize = parser->offset + plainlen;
   parser->content = inner;
 
-  if (!r_buffer_map_byte_range (parser->buf, parser->offset, (rssize)plainlen,
-        &parser->fragment, R_MEM_MAP_READ))
+  if (!r_tls_parser_map_fragment (parser, parser->buf, plainlen))
     return R_TLS_ERROR_BUF_TOO_SMALL;
 
   return R_TLS_ERROR_OK;
@@ -933,8 +940,7 @@ r_dtls_parser_unprotect13 (RTLSParser * parser, const RTLS13RecordKeys * keys)
   parser->content = inner;
   parser->seqno = seq;
 
-  if (!r_buffer_map_byte_range (parser->buf, parser->offset, (rssize) plainlen,
-        &parser->fragment, R_MEM_MAP_READ))
+  if (!r_tls_parser_map_fragment (parser, parser->buf, plainlen))
     return R_TLS_ERROR_BUF_TOO_SMALL;
 
   return R_TLS_ERROR_OK;
@@ -1366,7 +1372,7 @@ r_tls_parser_decrypt (RTLSParser * parser,
       return R_TLS_ERROR_CORRUPT_RECORD;
     }
     contentsize -= macsize;
-    if ((padding = 1 + info.data[info.size - 1]) < contentsize) {
+    if ((padding = 1 + info.data[info.size - 1]) <= contentsize) {
       contentsize -= padding;
 
       if (mac != NULL) {
@@ -1423,8 +1429,7 @@ r_tls_parser_decrypt (RTLSParser * parser,
   parser->buf = replace;
   parser->recsize = parser->offset + contentsize;
 
-  if (!r_buffer_map_byte_range (parser->buf, parser->offset, (rssize)contentsize,
-        &parser->fragment, R_MEM_MAP_READ))
+  if (!r_tls_parser_map_fragment (parser, parser->buf, contentsize))
     return R_TLS_ERROR_BUF_TOO_SMALL;
 
   return R_TLS_ERROR_OK;
@@ -1879,6 +1884,7 @@ r_tls_parser_parse_handshake_peek_type (const RTLSParser * parser,
   if (R_UNLIKELY (type == NULL)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (parser->content != R_TLS_CONTENT_TYPE_HANDSHAKE))
     return R_TLS_ERROR_WRONG_TYPE;
+  if (R_UNLIKELY (parser->fragment.size < 1)) return R_TLS_ERROR_BUF_TOO_SMALL;
 
   *type = (RTLSHandshakeType)parser->fragment.data[0];
   return R_TLS_ERROR_OK;

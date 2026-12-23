@@ -3694,7 +3694,9 @@ r_tls_client_state_appdata (RTLSClient * client, const RTLSParser * parser)
   RBuffer * buf;
 
   if (parser->content == R_TLS_CONTENT_TYPE_APPLICATION_DATA) {
-    if ((buf = r_buffer_view (parser->buf, parser->offset, parser->fragment.size)) != NULL) {
+    if (parser->fragment.size == 0) {
+      /* Sent to hide when there is any data (RFC 8446 5.4). */
+    } else if ((buf = r_buffer_view (parser->buf, parser->offset, parser->fragment.size)) != NULL) {
       client->cb.appdata (client->userdata, buf, client);
       r_buffer_unref (buf);
     }
@@ -4022,6 +4024,13 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
     if (parser.fragment.size > R_TLS_MAX_PLAINTEXT) {
       if (!dtls)
         r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
+      continue;
+    }
+
+    /* Only application data can be empty (RFC 5246 6.2.1, RFC 8446 5.4). */
+    if (parser.fragment.size == 0 && parser.content != R_TLS_CONTENT_TYPE_APPLICATION_DATA) {
+      if (!dtls)
+        r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
       continue;
     }
 
