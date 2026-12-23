@@ -688,6 +688,38 @@ RTEST (rdsa, verify_rejects_negated_s, RTEST_FAST)
 }
 RTEST_END;
 
+/* Such keys can come from a peer, and take seconds for each signature. */
+RTEST (rdsa, public_key_too_costly, RTEST_FAST)
+{
+  static const struct { rsize pbits, qbits; RCryptoResult expected; } cases[] = {
+    { 10000, 256, R_CRYPTO_VERIFY_FAILED },
+    { 10008, 256, R_CRYPTO_NOT_AVAILABLE },
+    {  3072, 264, R_CRYPTO_NOT_AVAILABLE },
+  };
+  static const ruint8 sig[] = { 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 };
+  ruint8 buf[10008 / 8];
+  RCryptoKey * key;
+  rmpint p, q, g, y;
+  rsize i;
+
+  r_memset (buf, 0xff, sizeof (buf));
+  r_mpint_init_str (&g, "2", NULL, 10);
+  r_mpint_init_str (&y, "4", NULL, 10);
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    r_mpint_init_binary (&p, buf, cases[i].pbits / 8);
+    r_mpint_init_binary (&q, buf, cases[i].qbits / 8);
+    r_assert_cmpptr ((key = r_dsa_pub_key_new_full (&p, &q, &g, &y)), !=, NULL);
+    r_assert_cmpint (r_crypto_key_verify (key, R_MSG_DIGEST_TYPE_SHA1,
+          dsa_hash_a, sizeof (dsa_hash_a), sig, sizeof (sig)), ==, cases[i].expected);
+    r_crypto_key_unref (key);
+    r_mpint_clear (&p);
+    r_mpint_clear (&q);
+  }
+  r_mpint_clear (&g);
+  r_mpint_clear (&y);
+}
+RTEST_END;
+
 #ifdef R_CRYPTO_BACKEND_OPENSSL
 #define R_TEST_DSA_BAD_PARAMETERS   R_CRYPTO_NOT_AVAILABLE
 #else

@@ -41,9 +41,7 @@ r_ossl_dsa_setup (rpointer state, const RDsaKeyParams * params)
   ruint qbits = r_mpint_bits_used (params->q);
 
   /* Signing and verifying fail for these. */
-  if ((qbits != 160 && qbits != 224 && qbits != 256) ||
-      r_mpint_bits_used (params->p) > OPENSSL_DSA_MAX_MODULUS_BITS ||
-      !r_mpint_isodd (params->p))
+  if ((qbits != 160 && qbits != 224 && qbits != 256) || !r_mpint_isodd (params->p))
     return FALSE;
 
   s->pkey = r_ossl_pkey_from_mpints ("DSA",

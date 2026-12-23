@@ -26,6 +26,9 @@
 #include <rlib/format/roid.h>
 #include <rlib/rmem.h>
 
+#define R_DSA_MAX_P_BITS        10000
+#define R_DSA_MAX_Q_BITS        256
+
 typedef struct {
   RCryptoKey key;
 
@@ -54,6 +57,14 @@ r_dsa_ops (void)
 #endif
 }
 
+/* A peer can send a key which takes seconds to use. */
+static rboolean
+r_dsa_key_costs_too_much (const RDsaPubKey * pub)
+{
+  return r_mpint_bits_used (&pub->p) > R_DSA_MAX_P_BITS ||
+    r_mpint_bits_used (&pub->q) > R_DSA_MAX_Q_BITS;
+}
+
 /* Attach the backend once the key's fields are final; priv is NULL for a
  * public key. Returns FALSE for a key rlib itself rejects; a public key
  * without domain parameters is kept, without a backend. */
@@ -69,7 +80,8 @@ r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
     return FALSE;
   if (priv != NULL && !r_mpint_isodd (&pub->q))
     return FALSE;
-  if (!r_crypto_key_backend_init (&pub->key, &ops->base) ||
+  if (r_dsa_key_costs_too_much (pub) ||
+      !r_crypto_key_backend_init (&pub->key, &ops->base) ||
       !ops->setup (pub->key.state, &params))
     r_crypto_key_destroy (&pub->key);
   return TRUE;
