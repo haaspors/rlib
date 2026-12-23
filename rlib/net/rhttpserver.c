@@ -128,12 +128,21 @@ r_http_client_ctx_new (RHttpServer * server, REvTCP * evtcp)
 }
 
 static void
-r_http_client_ctx_close (RHttpClientCtx * ctx, rpointer data, RDestroyNotify notify)
+r_http_client_ctx_closed (rpointer data, REvIO * evio)
+{
+  RHttpClientCtx * ctx = data;
+  (void) evio;
+
+  r_ptr_array_remove_first_fast (ctx->server->clients, ctx);
+}
+
+/* The client stays in the array until all is sent, for a stop to end it if it no longer reads. */
+static void
+r_http_client_ctx_close (RHttpClientCtx * ctx)
 {
   R_LOG_INFO ("%p: "R_EV_IO_FORMAT, ctx->server, R_EV_IO_ARGS (ctx->evtcp));
 
-  r_ev_tcp_close (ctx->evtcp, NULL, data, notify);
-  r_ptr_array_remove_first_fast (ctx->server->clients, ctx);
+  r_ev_tcp_close (ctx->evtcp, r_http_client_ctx_closed, r_ref_ref (ctx), r_ref_unref);
 }
 
 static void
@@ -144,7 +153,7 @@ r_http_client_ctx_response_sent (rpointer data, RBuffer * buf, REvTCP * evtcp)
 
   R_LOG_TRACE ("%p: response sent "R_EV_IO_FORMAT" closing",
       ctx->server, R_EV_IO_ARGS (evtcp));
-  r_http_client_ctx_close (ctx, NULL, NULL);
+  r_http_client_ctx_close (ctx);
 }
 
 static void
@@ -183,7 +192,7 @@ r_http_client_ctx_tcp_response_ready (rpointer data, RHttpResponse * res,
       r_tls_server_send_appdata (ctx->tls, buf);
       if (!ctx->keepalive) {
         r_tls_server_close (ctx->tls);
-        r_http_client_ctx_close (ctx, NULL, NULL);
+        r_http_client_ctx_close (ctx);
       }
     } else if (!ctx->keepalive) {
       r_ev_tcp_send (ctx->evtcp, buf, r_http_client_ctx_response_sent,
@@ -238,7 +247,7 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
     } else {
       R_LOG_INFO ("%p: "R_EV_IO_FORMAT" closing, but nothing parsed",
           ctx->server, R_EV_IO_ARGS (evtcp));
-      r_http_client_ctx_close (ctx, NULL, NULL);
+      r_http_client_ctx_close (ctx);
     }
 
     return;
@@ -268,7 +277,7 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
             r_http_client_ctx_tcp_response_ready (ctx, res, ctx->server);
             r_http_response_unref (res);
           } else {
-            r_http_client_ctx_close (ctx, NULL, NULL);
+            r_http_client_ctx_close (ctx);
           }
           /* On R_HTTP_BUF_TOO_SMALL the parser handed back a ref to the
            * pending data in buf; release it (the normal path below does
@@ -294,7 +303,7 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
         } else {
           R_LOG_WARNING ("%p: "R_EV_IO_FORMAT" closing, error and unable to respond",
               ctx->server, R_EV_IO_ARGS (evtcp));
-          r_http_client_ctx_close (ctx, NULL, NULL);
+          r_http_client_ctx_close (ctx);
         }
       }
 
@@ -343,7 +352,7 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
         r_http_client_ctx_tcp_response_ready (ctx, res, ctx->server);
         r_http_response_unref (res);
       } else {
-        r_http_client_ctx_close (ctx, NULL, NULL);
+        r_http_client_ctx_close (ctx);
       }
       return;
     }
@@ -702,7 +711,7 @@ r_http_client_ctx_tls_error (rpointer data, RTLSAlertType alert, rpointer sessio
   (void) alert;
   (void) session;
 
-  r_http_client_ctx_close (ctx, NULL, NULL);
+  r_http_client_ctx_close (ctx);
 }
 
 static void
@@ -711,7 +720,7 @@ r_http_client_ctx_tls_closed (rpointer data, rpointer session)
   RHttpClientCtx * ctx = data;
   (void) session;
 
-  r_http_client_ctx_close (ctx, NULL, NULL);
+  r_http_client_ctx_close (ctx);
 }
 
 /* Mutual TLS: only fires when the client presents a certificate. Validate the
@@ -798,7 +807,7 @@ r_http_client_ctx_tls_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
   (void) evtcp;
 
   if (buf == NULL) {
-    r_http_client_ctx_close (ctx, NULL, NULL);
+    r_http_client_ctx_close (ctx);
     return;
   }
 

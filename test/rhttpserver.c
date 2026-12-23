@@ -1091,3 +1091,71 @@ RTEST (rhttpserver, get_peer_cert_null, RTEST_FAST)
   r_ev_loop_unref (loop);
 }
 RTEST_END;
+
+static RHttpResponse *
+r_test_http_large_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
+    RHttpServer * server)
+{
+  RHttpResponse * res;
+  RBuffer * body;
+  (void) data;
+  (void) addr;
+  (void) server;
+
+  if ((body = r_buffer_new_take (r_malloc0 (4 << 20), 4 << 20)) == NULL)
+    return NULL;
+  if ((res = r_http_response_new (req, R_HTTP_STATUS_OK, NULL, NULL, NULL)) != NULL)
+    r_http_response_set_body_buffer (res, body);
+  r_buffer_unref (body);
+  return res;
+}
+
+/* The connection is being closed, but the client doesn't read what comes before that.
+ * Several responses, as a system may take a single one whatever its size. */
+RTEST (rhttpserver, stop_with_stalled_client, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const rchar req[] = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+  REvLoop * loop;
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  RSocket * s;
+  ruint8 b;
+  rsize n;
+  ruint i;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  r_assert (r_http_server_set_handler (srv, "/", -1, r_test_http_large_handler, NULL, NULL));
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_http_server_add_listen_addr (srv, addr));
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_http_server_get_local_address (srv)), !=, NULL);
+
+  r_assert_cmpptr ((s = r_socket_new (R_SOCKET_FAMILY_IPV4, R_SOCKET_TYPE_STREAM,
+          R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_socket_set_blocking (s, TRUE);
+  r_assert_cmpint (r_socket_connect (s, addr), ==, R_SOCKET_OK);
+  for (i = 0; i < 8; i++)
+    r_assert_cmpint (r_socket_send (s, (const ruint8 *) req, sizeof (req) - 1, &n), ==, R_SOCKET_OK);
+  r_socket_set_blocking (s, FALSE);
+  do
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  while (r_socket_receive (s, &b, 1, &n) == R_SOCKET_WOULD_BLOCK);
+
+  /* The server closes when it sees that nothing more comes. */
+  r_assert (r_socket_shutdown (s, FALSE, TRUE) == R_SOCKET_OK);
+  for (i = 0; i < 20; i++) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_thread_usleep (R_USEC_PER_SEC / 1000);
+  }
+
+  r_assert_cmpuint (r_http_server_stop (srv, NULL, NULL, NULL), ==, 1);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+
+  r_socket_close (s);
+  r_socket_unref (s);
+  r_http_server_unref (srv);
+  r_socket_address_unref (addr);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
