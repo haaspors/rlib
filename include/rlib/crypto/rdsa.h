@@ -41,6 +41,10 @@
  * depend on per-signature randomness. DSA is documented here for
  * interop with existing systems that mandate it.
  *
+ * A key that takes too long to use, as one that a peer sends could, loads but
+ * every operation gives @c R_CRYPTO_NOT_AVAILABLE. That is one with a @c p over
+ * 10000 bits or a @c q over 256 bits.
+ *
  * @{
  */
 
