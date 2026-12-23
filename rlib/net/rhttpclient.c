@@ -56,6 +56,7 @@ struct RHttpClient {
   RPrng * prng;         /* lazily created on the first HTTPS request */
   RTrustStore * trust;  /* anchors/pins for HTTPS server verification */
   rboolean insecure;    /* skip certificate verification (opt-in) */
+  ruint policy;         /* counts the changes of the two above */
 };
 
 struct RHttpClientReqCtx {
@@ -94,6 +95,7 @@ struct RHttpClientConn {
   RTLSClient * tls;           /* per-connection TLS engine; NULL for plaintext */
   RSocketAddress * addr;      /* destination key */
   rchar * host;               /* whose certificate it checked, or NULL */
+  ruint policy;               /* that of the client when it was made */
   RHttpClientReqCtx * req;    /* current request, or NULL when idle */
   RClockEntry * timer;        /* idle-eviction timer, set only when idle */
   rboolean recving;           /* recv watch armed */
@@ -448,6 +450,7 @@ r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr,
     return NULL;
   r_ref_init (conn, r_http_client_conn_free);
   conn->client = client;
+  conn->policy = client->policy;
   conn->addr = r_socket_address_ref (addr);
   if (host != NULL && (conn->host = r_strdup (host)) == NULL) {
     r_http_client_conn_unref (conn);
@@ -488,8 +491,9 @@ r_http_client_pool_acquire (RHttpClient * client, const RSocketAddress * addr,
       i++;
       continue;
     }
-    if (!r_socket_is_alive (r_ev_tcp_get_socket (conn->evtcp))) {
-      r_http_client_conn_evict (conn);   /* dead; drop and re-check this slot */
+    if ((tls && conn->policy != client->policy) ||
+        !r_socket_is_alive (r_ev_tcp_get_socket (conn->evtcp))) {
+      r_http_client_conn_evict (conn);   /* dead or checked by other rules; re-check this slot */
       continue;
     }
 
@@ -983,6 +987,7 @@ r_http_client_new (REvLoop * loop)
     ret->prng = NULL;
     ret->trust = NULL;
     ret->insecure = FALSE;
+    ret->policy = 0;
 
     R_LOG_INFO ("New HTTP client %p", ret);
   } else {
@@ -1022,6 +1027,8 @@ void
 r_http_client_set_trust_store (RHttpClient * client, RTrustStore * store)
 {
   if (R_UNLIKELY (client == NULL)) return;
+  if (client->trust != store)
+    client->policy++;
   if (store != NULL)
     r_trust_store_ref (store);
   if (client->trust != NULL)
@@ -1033,6 +1040,8 @@ void
 r_http_client_set_insecure (RHttpClient * client, rboolean insecure)
 {
   if (R_UNLIKELY (client == NULL)) return;
+  if (client->insecure != insecure)
+    client->policy++;
   client->insecure = insecure;
 }
 

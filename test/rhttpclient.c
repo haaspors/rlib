@@ -1799,3 +1799,44 @@ RTEST_LOOP (rhttpclient, https_server_name, RTEST_FAST | RTEST_SYSTEM, 0, R_N_EL
   r_ev_loop_unref (loop);
 }
 RTEST_END;
+
+static const struct { rboolean insecure; const rchar * root; } r_test_https_policies[] = {
+  { TRUE, NULL }, { FALSE, rtest_root_pem }
+};
+
+/* A connection from before the rules for certificates changed isn't used after it. */
+RTEST_LOOP (rhttpclient, https_keepalive_policy, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_policies))
+{
+  REvLoop * loop;
+  RClock * clock;
+  RHttpServer * srv;
+  RHttpClient * client;
+  RTrustStore * store;
+  RSocketAddress * addr;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_clock_unref (clock);
+
+  r_assert_cmpptr ((srv = r_test_https_pki_server (loop, &addr)), !=, NULL);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, r_test_https_policies[__i].insecure);
+  if (r_test_https_policies[__i].root != NULL) {
+    r_assert_cmpptr ((store = r_trust_store_new_certs ()), !=, NULL);
+    r_assert_cmpint (r_trust_store_add_pem (store, r_test_https_policies[__i].root, -1), ==, 1);
+    r_http_client_set_trust_store (client, store);
+    r_trust_store_unref (store);
+  }
+  r_assert_cmpint (r_test_https_get (loop, client, "https://localhost/", addr),
+      ==, R_HTTP_CLIENT_OK);
+
+  r_http_client_set_insecure (client, FALSE);
+  r_http_client_set_trust_store (client, NULL);
+  r_assert_cmpint (r_test_https_get (loop, client, "https://localhost/", addr),
+      ==, R_HTTP_CLIENT_TLS_FAILED);
+
+  r_socket_address_unref (addr);
+  r_test_http_client_teardown (loop, client, srv);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;

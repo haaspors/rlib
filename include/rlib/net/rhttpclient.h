@@ -130,7 +130,8 @@ R_API RClockTimeDiff r_http_client_get_idle_timeout (RHttpClient * client);
 /**
  * @brief Set the trust store used to authenticate HTTPS server certificates
  * (referenced); pass @c NULL to clear it. With no trust store an HTTPS request
- * fails unless @ref r_http_client_set_insecure is set.
+ * fails unless @ref r_http_client_set_insecure is set. Requests made after a change
+ * do not reuse a connection from before it.
  */
 R_API void r_http_client_set_trust_store (RHttpClient * client, RTrustStore * store);
 /**
@@ -138,7 +139,8 @@ R_API void r_http_client_set_trust_store (RHttpClient * client, RTrustStore * st
  *
  * When enabled the server certificate and host name are not checked: the
  * connection is encrypted but unauthenticated. Intended for tests and
- * self-signed peers, not untrusted networks.
+ * self-signed peers, not untrusted networks. Requests made after a change do not
+ * reuse a connection from before it.
  */
 R_API void r_http_client_set_insecure (RHttpClient * client, rboolean insecure);
 /** @brief Whether certificate verification is disabled (see @ref r_http_client_set_insecure). */
