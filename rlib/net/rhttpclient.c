@@ -312,7 +312,7 @@ r_http_client_conn_connected (rpointer data, REvTCP * evtcp, int status)
       conn->recving = TRUE;
     }
     if (r_tls_client_start (conn->tls, conn->client->loop, conn->client->prng,
-            R_TLS_VERSION_TLS_1_2) != R_TLS_ERROR_OK) {
+            R_TLS_VERSION_TLS_1_3) != R_TLS_ERROR_OK) {
       r_http_client_req_fail (conn->req, R_HTTP_CLIENT_TLS_FAILED, TRUE);
       return;
     }

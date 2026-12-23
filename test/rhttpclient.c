@@ -1248,6 +1248,53 @@ RTEST (rhttpclient, https_get, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* A server that only does TLS 1.3 is reached: the vhost's one suite sees to it. */
+RTEST (rhttpclient, https_tls13_only, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const RTLSCipherSuite only[] = { R_TLS_CS_AES_128_GCM_SHA256 };
+  REvLoop * loop;
+  RClock * clock;
+  RHttpServer * srv;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RHttpResponse * res;
+  RSocketAddress * addr;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RHttpClientResult result;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_clock_unref (clock);
+
+  r_assert_cmpptr ((srv = r_test_http_client_server_tls (loop, "/",
+          R_HTTP_STATUS_OK, &addr)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (rtest_leaf_root_pem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (rtest_leaf_root_key_pem, -1, NULL, 0)), !=, NULL);
+  r_assert (r_http_server_add_vhost (srv, "one.example.com", cert, pk));
+  r_assert (r_http_server_set_vhost_cipher_suites (srv, "one.example.com", only, 1));
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
+          "https://one.example.com/", NULL, NULL)), !=, NULL);
+  r_assert (r_http_request_add_header (req, "Host", -1, "one.example.com", -1));
+
+  res = r_test_http_send (loop, client, req, addr, &result);
+  r_http_request_unref (req);
+  r_assert_cmpint (result, ==, R_HTTP_CLIENT_OK);
+  r_assert_cmpptr (res, !=, NULL);
+  r_assert_cmpint (r_http_response_get_status (res), ==, R_HTTP_STATUS_OK);
+  r_http_response_unref (res);
+
+  r_socket_address_unref (addr);
+  r_test_http_client_teardown (loop, client, srv);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 static RHttpResponse *
 r_test_http_echo_handler (rpointer data, RHttpRequest * req,
     RSocketAddress * addr, RHttpServer * server)
