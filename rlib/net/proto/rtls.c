@@ -1192,6 +1192,41 @@ r_dtls13_record_epoch_bits (RBuffer * rec)
   return bits;
 }
 
+rboolean
+r_tls_inbuf_add (RBuffer ** inbuf, RBuffer * buffer)
+{
+  RBuffer * copy;
+  rboolean ret;
+
+  if (*inbuf == NULL) {
+    *inbuf = r_buffer_ref (buffer);
+    return TRUE;
+  }
+  if (r_buffer_get_size (buffer) == 0)
+    return TRUE;
+
+  if ((copy = r_buffer_copy (buffer, 0, -1)) == NULL)
+    return FALSE;
+  ret = r_buffer_append_mem_from_buffer (*inbuf, copy);
+  r_buffer_unref (copy);
+  return ret;
+}
+
+rboolean
+r_tls_inbuf_hold (RBuffer ** inbuf)
+{
+  RBuffer * buf = *inbuf;
+
+  if (r_buffer_get_size (buf) == 0) {
+    *inbuf = NULL;
+    r_buffer_unref (buf);
+    return TRUE;
+  }
+  *inbuf = r_buffer_copy (buf, 0, -1);
+  r_buffer_unref (buf);
+  return *inbuf != NULL;
+}
+
 void
 r_dtls13_defer_record (RQueue * q, const RTLSParser * parser)
 {

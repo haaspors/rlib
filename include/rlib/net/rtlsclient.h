@@ -321,6 +321,9 @@ R_API RTLSError r_tls_client_start (RTLSClient * client, REvLoop * loop,
 /**
  * @brief Feed received ciphertext bytes into the session.
  *
+ * For TLS @p buffer is what comes next in the stream, and a record can start and
+ * end anywhere in it.
+ *
  * For DTLS @p buffer is a datagram. What can't be read or authenticated in it is
  * dropped and doesn't affect the session.
  *

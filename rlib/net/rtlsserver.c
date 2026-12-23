@@ -283,6 +283,8 @@ r_tls_server_free (RTLSServer * server)
   r_msg_digest_free (server->hshash);
   r_dtls13_reassembler_free (server->reasm13);
 
+  if (server->inbuf != NULL)
+    r_buffer_unref (server->inbuf);
   r_free (server->ticket);
   r_free (server->ocsp_response);
   r_free (server->sct_list);
@@ -4754,16 +4756,26 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
    * post-loop r_tls_parser_clear must not free an uninitialised pointer. */
   RTLSParser parser = R_TLS_PARSER_INIT;
   RTLSError err;
-  rboolean dtls;
+  rboolean dtls, held;
 
   if (R_UNLIKELY (server == NULL)) return FALSE;
   if (R_UNLIKELY (buffer == NULL)) return FALSE;
 
-  if (server->inbuf == NULL) {
-    server->inbuf = r_buffer_ref (buffer);
-  } else {
-    if (R_UNLIKELY (!r_buffer_append_mem_from_buffer (server->inbuf, buffer)))
-      return FALSE;
+  /* It takes a ClientHello to know the transport. If it is a datagram, what is held
+   * was all there is of another one. */
+  if (server->inbuf != NULL && server->version == 0) {
+    ruint8 hdr[R_TLS_RECORD_HDR_SIZE + 1];
+    if (r_buffer_extract (buffer, 0, hdr, sizeof (hdr)) == sizeof (hdr) &&
+        r_tls_version_is_dtls (r_tls_parse_data_shallow (hdr, sizeof (hdr)))) {
+      r_buffer_unref (server->inbuf);
+      server->inbuf = NULL;
+    }
+  }
+
+  held = server->inbuf != NULL;
+  if (R_UNLIKELY (!r_tls_inbuf_add (&server->inbuf, buffer))) {
+    r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+    return FALSE;
   }
 
   /* Once Connection IDs are negotiated, incoming protected records carry our CID,
@@ -4980,22 +4992,14 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
       parser.version != 0 ? parser.version : server->recordver);
   r_tls_parser_clear (&parser);
 
-  if (err >= R_TLS_ERROR_OK || dtls) {
-    if (server->inbuf != NULL) {
-      r_buffer_unref (server->inbuf);
-      server->inbuf = NULL;
-    }
-    r_tls_server_send_out (server);
-    r_tls_server_replay_deferred13 (server);
+  if (err == R_TLS_ERROR_BUF_TOO_SMALL && !dtls) {
+    /* The rest of the record is still to come. */
+    if (!held && !r_tls_inbuf_hold (&server->inbuf))
+      r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
   } else {
-    /* A negative err here is a record-layer framing failure from
-     * init_buffer / init_next (a per-message error already sent its own alert
-     * and left err non-negative via the loop's re-init). BUF_TOO_SMALL just
-     * means the record is incomplete -- buffer it and wait for more. Otherwise
-     * surface the matching fatal alert, unless the session already failed. */
-    if (err != R_TLS_ERROR_BUF_TOO_SMALL && server->state != R_TLS_SERVER_ERROR) {
-      /* The failing record never reached the in-loop recordver update; take the
-       * version the parser read so the alert is framed correctly. */
+    if (err < R_TLS_ERROR_OK && !dtls) {
+      /* The record layer failed. That record never reached the in-loop recordver
+       * update; take the version the parser read so the alert is framed correctly. */
       if (parser.version != 0)
         server->recordver = parser.version;
       r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
@@ -5005,6 +5009,8 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
       server->inbuf = NULL;
     }
   }
+  r_tls_server_send_out (server);
+  r_tls_server_replay_deferred13 (server);
 
   return err >= R_TLS_ERROR_OK || err == R_TLS_ERROR_BUF_TOO_SMALL;
 }

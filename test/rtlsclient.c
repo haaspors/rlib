@@ -3449,6 +3449,105 @@ RTEST_LOOP_F (rtlsclient, dtls_garbage, RTEST_FAST, 0, 2 * 2 * 8)
 }
 RTEST_END;
 
+/* The server learns from the ClientHello that it has datagrams, and until then can't tell
+ * one that was cut short from the start of a TLS record. */
+RTEST_LOOP_F (rtlsclient, dtls_runt_before_hello, RTEST_FAST, 0, 2 * 2)
+{
+  static const ruint8 runt[] = { R_TLS_CONTENT_TYPE_HANDSHAKE, 0x03, 0x03, 0x3f, 0xff, 0x01 };
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert (r_test_tls_deliver (fixture, TRUE, runt, __i / 2 == 0 ? 1 : sizeof (runt)));
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_tls_versions[1 + 2 * (__i % 2)]), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* Deliver all that one end has sent in pieces of that size. */
+static rboolean
+r_test_tls_deliver_pieces (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server, rsize size)
+{
+  ruint8 * data;
+  rsize off, all;
+  RBuffer * buf;
+
+  if ((buf = r_test_tls_queue_agg (server ? &fixture->cli_out : &fixture->srv_out)) == NULL)
+    return FALSE;
+  r_assert_cmpptr ((data = r_buffer_extract_dup (buf, 0, -1, &all)), !=, NULL);
+  r_buffer_unref (buf);
+  for (off = 0; off < all; off += size)
+    r_assert (r_test_tls_deliver (fixture, server, data + off, MIN (size, all - off)));
+  r_free (data);
+  return TRUE;
+}
+
+/* TLS runs over a stream, which has no regard for where a record ends. */
+RTEST_LOOP_F (rtlsclient, tls_records_in_pieces, RTEST_FAST, 0, 2 * 6)
+{
+  static const rsize sizes[] = { 1, 4, 5, 6, 100, 1448 };
+  rsize size = sizes[__i / 2], i;
+  ruint8 data[5000];
+  RBuffer * app;
+
+  for (i = 0; i < sizeof (data); i++)
+    data[i] = (ruint8) (i * 7 + i / 256);
+  r_assert_cmpptr ((app = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_tls_versions[2 * (__i % 2)]), ==, R_TLS_ERROR_OK);
+  while (r_test_tls_deliver_pieces (fixture, TRUE, size) || r_test_tls_deliver_pieces (fixture, FALSE, size))
+    ;
+  r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
+
+  for (i = 0; i < 2; i++) {
+    r_assert (r_tls_client_send_appdata (fixture->client, app));
+    r_assert (r_tls_server_send_appdata (fixture->server, app));
+  }
+  r_assert (r_test_tls_deliver_pieces (fixture, TRUE, size));
+  r_assert (r_test_tls_deliver_pieces (fixture, FALSE, size));
+  for (i = 0; i < 2; i++) {
+    RQueue * q = i == 0 ? &fixture->srv_app : &fixture->cli_app;
+    RBuffer * first = r_queue_pop (q);
+    r_assert_cmpuint (r_queue_size (q), ==, 1);
+    r_assert_cmpint (r_buffer_memcmp (first, 0, data, sizeof (data)), ==, 0);
+    r_buffer_unref (first);
+    r_test_tls_assert_appdata (q, data, sizeof (data));
+  }
+  r_buffer_unref (app);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* The start of a record holds up neither those before it nor the answers to them. */
+RTEST_F (rtlsclient, tls_start_of_next_record, RTEST_FAST)
+{
+  static const ruint8 ccs[] = { R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC, 3, 3, 0, 1, 1 };
+  RBuffer * hello, * start;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((hello = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_assert_cmpptr ((start = r_buffer_new_dup (ccs, 3)), !=, NULL);
+  r_assert (r_buffer_append_mem_from_buffer (hello, start));
+  r_assert (r_test_tls_deliver_buffer (fixture, TRUE, hello));
+  r_buffer_unref (hello);
+  r_buffer_unref (start);
+  r_assert (!r_queue_is_empty (&fixture->srv_out));
+
+  r_assert (r_test_tls_deliver (fixture, TRUE, ccs + 3, sizeof (ccs) - 3));
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
 /* A record that arrives before the hello that its keys come from is of no use, but not
  * the end of the handshake either. */
 RTEST_LOOP_F (rtlsclient, dtls13_record_before_hello, RTEST_FAST, 0, 5)
