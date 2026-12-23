@@ -41,6 +41,10 @@ typedef struct {
 static void
 r_system_mem_free (RSystemMem * mem)
 {
+  /* A view is read-only, so this leaves the bytes to its parent */
+  if ((mem->mem.flags & (R_MEM_FLAG_SECURE | R_MEM_FLAG_READONLY)) == R_MEM_FLAG_SECURE)
+    r_memclear_secure (mem->data, mem->mem.allocsize);
+
   if (mem->usernotify != NULL)
     mem->usernotify (mem->user);
 
@@ -128,7 +132,7 @@ r_system_mem_allocator_copy (RMem * mem, rssize offset, rssize size)
   }
   if (R_UNLIKELY ((rsize)(offset + size) > mem->allocsize - mem->offset)) return NULL;
 
-  params.flags = R_MEM_FLAG_NONE;
+  params.flags = mem->flags & R_MEM_FLAG_SECURE;
   params.prefix = 0;
   params.padding = 0;
   params.alignmask = mem->alignmask;
@@ -168,14 +172,17 @@ static RMem *
 r_system_mem_allocator_merge (const RMemAllocationParams * params,
     RMem ** mems, ruint count)
 {
+  RMemAllocationParams p = *params;
   RMem * ret;
   rsize size;
   ruint i;
 
-  for (i = 0, size = 0; i < count; i++)
+  for (i = 0, size = 0; i < count; i++) {
     size += mems[i]->size;
+    p.flags |= mems[i]->flags & R_MEM_FLAG_SECURE;
+  }
 
-  if ((ret = r_system_mem_allocator_alloc (mems[0]->allocator, size, params)) != NULL) {
+  if ((ret = r_system_mem_allocator_alloc (mems[0]->allocator, size, &p)) != NULL) {
     ruint8 * dst = ((RSystemMem *) ret)->data + ret->offset;
     RMemMapInfo info;
     for (i = 0; i < count; i++) {
