@@ -223,6 +223,11 @@ r_tls13_cipher_suite_is_supported (RTLSCipherSuite cs)
 R_API_HIDDEN void r_tls_parser_handshake_at (const RTLSParser * parser, rsize * off,
     RTLSParser * msg);
 
+/* What a DTLS 1.2 server asks for with a HelloVerifyRequest (RFC 6347 4.2.1), which is in
+ * the memory of @parser. */
+R_API_HIDDEN RTLSError r_tls_parser_parse_hello_verify_request (const RTLSParser * parser,
+    const ruint8 ** cookie, ruint8 * cookielen);
+
 /* --- Handshake messages in several records (RFC 5246 6.2.1, RFC 8446 5.1) -----
  * For TLS, where the pieces come in order. */
 #define R_TLS_MAX_HANDSHAKE       0x20000 /* cap a message (128 KiB) */

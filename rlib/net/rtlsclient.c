@@ -177,6 +177,7 @@ struct RTLSClient {
   rboolean hrr_just_sent;              /* the retry ClientHello was just sent */
   ruint8 cookie[256];                   /* cookie echoed in the retry ClientHello */
   ruint16 cookielen;
+  rboolean hello_verified;              /* it is that of a HelloVerifyRequest (DTLS 1.2) */
   RTLSClientSession * resume;           /* session to offer for resumption, or NULL */
   rboolean psk13_offered;               /* the last ClientHello had a pre_shared_key for it */
   RTLSClientSession * new_session;      /* session from a received NewSessionTicket */
@@ -613,7 +614,7 @@ static RBuffer *
 r_tls_client_alloc_hello (RTLSClient * client)
 {
   return r_buffer_new_alloc (NULL, R_TLS_CLIENT_HELLO_BASE_MAX + client->alpn_size +
-      (client->resume != NULL ? client->resume->ticketlen : 0), NULL);
+      (client->resume != NULL ? client->resume->ticketlen : 0) + client->cookielen, NULL);
 }
 
 static RBuffer *
@@ -1385,7 +1386,8 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
     ptr = info.data + hssize;
     if (ret == R_TLS_ERROR_OK)
       ret = r_tls_write_hs_client_hello (ptr, info.size - hssize, &size,
-          wire, client->clirandom, NULL, 0, NULL, 0,
+          wire, client->clirandom, NULL, 0,
+          client->cookie, client->hello_verified ? (ruint8) client->cookielen : 0,
           client->offered_cs, (ruint16)client->offered_ncs, client->comp);
     ptr += size;
 
@@ -3051,6 +3053,34 @@ r_tls_client_state_closed (RTLSClient * client, const RTLSParser * parser)
   return R_TLS_ERROR_OK;
 }
 
+/* The server wants to know that what it sends reaches us before it answers. Send the same
+ * ClientHello with the cookie, and start over: neither the first one nor the request is
+ * part of the transcript (RFC 6347 4.2.1). */
+static RTLSError
+r_tls_client_recv_hello_verify_request (RTLSClient * client, const RTLSParser * parser)
+{
+  const ruint8 * cookie;
+  ruint8 cookielen;
+  RTLSError err;
+
+  if ((err = r_tls_parser_parse_hello_verify_request (parser, &cookie, &cookielen)) != R_TLS_ERROR_OK)
+    return err;
+  /* Another copy of the one that we answered. It can ask for another cookie, though. */
+  if (client->hello_verified && cookielen == client->cookielen &&
+      r_memcmp (cookie, client->cookie, cookielen) == 0)
+    return R_TLS_ERROR_OK;
+
+  r_memcpy (client->cookie, cookie, cookielen);
+  client->cookielen = cookielen;
+  client->hello_verified = TRUE;
+  r_free (client->clienthello);
+  client->clienthello = NULL;
+
+  if ((err = r_tls_client_send_hello (client, FALSE)) == R_TLS_ERROR_OK)
+    client->client.msgseq++;
+  return err;
+}
+
 static RTLSError
 r_tls_client_state_server_hello (RTLSClient * client, const RTLSParser * parser)
 {
@@ -3058,7 +3088,11 @@ r_tls_client_state_server_hello (RTLSClient * client, const RTLSParser * parser)
   RTLSHandshakeType type;
 
   if ((err = r_tls_parser_parse_handshake_peek_type (parser, &type)) == R_TLS_ERROR_OK) {
-    if (type != R_TLS_HANDSHAKE_TYPE_SERVER_HELLO)
+    if (type == R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST &&
+        client->version == R_TLS_VERSION_DTLS_1_2) {
+      if ((err = r_tls_client_recv_hello_verify_request (client, parser)) == R_TLS_ERROR_OK)
+        return err;
+    } else if (type != R_TLS_HANDSHAKE_TYPE_SERVER_HELLO)
       err = R_TLS_ERROR_WRONG_TYPE;
     else if ((err = r_tls_client_nego_server_hello (client, parser)) == R_TLS_ERROR_OK &&
              !client->hrr_just_sent)

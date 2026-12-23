@@ -3794,6 +3794,10 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
     R_LOG_DEBUG ("%p - client hello parsed record ver %.4x, hello ver %.4x",
         server, parser->version, server->hello.version);
     server->hellobuf = r_buffer_ref (parser->buf);
+    /* Something in front of us can have answered the first ClientHello with a
+     * HelloVerifyRequest, and our messages are numbered after that (RFC 6347 4.2.2). */
+    if (r_tls_parser_is_dtls (parser))
+      server->server.msgseq = r_load_be16 (parser->fragment.data + R_TLS_HS_HDR_SIZE);
 
     /* nego_hello resolves SNI and fires the server_name callback (cert / policy
      * / per-host cipher selection) before choosing the cipher suite. */
