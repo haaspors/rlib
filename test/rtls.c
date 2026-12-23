@@ -1100,6 +1100,38 @@ RTEST (rtls, parse_dtls_client_key_exchange_rsa, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  rsize keybytes;
+  rboolean prefix;      /* SSL 3.0 clients leave it out (RFC 5246 7.4.7.1) */
+} r_test_rsa_key_exchanges[] = {
+  { 128, TRUE }, { 256, TRUE }, { 257, TRUE }, { 384, TRUE }, { 512, TRUE }, { 1024, TRUE },
+  { 128, FALSE }, { 256, FALSE }, { 384, FALSE }, { 512, FALSE },
+};
+
+RTEST_LOOP (rtls, parse_client_key_exchange_rsa_sizes, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rsa_key_exchanges))
+{
+  const rsize keybytes = r_test_rsa_key_exchanges[__i].keybytes;
+  const rsize prefix = r_test_rsa_key_exchanges[__i].prefix ? sizeof (ruint16) : 0;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  ruint8 rec[1100];
+  const ruint8 * encpms;
+  rsize hs, size;
+
+  r_assert_cmpint (r_tls_write_handshake (rec, sizeof (rec), &hs, R_TLS_VERSION_TLS_1_2,
+        R_TLS_HANDSHAKE_TYPE_CLIENT_KEY_EXCHANGE, (ruint16) (prefix + keybytes)), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (hs + prefix + keybytes, <=, sizeof (rec));
+  if (prefix > 0)
+    r_store_be16 (rec + hs, (ruint16) keybytes);
+  r_memset (rec + hs + prefix, 0x5a, keybytes);
+
+  r_assert_cmpint (r_tls_parser_init (&parser, rec, hs + prefix + keybytes), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_client_key_exchange_rsa (&parser, &encpms, &size), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (size, ==, keybytes);
+  r_assert_cmpptr (encpms, ==, parser.fragment.data + R_TLS_HS_HDR_SIZE + prefix);
+  r_tls_parser_clear (&parser);
+}
+RTEST_END;
+
 RTEST (rtls, parse_dtls_finished, RTEST_FAST)
 {
   static const ruint8 pkt_dtls_finished[] = {
