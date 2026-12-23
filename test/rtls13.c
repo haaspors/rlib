@@ -177,8 +177,8 @@ RTEST (rtls13, dtls13_sn_mask, R_TEST_TYPE_FAST)
   r_assert (r_dtls13_sn_key (R_MSG_DIGEST_TYPE_SHA256, chachakey, 16, sn_key));
   {
     ruint8 ref[16];
-    r_assert (r_tls13_expand_label (R_MSG_DIGEST_TYPE_SHA256, chachakey,
-          (const rchar *) "sn", 2, NULL, 0, ref, sizeof (ref)));
+    r_assert (r_tls13_expand_label_full (R_MSG_DIGEST_TYPE_SHA256,
+          R_TLS_VERSION_DTLS_1_3, chachakey, (const rchar *) "sn", 2, NULL, 0, ref, sizeof (ref)));
     r_assert_cmpmem (sn_key, ==, ref, sizeof (ref));
   }
 }
@@ -340,6 +340,118 @@ RTEST (rtls13, key_schedule_rfc8448, R_TEST_TYPE_FAST)
   r_assert_cmpmem (vd, ==,
       "\x2b\x47\x34\x88\xb0\xe9\xd7\x08\x5d\x0b\xff\x61\xac\xdd\x4e\xfe"
       "\x3b\x04\x05\x4b\x30\x6c\x39\x96\x35\x21\x55\xba\x24\xb5\x03\x87", 32);
+}
+RTEST_END;
+
+/* The key schedule of DTLS 1.3, which has another label prefix (RFC 9147 5.9).
+ * There are no published vectors for it. So the inputs are those of RFC 8448, the
+ * CH..SH transcript hash wherever one is needed, and the outputs were computed
+ * with a separate HKDF, that gets the published values with the TLS prefix. */
+RTEST (rtls13, key_schedule_dtls, R_TEST_TYPE_FAST)
+{
+  static const ruint8 ecdhe[32] = {
+    0x8b, 0xd4, 0x05, 0x4f, 0xb5, 0x5b, 0x9d, 0x63, 0xfd, 0xfb, 0xac, 0xf9,
+    0xf0, 0x4b, 0x9f, 0x0d, 0x35, 0xe6, 0xd6, 0x3f, 0x53, 0x75, 0x63, 0xef,
+    0xd4, 0x62, 0x72, 0x90, 0x0f, 0x89, 0x49, 0x2d };
+  static const ruint8 th[32] = {
+    0x86, 0x0c, 0x06, 0xed, 0xc0, 0x78, 0x58, 0xee, 0x8e, 0x78, 0xf0, 0xe7,
+    0x42, 0x8c, 0x58, 0xed, 0xd6, 0xb4, 0x3f, 0x2c, 0xa3, 0xe6, 0xe9, 0x5f,
+    0x02, 0xed, 0x06, 0x3c, 0xf0, 0xe1, 0xca, 0xd8 };
+  static const ruint8 nonce[2] = { 0x00, 0x00 };
+  const RMsgDigestType hash = R_MSG_DIGEST_TYPE_SHA256;
+  const RTLSVersion version = R_TLS_VERSION_DTLS_1_3;
+  RTLS13Schedule sched;
+  RTLS13RecordKeys rk = R_TLS13_RECORD_KEYS_INIT;
+  const RCryptoCipherInfo * info;
+  RCryptoCipher * cipher;
+  ruint8 out[32], psk[32], rec[2][64];
+  rsize reclen[2];
+
+  /* Nothing is expanded for the Early Secret, so it is the same as for TLS. */
+  r_assert (r_tls13_schedule_init_full (&sched, hash, version, NULL, 0));
+  r_assert_cmpmem (sched.early, ==,
+      "\x33\xad\x0a\x1c\x60\x7e\xc0\x3b\x09\xe6\xcd\x98\x93\x68\x0c\xe2"
+      "\x10\xad\xf3\x00\xaa\x1f\x26\x60\xe1\xb2\x2e\x10\xf1\x70\xf9\x2a", 32);
+
+  r_assert (r_tls13_schedule_handshake (&sched, ecdhe, sizeof (ecdhe), th));
+  r_assert_cmpmem (sched.handshake, ==,
+      "\xca\x3b\x00\x40\x0d\xda\x58\x21\xd0\x5b\x71\x54\x02\x80\xb7\x1d"
+      "\xff\x23\x44\x3b\x9b\xf3\x1c\xb2\xc5\xce\x0d\xd3\xf7\x55\xe6\x43", 32);
+  r_assert_cmpmem (sched.chs, ==,
+      "\x0a\xc2\xc3\x5e\xb4\x15\xee\x95\x74\x89\x4b\x75\xd7\xa8\x9a\xf7"
+      "\x7a\xba\x06\xc2\xa7\x83\x25\x24\x18\xb7\xf5\xb7\x8d\xdf\x8e\x21", 32);
+  r_assert_cmpmem (sched.shs, ==,
+      "\x6d\x05\xb4\xd8\xef\x37\x71\xd0\xb4\xdf\xa3\x93\x17\x4f\x6a\xb2"
+      "\xa6\xbe\x24\xb1\xe0\x46\x16\xf3\x35\xa4\x9a\x89\x60\xc2\x86\x5b", 32);
+
+  r_assert_cmpptr ((info = r_crypto_cipher_find_by_type (
+          R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_GCM, 128)), !=, NULL);
+  r_assert (r_dtls13_traffic_keys (hash, sched.shs, info, 2, &rk));
+  r_assert_cmpmem (rk.iv, ==,
+      "\xb5\x91\xa9\x4e\x51\xd6\x61\x3c\x57\x23\x0b\xf2", 12);
+  r_assert_cmpuint (rk.sn_keylen, ==, 16);
+  r_assert_cmpmem (rk.sn_key, ==,
+      "\xae\x97\xe6\x8b\x65\xfc\xe8\xc0\x11\x38\xa0\x54\x0e\x64\x21\x93", 16);
+  /* The key itself is out of reach, but not what it encrypts to. */
+  r_assert_cmpptr ((cipher = r_cipher_aes_128_gcm_new ((const ruint8 *)
+          "\x12\xf6\x11\xf4\x34\x2a\xba\xef\x95\xb2\x88\xb8\xc8\xd3\x21\x4f")), !=, NULL);
+  r_assert (r_tls13_record_protect (rk.cipher, rk.iv, rk.ivlen, 0,
+        R_TLS_CONTENT_TYPE_HANDSHAKE, th, sizeof (th), rec[0], sizeof (rec[0]), &reclen[0]));
+  r_assert (r_tls13_record_protect (cipher, rk.iv, rk.ivlen, 0,
+        R_TLS_CONTENT_TYPE_HANDSHAKE, th, sizeof (th), rec[1], sizeof (rec[1]), &reclen[1]));
+  r_assert_cmpuint (reclen[0], ==, reclen[1]);
+  r_assert_cmpmem (rec[0], ==, rec[1], reclen[0]);
+  r_crypto_cipher_unref (cipher);
+  r_crypto_cipher_unref (rk.cipher);
+
+  r_assert (r_tls13_finished_key_full (hash, version, sched.shs, out));
+  r_assert_cmpmem (out, ==,
+      "\xdb\xc4\xcc\xb9\xfa\x28\xa8\xa8\xa3\x9f\xdb\xa6\x9e\x6d\x99\x95"
+      "\x36\xe7\x81\x8f\x25\x73\x44\xbb\xa5\x1d\x38\x02\x58\x9c\xfd\x0c", 32);
+
+  r_assert (r_tls13_schedule_master (&sched, th));
+  r_assert_cmpmem (sched.master, ==,
+      "\xf7\xf6\xfb\x37\x79\xf7\x5e\x74\x96\xca\x68\xe2\xa3\x32\xb8\xbb"
+      "\xf1\x72\x8d\xc0\xaa\x0b\x85\x6b\x0e\x99\x0a\x4a\x7e\xaf\x7c\x2b", 32);
+  r_assert_cmpmem (sched.cap, ==,
+      "\x53\x4e\x4d\xf4\xaa\x69\x11\xff\xec\xee\x7c\xb6\x85\x73\x2f\xb8"
+      "\x2d\x0d\xb4\x3a\xe3\x8c\x9a\x97\x4e\xcf\xb5\x6b\x6f\x93\xf6\xf2", 32);
+  r_assert_cmpmem (sched.sap, ==,
+      "\x1e\xb4\x20\x74\x2b\x71\x61\x30\x75\x0c\xfd\xaf\xe1\xea\x34\x1a"
+      "\xca\xf4\x96\x00\xb3\x4e\xe1\x9a\x2d\x45\xdd\x54\x30\x1a\x58\x25", 32);
+  r_assert (r_tls13_traffic_update_full (hash, version, sched.sap, out));
+  r_assert_cmpmem (out, ==,
+      "\x2e\x27\xb9\xe8\xa6\x92\x2d\x8c\x84\x73\xbb\xd0\xf4\x78\x5b\xfd"
+      "\x57\x11\xc0\xcc\x22\x5c\xd7\xc1\x8f\x17\x35\x30\xd6\x31\x8c\x4e", 32);
+
+  r_assert (r_tls13_schedule_resumption (&sched, th));
+  r_assert_cmpmem (sched.res_master, ==,
+      "\xed\xb8\xac\x47\x34\x09\x0b\x96\x68\x91\x50\x2e\x84\x61\x33\x78"
+      "\x6d\xae\x71\x3c\xae\xe5\xf0\x3f\x68\xc4\x41\xcd\x18\xe0\x64\x9a", 32);
+  r_assert (r_tls13_resumption_psk_full (hash, version, sched.res_master,
+        nonce, sizeof (nonce), psk));
+  r_assert_cmpmem (psk, ==,
+      "\x6c\x9e\xb8\xe5\x95\x10\x57\x4c\xa9\x55\xf7\x21\x39\xcf\x56\xce"
+      "\xc4\xc5\xc6\x5d\xe2\xa1\x9e\x9a\xec\xbc\x83\xdb\xf1\x61\x10\x45", 32);
+
+  r_assert (r_tls13_schedule_init_full (&sched, hash, version, psk, sizeof (psk)));
+  r_assert_cmpmem (sched.early, ==,
+      "\x9f\x3e\x0e\x60\x76\x63\xf9\x93\xfe\xbe\x40\x99\x63\x84\x32\x32"
+      "\x3c\x4d\x8d\x5f\x9e\xd4\xa7\x2b\x14\xbe\x9f\x33\x74\x76\x5f\xbc", 32);
+  r_assert (r_tls13_binder_key (&sched, out));
+  r_assert_cmpmem (out, ==,
+      "\x3d\x23\x66\x4b\x11\x3c\xde\x82\xf4\x79\x4f\x8d\xbd\x40\x29\xee"
+      "\x0e\xb4\x42\x62\xbe\x95\x94\x23\x36\x35\x17\xaa\x96\x17\xa7\x1b", 32);
+  r_assert (r_tls13_schedule_early (&sched, th));
+  r_assert_cmpmem (sched.cet, ==,
+      "\x63\xca\x62\xb3\x32\x76\x7b\x14\x5b\x4d\x26\x80\x39\x76\xb1\x33"
+      "\x47\xef\x7a\x5e\xc5\xaf\x43\xc5\xfe\x10\x03\x28\x0d\xf5\x18\x2a", 32);
+
+  /* A PSK and its length go together. */
+  r_assert (!r_tls13_schedule_init_full (NULL, hash, version, NULL, 0));
+  r_assert (!r_tls13_schedule_init_full (&sched, hash, version, NULL, 32));
+  r_assert (!r_tls13_schedule_init_full (&sched, hash, version, psk, 0));
+  r_assert (!r_tls13_schedule_init_full (&sched, R_MSG_DIGEST_TYPE_NONE, version, NULL, 0));
 }
 RTEST_END;
 
