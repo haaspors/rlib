@@ -2061,6 +2061,78 @@ r_tls_parser_parse_handshake_peek_type (const RTLSParser * parser,
 }
 
 RTLSError
+r_tls_hs_reassembler_next (RTLSHsReassembler * r, const RTLSParser * parser,
+    rsize * off, RTLSParser * msg)
+{
+  const ruint8 * ptr = parser->fragment.data + *off;
+  rsize n, total, left = parser->fragment.size - *off;
+  RBuffer * buf;
+
+  r_tls_parser_clear (&r->msg);
+
+  if (r->size == 0 && left >= R_TLS_HS_HDR_SIZE &&
+      left - R_TLS_HS_HDR_SIZE >= _r_parse_u24 (ptr + 1)) {
+    r_tls_parser_handshake_at (parser, off, msg);
+    return R_TLS_ERROR_OK;
+  }
+
+  if (r->size < R_TLS_HS_HDR_SIZE) {
+    n = MIN (left, R_TLS_HS_HDR_SIZE - r->size);
+    r_memcpy (r->hdr + r->size, ptr, n);
+    r->size += n;
+    *off += n;
+    ptr += n;
+    left -= n;
+    if (r->size < R_TLS_HS_HDR_SIZE)
+      return R_TLS_ERROR_BUF_TOO_SMALL;
+
+    if (_r_parse_u24 (r->hdr + 1) > R_TLS_MAX_HANDSHAKE) {
+      r->size = 0;
+      return R_TLS_ERROR_CORRUPT_RECORD;
+    }
+    if ((r->data = r_malloc (R_TLS_HS_HDR_SIZE + _r_parse_u24 (r->hdr + 1))) == NULL) {
+      r->size = 0;
+      return R_TLS_ERROR_OOM;
+    }
+    r_memcpy (r->data, r->hdr, R_TLS_HS_HDR_SIZE);
+  }
+
+  total = R_TLS_HS_HDR_SIZE + _r_parse_u24 (r->hdr + 1);
+  n = MIN (left, total - r->size);
+  r_memcpy (r->data + r->size, ptr, n);
+  r->size += n;
+  *off += n;
+  if (r->size < total)
+    return R_TLS_ERROR_BUF_TOO_SMALL;
+
+  buf = r_buffer_new_take (r->data, total);   /* frees it on failure */
+  r->data = NULL;
+  r->size = 0;
+  if (buf == NULL)
+    return R_TLS_ERROR_OOM;
+
+  r->msg.content = parser->content;
+  r->msg.version = parser->version;
+  r->msg.epoch = parser->epoch;
+  r->msg.seqno = parser->seqno;
+  r->msg.recsize = total;
+  r->msg.buf = buf;
+  if (!r_buffer_map (buf, &r->msg.fragment, R_MEM_MAP_READ))
+    return R_TLS_ERROR_OOM;
+  *msg = r->msg;
+
+  return R_TLS_ERROR_OK;
+}
+
+void
+r_tls_hs_reassembler_clear (RTLSHsReassembler * r)
+{
+  r_tls_parser_clear (&r->msg);
+  r_free (r->data);
+  r_memset (r, 0, sizeof (RTLSHsReassembler));
+}
+
+RTLSError
 r_tls_parser_parse_handshake_full (const RTLSParser * parser,
     RTLSHandshakeType * type, ruint32 * length, ruint16 * msgseq,
     ruint32 * fragoff, ruint32 * fraglen)

@@ -223,6 +223,24 @@ r_tls13_cipher_suite_is_supported (RTLSCipherSuite cs)
 R_API_HIDDEN void r_tls_parser_handshake_at (const RTLSParser * parser, rsize * off,
     RTLSParser * msg);
 
+/* --- Handshake messages in several records (RFC 5246 6.2.1, RFC 8446 5.1) -----
+ * For TLS, where the pieces come in order. */
+#define R_TLS_MAX_HANDSHAKE       0x20000 /* cap a message (128 KiB) */
+
+typedef struct {
+  ruint8 hdr[R_TLS_HS_HDR_SIZE];
+  ruint8 * data;                          /* the message, allocated once hdr is there */
+  rsize size;                             /* how much there is of it, 0 between messages */
+  RTLSParser msg;                         /* over the last one that was put together */
+} RTLSHsReassembler;
+
+/* Point @msg at the handshake message @off bytes into the record of @parser, or that
+ * goes on there, and move @off past it. BUF_TOO_SMALL if the rest is still to come. @msg
+ * isn't to be cleared, and is good until the next call. */
+R_API_HIDDEN RTLSError r_tls_hs_reassembler_next (RTLSHsReassembler * r,
+    const RTLSParser * parser, rsize * off, RTLSParser * msg);
+R_API_HIDDEN void r_tls_hs_reassembler_clear (RTLSHsReassembler * r);
+
 /* --- Signatures --------------------------------------------------------------
  * A key signs with several schemes. Until TLS 1.3 those of ECDSA are for any curve,
  * and RSA has PKCS#1 v1.5 too (RFC 8446 4.2.3). */
