@@ -83,7 +83,16 @@ typedef struct RRtcIceTransport RRtcIceTransport;
 
 /** @brief Start the ICE transport on event loop @p loop. */
 R_API RRtcError r_rtc_ice_transport_start (RRtcIceTransport * ice, REvLoop * loop);
-/** @brief Close the ICE transport and release its sockets. */
+/**
+ * @brief Close the ICE transport and release its sockets.
+ *
+ * Connectivity checks and gathering stop, TURN allocations are released, and
+ * TCP connections are dropped together with anything still queued on them.
+ * May be called from the transport's own callbacks.
+ *
+ * A closed transport can't be used again: starting it, adding candidates to
+ * it and gathering with it all return @c R_RTC_WRONG_STATE.
+ */
 R_API RRtcError r_rtc_ice_transport_close (RRtcIceTransport * ice);
 
 /** @brief The transport's current ICE connectivity state (@ref RRtcIceState). */
