@@ -452,7 +452,8 @@ R_API ruint32 r_rtcp_packet_rr_get_ssrc (const RRTCPPacket * packet);
 #define r_rtcp_packet_sdes_get_chunk_count  r_rtcp_packet_get_count
 /** @brief Return the first SDES chunk of @p packet (or @c NULL if none). */
 #define r_rtcp_packet_sdes_get_first_chunk(packet) r_rtcp_packet_sdes_get_next_chunk (packet, NULL)
-/** @brief Return the chunk after @p chunk (pass @c NULL for the first). */
+/** @brief Return the chunk after @p chunk (pass @c NULL for the first), or
+ * @c NULL after the last. Never returns more chunks than the packet's count. */
 R_API RRTCPSDESChunk * r_rtcp_packet_sdes_get_next_chunk (RRTCPPacket * packet,
     RRTCPSDESChunk * chunk);
 /** @brief Return the SSRC/CSRC of an SDES @p chunk. */
