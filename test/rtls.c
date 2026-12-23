@@ -14,6 +14,31 @@ RTEST (rtls, parse_errors, RTEST_FAST)
 }
 RTEST_END;
 
+/* A record with protection is longer than what it holds, by 2048 at the most
+ * (RFC 5246, section 6.2.3). */
+RTEST (rtls, parse_max_length, RTEST_FAST)
+{
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  ruint8 * rec;
+  rsize hdr;
+
+  r_assert_cmpptr ((rec = r_malloc0 (R_DTLS_RECORD_HDR_SIZE + R_TLS_MAX_CIPHERTEXT + 1)), !=, NULL);
+  rec[0] = R_TLS_CONTENT_TYPE_APPLICATION_DATA;
+  for (hdr = R_TLS_RECORD_HDR_SIZE; hdr <= R_DTLS_RECORD_HDR_SIZE; hdr += R_TLS_RECORD_EXTRA_DTLS_SIZE) {
+    r_store_be16 (rec + 1, hdr == R_TLS_RECORD_HDR_SIZE ? R_TLS_VERSION_TLS_1_2 : R_TLS_VERSION_DTLS_1_2);
+    r_store_be16 (rec + hdr - 2, R_TLS_MAX_CIPHERTEXT);
+    r_assert_cmpint (r_tls_parser_init (&parser, rec, hdr + R_TLS_MAX_CIPHERTEXT), ==, R_TLS_ERROR_OK);
+    r_assert_cmpuint (parser.fragment.size, ==, R_TLS_MAX_CIPHERTEXT);
+    r_tls_parser_clear (&parser);
+    r_store_be16 (rec + hdr - 2, R_TLS_MAX_CIPHERTEXT + 1);
+    r_assert_cmpint (r_tls_parser_init (&parser, rec, hdr + R_TLS_MAX_CIPHERTEXT + 1), ==,
+        R_TLS_ERROR_RECORD_OVERFLOW);
+    r_memclear (rec + hdr - 2, 2);
+  }
+  r_free (rec);
+}
+RTEST_END;
+
 RTEST (rtls, dtls13_unified_hdr, RTEST_FAST)
 {
   ruint8 buf[16];

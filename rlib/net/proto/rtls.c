@@ -452,7 +452,8 @@ r_tls_parser_init_buffer (RTLSParser * parser, RBuffer * buf)
     r_buffer_unmap (buf, &dtlsext);
   }
 
-  if ((fraglen & 0xc000) > 0) {
+  /* What it can hold depends on its protection, but this is too much for any. */
+  if (fraglen > R_TLS_MAX_CIPHERTEXT) {
     ret = R_TLS_ERROR_RECORD_OVERFLOW;
     goto beach;
   }

@@ -3922,6 +3922,12 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
     if (dtls && parser.epoch == 0 && parser.content == R_TLS_CONTENT_TYPE_APPLICATION_DATA)
       continue;
 
+    if (client->tls13 && parser.fragment.size > R_TLS13_MAX_CIPHERTEXT) {
+      if (!dtls)
+        r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
+      continue;
+    }
+
     if (client->dtls13) {
       /* DTLS 1.3: protected records use the unified header (its first byte has
        * the 001 fixed bits); deprotect them once read keys are installed. */
@@ -4012,6 +4018,12 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
     }
 
     client->server.seqno++;
+
+    if (parser.fragment.size > R_TLS_MAX_PLAINTEXT) {
+      if (!dtls)
+        r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
+      continue;
+    }
 
     /* Honour a negotiated record_size_limit (RFC 8449): a post-handshake record
      * whose plaintext -- content-type byte included -- exceeds the limit we

@@ -3245,6 +3245,88 @@ RTEST_LOOP_F (rtlsclient, tls13_record_size_limit_incoming_overflow, RTEST_FAST,
 }
 RTEST_END;
 
+static rboolean
+r_test_tls_deliver_buffer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server, RBuffer * buf)
+{
+  return server ? r_tls_server_incoming_data (fixture->server, buf) :
+      r_tls_client_incoming_data (fixture->client, buf);
+}
+
+static rboolean
+r_test_tls_deliver (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server,
+    const ruint8 * data, rsize size)
+{
+  RBuffer * buf;
+  rboolean ret;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (data, size)), !=, NULL);
+  ret = r_test_tls_deliver_buffer (fixture, server, buf);
+  r_buffer_unref (buf);
+  return ret;
+}
+
+/* A record of 1.3 holds no more than 2^14 bytes, and is 2^14 + 256 long at the most
+ * (RFC 8446, section 5). */
+RTEST_LOOP_F (rtlsclient, tls13_record_overflow, RTEST_FAST, 0, 2 * 2 * 4)
+{
+  static const ruint8 last[] = { 'l', 'a', 's', 't' };
+  RTLSVersion version = r_test_tls_versions[2 + __i % 2];
+  rboolean dtls = r_tls_version_is_dtls (version), server = __i / 2 % 2 == 0;
+  ruint what = (ruint) __i / 4;
+  RQueue * app = server ? &fixture->srv_app : &fixture->cli_app;
+  RTestTls13Peer peer;
+  RBuffer * ch;
+  ruint8 th[32], * data;
+  rsize size;
+
+  if (server) {
+    r_test_tls13_peer_connect (fixture, &peer, version);
+    r_assert (r_msg_digest_get_data (peer.md, th, sizeof (th), NULL));
+    r_assert (r_tls13_schedule_master (&peer.sched, th));
+    r_test_tls13_peer_send_finished (fixture, &peer);
+    r_test_tls13_peer_set_key (&peer, peer.sched.cap, 3);
+  } else {
+    ch = r_test_tls13_peer_start (fixture, &peer, version);
+    r_test_tls13_peer_answer (fixture, &peer, ch);
+    r_test_tls13_peer_finish (fixture, &peer);
+    r_buffer_unref (ch);
+  }
+  r_assert (server ? fixture->srv_hs_done : fixture->cli_hs_done);
+
+  r_assert_cmpptr ((data = r_malloc0 (R_TLS13_MAX_CIPHERTEXT + 64)), !=, NULL);
+  if (what < 2) {           /* a proper one, of which only the size may be wrong */
+    r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA,
+        data, R_TLS_MAX_PLAINTEXT + what);
+  } else {                  /* not even that */
+    size = R_TLS13_MAX_CIPHERTEXT + what - 2;
+    data[0] = dtls ? 0x2f : R_TLS_CONTENT_TYPE_APPLICATION_DATA;
+    r_store_be16 (data + 1, R_TLS_VERSION_TLS_1_2);
+    r_store_be16 (data + 3, (ruint16) size);
+    r_test_tls_deliver (fixture, server, data, R_TLS_RECORD_HDR_SIZE + size);
+    r_memclear (data, R_TLS_RECORD_HDR_SIZE);
+  }
+
+  if (what == 0) {
+    r_test_tls_assert_appdata (app, data, R_TLS_MAX_PLAINTEXT);
+  } else {
+    r_assert (r_queue_is_empty (app));
+    if (!dtls) {
+      r_assert (server ? fixture->srv_error : fixture->cli_error);
+      r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==,
+          what == 2 ? R_TLS_ALERT_TYPE_BAD_RECORD_MAC : R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
+    }
+  }
+  if (what == 0 || dtls) {
+    r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA,
+        last, sizeof (last));
+    r_test_tls_assert_appdata (app, last, sizeof (last));
+    r_assert (!fixture->srv_error && !fixture->cli_error);
+  }
+  r_free (data);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 static void
 r_test_tls_connect (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion version)
 {
@@ -3274,26 +3356,6 @@ r_test_tls_assert_works (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
   r_test_tls_assert_appdata (&fixture->cli_app, data, sizeof (data));
   r_assert (!fixture->srv_error && !fixture->cli_error);
   r_assert (!fixture->srv_closed && !fixture->cli_closed);
-}
-
-static rboolean
-r_test_tls_deliver_buffer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server, RBuffer * buf)
-{
-  return server ? r_tls_server_incoming_data (fixture->server, buf) :
-      r_tls_client_incoming_data (fixture->client, buf);
-}
-
-static rboolean
-r_test_tls_deliver (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server,
-    const ruint8 * data, rsize size)
-{
-  RBuffer * buf;
-  rboolean ret;
-
-  r_assert_cmpptr ((buf = r_buffer_new_dup (data, size)), !=, NULL);
-  ret = r_test_tls_deliver_buffer (fixture, server, buf);
-  r_buffer_unref (buf);
-  return ret;
 }
 
 /* A record that isn't protected, as anyone who can reach the socket can send it. */
@@ -3518,6 +3580,89 @@ RTEST_LOOP_F (rtlsclient, tls_records_in_pieces, RTEST_FAST, 0, 2 * 6)
   }
   r_buffer_unref (app);
   r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* A cipher suite for every kind of record protection. */
+static const struct { RTLSVersion version; RTLSCipherSuite cs; } r_test_tls_kinds[] = {
+  { R_TLS_VERSION_TLS_1_2, R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 },
+  { R_TLS_VERSION_TLS_1_2, R_TLS_CS_ECDHE_RSA_WITH_AES_128_CBC_SHA256 },
+  { R_TLS_VERSION_TLS_1_2, R_TLS_CS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_CS_ECDHE_RSA_WITH_AES_128_CBC_SHA256 },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_CS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 },
+  { R_TLS_VERSION_TLS_1_3, R_TLS_CS_AES_128_GCM_SHA256 },
+  { R_TLS_VERSION_TLS_1_3, R_TLS_CS_CHACHA20_POLY1305_SHA256 },
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_CS_AES_128_GCM_SHA256 },
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_CS_CHACHA20_POLY1305_SHA256 },
+};
+
+static rboolean
+r_test_tls_connect_kind (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rsize kind)
+{
+  if (!r_tls_cipher_suite_is_supported (r_test_tls_kinds[kind].cs))
+    return FALSE;
+
+  fixture->force_suite = r_test_tls_kinds[kind].cs;
+  r_test_tls_connect (fixture, r_test_tls_kinds[kind].version);
+  r_assert_cmphex (r_tls_client_get_cipher_suite (fixture->client)->suite, ==, r_test_tls_kinds[kind].cs);
+  return TRUE;
+}
+
+/* A record can hold 2^14 bytes, to which every kind of protection adds something. */
+RTEST_LOOP_F (rtlsclient, tls_full_record, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_kinds))
+{
+  ruint8 * data;
+  RBuffer * app;
+  rsize i;
+
+  if (!r_test_tls_connect_kind (fixture, __i))
+    return;
+  r_assert_cmpptr ((data = r_malloc (R_TLS_MAX_PLAINTEXT)), !=, NULL);
+  for (i = 0; i < R_TLS_MAX_PLAINTEXT; i++)
+    data[i] = (ruint8) (i * 7 + i / 256);
+  r_assert_cmpptr ((app = r_buffer_new_dup (data, R_TLS_MAX_PLAINTEXT)), !=, NULL);
+
+  r_assert (r_tls_client_send_appdata (fixture->client, app));
+  r_assert (r_tls_server_send_appdata (fixture->server, app));
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 1);
+  r_buffer_unref (app);
+  r_test_tls_loopback_pump (fixture);
+  r_test_tls_assert_appdata (&fixture->srv_app, data, R_TLS_MAX_PLAINTEXT);
+  r_test_tls_assert_appdata (&fixture->cli_app, data, R_TLS_MAX_PLAINTEXT);
+  r_free (data);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* Without protection there is nothing to make it any longer (RFC 5246, section 6.2.1). */
+RTEST_LOOP_F (rtlsclient, tls_plaintext_overflow, RTEST_FAST, 0, 4)
+{
+  RTLSVersion version = r_test_tls_versions[__i];
+  rboolean dtls = r_tls_version_is_dtls (version);
+  rsize hdr = R_TEST_TLS_HS (version);
+  ruint8 * data;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((data = r_malloc0 (hdr + R_TLS_MAX_PLAINTEXT + 1)), !=, NULL);
+  data[0] = R_TLS_CONTENT_TYPE_HANDSHAKE;
+  r_store_be16 (data + 1, dtls ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_TLS_1_2);
+  r_store_be16 (data + hdr - 2, R_TLS_MAX_PLAINTEXT + 1);
+  r_test_tls_deliver (fixture, TRUE, data, hdr + R_TLS_MAX_PLAINTEXT + 1);
+  r_free (data);
+
+  if (dtls) {
+    r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+          version), ==, R_TLS_ERROR_OK);
+    r_test_tls_loopback_pump (fixture);
+    r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
+    r_test_tls_assert_works (fixture);
+  } else {
+    r_assert (fixture->srv_error);
+    r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
+  }
 }
 RTEST_END;
 
