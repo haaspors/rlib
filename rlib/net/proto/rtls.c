@@ -1161,30 +1161,30 @@ r_dtls_parser_unprotect13 (RTLSParser * parser, const RTLS13RecordKeys * keys)
   return R_TLS_ERROR_OK;
 }
 
-RDtls13Reassembler *
-r_dtls13_reassembler_new (void)
+RDtlsReassembler *
+r_dtls_reassembler_new (void)
 {
-  return r_mem_new0 (RDtls13Reassembler);
+  return r_mem_new0 (RDtlsReassembler);
 }
 
 void
-r_dtls13_reassembler_free (RDtls13Reassembler * r)
+r_dtls_reassembler_free (RDtlsReassembler * r)
 {
   ruint i;
 
   if (r == NULL)
     return;
-  for (i = 0; i < R_DTLS13_REASM_SLOTS; i++)
+  for (i = 0; i < R_DTLS_REASM_SLOTS; i++)
     r_free (r->slots[i].msg);
   r_free (r);
 }
 
-static RDtls13ReasmSlot *
-r_dtls13_reasm_find (RDtls13Reassembler * r, ruint16 msgseq)
+static RDtlsReasmSlot *
+r_dtls_reasm_find (RDtlsReassembler * r, ruint16 msgseq)
 {
   ruint i;
 
-  for (i = 0; i < R_DTLS13_REASM_SLOTS; i++)
+  for (i = 0; i < R_DTLS_REASM_SLOTS; i++)
     if (r->slots[i].active && r->slots[i].msgseq == msgseq)
       return &r->slots[i];
   return NULL;
@@ -1193,7 +1193,7 @@ r_dtls13_reasm_find (RDtls13Reassembler * r, ruint16 msgseq)
 /* Insert [start,end) into the slot's merged, sorted-by-nothing range set,
  * absorbing any ranges it overlaps or touches. FALSE if the set overflows. */
 static rboolean
-r_dtls13_reasm_add_range (RDtls13ReasmSlot * s, ruint32 start, ruint32 end)
+r_dtls_reasm_add_range (RDtlsReasmSlot * s, ruint32 start, ruint32 end)
 {
   ruint i;
 
@@ -1211,7 +1211,7 @@ r_dtls13_reasm_add_range (RDtls13ReasmSlot * s, ruint32 start, ruint32 end)
     s->rend[i]   = s->rend[s->nranges - 1];
     s->nranges--;
   }
-  if (s->nranges >= R_DTLS13_REASM_RANGES)
+  if (s->nranges >= R_DTLS_REASM_RANGES)
     return FALSE;
   s->rstart[s->nranges] = start;
   s->rend[s->nranges]   = end;
@@ -1219,23 +1219,26 @@ r_dtls13_reasm_add_range (RDtls13ReasmSlot * s, ruint32 start, ruint32 end)
   return TRUE;
 }
 
-RTLSError
-r_dtls13_reassembler_push (RDtls13Reassembler * r, ruint8 type, ruint16 msgseq,
+/* Insert one fragment of message @msgseq (total body @len) covering
+ * [@foff, @foff+@flen) of the body, received under epoch bits @epoch. */
+static RTLSError
+r_dtls_reassembler_push (RDtlsReassembler * r, ruint8 type, ruint16 msgseq,
     ruint16 epoch, ruint32 len, ruint32 foff, const ruint8 * frag, ruint32 flen)
 {
-  RDtls13ReasmSlot * s;
+  RDtlsReasmSlot * s;
   ruint i;
 
-  if (R_UNLIKELY (r == NULL || (frag == NULL && flen != 0)))
-    return R_TLS_ERROR_INVAL;
   if (msgseq < r->next)                       /* already delivered / duplicate */
     return R_TLS_ERROR_OK;
-  if (R_UNLIKELY (len > R_DTLS13_MAX_HANDSHAKE ||
+  if (R_UNLIKELY (len > R_DTLS_MAX_HANDSHAKE ||
         (ruint64) foff + flen > len))
     return R_TLS_ERROR_CORRUPT_RECORD;
+  /* The slots are for the messages that come next, which always have one that way. */
+  if (msgseq - r->next >= R_DTLS_REASM_SLOTS)
+    return R_TLS_ERROR_QUEUE_FULL;
 
-  if ((s = r_dtls13_reasm_find (r, msgseq)) == NULL) {
-    for (i = 0; i < R_DTLS13_REASM_SLOTS; i++) {
+  if ((s = r_dtls_reasm_find (r, msgseq)) == NULL) {
+    for (i = 0; i < R_DTLS_REASM_SLOTS; i++) {
       if (!r->slots[i].active) { s = &r->slots[i]; break; }
     }
     if (s == NULL)
@@ -1259,7 +1262,7 @@ r_dtls13_reassembler_push (RDtls13Reassembler * r, ruint8 type, ruint16 msgseq,
 
   if (flen > 0)
     r_memcpy (s->msg + R_DTLS_HS_HDR_SIZE + foff, frag, flen);
-  if (!r_dtls13_reasm_add_range (s, foff, foff + flen))
+  if (!r_dtls_reasm_add_range (s, foff, foff + flen))
     return R_TLS_ERROR_QUEUE_FULL;
   /* An empty-body message (e.g. EndOfEarlyData) covers no bytes, so it is
    * complete on its first fragment; otherwise a single [0,len) range means done. */
@@ -1268,25 +1271,83 @@ r_dtls13_reassembler_push (RDtls13Reassembler * r, ruint8 type, ruint16 msgseq,
   return R_TLS_ERROR_OK;
 }
 
-ruint8 *
-r_dtls13_reassembler_next (RDtls13Reassembler * r, rsize * outlen)
+RTLSError
+r_dtls_reassembler_add (RDtlsReassembler * r, const RTLSParser * parser)
 {
-  RDtls13ReasmSlot * s;
-  ruint8 * msg;
+  RTLSParser msg;
+  RTLSHandshakeType type;
+  ruint32 len, foff, flen;
+  ruint16 msgseq;
+  rsize off = 0;
+  RTLSError ret;
 
-  if (R_UNLIKELY (r == NULL))
-    return NULL;
-  if ((s = r_dtls13_reasm_find (r, r->next)) == NULL || !s->complete)
-    return NULL;
+  do {
+    r_tls_parser_handshake_at (parser, &off, &msg);
+    if ((ret = r_tls_parser_parse_handshake_full (&msg, &type, &len, &msgseq,
+            &foff, &flen)) != R_TLS_ERROR_OK)
+      return ret;
+    if (msg.fragment.size < (rsize) R_DTLS_HS_HDR_SIZE + flen)
+      return R_TLS_ERROR_CORRUPT_RECORD;
+    if ((ret = r_dtls_reassembler_push (r, (ruint8) type, msgseq, msg.epoch, len, foff,
+            msg.fragment.data + R_DTLS_HS_HDR_SIZE, flen)) != R_TLS_ERROR_OK)
+      return ret;
+  } while (off < parser->fragment.size);
 
-  msg = s->msg;
-  if (outlen != NULL)
-    *outlen = R_DTLS_HS_HDR_SIZE + s->len;
+  return R_TLS_ERROR_OK;
+}
+
+static void
+r_dtls_reasm_slot_clear (RDtlsReasmSlot * s)
+{
   s->msg = NULL;
   s->active = FALSE;
   s->complete = FALSE;
+}
+
+RTLSError
+r_dtls_reassembler_next (RDtlsReassembler * r, RTLSVersion version, RTLSParser * msg)
+{
+  RDtlsReasmSlot * s;
+  RBuffer * buf;
+  rsize size;
+
+  if ((s = r_dtls_reasm_find (r, r->next)) == NULL || !s->complete)
+    return R_TLS_ERROR_BUF_TOO_SMALL;
+
+  size = R_DTLS_HS_HDR_SIZE + s->len;
+  buf = r_buffer_new_take (s->msg, size);     /* frees it on failure */
+  r_dtls_reasm_slot_clear (s);
+  if (buf == NULL)
+    return R_TLS_ERROR_OOM;
   r->next++;
-  return msg;                                 /* ownership transfers to caller */
+
+  r_memclear (msg, sizeof (*msg));
+  msg->buf = buf;                             /* parser owns it now */
+  msg->content = R_TLS_CONTENT_TYPE_HANDSHAKE;
+  msg->version = version;
+  msg->recsize = size;
+  return r_buffer_map_byte_range (buf, 0, (rssize) size, &msg->fragment, R_MEM_MAP_READ) ?
+      R_TLS_ERROR_OK : R_TLS_ERROR_OOM;
+}
+
+void
+r_dtls_reassembler_reset (RDtlsReassembler * r)
+{
+  ruint i;
+
+  for (i = 0; i < R_DTLS_REASM_SLOTS; i++) {
+    r_free (r->slots[i].msg);
+    r_dtls_reasm_slot_clear (&r->slots[i]);
+  }
+}
+
+void
+r_dtls_reassembler_goto (RDtlsReassembler * r, ruint16 msgseq)
+{
+  if (msgseq != r->next) {
+    r_dtls_reassembler_reset (r);
+    r->next = msgseq;
+  }
 }
 
 void
@@ -1450,13 +1511,13 @@ r_tls_inbuf_hold (RBuffer ** inbuf)
 }
 
 void
-r_dtls13_defer_record (RQueue * q, const RTLSParser * parser)
+r_dtls_defer_record (RQueue * q, const RTLSParser * parser)
 {
   RBuffer * rec;
 
   if ((rec = r_buffer_view (parser->buf, 0, (rssize) parser->recsize)) == NULL)
     return;
-  if (r_queue_size (q) >= R_DTLS13_DEFER_MAX)
+  if (r_queue_size (q) >= R_DTLS_DEFER_MAX)
     r_buffer_unref (r_queue_pop (q));       /* drop the oldest */
   if (r_queue_push (q, rec) == NULL)
     r_buffer_unref (rec);
@@ -1505,31 +1566,6 @@ r_dtls13_rtx_reschedule (RDtls13Rtx * rtx, REvLoop * loop, REvFunc fire, rpointe
   rtx->timeout = MIN (rtx->timeout * 2, (RClockTimeDiff) R_DTLS13_RTX_MAX);
   rtx->tries++;
   r_ev_loop_add_callback_later (loop, &rtx->timer, rtx->timeout, fire, ep, NULL);
-}
-
-RTLSError
-r_dtls_parser_init_handshake13 (RTLSParser * parser, ruint8 * msg, rsize msglen)
-{
-  RBuffer * buf;
-
-  if (R_UNLIKELY (parser == NULL || msg == NULL)) {
-    r_free (msg);
-    return R_TLS_ERROR_INVAL;
-  }
-  if ((buf = r_buffer_new_take (msg, msglen)) == NULL) {
-    r_free (msg);
-    return R_TLS_ERROR_OOM;
-  }
-  r_memclear (parser, sizeof (*parser));
-  parser->buf = buf;                          /* parser owns it now */
-  parser->content = R_TLS_CONTENT_TYPE_HANDSHAKE;
-  parser->version = R_TLS_VERSION_DTLS_1_3;
-  parser->offset = 0;
-  parser->recsize = msglen;
-  if (!r_buffer_map_byte_range (buf, 0, (rssize) msglen, &parser->fragment,
-        R_MEM_MAP_READ))
-    return R_TLS_ERROR_BUF_TOO_SMALL;
-  return R_TLS_ERROR_OK;
 }
 
 RTLSError

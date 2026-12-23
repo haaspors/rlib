@@ -3618,8 +3618,8 @@ RTEST_LOOP_F (rtlsclient, dtls12_hello_verify_request, RTEST_FAST, 0, 4)
 }
 RTEST_END;
 
-/* One that is too short or too long for its cookie is refused, as is one that comes once
- * the server has answered or to a client of another version. */
+/* One that is too short or too long for its cookie is refused, as is one that comes to a
+ * client of another version. Once the server has answered it is an old one. */
 RTEST_LOOP_F (rtlsclient, dtls12_bad_hello_verify_request, RTEST_FAST, 0, 4)
 {
   static const ruint8 cookie[] = { 1, 2, 3, 4 };
@@ -3637,9 +3637,199 @@ RTEST_LOOP_F (rtlsclient, dtls12_bad_hello_verify_request, RTEST_FAST, 0, 4)
   r_queue_clear (&fixture->cli_out, r_buffer_unref);
 
   r_test_dtls_hello_verify (fixture, 0, cookie, sizeof (cookie), __i == 0 ? 1 : __i == 1 ? -1 : 0);
+  if (__i == 2) {
+    r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 0);
+    r_test_tls_loopback_pump (fixture);
+    r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+    r_test_tls_assert_works (fixture);
+    return;
+  }
   r_assert (fixture->cli_error);
   r_assert_cmpint (fixture->cli_alert, ==, __i < 2 ?
       R_TLS_ALERT_TYPE_DECODE_ERROR : R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+}
+RTEST_END;
+
+/* Put the plaintext DTLS handshake messages in the queue in fragments of no more than @max
+ * bytes, one for each @step bytes. */
+static void
+r_test_dtls_fragment (RQueue * q, rsize max, rsize step)
+{
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE + 512];
+  ruint8 * hs = rec + R_DTLS_RECORD_HDR_SIZE;
+  rsize count;
+
+  r_assert_cmpuint (max, <=, 512);
+  for (count = r_queue_size (q); count > 0; count--) {
+    RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+    RBuffer * buf = r_queue_pop (q);
+    rsize off = 0, n, len;
+
+    r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+    if (info.data[0] != R_TLS_CONTENT_TYPE_HANDSHAKE || r_load_be16 (info.data + 3) != 0) {
+      r_buffer_unmap (buf, &info);
+      r_queue_push (q, buf);
+      continue;
+    }
+    len = info.size - R_DTLS_RECORD_HDR_SIZE - R_DTLS_HS_HDR_SIZE;
+    do {
+      n = MIN (max, len - off);
+      r_memcpy (rec, info.data, R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE);
+      r_store_be16 (rec + R_DTLS_RECORD_HDR_SIZE - 2, (ruint16) (R_DTLS_HS_HDR_SIZE + n));
+      hs[6] = 0;
+      r_store_be16 (hs + 7, (ruint16) off);
+      hs[9] = 0;
+      r_store_be16 (hs + 10, (ruint16) n);
+      r_memcpy (hs + R_DTLS_HS_HDR_SIZE, info.data + R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE + off, n);
+      r_queue_push (q, r_buffer_new_dup (rec, R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE + n));
+      off += step;
+    } while (off + max < len + step);
+    r_buffer_unmap (buf, &info);
+    r_buffer_unref (buf);
+  }
+}
+
+typedef enum {
+  R_TEST_DTLS_IN_ORDER,
+  R_TEST_DTLS_REVERSED,
+  R_TEST_DTLS_EVEN_FIRST,
+  R_TEST_DTLS_TWICE,
+  R_TEST_DTLS_ORDERS,
+} RTestDtlsOrder;
+
+/* Bring over what one end has sent in another order. 1.3 can't do anything with what
+ * comes before its keys, so that stays behind the plaintext. */
+static void
+r_test_dtls_relay_order (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server,
+    RTestDtlsOrder order)
+{
+  RBuffer * bufs[128];
+  rsize count = 0, first = 0, i;
+
+  while ((bufs[count] = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)) != NULL) {
+    ruint8 ct = 0;
+    r_buffer_extract (bufs[count], 0, &ct, 1);
+    first += !r_dtls13_is_unified_hdr (ct);
+    r_assert_cmpuint (++count, <, R_N_ELEMENTS (bufs));
+  }
+
+  for (i = 0; i < first; i++)
+    r_test_tls_deliver_buffer (fixture, server, bufs[order == R_TEST_DTLS_REVERSED ? first - 1 - i :
+        order != R_TEST_DTLS_EVEN_FIRST ? i : 2 * i < first ? 2 * i : 2 * (i - (first + 1) / 2) + 1]);
+  for (i = order == R_TEST_DTLS_TWICE ? 0 : first; i < count; i++)
+    r_test_tls_deliver_buffer (fixture, server, bufs[i]);
+  for (i = 0; i < count; i++)
+    r_buffer_unref (bufs[i]);
+}
+
+/* Handshake messages can come in fragments, out of order and more than once, and
+ * fragments can overlap (RFC 6347 4.2.2, 4.2.3, RFC 9147 5.5). A ChangeCipherSpec or
+ * a Finished can come ahead of them. */
+RTEST_LOOP_F (rtlsclient, dtls_reordered_fragments, RTEST_FAST, 0, 2 * 2 * 3 * R_TEST_DTLS_ORDERS)
+{
+  static const struct { rsize max, step; } frags[] = { { 512, 512 }, { 100, 100 }, { 150, 90 } };
+  RTLSVersion version = __i % 2 == 0 ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_DTLS_1_3;
+  rsize f = (__i / 4) % 3;
+  RTestDtlsOrder order = (RTestDtlsOrder) (__i / 12);
+  rsize i;
+
+  if ((__i / 2) % 2 == 1) {
+    r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+    r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+          R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  }
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+
+  for (i = 0; i < 6 && !(fixture->cli_hs_done && fixture->srv_hs_done); i++) {
+    r_test_dtls_fragment (i % 2 == 0 ? &fixture->cli_out : &fixture->srv_out, frags[f].max, frags[f].step);
+    r_test_dtls_relay_order (fixture, i % 2 == 0, order);
+  }
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpuint (i, <=, version == R_TLS_VERSION_DTLS_1_2 ? 4 : 3);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* The end that is done first can send data right away, which has to wait for the other one
+ * to have its Finished (RFC 6347 4.2.4). */
+RTEST_F (rtlsclient, dtls12_appdata_before_finished, RTEST_FAST)
+{
+  static const ruint8 data[] = { 'e', 'a', 'r', 'l', 'y' };
+  RBuffer * app, * bufs[3];
+  rsize i;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
+  r_test_tls_relay (fixture, TRUE);
+  r_assert (fixture->srv_hs_done);
+
+  r_assert_cmpptr ((app = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+  r_assert (r_tls_server_send_appdata (fixture->server, app));
+  r_buffer_unref (app);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, R_N_ELEMENTS (bufs));
+  for (i = 0; i < R_N_ELEMENTS (bufs); i++)
+    bufs[i] = r_queue_pop (&fixture->srv_out);
+
+  r_test_tls_deliver_buffer (fixture, FALSE, bufs[0]);      /* ChangeCipherSpec */
+  r_test_tls_deliver_buffer (fixture, FALSE, bufs[2]);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_app), ==, 0);
+  r_test_tls_deliver_buffer (fixture, FALSE, bufs[1]);
+  r_assert (fixture->cli_hs_done);
+  r_test_tls_assert_appdata (&fixture->cli_app, data, sizeof (data));
+  for (i = 0; i < R_N_ELEMENTS (bufs); i++)
+    r_buffer_unref (bufs[i]);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* What comes in the clear doesn't count as a message that has to come under the keys, nor
+ * does it take the place of that. */
+RTEST_LOOP_F (rtlsclient, dtls_plaintext_ahead, RTEST_FAST, 0, 2 * 2)
+{
+  RTLSVersion version = __i % 2 == 0 ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_DTLS_1_3;
+  rboolean server = __i / 2 == 0;
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE + 12];
+  RBuffer * buf;
+  rsize hdrlen;
+  ruint16 seq;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+
+  if (version == R_TLS_VERSION_DTLS_1_2) {
+    r_test_tls_relay (fixture, TRUE);
+    if (!server) {
+      r_test_tls_relay (fixture, FALSE);
+      r_test_tls_relay (fixture, TRUE);
+    }
+  } else if (!server) {
+    r_test_tls_relay (fixture, TRUE);
+  } else {
+    r_test_dtls_fragment (&fixture->cli_out, 100, 100);
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+    r_test_tls_deliver_buffer (fixture, TRUE, buf);
+    r_queue_push (&fixture->cli_out, buf);
+  }
+
+  /* Each of the messages that can be next. */
+  for (seq = 1; seq < 8; seq++) {
+    r_assert_cmpint (r_dtls_write_handshake (rec, sizeof (rec), &hdrlen, R_TLS_VERSION_DTLS_1_2,
+          R_TLS_HANDSHAKE_TYPE_FINISHED, 12, 0, 100 + seq, seq, 0, 12), ==, R_TLS_ERROR_OK);
+    r_memset (rec + hdrlen, 0xa5, 12);
+    if (version == R_TLS_VERSION_DTLS_1_2 && seq < (server ? 2 : 4))
+      continue;     /* that one does come in the clear */
+    r_assert_cmpptr ((buf = r_buffer_new_dup (rec, sizeof (rec))), !=, NULL);
+    r_test_tls_deliver_buffer (fixture, server, buf);
+    r_buffer_unref (buf);
+  }
+
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_tls_assert_works (fixture);
 }
 RTEST_END;
 
