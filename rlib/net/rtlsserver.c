@@ -4209,7 +4209,7 @@ r_tls_server_send_certificate_request13 (RTLSServer * server)
     R_TLS_SIGN_SCHEME_ED448,
     R_TLS_SIGN_SCHEME_RSA_PSS_SHA256,
   };
-  ruint8 msg[R_TLS_HS_HDR_SIZE + 1 + sizeof (server->ph_ctx) + 64];
+  ruint8 body[1 + sizeof (server->ph_ctx) + 64];
   rsize bodylen = 0;
   RTLSError ret;
 
@@ -4217,17 +4217,12 @@ r_tls_server_send_certificate_request13 (RTLSServer * server)
   if (!r_prng_fill (server->prng, server->ph_ctx, server->ph_ctxlen))
     return R_TLS_ERROR_ENCRYPTION_FAILED;
 
-  if ((ret = r_tls_write_hs_certificate_request13 (msg + R_TLS_HS_HDR_SIZE,
-          sizeof (msg) - R_TLS_HS_HDR_SIZE, &bodylen, server->ph_ctx, server->ph_ctxlen,
+  if ((ret = r_tls_write_hs_certificate_request13 (body, sizeof (body), &bodylen,
+          server->ph_ctx, server->ph_ctxlen,
           schemes, R_N_ELEMENTS (schemes))) != R_TLS_ERROR_OK)
     return ret;
-
-  msg[0] = (ruint8) R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST;
-  _r_write_u24 (msg + 1, (ruint32) bodylen);
-
-  r_msg_digest_update (server->hshash, msg, R_TLS_HS_HDR_SIZE + bodylen);
-  return r_tls_server_protect_record13 (server, R_TLS_CONTENT_TYPE_HANDSHAKE,
-      msg, R_TLS_HS_HDR_SIZE + bodylen);
+  return r_tls_server_send_hs13 (server,
+      R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, body, bodylen);
 }
 
 RTLSError

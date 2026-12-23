@@ -5700,13 +5700,13 @@ RTEST_F (rtlsclient, tls_ecdsa_mutual, RTEST_FAST)
 }
 RTEST_END;
 
-/* Post-handshake client authentication (RFC 8446 4.6.2): run a TLS 1.3 handshake
+/* Post-handshake client authentication (RFC 8446 4.6.2): run a (D)TLS 1.3 handshake
  * in which the client offered post_handshake_auth, confirm no client cert was
  * requested during it, then have the server request one and drive the client's
  * answering Certificate / CertificateVerify / Finished flight. */
 static void
 r_test_tls13_post_handshake_auth (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
-    RTLSClientCertMode mode)
+    RTLSVersion version, RTLSClientCertMode mode)
 {
   r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE),
       ==, R_TLS_ERROR_OK);
@@ -5716,7 +5716,7 @@ r_test_tls13_post_handshake_auth (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
+        version), ==, R_TLS_ERROR_OK);
 
   r_test_tls_loopback_pump (fixture);
   r_assert (fixture->cli_hs_done);
@@ -5732,7 +5732,7 @@ r_test_tls13_post_handshake_auth (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
 
 /* RSA client certificate: the server requests it after the handshake and the
  * flight verifies, exposing the leaf and reporting success. */
-RTEST_F (rtlsclient, tls13_post_handshake_auth, RTEST_FAST)
+RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth, RTEST_FAST, 2, 4)
 {
   RCryptoCert * cert;
   RCryptoKey * pk;
@@ -5743,7 +5743,8 @@ RTEST_F (rtlsclient, tls13_post_handshake_auth, RTEST_FAST)
   r_crypto_key_unref (pk);
   r_crypto_cert_unref (cert);
 
-  r_test_tls13_post_handshake_auth (fixture, R_TLS_CLIENT_CERT_MODE_REQUIRE);
+  r_test_tls13_post_handshake_auth (fixture, r_test_tls_versions[__i],
+      R_TLS_CLIENT_CERT_MODE_REQUIRE);
 
   r_assert (!fixture->cli_error);
   r_assert (!fixture->srv_error);
@@ -5753,11 +5754,12 @@ RTEST_F (rtlsclient, tls13_post_handshake_auth, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST_F (rtlsclient, tls13_post_handshake_auth_weak_rsa_refused, RTEST_FAST)
+RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_weak_rsa_refused, RTEST_FAST, 2, 4)
 {
   r_test_tls_set_weak_client_cert (fixture);
 
-  r_test_tls13_post_handshake_auth (fixture, R_TLS_CLIENT_CERT_MODE_REQUEST);
+  r_test_tls13_post_handshake_auth (fixture, r_test_tls_versions[__i],
+      R_TLS_CLIENT_CERT_MODE_REQUEST);
 
   r_assert (fixture->srv_error);
   r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
@@ -5769,7 +5771,7 @@ RTEST_END;
 
 /* ECDSA client certificate: exercises the ECDSA CertificateVerify sign (client)
  * and verify (server) on the post-handshake path. */
-RTEST_F (rtlsclient, tls13_post_handshake_auth_ecdsa, RTEST_FAST)
+RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_ecdsa, RTEST_FAST, 2, 4)
 {
   RCryptoCert * cert;
   RCryptoKey * pk;
@@ -5782,7 +5784,8 @@ RTEST_F (rtlsclient, tls13_post_handshake_auth_ecdsa, RTEST_FAST)
   r_crypto_key_unref (pk);
   r_crypto_cert_unref (cert);
 
-  r_test_tls13_post_handshake_auth (fixture, R_TLS_CLIENT_CERT_MODE_REQUIRE);
+  r_test_tls13_post_handshake_auth (fixture, r_test_tls_versions[__i],
+      R_TLS_CLIENT_CERT_MODE_REQUIRE);
 
   r_assert (!fixture->cli_error);
   r_assert (!fixture->srv_error);
@@ -5795,9 +5798,10 @@ RTEST_END;
 /* Client offered post_handshake_auth but holds no certificate: under REQUEST it
  * answers with an empty Certificate, so the flight completes but authenticates
  * no one -- the result is reported as failure and no peer cert is exposed. */
-RTEST_F (rtlsclient, tls13_post_handshake_auth_no_cert, RTEST_FAST)
+RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_no_cert, RTEST_FAST, 2, 4)
 {
-  r_test_tls13_post_handshake_auth (fixture, R_TLS_CLIENT_CERT_MODE_REQUEST);
+  r_test_tls13_post_handshake_auth (fixture, r_test_tls_versions[__i],
+      R_TLS_CLIENT_CERT_MODE_REQUEST);
 
   r_assert (!fixture->srv_error);
   r_assert (fixture->srv_ph_auth_called);
