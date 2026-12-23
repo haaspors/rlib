@@ -3636,6 +3636,48 @@ RTEST_LOOP_F (rtlsclient, tls_full_record, RTEST_FAST, 0, R_N_ELEMENTS (r_test_t
 }
 RTEST_END;
 
+/* What doesn't fit in a record goes out in several. */
+RTEST_LOOP_F (rtlsclient, tls_appdata_in_several_records, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_kinds))
+{
+  /* More than the length field of a record can express. */
+  static const rsize size = 4 * R_TLS_MAX_PLAINTEXT + 5;
+  ruint8 * data;
+  RBuffer * app;
+  rsize i;
+
+  if (!r_test_tls_connect_kind (fixture, __i))
+    return;
+  r_assert_cmpptr ((data = r_malloc (size)), !=, NULL);
+  for (i = 0; i < size; i++)
+    data[i] = (ruint8) (i * 7 + i / 256);
+  r_assert_cmpptr ((app = r_buffer_new_dup (data, size)), !=, NULL);
+
+  r_assert (r_tls_client_send_appdata (fixture->client, app));
+  r_assert (r_tls_server_send_appdata (fixture->server, app));
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 5);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 5);
+  r_buffer_unref (app);
+  r_test_tls_loopback_pump (fixture);
+
+  for (i = 0; i < 2; i++) {
+    RQueue * q = i == 0 ? &fixture->srv_app : &fixture->cli_app;
+    RBuffer * buf;
+    rsize off = 0;
+
+    while ((buf = r_queue_pop (q)) != NULL) {
+      rsize len = r_buffer_get_size (buf);
+      r_assert_cmpuint (len, ==, MIN (size - off, R_TLS_MAX_PLAINTEXT));
+      r_assert_cmpint (r_buffer_memcmp (buf, 0, data + off, len), ==, 0);
+      r_buffer_unref (buf);
+      off += len;
+    }
+    r_assert_cmpuint (off, ==, size);
+  }
+  r_free (data);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
 /* Without protection there is nothing to make it any longer (RFC 5246, section 6.2.1). */
 RTEST_LOOP_F (rtlsclient, tls_plaintext_overflow, RTEST_FAST, 0, 4)
 {

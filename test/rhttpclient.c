@@ -1248,6 +1248,91 @@ RTEST (rhttpclient, https_get, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static RHttpResponse *
+r_test_http_echo_handler (rpointer data, RHttpRequest * req,
+    RSocketAddress * addr, RHttpServer * server)
+{
+  RHttpResponse * res;
+  RBuffer * body;
+
+  (void) data;
+  (void) addr;
+  (void) server;
+
+  r_assert_cmpptr ((body = r_http_request_get_body_buffer (req)), !=, NULL);
+  r_assert_cmpptr ((res = r_http_response_new (req, R_HTTP_STATUS_OK, NULL, NULL, NULL)), !=, NULL);
+  r_http_response_set_body_buffer_full (res, body, "application/octet-stream", -1, TRUE);
+  r_buffer_unref (body);
+  return res;
+}
+
+static const struct {
+  rsize size;
+  const rchar * connection;
+} r_test_https_large[] = {
+  { R_TEST_HTTP_CLIENT_BIG, "keep-alive" },
+  { 16 * R_TEST_HTTP_CLIENT_BIG, "close" },   /* more than the socket takes at once */
+};
+
+/* Bodies that take many TLS records, which TCP delivers in pieces of its own. */
+RTEST_LOOP (rhttpclient, https_large_body, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_large))
+{
+  const rsize size = r_test_https_large[__i].size;
+  REvLoop * loop;
+  RClock * clock;
+  RHttpServer * srv;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RHttpResponse * res;
+  RSocketAddress * addr;
+  RHttpClientResult result;
+  RBuffer * body;
+  rchar length[16];
+  ruint8 * mem;
+  rsize i;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_clock_unref (clock);
+
+  r_assert_cmpptr ((srv = r_test_http_client_server_tls (loop, "/",
+          R_HTTP_STATUS_OK, &addr)), !=, NULL);
+  r_assert (r_http_server_set_handler (srv, "/echo", -1, r_test_http_echo_handler, NULL, NULL));
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);   /* self-signed test cert */
+
+  r_assert_cmpptr ((mem = r_malloc (size)), !=, NULL);
+  for (i = 0; i < size; i++)
+    mem[i] = (ruint8) (i * 7 + i / 256);
+  r_assert_cmpptr ((body = r_buffer_new_dup (mem, size)), !=, NULL);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_POST,
+          "https://127.0.0.1/echo", NULL, NULL)), !=, NULL);
+  r_assert (r_http_request_add_header (req, "Host", -1, "127.0.0.1", -1));
+  r_assert (r_http_request_add_header (req, "Connection", -1, r_test_https_large[__i].connection, -1));
+  r_snprintf (length, sizeof (length), "%u", (ruint) size);
+  r_assert (r_http_request_add_header (req, "Content-Length", -1, length, -1));
+  r_assert_cmpint (r_http_request_set_body_buffer (req, body), ==, R_HTTP_OK);
+  r_buffer_unref (body);
+
+  res = r_test_http_send (loop, client, req, addr, &result);
+  r_http_request_unref (req);
+
+  r_assert_cmpint (result, ==, R_HTTP_CLIENT_OK);
+  r_assert_cmpptr (res, !=, NULL);
+  r_assert_cmpint (r_http_response_get_status (res), ==, R_HTTP_STATUS_OK);
+  r_assert_cmpptr ((body = r_http_response_get_body_buffer (res)), !=, NULL);
+  r_assert_cmpuint (r_buffer_get_size (body), ==, size);
+  r_assert_cmpint (r_buffer_memcmp (body, 0, mem, size), ==, 0);
+  r_buffer_unref (body);
+  r_free (mem);
+  r_http_response_unref (res);
+
+  r_socket_address_unref (addr);
+  r_test_http_client_teardown (loop, client, srv);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* A plaintext (http) request to a TLS listener is not valid TLS: the server
  * drops it and the request fails rather than completing. */
 RTEST (rhttpclient, http_to_tls_port_fails, RTEST_FAST | RTEST_SYSTEM)

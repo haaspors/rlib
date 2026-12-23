@@ -5027,14 +5027,40 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
   return err >= R_TLS_ERROR_OK || err == R_TLS_ERROR_BUF_TOO_SMALL;
 }
 
+static RTLSError
+r_tls_server_send_appdata_one (RTLSServer * server, const ruint8 * data, rsize size)
+{
+  RBuffer * rec;
+  RMemMapInfo out = R_MEM_MAP_INFO_INIT;
+  RTLSError ret = R_TLS_ERROR_OOM;
+  rboolean dtls = r_tls_version_is_dtls (server->version);
+  rsize recsize = (dtls ? R_DTLS_RECORD_HDR_SIZE : R_TLS_RECORD_HDR_SIZE) + size;
+
+  if ((rec = r_buffer_new_alloc (NULL, recsize, NULL)) != NULL) {
+    if (r_buffer_map (rec, &out, R_MEM_MAP_WRITE)) {
+      if (dtls)
+        ret = r_dtls_write_application_data (out.data, out.size, NULL,
+            server->version, server->server.epoch, server->server.seqno, data, size);
+      else
+        ret = r_tls_write_application_data (out.data, out.size, NULL,
+            server->version, data, size);
+      r_buffer_unmap (rec, &out);
+    }
+    if (ret == R_TLS_ERROR_OK) {
+      r_buffer_set_size (rec, recsize);
+      ret = r_tls_server_send_record (server, rec);
+    }
+    r_buffer_unref (rec);
+  }
+
+  return ret;
+}
+
 rboolean
 r_tls_server_send_appdata (RTLSServer * server, RBuffer * buffer)
 {
-  RBuffer * rec;
-  RMemMapInfo in = R_MEM_MAP_INFO_INIT, out = R_MEM_MAP_INFO_INIT;
-  RTLSError ret = R_TLS_ERROR_OOM;
-  rboolean dtls;
-  rsize recsize;
+  RMemMapInfo in = R_MEM_MAP_INFO_INIT;
+  RTLSError ret;
 
   if (R_UNLIKELY (server == NULL || buffer == NULL)) return FALSE;
   /* Application data may only flow once the handshake has finished. */
@@ -5044,37 +5070,16 @@ r_tls_server_send_appdata (RTLSServer * server, RBuffer * buffer)
   if (server->tls13) {
     ret = r_tls_server_protect_record13 (server,
         R_TLS_CONTENT_TYPE_APPLICATION_DATA, in.data, in.size);
-    r_buffer_unmap (buffer, &in);
-    if (ret != R_TLS_ERROR_OK)
-      return FALSE;
-    r_tls_server_send_out (server);
-    return TRUE;
-  }
+  } else {
+    rsize off = 0;
 
-  dtls = r_tls_version_is_dtls (server->version);
-  recsize = (dtls ? R_DTLS_RECORD_HDR_SIZE : R_TLS_RECORD_HDR_SIZE) + in.size;
-
-  if ((rec = r_buffer_new_alloc (NULL, recsize, NULL)) != NULL) {
-    if (r_buffer_map (rec, &out, R_MEM_MAP_WRITE)) {
-      if (dtls)
-        ret = r_dtls_write_application_data (out.data, out.size, NULL,
-            server->version, server->server.epoch, server->server.seqno,
-            in.data, in.size);
-      else
-        ret = r_tls_write_application_data (out.data, out.size, NULL,
-            server->version, in.data, in.size);
-      r_buffer_unmap (rec, &out);
-    }
+    do {
+      rsize chunk = MIN (in.size - off, R_TLS_MAX_PLAINTEXT);
+      ret = r_tls_server_send_appdata_one (server, in.data + off, chunk);
+      off += chunk;
+    } while (ret == R_TLS_ERROR_OK && off < in.size);
   }
   r_buffer_unmap (buffer, &in);
-
-  if (rec != NULL) {
-    if (ret == R_TLS_ERROR_OK) {
-      r_buffer_set_size (rec, recsize);
-      ret = r_tls_server_send_record (server, rec);
-    }
-    r_buffer_unref (rec);
-  }
 
   if (ret != R_TLS_ERROR_OK)
     return FALSE;
