@@ -33,6 +33,12 @@
 #define R_TLS_CLIENT_MAX_CHAIN  16
 #define R_TLS_CLIENT_MAX_GROUPS 10
 
+/* The parts of a ClientHello. ALPN and the ticket, which the server chooses the
+ * length of, are not in the first; all of them together fit in one record. */
+#define R_TLS_CLIENT_HELLO_BASE_MAX     4096
+#define R_TLS_CLIENT_HELLO_ALPN_MAX     4096
+#define R_TLS_CLIENT_HELLO_TICKET_MAX   8192
+
 typedef enum {
   R_TLS_CLIENT_INITIAL = 0,
   R_TLS_CLIENT_SERVER_HELLO,        /* await ServerHello */
@@ -109,6 +115,7 @@ struct RTLSClient {
 
   rchar ** alpn_protocols;     /* ALPN protocols to offer (owned), or NULL */
   rsize alpn_count;
+  rsize alpn_size;             /* of the list in the ClientHello */
   const rchar * alpn_selected; /* negotiated protocol, points into alpn_protocols */
   rsize alpn_selected_len;
 
@@ -419,7 +426,7 @@ r_tls_client_set_alpn_protocols (RTLSClient * client,
     const rchar * const * protocols, rsize count)
 {
   rchar ** copy;
-  rsize i;
+  rsize i, size = 0;
 
   if (R_UNLIKELY (client == NULL)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (client->state != R_TLS_CLIENT_INITIAL)) return R_TLS_ERROR_WRONG_STATE;
@@ -427,7 +434,7 @@ r_tls_client_set_alpn_protocols (RTLSClient * client,
   /* ALPN protocol names are opaque<1..255> (RFC 7301). */
   for (i = 0; i < count; i++) {
     rsize len = (protocols[i] != NULL) ? r_strlen (protocols[i]) : 0;
-    if (len == 0 || len > 255)
+    if (len == 0 || len > 255 || (size += 1 + len) > R_TLS_CLIENT_HELLO_ALPN_MAX)
       return R_TLS_ERROR_INVAL;
   }
 
@@ -438,6 +445,7 @@ r_tls_client_set_alpn_protocols (RTLSClient * client,
     r_free (client->alpn_protocols);
     client->alpn_protocols = NULL;
     client->alpn_count = 0;
+    client->alpn_size = 0;
   }
   if (count == 0)
     return R_TLS_ERROR_OK;
@@ -454,6 +462,7 @@ r_tls_client_set_alpn_protocols (RTLSClient * client,
   }
   client->alpn_protocols = copy;
   client->alpn_count = count;
+  client->alpn_size = size;
 
   return R_TLS_ERROR_OK;
 }
@@ -591,6 +600,13 @@ r_tls_client_alloc_buffer (RTLSClient * client)
 {
   (void) client;
   return r_buffer_new_alloc (NULL, 4096, NULL);
+}
+
+static RBuffer *
+r_tls_client_alloc_hello (RTLSClient * client)
+{
+  return r_buffer_new_alloc (NULL, R_TLS_CLIENT_HELLO_BASE_MAX + client->alpn_size +
+      (client->resume != NULL ? client->resume->ticketlen : 0), NULL);
 }
 
 static RBuffer *
@@ -1411,7 +1427,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
       return ret;
   }
 
-  if ((buf = r_tls_client_alloc_buffer (client)) == NULL)
+  if ((buf = r_tls_client_alloc_hello (client)) == NULL)
     return R_TLS_ERROR_OOM;
 
   if (r_buffer_map (buf, &info, R_MEM_MAP_WRITE)) {
@@ -3368,6 +3384,8 @@ r_tls_client_store_ticket13 (RTLSClient * client, const RTLSParser * parser)
 
   if (r_tls_parser_parse_new_session_ticket13 (parser, &lifetime, &age_add,
         &nonce, &noncelen, &ticket, &ticketsize, &max_early_data) != R_TLS_ERROR_OK)
+    return;
+  if (ticketsize > R_TLS_CLIENT_HELLO_TICKET_MAX)
     return;
   if ((s = r_mem_new0 (RTLSClientSession)) == NULL)
     return;

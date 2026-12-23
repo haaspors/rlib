@@ -1238,6 +1238,38 @@ r_test_tls_client_offer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTestTlsOf
   r_queue_push (&fixture->cli_out, ch);
 }
 
+/* As many ALPN names as may be, all in the ClientHello. */
+RTEST_LOOP_F (rtlsclient, alpn_long_list, RTEST_FAST, 0, 4)
+{
+  RTLSVersion version = r_test_tls_versions[__i];
+  rchar names[17][256];
+  const rchar * protocols[17];
+  rsize len;
+  ruint i;
+
+  for (i = 0; i < 17; i++) {
+    r_memset (names[i], 'a' + i, 255);
+    names[i][255] = 0;
+    protocols[i] = names[i];
+  }
+  r_assert_cmpint (r_tls_client_set_alpn_protocols (fixture->client, protocols, 17),
+      ==, R_TLS_ERROR_INVAL);
+  r_assert_cmpint (r_tls_client_set_alpn_protocols (fixture->client, protocols, 16),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_alpn_protocols (fixture->server, &protocols[15], 1),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (!fixture->cli_error && !fixture->srv_error);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpstr (r_tls_client_get_alpn_selected (fixture->client, &len), ==, names[15]);
+  r_assert_cmpuint (len, ==, 255);
+}
+RTEST_END;
+
 /* The key_share of the first ClientHello is for the group the client likes best,
  * and that is the one which every 1.3 server has. */
 RTEST_LOOP_F (rtlsclient, tls13_first_key_share, RTEST_FAST, 2, 4)
@@ -3120,6 +3152,49 @@ RTEST_LOOP_F (rtlsclient, tls13_ticket_of_other_protocol, RTEST_FAST, 0, 2)
   r_tls_client_session_unref (session[0]);
   r_tls_client_session_unref (session[1]);
   r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
+/* The next ClientHello has room for a ticket of any length that is kept. */
+RTEST_LOOP_F (rtlsclient, tls13_large_ticket, RTEST_FAST, 0, 4)
+{
+  RTLSVersion version = r_test_tls_versions[2 + __i / 2];
+  const ruint16 size = 8192 + __i % 2;
+  RTestTls13Peer peer;
+  RTLSClientSession * session;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, version);
+  ruint8 * ticket, * body, * p;
+  rsize bodysize;
+
+  r_test_tls13_peer_finish (fixture, &peer, ch);
+  r_buffer_unref (ch);
+  r_assert_cmpptr ((ticket = r_malloc (size)), !=, NULL);
+  r_assert_cmpptr ((body = r_malloc (size + 64)), !=, NULL);
+  r_memset (ticket, 0x5c, size);
+  r_assert_cmpint (r_tls_write_hs_new_session_ticket13 (body, size + 64, &bodysize, 3600, 0,
+        NULL, 0, ticket, size, 0), ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET, body, bodysize);
+  r_test_tls13_peer_clear (&peer);
+  r_assert (!fixture->cli_error);
+
+  session = r_tls_client_get_session (fixture->client);
+  if (size > 8192) {
+    r_assert_cmpptr (session, ==, NULL);
+  } else {
+    r_assert_cmpptr (session, !=, NULL);
+    r_tls_client_unref (fixture->client);
+    r_queue_clear (&fixture->cli_out, r_buffer_unref);
+    r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+    ch = r_test_tls13_hello_ticket (fixture, version, session, &info, &p, &bodysize);
+    r_assert_cmpuint (bodysize, ==, size);
+    r_assert_cmpmem (p, ==, ticket, size);
+    r_assert (r_buffer_unmap (ch, &info));
+    r_buffer_unref (ch);
+    r_tls_client_session_unref (session);
+  }
+  r_free (body);
+  r_free (ticket);
 }
 RTEST_END;
 

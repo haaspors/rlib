@@ -130,8 +130,8 @@ R_API RTLSError r_tls_client_set_server_name (RTLSClient * client,
  * @ref r_tls_client_get_alpn_selected. With no protocols configured (the
  * default) the client does not offer ALPN. Must be called before
  * @ref r_tls_client_start. Returns @c R_TLS_ERROR_INVAL if any name is empty or
- * longer than 255 bytes. Call with @p count 0 to clear a previously configured
- * list.
+ * longer than 255 bytes, or if all of them, with a length byte for each, take more
+ * than 4096. Call with @p count 0 to clear a previously configured list.
  */
 R_API RTLSError r_tls_client_set_alpn_protocols (RTLSClient * client,
     const rchar * const * protocols, rsize count);
@@ -261,9 +261,9 @@ R_API RTLSError r_tls_client_set_session (RTLSClient * client,
  * @brief The resumption session from the server's NewSessionTicket, or @c NULL.
  *
  * Available once a 1.3 handshake has completed and the server has issued a
- * ticket. The caller owns the returned reference (release with
- * @ref r_tls_client_session_unref) and may feed it to a future client via
- * @ref r_tls_client_set_session.
+ * ticket of no more than 8192 bytes. The caller owns the returned reference
+ * (release with @ref r_tls_client_session_unref) and may feed it to a future
+ * client via @ref r_tls_client_set_session.
  */
 R_API RTLSClientSession * r_tls_client_get_session (const RTLSClient * client);
 /**
