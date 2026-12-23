@@ -1081,7 +1081,6 @@ struct RRtcIceTurnAlloc {
   rchar * nonce;
   ruint32 lifetime;           /* allocation lifetime in seconds (server-set) */
   RClockEntry * refresh;      /* allocation / permission refresh timer */
-  rboolean released;          /* Refresh(0) sent; the base socket may be gone */
   RPtrArray * perms;          /* installed permissions (RRtcIceTurnPerm *) */
   RPtrArray * channels;       /* bound channels (RRtcIceTurnChan *) */
   ruint16 next_channel;       /* next channel number to assign (0x4000..0x7fff) */
@@ -1564,24 +1563,6 @@ r_rtc_ice_turn_refresh_timeout (rpointer data, REvLoop * loop)
   r_rtc_ice_turn_schedule_refresh (alloc);
 }
 
-/* Release the allocation server-side (Refresh with LIFETIME=0) and cancel the
- * refresh timer; the credentials must still be intact to authenticate it.
- * Idempotent: close may run more than once, and after the first the borrowed
- * base socket is gone, so re-sending must be suppressed. */
-static void
-r_rtc_ice_turn_release (RRtcIceTurnAlloc * alloc)
-{
-  if (alloc->released)
-    return;
-  alloc->released = TRUE;
-
-  if (alloc->refresh != NULL && alloc->ice->loop != NULL) {
-    r_ev_loop_cancel_timer (alloc->ice->loop, alloc->refresh);
-    alloc->refresh = NULL;
-  }
-  r_rtc_ice_turn_send_refresh (alloc, 0);
-}
-
 /* Handle a Refresh / CreatePermission response: adopt a fresh nonce and
  * replay on 438 Stale Nonce (RFC 8656 8), or track the granted lifetime. */
 static void
@@ -1753,14 +1734,15 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
         RRtcIceTurnAlloc * alloc = r_rtc_ice_turn_alloc_new (req, cand);
         cand->raddr = r_socket_address_ref (req->base->addr);
         R_LOG_INFO ("RtcIceTransport %p gathered relay candidate", ice);
-        if (ice->on_candidate != NULL)
-          ice->on_candidate (ice->on_candidate_data, ice, cand);
         if (alloc != NULL) {
           alloc->lifetime = lifetime > 0 ? lifetime : 600;   /* RFC 8656 default */
           r_ptr_array_add (ice->allocs, alloc, r_rtc_ice_turn_alloc_free);
           r_rtc_ice_alloc_pair_with_remotes (alloc);
           r_rtc_ice_turn_schedule_refresh (alloc);
         }
+        /* Last: the callback may close the transport, which releases @alloc. */
+        if (ice->on_candidate != NULL)
+          ice->on_candidate (ice->on_candidate_data, ice, cand);
         r_rtc_ice_candidate_unref (cand);
       }
       r_ptr_array_remove_first_fast (ice->turn, req);
@@ -2491,6 +2473,7 @@ r_rtc_ice_transport_start (RRtcIceTransport * ice, REvLoop * loop)
 {
   if (R_UNLIKELY (loop == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (ice->loop != NULL)) return R_RTC_WRONG_STATE;
+  if (R_UNLIKELY (ice->state == R_RTC_ICE_STATE_CLOSED)) return R_RTC_WRONG_STATE;
 
   ice->loop = r_ev_loop_ref (loop);
 
@@ -2524,7 +2507,21 @@ r_rtc_ice_transport_close (RRtcIceTransport * ice)
   /* Release the allocations (Refresh LIFETIME=0) while their base sockets and
    * credentials are still live, before the sockets are torn down. */
   for (i = 0, c = r_ptr_array_size (ice->allocs); i < c; i++)
-    r_rtc_ice_turn_release (r_ptr_array_get (ice->allocs, i));
+    r_rtc_ice_turn_send_refresh (r_ptr_array_get (ice->allocs, i), 0);
+
+  /* Drop everything that borrows a socket before the sockets go: a timer left
+   * running, or a packet sent later, would use a freed one. */
+  if (ice->ta_timer != NULL) {
+    r_ev_loop_cancel_timer (ice->loop, ice->ta_timer);
+    ice->ta_timer = NULL;
+  }
+  r_ptr_array_clear (ice->checks);
+  r_ptr_array_clear (ice->srflx);
+  r_ptr_array_clear (ice->turn);
+  r_ptr_array_clear (ice->allocs);
+  r_ptr_array_clear (ice->tcpconns);
+  ice->selected_conn = NULL;
+  ice->selected_alloc = NULL;
 
   r_hash_table_foreach (ice->candidateSockets, _candidate_socket_close, ice);
   ice->state = R_RTC_ICE_STATE_CLOSED;
@@ -2549,6 +2546,7 @@ r_rtc_ice_add_host_candidate (RRtcIceTransport * ice,
     RRtcIceCandidate * candidate, RSocketAddress * bind_addr)
 {
   if (R_UNLIKELY (ice->send == r_rtc_ice_transport_send_fake)) return R_RTC_WRONG_STATE;
+  if (R_UNLIKELY (ice->state == R_RTC_ICE_STATE_CLOSED)) return R_RTC_WRONG_STATE;
   if (R_UNLIKELY (candidate == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (candidate->type != R_RTC_ICE_CANDIDATE_HOST))
     return R_RTC_INVALID_TYPE;
@@ -2616,6 +2614,7 @@ r_rtc_ice_transport_gather_host_candidates (RRtcIceTransport * ice,
 
   if (R_UNLIKELY (ice == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (ice->send == r_rtc_ice_transport_send_fake)) return R_RTC_WRONG_STATE;
+  if (R_UNLIKELY (ice->state == R_RTC_ICE_STATE_CLOSED)) return R_RTC_WRONG_STATE;
 
   ifaces = r_net_query_interfaces ();
   for (i = 0, c = r_ptr_array_size (ifaces); i < c; i++) {
@@ -2696,6 +2695,7 @@ r_rtc_ice_transport_gather_srflx_candidates (RRtcIceTransport * ice,
 
   if (R_UNLIKELY (ice == NULL || stun_server == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (ice->send == r_rtc_ice_transport_send_fake)) return R_RTC_WRONG_STATE;
+  if (R_UNLIKELY (ice->state == R_RTC_ICE_STATE_CLOSED)) return R_RTC_WRONG_STATE;
   if (R_UNLIKELY (ice->loop == NULL)) return R_RTC_WRONG_STATE;
 
   ctx.ice = ice;
@@ -2742,6 +2742,7 @@ r_rtc_ice_transport_gather_relay_candidates (RRtcIceTransport * ice,
   if (R_UNLIKELY (ice == NULL || turn_server == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (username == NULL || password == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (ice->send == r_rtc_ice_transport_send_fake)) return R_RTC_WRONG_STATE;
+  if (R_UNLIKELY (ice->state == R_RTC_ICE_STATE_CLOSED)) return R_RTC_WRONG_STATE;
   if (R_UNLIKELY (ice->loop == NULL)) return R_RTC_WRONG_STATE;
 
   ctx.ice = ice;
@@ -2853,6 +2854,7 @@ r_rtc_ice_transport_add_remote_candidate (RRtcIceTransport * ice,
   if (R_UNLIKELY (ice == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (candidate == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (ice->send == r_rtc_ice_transport_send_fake)) return R_RTC_WRONG_STATE;
+  if (R_UNLIKELY (ice->state == R_RTC_ICE_STATE_CLOSED)) return R_RTC_WRONG_STATE;
   if (R_UNLIKELY (candidate->proto != R_RTC_ICE_PROTO_UDP &&
         candidate->proto != R_RTC_ICE_PROTO_TCP))
     return R_RTC_INVALID_TYPE;
