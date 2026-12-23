@@ -390,12 +390,7 @@ test_dtls_peer_noop_buf (rpointer data, RBuffer * buf, rpointer ctx)
   (void) data; (void) buf; (void) ctx;
 }
 
-RTEST (rrtc, dtls_client_server_handshake, RTEST_FAST)
-{
-  /* Drive a full DTLS-SRTP handshake between a server-role transport and a
-   * client-role transport over a fake ICE pair.  Both sides derive keying
-   * material and install an SRTP context, which fires the receiver ready
-   * callback -- proving the client role completes the handshake and keys. */
+typedef struct {
   RPrng * prng;
   REvLoop * loop;
   RCryptoCert * cert;
@@ -404,63 +399,150 @@ RTEST (rrtc, dtls_client_server_handshake, RTEST_FAST)
   RRtcSession * srvses, * clises;
   RRtcCryptoTransport * srv, * cli;
   RRtcRtpReceiver * srvrecv, * clirecv;
+  TestDtlsPeer srvpeer, clipeer;
+} TestDtlsPair;
+
+/* Drive a full DTLS-SRTP handshake between a server-role transport and a
+ * client-role transport over a fake ICE pair.  Both sides derive keying
+ * material and install an SRTP context, which fires the receiver ready
+ * callback -- proving the client role completes the handshake and keys. */
+static void
+test_dtls_pair_setup (TestDtlsPair * pair)
+{
+  static const RRtcRtpReceiverCallbacks cbs = {
+    test_dtls_peer_ready, test_dtls_peer_noop,
+    test_dtls_peer_noop_buf, test_dtls_peer_noop_buf,
+  };
   RRtcRtpParameters * p;
-  TestDtlsPeer srvpeer = { 0 }, clipeer = { 0 };
-  const RRtcRtpReceiverCallbacks srv_cbs = {
-    test_dtls_peer_ready, test_dtls_peer_noop,
-    test_dtls_peer_noop_buf, test_dtls_peer_noop_buf,
-  };
-  const RRtcRtpReceiverCallbacks cli_cbs = {
-    test_dtls_peer_ready, test_dtls_peer_noop,
-    test_dtls_peer_noop_buf, test_dtls_peer_noop_buf,
-  };
 
-  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
-  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
-  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (R_STR_WITH_SIZE_ARGS (pemcert))), !=, NULL);
-  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (R_STR_WITH_SIZE_ARGS (pempk), NULL, 0)), !=, NULL);
-  r_assert_cmpint (r_rtc_ice_transport_create_fake_pair (&a, &b), ==, R_RTC_OK);
+  r_memset (pair, 0, sizeof (*pair));
+  r_assert_cmpptr ((pair->prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((pair->loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((pair->cert = r_pem_parse_cert_from_data (R_STR_WITH_SIZE_ARGS (pemcert))), !=, NULL);
+  r_assert_cmpptr ((pair->pk = r_pem_parse_key_from_data (R_STR_WITH_SIZE_ARGS (pempk), NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_rtc_ice_transport_create_fake_pair (&pair->a, &pair->b), ==, R_RTC_OK);
 
-  r_assert_cmpptr ((srvses = r_rtc_session_new (prng)), !=, NULL);
-  r_assert_cmpptr ((clises = r_rtc_session_new (prng)), !=, NULL);
-  r_assert_cmpptr ((srv = r_rtc_session_create_dtls_transport (srvses, a,
-          R_RTC_CRYPTO_ROLE_SERVER, cert, pk)), !=, NULL);
-  r_assert_cmpptr ((cli = r_rtc_session_create_dtls_transport (clises, b,
-          R_RTC_CRYPTO_ROLE_CLIENT, cert, pk)), !=, NULL);
+  r_assert_cmpptr ((pair->srvses = r_rtc_session_new (pair->prng)), !=, NULL);
+  r_assert_cmpptr ((pair->clises = r_rtc_session_new (pair->prng)), !=, NULL);
+  r_assert_cmpptr ((pair->srv = r_rtc_session_create_dtls_transport (pair->srvses, pair->a,
+          R_RTC_CRYPTO_ROLE_SERVER, pair->cert, pair->pk)), !=, NULL);
+  r_assert_cmpptr ((pair->cli = r_rtc_session_create_dtls_transport (pair->clises, pair->b,
+          R_RTC_CRYPTO_ROLE_CLIENT, pair->cert, pair->pk)), !=, NULL);
 
-  r_assert_cmpptr ((srvrecv = r_rtc_session_create_rtp_receiver (srvses,
-          R_STR_WITH_SIZE_ARGS ("audio"), &srv_cbs, &srvpeer, NULL,
-          srv, srv)), !=, NULL);
-  r_assert_cmpptr ((clirecv = r_rtc_session_create_rtp_receiver (clises,
-          R_STR_WITH_SIZE_ARGS ("audio"), &cli_cbs, &clipeer, NULL,
-          cli, cli)), !=, NULL);
+  r_assert_cmpptr ((pair->srvrecv = r_rtc_session_create_rtp_receiver (pair->srvses,
+          R_STR_WITH_SIZE_ARGS ("audio"), &cbs, &pair->srvpeer, NULL,
+          pair->srv, pair->srv)), !=, NULL);
+  r_assert_cmpptr ((pair->clirecv = r_rtc_session_create_rtp_receiver (pair->clises,
+          R_STR_WITH_SIZE_ARGS ("audio"), &cbs, &pair->clipeer, NULL,
+          pair->cli, pair->cli)), !=, NULL);
 
   r_assert_cmpptr ((p = r_rtc_rtp_parameters_new (R_STR_WITH_SIZE_ARGS ("audio"))), !=, NULL);
 
   /* Start the passive (server) side first so it is ready to answer the
    * ClientHello the active side emits on start. */
-  r_assert_cmpint (r_rtc_rtp_receiver_start (srvrecv, p, loop), ==, R_RTC_OK);
-  r_assert_cmpint (r_rtc_rtp_receiver_start (clirecv, p, loop), ==, R_RTC_OK);
-
-  r_assert_cmpuint (srvpeer.ready, ==, 1);
-  r_assert_cmpuint (clipeer.ready, ==, 1);
-
-  r_assert_cmpint (r_rtc_rtp_receiver_stop (srvrecv), ==, R_RTC_OK);
-  r_assert_cmpint (r_rtc_rtp_receiver_stop (clirecv), ==, R_RTC_OK);
-
+  r_assert_cmpint (r_rtc_rtp_receiver_start (pair->srvrecv, p, pair->loop), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (pair->clirecv, p, pair->loop), ==, R_RTC_OK);
   r_rtc_rtp_parameters_unref (p);
-  r_rtc_rtp_receiver_unref (srvrecv);
-  r_rtc_rtp_receiver_unref (clirecv);
-  r_rtc_crypto_transport_unref (srv);
-  r_rtc_crypto_transport_unref (cli);
-  r_rtc_ice_transport_unref (a);
-  r_rtc_ice_transport_unref (b);
-  r_rtc_session_unref (srvses);
-  r_rtc_session_unref (clises);
-  r_crypto_key_unref (pk);
-  r_crypto_cert_unref (cert);
-  r_ev_loop_unref (loop);
-  r_prng_unref (prng);
+
+  r_assert_cmpuint (pair->srvpeer.ready, ==, 1);
+  r_assert_cmpuint (pair->clipeer.ready, ==, 1);
+}
+
+static void
+test_dtls_pair_teardown (TestDtlsPair * pair)
+{
+  r_assert_cmpint (r_rtc_rtp_receiver_stop (pair->srvrecv), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_rtp_receiver_stop (pair->clirecv), ==, R_RTC_OK);
+
+  r_rtc_rtp_receiver_unref (pair->srvrecv);
+  r_rtc_rtp_receiver_unref (pair->clirecv);
+  r_rtc_crypto_transport_unref (pair->srv);
+  r_rtc_crypto_transport_unref (pair->cli);
+  r_rtc_ice_transport_unref (pair->a);
+  r_rtc_ice_transport_unref (pair->b);
+  r_rtc_session_unref (pair->srvses);
+  r_rtc_session_unref (pair->clises);
+  r_crypto_key_unref (pair->pk);
+  r_crypto_cert_unref (pair->cert);
+  r_ev_loop_unref (pair->loop);
+  r_prng_unref (pair->prng);
+}
+
+RTEST (rrtc, dtls_client_server_handshake, RTEST_FAST)
+{
+  TestDtlsPair pair;
+
+  test_dtls_pair_setup (&pair);
+  test_dtls_pair_teardown (&pair);
+}
+RTEST_END;
+
+static void
+test_dtls_keep_packet (rpointer data, RBuffer * buf, rpointer ctx)
+{
+  RBuffer ** kept = data;
+  (void) ctx;
+
+  r_assert_cmpptr (*kept, ==, NULL);
+  *kept = r_buffer_ref (buf);
+}
+
+static void
+test_dtls_count_free (rpointer data)
+{
+  ruint * freed = data;
+  (*freed)++;
+}
+
+/* Neither the packet nor its encrypted copy outlives the send. */
+RTEST (rrtc, dtls_send_releases_packet, RTEST_FAST)
+{
+  static ruint8 rtp[] = {
+    0x80, 0x08, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x00
+  };
+  static ruint8 rtcp[] = { 0x80, 0xc9, 0x00, 0x01, 0x11, 0x22, 0x33, 0x44 };
+  static ruint8 other[] = { 'n', 'o', 't', ' ', 'm', 'e', 'd', 'i', 'a' };
+  static const struct {
+    ruint8 * data;
+    rsize size;
+    RRtcError res;
+  } packets[] = {
+    { rtp, sizeof (rtp), R_RTC_OK },
+    { rtcp, sizeof (rtcp), R_RTC_OK },
+    { other, sizeof (other), R_RTC_INVALID_MEDIA },
+  };
+  TestDtlsPair pair;
+  RRtcCryptoTransport * raw;
+  RBuffer * buf, * sent = NULL;
+  ruint freed;
+  rsize i;
+
+  /* What the client sends ends up here instead of with the server. */
+  test_dtls_pair_setup (&pair);
+  r_assert_cmpptr ((raw = r_rtc_session_create_raw_transport (pair.srvses, pair.a)), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (raw,
+        test_dtls_keep_packet, &sent, NULL), ==, R_RTC_OK);
+
+  for (i = 0; i < R_N_ELEMENTS (packets); i++) {
+    freed = 0;
+    r_assert_cmpptr ((buf = r_buffer_new_wrapped (R_MEM_FLAG_READONLY, packets[i].data,
+            packets[i].size, packets[i].size, 0, &freed, test_dtls_count_free)), !=, NULL);
+    r_assert_cmpint (r_rtc_crypto_transport_send (pair.cli, buf), ==, packets[i].res);
+    r_assert_cmpuint (r_ref_refcount (buf), ==, 1);
+    r_buffer_unref (buf);
+
+    if (packets[i].res == R_RTC_OK) {
+      r_assert_cmpptr (sent, !=, NULL);
+      r_assert_cmpuint (r_ref_refcount (sent), ==, 1);
+      r_buffer_unref (sent);
+      sent = NULL;
+    }
+    r_assert_cmpptr (sent, ==, NULL);
+    r_assert_cmpuint (freed, ==, 1);
+  }
+
+  r_rtc_crypto_transport_unref (raw);
+  test_dtls_pair_teardown (&pair);
 }
 RTEST_END;
 
