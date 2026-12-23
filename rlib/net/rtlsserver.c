@@ -4740,9 +4740,9 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
   if (err != R_TLS_ERROR_OK && err != R_TLS_ERROR_BUF_TOO_SMALL)
     return err;
 
-  /* The client's final flight completed the handshake with no response to send:
-   * ACK it so the client stops retransmitting its Finished. */
-  if (server->dtls13 && server->state == R_TLS_SERVER_APPDATA && r_queue_size (&server->qsend) == 0)
+  /* Nothing that we send answers the client's final flight, or what comes after the
+   * handshake, so the client goes on with it until there is an ACK (RFC 9147 7.1). */
+  if (server->dtls13 && server->state == R_TLS_SERVER_APPDATA)
     r_tls_server_send_ack13 (server);
   return R_TLS_ERROR_OK;
 }

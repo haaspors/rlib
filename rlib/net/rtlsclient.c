@@ -737,6 +737,12 @@ r_tls_client_rtx_fire (rpointer data, REvLoop * loop)
 
   client->rtx.timer = NULL;                 /* one-shot: it has fired */
   if (!r_dtls_rtx_retry (&client->rtx)) {
+    /* The server does talk to us, so the session works for all that we know. */
+    if (client->state == R_TLS_CLIENT_APPDATA && client->rk_read.seq > 0) {
+      r_dtls_rtx_cancel (&client->rtx, client->loop);
+      client->rtx.capturing = FALSE;
+      return;
+    }
     if (client->cb.error != NULL)
       client->cb.error (client->userdata, R_TLS_ALERT_TYPE_INTERNAL_ERROR, client);
     r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
@@ -3645,6 +3651,7 @@ r_tls_client_recv_certificate_request13 (RTLSClient * client, const RTLSParser *
             cvd, hlen)) == R_TLS_ERROR_OK)
       err = r_tls_client_send_hs13 (client, R_TLS_HANDSHAKE_TYPE_FINISHED, finbody, finlen);
   }
+  client->rx_nacks = 0;         /* this acknowledges the request (RFC 9147 7.1) */
 
 beach:
   if (err != R_TLS_ERROR_OK)
@@ -3756,11 +3763,12 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
   RTLSParser msg;
   RTLSHandshakeType type;
   ruint16 msgseq;
-  rboolean progressed = FALSE;
+  rboolean progressed = FALSE, done = client->state >= R_TLS_CLIENT_APPDATA;
+  rsize queued = r_queue_size (&client->qsend);
   RTLSError err;
 
   /* All that can come in 1.2 is a HelloRequest, and we don't renegotiate. */
-  if (!client->dtls13 && client->state >= R_TLS_CLIENT_APPDATA)
+  if (!client->dtls13 && done)
     return R_TLS_ERROR_OK;
 
   if (client->reasm == NULL && (client->reasm = r_dtls_reassembler_new ()) == NULL)
@@ -3827,10 +3835,9 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
    * prompted after every in-order record. The ACK needs a write key, so it is
    * held until one is installed (the pre-key ClientHello / HRR exchange is
    * covered by the peer's own retransmit timer). */
-  if (r_queue_size (&client->qsend) > 0)
+  if (!done && r_queue_size (&client->qsend) > queued)
     client->rx_nacks = 0;
-  else if (client->rx_nacks > 0 && client->rk_write.cipher != NULL &&
-      (!progressed || client->state == R_TLS_CLIENT_APPDATA))
+  else if (client->rk_write.cipher != NULL && (!progressed || done))
     r_tls_client_send_ack13 (client);
   return R_TLS_ERROR_OK;
 }
@@ -3951,13 +3958,6 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
         if (!r_dtls13_replay_check (rk, parser.seqno))
           continue;
         rk->seq++;
-        /* A record in the application epoch implicitly acknowledges our final
-         * flight (RFC 9147 5.8.3): stop retransmitting even without an ACK. */
-        if (client->rtx.capturing && rk == &client->rk_read &&
-            client->rk_read.epoch >= R_DTLS13_EPOCH_APPLICATION) {
-          r_dtls_rtx_cancel (&client->rtx, client->loop);
-          client->rtx.capturing = FALSE;
-        }
       } else if (client->rk_read.cipher != NULL) {
         /* All that follows the ServerHello is protected, so this can come from anyone. */
         R_LOG_TRACE ("Unprotected DTLS 1.3 record, type %u (dropped)", (ruint) parser.content);

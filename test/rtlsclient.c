@@ -6010,48 +6010,64 @@ RTEST_F (rtlsclient, dtls13_corrupt_record_dropped, RTEST_FAST)
 }
 RTEST_END;
 
-/* Implicit acknowledgment (RFC 9147 5.8.3): if the server's ACK is lost, an
- * application-epoch record still tells the client its Finished arrived, so it
- * stops retransmitting instead of eventually failing. */
-RTEST_F (rtlsclient, dtls13_implicit_ack_stops_retransmit, RTEST_FAST)
+/* Only an ACK tells the client that the server has its Finished (RFC 9147 7.1), as the
+ * server can send data before that. If there never is one the client leaves it at that, for
+ * the server does talk to it. */
+RTEST_LOOP_F (rtlsclient, dtls13_data_is_no_ack, RTEST_FAST, 0, 2)
 {
   static const ruint8 s2c[] = { 'h', 'i' };
-  RBuffer * buf, * app;
-  RClockTime now;
+  RBuffer * app;
+  rsize i;
 
-  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
-
-  /* ClientHello -> server; server flight -> client; client Finished -> server. */
-  while ((buf = r_queue_pop (&fixture->cli_out)) != NULL) {
-    r_tls_server_incoming_data (fixture->server, buf); r_buffer_unref (buf); }
-  while ((buf = r_queue_pop (&fixture->srv_out)) != NULL) {
-    r_tls_client_incoming_data (fixture->client, buf); r_buffer_unref (buf); }
-  r_assert (fixture->cli_hs_done);
-  while ((buf = r_queue_pop (&fixture->cli_out)) != NULL) {
-    r_tls_server_incoming_data (fixture->server, buf); r_buffer_unref (buf); }
-  r_assert (fixture->srv_hs_done);
-
-  /* Lose the server's ACK; only an implicit ack can now stop the client. */
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
+  r_test_tls_relay (fixture, TRUE);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 1);
   r_queue_clear (&fixture->srv_out, r_buffer_unref);
 
-  /* Server application data (next epoch) implicitly acknowledges the Finished. */
-  r_assert_cmpptr ((app = r_buffer_new_wrapped (R_MEM_FLAG_NONE,
-          (rpointer) s2c, sizeof (s2c), sizeof (s2c), 0, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((app = r_buffer_new_dup (s2c, sizeof (s2c))), !=, NULL);
   r_assert (r_tls_server_send_appdata (fixture->server, app));
   r_buffer_unref (app);
-  while ((buf = r_queue_pop (&fixture->srv_out)) != NULL) {
-    r_tls_client_incoming_data (fixture->client, buf); r_buffer_unref (buf); }
+  r_test_tls_relay (fixture, FALSE);
   r_test_tls_assert_appdata (&fixture->cli_app, s2c, sizeof (s2c));
 
-  /* The retransmit timer is cancelled: advancing time retransmits nothing. */
-  now = r_clock_get_time (fixture->clock);
-  r_assert (r_test_clock_update_time (fixture->clock, now + 10 * R_SECOND));
-  r_ev_loop_run (fixture->evloop, R_EV_LOOP_RUN_NOWAIT);
-  r_assert (r_queue_is_empty (&fixture->cli_out));   /* no retransmitted Finished */
-  r_assert (!fixture->cli_error);
+  for (i = 0; i < 12; i++) {
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+    r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, i < (__i == 0 ? 1 : 8) ? 1 : 0);
+    r_test_tls_relay (fixture, TRUE);
+    if (__i == 0)
+      r_test_tls_relay (fixture, FALSE);
+    else
+      r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  }
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* The client's Finished is acknowledged beside the ticket that comes after it, which the
+ * client may not get. */
+RTEST_F (rtlsclient, dtls13_ack_beside_ticket, RTEST_FAST)
+{
+  RTLSSessionTicketKeys * keys;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, keys), ==, R_TLS_ERROR_OK);
+  r_tls_session_ticket_keys_unref (keys);
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
+  r_test_tls_relay (fixture, TRUE);
+
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 2);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  r_buffer_unref (buf);
+  r_test_tls_relay (fixture, FALSE);
+  r_assert_cmpptr (r_tls_client_get_session (fixture->client), ==, NULL);
+  r_test_tls_wait (fixture, 2 * R_SECOND);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 0);
 }
 RTEST_END;
 
