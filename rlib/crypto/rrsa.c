@@ -687,6 +687,9 @@ r_rsa_raw_encrypt (const RCryptoKey * key, RPrng * prng,
   if (R_UNLIKELY (data == NULL || out == NULL || outsize == NULL))
     return R_CRYPTO_INVAL;
 
+  if (*outsize < size)
+    return R_CRYPTO_BUFFER_TOO_SMALL;
+
   if ((ret = r_rsa_raw_encrypt_internal ((const RRsaPubKey *)key, data, out, size)) == R_CRYPTO_OK)
     *outsize = size;
 
@@ -719,6 +722,9 @@ r_rsa_raw_decrypt (const RCryptoKey * key,
 
   if (R_UNLIKELY (data == NULL || out == NULL || outsize == NULL))
     return R_CRYPTO_INVAL;
+
+  if (*outsize < size)
+    return R_CRYPTO_BUFFER_TOO_SMALL;
 
   if ((ret = r_rsa_raw_decrypt_internal ((const RRsaPrivKey*)key, NULL, data, out, size)) == R_CRYPTO_OK)
     *outsize = size;
