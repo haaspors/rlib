@@ -420,6 +420,9 @@ R_API RTLSError r_tls_server_start (RTLSServer * server, REvLoop * loop,
 /**
  * @brief Feed received ciphertext bytes into the session.
  *
+ * For TLS @p buffer is what comes next in the stream, and a record can start and
+ * end anywhere in it.
+ *
  * For DTLS @p buffer is a datagram. What can't be read or authenticated in it is
  * dropped and doesn't affect the session, whereas TLS ends the session with a
  * fatal alert. So does a server that hasn't got a DTLS record yet, as it can't

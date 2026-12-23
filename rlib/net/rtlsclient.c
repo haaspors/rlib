@@ -3887,18 +3887,17 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
    * post-loop r_tls_parser_clear must not free an uninitialised pointer. */
   RTLSParser parser = R_TLS_PARSER_INIT;
   RTLSError err;
-  rboolean dtls;
+  rboolean dtls, held;
 
   if (R_UNLIKELY (client == NULL)) return FALSE;
   if (R_UNLIKELY (buffer == NULL)) return FALSE;
 
   dtls = r_tls_version_is_dtls (client->version);
 
-  if (client->inbuf == NULL) {
-    client->inbuf = r_buffer_ref (buffer);
-  } else {
-    if (R_UNLIKELY (!r_buffer_append_mem_from_buffer (client->inbuf, buffer)))
-      return FALSE;
+  held = client->inbuf != NULL;
+  if (R_UNLIKELY (!r_tls_inbuf_add (&client->inbuf, buffer))) {
+    r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+    return FALSE;
   }
 
   /* Once Connection IDs are negotiated, incoming protected records carry our CID,
@@ -4080,19 +4079,16 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
 
   /* DTLS preserves the association: what can't be read is dropped along with the rest of
    * its datagram, as no record goes on in the next (RFC 6347 4.1.1, 4.1.2.7). */
-  if (err >= R_TLS_ERROR_OK || dtls) {
-    if (client->inbuf != NULL) {
-      r_buffer_unref (client->inbuf);
-      client->inbuf = NULL;
-    }
-    r_tls_client_send_out (client);
-    r_tls_client_replay_deferred13 (client);
-  } else {
-    if (client->inbuf != NULL) {
-      r_buffer_unref (client->inbuf);
-      client->inbuf = NULL;
-    }
+  if (err == R_TLS_ERROR_BUF_TOO_SMALL && !dtls) {
+    /* The rest of the record is still to come. */
+    if (!held && !r_tls_inbuf_hold (&client->inbuf))
+      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+  } else if (client->inbuf != NULL) {
+    r_buffer_unref (client->inbuf);
+    client->inbuf = NULL;
   }
+  r_tls_client_send_out (client);
+  r_tls_client_replay_deferred13 (client);
 
   return err >= R_TLS_ERROR_OK || err == R_TLS_ERROR_BUF_TOO_SMALL;
 }

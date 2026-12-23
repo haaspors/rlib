@@ -133,6 +133,14 @@ R_API_HIDDEN ruint8 * r_dtls13_reassembler_next (RDtls13Reassembler * r,
 R_API_HIDDEN RTLSError r_dtls_parser_init_handshake13 (RTLSParser * parser,
     ruint8 * msg, rsize msglen);
 
+/* --- Records that are received in pieces ------------------------------------
+ * TLS runs over a stream, so a record can end in what is received later. What there is
+ * of it is copied, not to keep a whole receive buffer for the sake of a few bytes. */
+/* Add what is received to what is held, or start with @buffer itself if that is nothing. */
+R_API_HIDDEN rboolean r_tls_inbuf_add (RBuffer ** inbuf, RBuffer * buffer);
+/* Hold what is left of the buffer that r_tls_inbuf_add started with. */
+R_API_HIDDEN rboolean r_tls_inbuf_hold (RBuffer ** inbuf);
+
 /* --- DTLS 1.3 next-epoch record buffering (RFC 9147 4.2.1) -------------------
  * A record for the epoch about to be installed can arrive before its keys are
  * derived (reordering). Rather than drop it, buffer the raw record and replay it
