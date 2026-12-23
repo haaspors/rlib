@@ -3678,6 +3678,87 @@ RTEST_LOOP_F (rtlsclient, tls_appdata_in_several_records, RTEST_FAST, 0, R_N_ELE
 }
 RTEST_END;
 
+/* Application data can be sent in a record of nothing, to hide when there is any. */
+RTEST_LOOP_F (rtlsclient, tls_empty_record, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_kinds))
+{
+  static const ruint8 data[] = { 'd', 'a', 't', 'a' };
+  RBuffer * empty, * app, * all, * rec;
+  ruint i, server;
+
+  if (!r_test_tls_connect_kind (fixture, __i))
+    return;
+  r_assert_cmpptr ((empty = r_buffer_new_wrapped (R_MEM_FLAG_READONLY, (rpointer) data,
+          sizeof (data), 0, 0, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((app = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+
+  r_assert (r_tls_client_send_appdata (fixture->client, empty));
+  r_assert (r_tls_server_send_appdata (fixture->server, empty));
+  r_test_tls_loopback_pump (fixture);
+  r_assert (r_queue_is_empty (&fixture->srv_app) && r_queue_is_empty (&fixture->cli_app));
+  r_test_tls_assert_works (fixture);
+
+  /* Between others, in the same buffer. */
+  for (i = 0; i < 3; i++) {
+    r_assert (r_tls_client_send_appdata (fixture->client, i == 1 ? app : empty));
+    r_assert (r_tls_server_send_appdata (fixture->server, i == 1 ? app : empty));
+  }
+  for (server = 0; server < 2; server++) {
+    r_assert_cmpptr ((all = r_buffer_new ()), !=, NULL);
+    while ((rec = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)) != NULL) {
+      r_assert (r_buffer_append_mem_from_buffer (all, rec));
+      r_buffer_unref (rec);
+    }
+    r_assert (r_test_tls_deliver_buffer (fixture, server != 0, all));
+    r_buffer_unref (all);
+  }
+  r_test_tls_assert_appdata (&fixture->srv_app, data, sizeof (data));
+  r_test_tls_assert_appdata (&fixture->cli_app, data, sizeof (data));
+  r_test_tls_assert_works (fixture);
+
+  r_buffer_unref (empty);
+  r_buffer_unref (app);
+}
+RTEST_END;
+
+/* Anything else has to have something in it (RFC 8446, section 5.4). */
+RTEST_LOOP_F (rtlsclient, tls13_empty_handshake_record, RTEST_FAST, 0, 2 * 2 * 2)
+{
+  RTLSVersion version = r_test_tls_versions[2 + __i % 2];
+  rboolean dtls = r_tls_version_is_dtls (version), server = __i / 2 % 2 == 0;
+  RTLSContentType ct = __i / 4 == 0 ? R_TLS_CONTENT_TYPE_HANDSHAKE : R_TLS_CONTENT_TYPE_ALERT;
+  static const ruint8 data[] = { 'd', 'a', 't', 'a' };
+  RTestTls13Peer peer;
+  RBuffer * ch;
+  ruint8 th[32];
+
+  if (server) {
+    r_test_tls13_peer_connect (fixture, &peer, version);
+    r_assert (r_msg_digest_get_data (peer.md, th, sizeof (th), NULL));
+    r_assert (r_tls13_schedule_master (&peer.sched, th));
+    r_test_tls13_peer_send_finished (fixture, &peer);
+    r_test_tls13_peer_set_key (&peer, peer.sched.cap, 3);
+  } else {
+    ch = r_test_tls13_peer_start (fixture, &peer, version);
+    r_test_tls13_peer_answer (fixture, &peer, ch);
+    r_test_tls13_peer_finish (fixture, &peer);
+    r_buffer_unref (ch);
+  }
+  r_assert (server ? fixture->srv_hs_done : fixture->cli_hs_done);
+
+  r_test_tls13_peer_send_content (fixture, &peer, ct, data, 0);
+  if (dtls) {
+    r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA,
+        data, sizeof (data));
+    r_test_tls_assert_appdata (server ? &fixture->srv_app : &fixture->cli_app, data, sizeof (data));
+  } else {
+    r_assert (server ? fixture->srv_error : fixture->cli_error);
+    r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==,
+        R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+  }
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 /* Without protection there is nothing to make it any longer (RFC 5246, section 6.2.1). */
 RTEST_LOOP_F (rtlsclient, tls_plaintext_overflow, RTEST_FAST, 0, 4)
 {
