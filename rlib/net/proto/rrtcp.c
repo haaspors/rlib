@@ -237,24 +237,45 @@ r_rtcp_packet_rr_get_ssrc (const RRTCPPacket * packet)
   return 0;
 }
 
+/* What follows the items of chunk, or NULL if they are malformed or nothing does. */
+static RRTCPSDESChunk *
+r_rtcp_packet_sdes_chunk_skip (const RRTCPPacket * packet, RRTCPSDESChunk * chunk)
+{
+  RRTCPSDESItem item = R_RTCP_SDES_ITEM_INIT;
+  RRTCPParseResult res;
+
+  do {
+    res = r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item);
+  } while (res == R_RTCP_PARSE_OK);
+
+  if (res == R_RTCP_PARSE_ZERO &&
+      item.data + item.len < r_rtcp_packet_end (packet))
+    return (RRTCPSDESChunk *)(item.data + item.len);
+
+  return NULL;
+}
+
 RRTCPSDESChunk *
 r_rtcp_packet_sdes_get_next_chunk (RRTCPPacket * packet,
     RRTCPSDESChunk * chunk)
 {
-  if (r_rtcp_packet_get_type (packet) == R_RTCP_PT_SDES) {
-    RRTCPSDESItem item = R_RTCP_SDES_ITEM_INIT;
-    RRTCPParseResult res;
+  RRTCPSDESChunk * cur, * next;
+  ruint8 left;
 
-    if (chunk == NULL)
-      return (RRTCPSDESChunk *)packet->data;
+  if (r_rtcp_packet_get_type (packet) != R_RTCP_PT_SDES ||
+      (left = r_rtcp_packet_sdes_get_chunk_count (packet)) == 0 ||
+      r_rtcp_packet_get_length (packet) < 2 * sizeof (ruint32))
+    return NULL;
 
-    do {
-      res = r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item);
-    } while (res == R_RTCP_PARSE_OK);
+  /* Count from the first chunk; more data than the count covers isn't one. */
+  cur = (RRTCPSDESChunk *)packet->data;
+  if (chunk == NULL)
+    return cur;
 
-    if (res == R_RTCP_PARSE_ZERO &&
-        item.data + item.len < r_rtcp_packet_end (packet))
-      return (RRTCPSDESChunk *)(item.data + item.len);
+  while (--left > 0 && (next = r_rtcp_packet_sdes_chunk_skip (packet, cur)) != NULL) {
+    if (cur == chunk)
+      return next;
+    cur = next;
   }
 
   return NULL;

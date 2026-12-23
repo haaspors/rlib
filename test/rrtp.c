@@ -932,6 +932,89 @@ RTEST (rrtcp, bye_ssrc_count_vs_length_mismatch, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct { ruint8 data[8]; rsize size; } r_test_sdes_no_chunks[] = {
+  { { 0x80, 0xca, 0x00, 0x00 }, 4 },                          /* SC=0 */
+  { { 0x81, 0xca, 0x00, 0x00 }, 4 },                          /* SC=1, but nothing follows */
+  { { 0xa0, 0xca, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04 }, 8 },  /* SC=0 and padding */
+};
+
+RTEST_LOOP (rrtcp, sdes_without_chunks, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdes_no_chunks))
+{
+  RBuffer * buf;
+  RRTCPBuffer rtcp = R_RTCP_BUFFER_INIT;
+  RRTCPPacket * packet;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (r_test_sdes_no_chunks[__i].data, r_test_sdes_no_chunks[__i].size)), !=, NULL);
+  r_assert (r_rtcp_buffer_map (&rtcp, buf, R_MEM_MAP_READ));
+
+  r_assert_cmpptr ((packet = r_rtcp_buffer_get_first_packet (&rtcp)), !=, NULL);
+  r_assert_cmpuint (r_rtcp_packet_get_type (packet), ==, R_RTCP_PT_SDES);
+  r_assert_cmpptr (r_rtcp_packet_sdes_get_first_chunk (packet), ==, NULL);
+
+  r_assert (r_rtcp_buffer_unmap (&rtcp, buf));
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+/* The only packet of a buffer, mapped until r_test_rtcp_packet_clear (). */
+typedef struct {
+  RBuffer * buf;
+  RRTCPBuffer rtcp;
+  RRTCPPacket * packet;
+} RTestRTCPPacket;
+
+static RRTCPPacket *
+r_test_rtcp_packet_init (RTestRTCPPacket * t, rconstpointer data, rsize size)
+{
+  static const RRTCPBuffer init = R_RTCP_BUFFER_INIT;
+
+  t->rtcp = init;
+  r_assert_cmpptr ((t->buf = r_buffer_new_dup (data, size)), !=, NULL);
+  r_assert (r_rtcp_buffer_map (&t->rtcp, t->buf, R_MEM_MAP_READ));
+  r_assert_cmpuint (r_rtcp_buffer_get_packet_count (&t->rtcp), ==, 1);
+  r_assert_cmpptr ((t->packet = r_rtcp_buffer_get_first_packet (&t->rtcp)), !=, NULL);
+  r_assert_cmpuint (r_rtcp_packet_get_length (t->packet), ==, size);
+
+  return t->packet;
+}
+
+static void
+r_test_rtcp_packet_clear (RTestRTCPPacket * t)
+{
+  r_assert (r_rtcp_buffer_unmap (&t->rtcp, t->buf));
+  r_buffer_unref (t->buf);
+}
+
+static const ruint8 r_test_sdes_counts[] = { 0, 1, 2, 3, 4, 31 };
+
+RTEST_LOOP (rrtcp, sdes_chunk_count, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdes_counts))
+{
+  /* Three chunks, whatever the count says. */
+  ruint8 pkt[] = {
+    0x80, 0xca, 0x00, 0x07,
+    0xca, 0xfe, 0x00, 0x00, 0x01, 0x01, 0x61, 0x00,
+    0xca, 0xfe, 0x00, 0x01, 0x01, 0x05, 0x62, 0x62, 0x62, 0x62, 0x62, 0x00,
+    0xca, 0xfe, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+  };
+  RTestRTCPPacket t;
+  RRTCPPacket * packet;
+  RRTCPSDESChunk * chunk = NULL;
+  ruint i;
+
+  pkt[0] |= r_test_sdes_counts[__i];
+  packet = r_test_rtcp_packet_init (&t, pkt, sizeof (pkt));
+  r_assert_cmpuint (r_rtcp_packet_sdes_get_chunk_count (packet), ==, r_test_sdes_counts[__i]);
+
+  for (i = 0; i < MIN (r_test_sdes_counts[__i], 3u); i++) {
+    r_assert_cmpptr ((chunk = r_rtcp_packet_sdes_get_next_chunk (packet, chunk)), !=, NULL);
+    r_assert_cmphex (r_rtcp_packet_sdes_chunk_get_ssrc (packet, chunk), ==, 0xcafe0000 + i);
+  }
+  r_assert_cmpptr (r_rtcp_packet_sdes_get_next_chunk (packet, chunk), ==, NULL);
+
+  r_test_rtcp_packet_clear (&t);
+}
+RTEST_END;
+
 RTEST (rrtcp, sdes_item_without_length, RTEST_FAST)
 {
   /* The packet, and the buffer, end after the type of the second item. */
