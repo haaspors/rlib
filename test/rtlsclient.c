@@ -9475,3 +9475,26 @@ RTEST_LOOP_F (rtlsclient, drop_in_timeout, RTEST_FAST, 0, R_N_ELEMENTS (r_test_d
   r_queue_clear (&drop.out, r_buffer_unref);
 }
 RTEST_END;
+
+/* A record has the low 16 bits of its number, so what the rest is depends on the last one
+ * to arrive and not on how many did (RFC 9147 4.2.2). */
+RTEST_LOOP_F (rtlsclient, dtls13_many_lost_records, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * out = server ? &fixture->cli_out : &fixture->srv_out;
+  RBuffer * app;
+  rsize i, j;
+
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_3);
+  r_assert_cmpptr ((app = r_buffer_new_dup ("hi", 2)), !=, NULL);
+  for (i = 0; i < 4; i++) {
+    for (j = 0; j < 20000; j++) {
+      r_assert (server ? r_tls_client_send_appdata (fixture->client, app) :
+          r_tls_server_send_appdata (fixture->server, app));
+      r_queue_clear (out, r_buffer_unref);
+    }
+    r_test_tls_assert_works (fixture);
+  }
+  r_buffer_unref (app);
+}
+RTEST_END;
