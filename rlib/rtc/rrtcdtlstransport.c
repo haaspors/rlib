@@ -74,8 +74,6 @@ r_rtc_dtls_install_srtp (RRtcDtlsTransport * dtls, RSRTPCipherSuite cs,
   if ((srtperr = r_srtp_add_crypto_context_with_filter_dual (dtls->srtp,
           R_SRTP_FILTER_ANY, cs, recvkey, sendkey)) == R_SRTP_ERROR_OK) {
     R_LOG_INFO ("Added crypto context %s for DTLS-SRTP", csinfo->str);
-    R_LOG_MEM_DUMP (R_LOG_LEVEL_INFO, recvkey, msize / 2);
-    R_LOG_MEM_DUMP (R_LOG_LEVEL_INFO, sendkey, msize / 2);
     r_rtc_rtp_listener_notify_ready (dtls->crypto.listener, (RRtcCryptoTransport *)dtls);
   } else {
     R_LOG_WARNING ("Couldn't add crypto context for SRTP err %d",

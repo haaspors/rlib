@@ -477,6 +477,87 @@ RTEST (rrtc, dtls_client_server_handshake, RTEST_FAST)
 }
 RTEST_END;
 
+typedef struct {
+  RLogFunc func;
+  rpointer data;
+  const rchar * secret;
+  ruint count;
+  ruint secrets;
+  ruint dumps;
+} TestLogObs;
+
+static rboolean
+test_log_is_dump (const rchar * msg)
+{
+  ruint bytes = 0;
+
+  while (msg[0] != 0 && msg[1] != 0 && msg[2] != 0) {
+    if (r_ascii_isxdigit (msg[0]) && r_ascii_isxdigit (msg[1]) && msg[2] == ' ') {
+      if (++bytes == 8)
+        return TRUE;
+      msg += 3;
+    } else {
+      bytes = 0;
+      msg++;
+    }
+  }
+
+  return FALSE;
+}
+
+static void
+test_log_observe (RLogCategory * cat, RLogLevel lvl, const rchar * file,
+    ruint line, const rchar * func, const rchar * msg, rpointer data)
+{
+  TestLogObs * obs = data;
+
+  if (cat == &_r_log_cat_assert) {
+    obs->func (cat, lvl, file, line, func, msg, obs->data);
+    return;
+  }
+  obs->count++;
+  if (r_strstr (msg, obs->secret) != NULL)
+    obs->secrets++;
+  if (test_log_is_dump (msg))
+    obs->dumps++;
+}
+
+/* Not even the most verbose log has the ICE password or the SRTP keys in it. */
+RTEST (rrtc, secrets_are_not_logged, RTEST_FAST)
+{
+  TestLogObs obs = { NULL, NULL, "password01234567", 0, 0, 0 };
+  TestDtlsPair pair;
+  RPrng * prng;
+  RRtcSession * session;
+  RRtcIceTransport * ice;
+  RLogCategory * cat;
+  RLogLevel threshold;
+
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((session = r_rtc_session_new (prng)), !=, NULL);
+  r_assert_cmpptr ((cat = r_log_category_find ("rtc")), !=, NULL);
+  threshold = r_log_category_get_threshold (cat);
+
+  obs.func = r_log_override_default_handler (test_log_observe, &obs, &obs.data);
+  r_log_category_set_threshold (cat, R_LOG_LEVEL_TRACE);
+  ice = r_rtc_session_create_ice_transport (session,
+      R_STR_WITH_SIZE_ARGS ("ufrag"), obs.secret, r_strlen (obs.secret));
+  test_dtls_pair_setup (&pair);
+  r_log_category_set_threshold (cat, threshold);
+  r_log_override_default_handler (obs.func, obs.data, NULL);
+
+  r_assert_cmpptr (ice, !=, NULL);
+  r_assert_cmpuint (obs.count, >, 0);
+  r_assert_cmpuint (obs.secrets, ==, 0);
+  r_assert_cmpuint (obs.dumps, ==, 0);
+
+  test_dtls_pair_teardown (&pair);
+  r_rtc_ice_transport_unref (ice);
+  r_rtc_session_unref (session);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 static void
 test_dtls_keep_packet (rpointer data, RBuffer * buf, rpointer ctx)
 {
