@@ -2476,6 +2476,30 @@ r_tls_parser_parse_certificate_request13 (const RTLSParser * parser,
 }
 
 RTLSError
+r_tls_parser_parse_hello_verify_request (const RTLSParser * parser,
+    const ruint8 ** cookie, ruint8 * cookielen)
+{
+  RTLSHandshakeType type;
+  const ruint8 * ptr, * end;
+  RTLSError ret;
+
+  if ((ret = r_tls_parser_parse_handshake_internal (parser, &type, &ptr, &end)) != R_TLS_ERROR_OK)
+    return ret;
+  if (R_UNLIKELY (type != R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST))
+    return R_TLS_ERROR_WRONG_TYPE;
+
+  /* The version says nothing of the one that will be negotiated. */
+  if (R_UNLIKELY (RPOINTER_TO_SIZE (end) - RPOINTER_TO_SIZE (ptr) < sizeof (ruint16) + 1))
+    return R_TLS_ERROR_CORRUPT_RECORD;
+  ptr += sizeof (ruint16);
+  *cookielen = *ptr++;
+  *cookie = ptr;
+
+  return RPOINTER_TO_SIZE (end) - RPOINTER_TO_SIZE (ptr) == *cookielen ?
+      R_TLS_ERROR_OK : R_TLS_ERROR_CORRUPT_RECORD;
+}
+
+RTLSError
 r_tls_parser_parse_new_session_ticket (const RTLSParser * parser,
     ruint32 * lifetime, const ruint8 ** ticket, ruint16 * ticketsize)
 {

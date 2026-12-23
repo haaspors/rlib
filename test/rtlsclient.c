@@ -3523,6 +3523,126 @@ r_test_tls_relay (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server)
   }
 }
 
+/* Answer the ClientHello at the head of the queue as a server that wants a cookie. */
+static void
+r_test_dtls_hello_verify (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, ruint16 msgseq,
+    const ruint8 * cookie, ruint8 cookielen, rssize lenoff)
+{
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE + 3 + RUINT8_MAX];
+  ruint8 * body = rec + R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE;
+  rsize hdrlen, len = 3 + cookielen;
+  RBuffer * buf;
+
+  /* The version can be that of DTLS 1.0, and says nothing of the one that comes. */
+  r_assert_cmpint (r_dtls_write_handshake (rec, sizeof (rec), &hdrlen, R_TLS_VERSION_DTLS_1_0,
+        R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST, (ruint16) len, 0, 0, msgseq, 0,
+        (ruint32) len), ==, R_TLS_ERROR_OK);
+  r_store_be16 (body, R_TLS_VERSION_DTLS_1_0);
+  body[2] = (ruint8) (cookielen + lenoff);
+  r_memcpy (body + 3, cookie, cookielen);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (rec, hdrlen + len)), !=, NULL);
+  r_test_tls_deliver_buffer (fixture, FALSE, buf);
+  r_buffer_unref (buf);
+}
+
+/* Expect a ClientHello with that cookie, and otherwise the same as @first. */
+static void
+r_test_dtls_expect_hello (RBuffer * buf, RBuffer * first, ruint16 msgseq,
+    const ruint8 * cookie, ruint8 cookielen)
+{
+  RTLSParser p0 = R_TLS_PARSER_INIT, p1 = R_TLS_PARSER_INIT;
+  RTLSHelloMsg h0, h1;
+  ruint16 seq;
+
+  r_assert_cmpptr (buf, !=, NULL);
+  r_assert_cmpint (r_tls_parser_init_buffer (&p0, first), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_init_buffer (&p1, buf), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (p1.seqno, >, p0.seqno);
+  r_assert_cmpint (r_tls_parser_parse_handshake_full (&p1, NULL, NULL, &seq, NULL, NULL), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (seq, ==, msgseq);
+  r_assert_cmpint (r_tls_parser_parse_hello (&p0, &h0), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_hello (&p1, &h1), ==, R_TLS_ERROR_OK);
+
+  r_assert_cmpuint (h0.cookielen, ==, 0);
+  r_assert_cmpmem (h1.cookie, ==, cookie, cookielen);
+  r_assert_cmpuint (h1.cookielen, ==, cookielen);
+
+  r_assert_cmpuint (h1.version, ==, h0.version);
+  r_assert_cmpmem (h1.random, ==, h0.random, R_TLS_HELLO_RANDOM_BYTES);
+  r_assert_cmpuint (h1.sidlen, ==, h0.sidlen);
+  r_assert_cmpuint (h1.cslen, ==, h0.cslen);
+  r_assert_cmpmem (h1.cs, ==, h0.cs, h0.cslen);
+  r_assert_cmpuint (h1.extlen, ==, h0.extlen);
+  r_assert_cmpmem (h1.ext, ==, h0.ext, h0.extlen);
+  r_tls_parser_clear (&p0);
+  r_tls_parser_clear (&p1);
+}
+
+/* A server can ask for a cookie before it does anything (RFC 6347 4.2.1), and for another
+ * one if it doesn't take that. The Finished show that neither is in the transcript. */
+RTEST_LOOP_F (rtlsclient, dtls12_hello_verify_request, RTEST_FAST, 0, 4)
+{
+  static const ruint8 lens[] = { 20, RUINT8_MAX, 0, 1 };
+  ruint8 cookie[RUINT8_MAX], other[32];
+  RBuffer * first, * buf;
+  rsize i;
+
+  for (i = 0; i < sizeof (cookie); i++)
+    cookie[i] = (ruint8) (i + 1);
+  r_memset (other, 0xc0, sizeof (other));
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((first = r_queue_pop (&fixture->cli_out)), !=, NULL);
+
+  r_test_dtls_hello_verify (fixture, 0, cookie, lens[__i], 0);
+  r_test_dtls_expect_hello ((buf = r_queue_pop (&fixture->cli_out)), first, 1, cookie, lens[__i]);
+
+  /* A copy of the request asks for nothing new. */
+  r_test_dtls_hello_verify (fixture, 0, cookie, lens[__i], 0);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 0);
+
+  if (__i % 2 == 1) {
+    r_buffer_unref (buf);
+    r_test_dtls_hello_verify (fixture, 0, other, sizeof (other), 0);
+    r_test_dtls_expect_hello ((buf = r_queue_pop (&fixture->cli_out)), first, 2, other, sizeof (other));
+  }
+
+  r_test_tls_deliver_buffer (fixture, TRUE, buf);
+  r_buffer_unref (buf);
+  r_buffer_unref (first);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* One that is too short or too long for its cookie is refused, as is one that comes once
+ * the server has answered or to a client of another version. */
+RTEST_LOOP_F (rtlsclient, dtls12_bad_hello_verify_request, RTEST_FAST, 0, 4)
+{
+  static const ruint8 cookie[] = { 1, 2, 3, 4 };
+  RBuffer * buf;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        __i == 3 ? R_TLS_VERSION_DTLS_1_3 : R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
+  if (__i == 2) {
+    r_test_tls_relay (fixture, TRUE);
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_test_tls_deliver_buffer (fixture, FALSE, buf);
+    r_buffer_unref (buf);
+  }
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+
+  r_test_dtls_hello_verify (fixture, 0, cookie, sizeof (cookie), __i == 0 ? 1 : __i == 1 ? -1 : 0);
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, __i < 2 ?
+      R_TLS_ALERT_TYPE_DECODE_ERROR : R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+}
+RTEST_END;
+
 /* Put the plaintext handshake messages at the head of the queue in records that hold no
  * more than @max bytes of them, whatever message those are from. */
 static void
