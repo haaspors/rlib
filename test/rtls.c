@@ -1132,6 +1132,40 @@ RTEST_LOOP (rtls, parse_client_key_exchange_rsa_sizes, RTEST_FAST, 0, R_N_ELEMEN
 }
 RTEST_END;
 
+static const struct { RTLSVersion version; ruint8 bodysize; } r_test_short_hellos[] = {
+  { R_TLS_VERSION_TLS_1_2, 0 }, { R_TLS_VERSION_TLS_1_2, 1 }, { R_TLS_VERSION_TLS_1_2, 2 },
+  { R_TLS_VERSION_TLS_1_2, 34 },
+  { R_TLS_VERSION_DTLS_1_2, 0 }, { R_TLS_VERSION_DTLS_1_2, 1 }, { R_TLS_VERSION_DTLS_1_2, 2 },
+  { R_TLS_VERSION_DTLS_1_2, 34 },
+};
+
+/* A hello that ends before what it must have. */
+RTEST_LOOP (rtls, parse_short_hello, RTEST_FAST, 0, R_N_ELEMENTS (r_test_short_hellos))
+{
+  static const RTLSHandshakeType types[] = {
+    R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO, R_TLS_HANDSHAKE_TYPE_SERVER_HELLO,
+  };
+  const RTLSVersion version = r_test_short_hellos[__i].version;
+  const ruint8 bodysize = r_test_short_hellos[__i].bodysize;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSHelloMsg msg;
+  ruint8 rec[64] = { 0 };
+  rsize hs, i;
+
+  for (i = 0; i < R_N_ELEMENTS (types); i++) {
+    if (r_tls_version_is_dtls (version))
+      r_assert_cmpint (r_dtls_write_handshake (rec, sizeof (rec), &hs, version, types[i], bodysize,
+            0, 0, 0, 0, bodysize), ==, R_TLS_ERROR_OK);
+    else
+      r_assert_cmpint (r_tls_write_handshake (rec, sizeof (rec), &hs, version, types[i], bodysize),
+          ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_parser_init (&parser, rec, hs + bodysize), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_parser_parse_hello (&parser, &msg), ==, R_TLS_ERROR_CORRUPT_RECORD);
+    r_tls_parser_clear (&parser);
+  }
+}
+RTEST_END;
+
 RTEST (rtls, parse_dtls_finished, RTEST_FAST)
 {
   static const ruint8 pkt_dtls_finished[] = {
