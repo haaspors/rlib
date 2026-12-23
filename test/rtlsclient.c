@@ -5892,6 +5892,70 @@ RTEST_F (rtlsclient, dtls13_loopback_cid, RTEST_FAST)
 }
 RTEST_END;
 
+static const RTLSCipherSuite r_test_srv13_suites[][2] = {
+  { R_TLS_CS_AES_256_GCM_SHA384, R_TLS_CS_AES_128_GCM_SHA256 },
+  { R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, R_TLS_CS_AES_256_GCM_SHA384 },
+  { R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, R_TLS_CS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 },
+};
+static const RTLSCipherSuite * g__r_test_srv13_prefers;
+
+static rboolean
+r_tlsclient_test_srv13_prefer (rpointer ctx, RTLSVersion ver,
+    RTLSCipherSuite * cs, rsize * count)
+{
+  (void) ctx;
+  (void) ver;
+  *count = 2;
+  r_memcpy (cs, g__r_test_srv13_prefers, 2 * sizeof (RTLSCipherSuite));
+  return TRUE;
+}
+
+/* The server's own order decides in 1.3 too, a client that has none of what it names
+ * is refused, and a list without any suite of 1.3 says nothing about it. */
+RTEST_LOOP_F (rtlsclient, tls13_server_cipher_preference, RTEST_FAST, 0, 8)
+{
+  static const RTLSCipherSuite expect[] = {
+    R_TLS_CS_AES_256_GCM_SHA384, R_TLS_CS_AES_256_GCM_SHA384, R_TLS_CS_AES_128_GCM_SHA256,
+    R_TLS_CS_NONE
+  };
+  RTLSCallbacks cbs = srvcbs;
+  RTLSServer * server;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  int n = __i % 4;
+
+  g__r_test_srv13_prefers = r_test_srv13_suites[n == 3 ? 1 : n];
+  cbs.preferred_cipher_suites = r_tlsclient_test_srv13_prefer;
+  if (n == 3)
+    fixture->force_suite = R_TLS_CS_AES_128_GCM_SHA256;   /* all the client offers */
+
+  r_assert_cmpptr ((server = r_tls_server_new (&cbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_cert (server, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_tls_server_unref (fixture->server);
+  fixture->server = server;
+
+  r_assert_cmpint (r_tls_server_start (server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        __i < 4 ? R_TLS_VERSION_TLS_1_3 : R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+
+  if (expect[n] == R_TLS_CS_NONE) {
+    r_assert (fixture->srv_error);
+    r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+    r_assert (!fixture->cli_hs_done);
+  } else {
+    r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
+    r_assert_cmpint (r_tls_server_get_cipher_suite (server)->suite, ==, expect[n]);
+    r_assert_cmpint (r_tls_client_get_cipher_suite (fixture->client)->suite, ==, expect[n]);
+  }
+}
+RTEST_END;
+
 /* The client offers SNI; the server's selection callback sees the name and
  * installs a per-name certificate, which the client then receives. */
 RTEST_F (rtlsclient, sni_selects_cert, RTEST_FAST)
