@@ -78,6 +78,9 @@ typedef enum {
   R_MEM_FLAG_NO_VIEWS         = (1 << 1),     /**< @c r_mem_view will refuse to create aliased subviews. */
   R_MEM_FLAG_ZERO_PREFIXED    = (1 << 2),     /**< The bytes before @p offset are known to be zero. */
   R_MEM_FLAG_ZERO_PADDED      = (1 << 3),     /**< The bytes after @p offset+@p size are known to be zero. */
+  R_MEM_FLAG_SECURE           = (1 << 4),     /**< The bytes are wiped when the last reference drops, unless the
+                                                   chunk is read-only. Copies, and merges with other chunks, get
+                                                   the flag too. Honoured by the system allocator. */
 } RMemFlag;
 
 /** @brief Bitmask of @c RMemFlag values. */

@@ -1,5 +1,7 @@
 #include <rlib/rlib.h>
 
+#include "wipewitness.h"
+
 RTEST (rmemallocator, default, RTEST_FAST)
 {
   RMemAllocator * a;
@@ -364,3 +366,83 @@ RTEST (rmem, take, RTEST_FAST)
 }
 RTEST_END;
 
+static const ruint8 g__test_secret[16] = {
+  0x73, 0x65, 0x63, 0x72, 0x65, 0x74, 0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x17, 0x28, 0x39, 0x4a
+};
+
+static RMem *
+r_test_mem_new_secret (RMemFlags flags)
+{
+  RMem * ret;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+
+  r_assert_cmpptr ((ret = r_mem_allocator_alloc (NULL, flags, 3 * sizeof (g__test_secret), 0, 0, 0)), !=, NULL);
+  r_assert (r_mem_map (ret, &info, R_MEM_MAP_WRITE));
+  r_memset (info.data, 0, info.size);
+  r_memcpy (info.data + 2 * sizeof (g__test_secret), g__test_secret, sizeof (g__test_secret));
+  r_assert (r_mem_unmap (ret, &info));
+
+  return ret;
+}
+
+RTEST (rmem, secure_wiped, RTEST_FAST)
+{
+  RMem * mem, * view, * copy, * other, * merged;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+
+  r_wipe_witness_install ();
+  mem = r_test_mem_new_secret (R_MEM_FLAG_SECURE);
+  r_assert_cmpptr ((copy = r_mem_copy (mem, 0, -1)), !=, NULL);
+  r_assert_cmpptr ((other = r_mem_allocator_alloc (NULL, R_MEM_FLAG_NONE, 16, 0, 0, 0)), !=, NULL);
+  r_assert_cmpptr ((merged = r_mem_merge (NULL, other, mem, NULL)), !=, NULL);
+  r_assert_cmpptr ((view = r_mem_view (mem, 0, -1)), !=, NULL);
+  r_mem_unref (other);
+  r_mem_unref (mem);
+
+  /* The view keeps the bytes */
+  r_assert (r_mem_map (view, &info, R_MEM_MAP_READ));
+  r_assert_cmpmem (info.data + 2 * sizeof (g__test_secret), ==, g__test_secret, sizeof (g__test_secret));
+  r_assert (r_mem_unmap (view, &info));
+  r_mem_unref (view);
+
+  /* Not just the visible bytes are wiped */
+  r_assert (r_mem_resize (copy, 0, 1));
+  r_mem_unref (copy);
+  r_assert (r_mem_resize (merged, 0, 1));
+  r_mem_unref (merged);
+
+  r_assert_cmpptr ((mem = r_mem_new_take (R_MEM_FLAG_SECURE,
+          r_memdup (g__test_secret, sizeof (g__test_secret)),
+          sizeof (g__test_secret), sizeof (g__test_secret), 0)), !=, NULL);
+  r_mem_unref (mem);
+  r_wipe_witness_uninstall ();
+
+  r_assert (!r_wipe_witness_freed_contains (g__test_secret, sizeof (g__test_secret)));
+}
+RTEST_END;
+
+RTEST (rmem, not_secure_not_wiped, RTEST_FAST)
+{
+  RMem * mem;
+
+  r_wipe_witness_install ();
+  mem = r_test_mem_new_secret (R_MEM_FLAG_NONE);
+  r_mem_unref (mem);
+  r_wipe_witness_uninstall ();
+
+  r_assert (r_wipe_witness_freed_contains (g__test_secret, sizeof (g__test_secret)));
+}
+RTEST_END;
+
+RTEST (rmem, secure_readonly_left_alone, RTEST_FAST)
+{
+  static const ruint8 data[4] = { 1, 2, 3, 4 };
+  const ruint8 expected[4] = { 1, 2, 3, 4 };
+  RMem * mem;
+
+  r_assert_cmpptr ((mem = r_mem_new_wrapped (R_MEM_FLAG_SECURE | R_MEM_FLAG_READONLY,
+          (rpointer) data, sizeof (data), sizeof (data), 0, NULL, NULL)), !=, NULL);
+  r_mem_unref (mem);
+  r_assert_cmpmem (data, ==, expected, sizeof (data));
+}
+RTEST_END;
