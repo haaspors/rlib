@@ -124,9 +124,7 @@ r_ev_tcp_free (REvTCP * evtcp)
 {
   r_queue_clear (&evtcp->qsend, r_ev_tcp_send_ctx_free);
 
-  /* A graceful close that never reached its finalizer (e.g. the last ref was
-   * dropped while the queue was still draining) still owns the caller's close
-   * data; release it so its notify cannot leak. */
+  /* The loop can end before a graceful close does. */
   if (evtcp->close_datanotify != NULL)
     evtcp->close_datanotify (evtcp->close_data);
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
@@ -713,6 +711,7 @@ r_ev_tcp_finalize_close (REvTCP * evtcp)
    * stopping the send watcher synchronously would corrupt loop iteration. */
   r_ev_loop_add_callback (evtcp->evio.loop, FALSE,
       r_ev_tcp_finalize_teardown, r_ev_tcp_ref (evtcp), r_ev_tcp_unref);
+  r_ev_tcp_unref (evtcp);
 }
 
 rboolean
@@ -744,6 +743,7 @@ r_ev_tcp_close (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
     return r_ev_tcp_teardown (evtcp, close_cb, data, datanotify);
   }
 
+  r_ev_tcp_ref (evtcp);       /* until the queue has drained */
   evtcp->closing = TRUE;
   evtcp->close_cb = close_cb;
   evtcp->close_data = data;
@@ -754,6 +754,8 @@ r_ev_tcp_close (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
 rboolean
 r_ev_tcp_abort (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotify datanotify)
 {
+  rboolean ret, closing;
+
   if (R_UNLIKELY (evtcp == NULL)) return FALSE;
 
   R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT,
@@ -767,6 +769,7 @@ r_ev_tcp_abort (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
 
   /* A graceful close may have been mid-drain: drop its deferred state and the
    * data it was holding before tearing the socket down underneath it. */
+  closing = evtcp->closing;
   evtcp->closing = FALSE;
   if (evtcp->close_datanotify != NULL)
     evtcp->close_datanotify (evtcp->close_data);
@@ -795,7 +798,10 @@ r_ev_tcp_abort (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
   r_socket_close (evtcp->socket);
 #endif
 
-  return r_ev_tcp_teardown (evtcp, close_cb, data, datanotify);
+  ret = r_ev_tcp_teardown (evtcp, close_cb, data, datanotify);
+  if (closing)
+    r_ev_tcp_unref (evtcp);
+  return ret;
 }
 
 RSocket *

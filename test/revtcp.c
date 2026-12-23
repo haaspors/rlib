@@ -883,6 +883,59 @@ RTEST (revtcp, send_after_peer_shutdown, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* The one who closes may drop the last reference before the queue has gone out. */
+RTEST (revtcp, close_and_unref_with_blocked_send, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  ruint8 * in;
+  rsize got = 0, n = 0;
+  rboolean closed = FALSE;
+
+  r_test_conn_init (&c);
+  r_test_conn_block_send (&c);
+  r_assert (r_ev_tcp_close (c.conn, NULL, &closed, mark_true));
+  r_ev_tcp_unref (c.conn);
+
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+  r_assert_cmpptr ((in = r_malloc (RTEST_BLOCKING_SEND_SIZE)), !=, NULL);
+  while (got < 8 * RTEST_BLOCKING_SEND_SIZE) {
+    RSocketStatus res = r_socket_receive (c.peer, in, RTEST_BLOCKING_SEND_SIZE, &n);
+    if (res == R_SOCKET_OK) {
+      r_assert_cmpuint (n, >, 0);
+      got += n;
+    } else {
+      r_assert_cmpint (res, ==, R_SOCKET_WOULD_BLOCK);
+    }
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_free (in);
+
+  r_assert_cmpuint (r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert (closed);
+  r_socket_close (c.peer);
+  r_socket_unref (c.peer);
+  r_ev_loop_unref (c.loop);
+}
+RTEST_END;
+
+/* Nor does an abort have to wait for it. */
+RTEST (revtcp, abort_while_closing, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  rboolean closed = FALSE, aborted = FALSE;
+
+  r_test_conn_init (&c);
+  r_test_conn_block_send (&c);
+  r_assert (r_ev_tcp_close (c.conn, NULL, &closed, mark_true));
+  r_test_conn_run (&c, 2);
+  r_assert (!closed);
+  r_assert (r_ev_tcp_abort (c.conn, NULL, &aborted, mark_true));
+  r_assert (closed);
+  r_test_conn_clear (&c);
+  r_assert (aborted);
+}
+RTEST_END;
+
 static void
 send_next (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {

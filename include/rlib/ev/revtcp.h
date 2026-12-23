@@ -92,7 +92,8 @@ R_API REvTCP * r_ev_tcp_new_bind (const RSocketAddress * addr, REvLoop * loop);
  *
  * Idempotent and safe to call from within the socket's own callbacks. Use
  * this for an orderly shutdown where the queued bytes must reach the peer
- * (e.g. a final response before closing a connection).
+ * (e.g. a final response before closing a connection). The connection stays
+ * until then, so the caller can drop its last reference right away.
  *
  * @param evtcp       the connection to close; @c NULL is a no-op.
  * @param close_cb    fired once, after the socket is fully closed; may be
