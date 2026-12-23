@@ -4698,6 +4698,75 @@ RTEST_F (rtlsclient, tls13_early_data_rejected, RTEST_FAST)
 }
 RTEST_END;
 
+/* What is put on the wire for 0-RTT is more than the data itself, and the server that
+ * rejects it has to skip all of it, with a HelloRetryRequest and without. */
+RTEST_LOOP_F (rtlsclient, tls13_early_data_rejected_full, RTEST_FAST, 0, 5)
+{
+  static const struct { rboolean hrr; ruint32 max; rsize size; rboolean ok; } cases[] = {
+    { FALSE,     0, R_TLS_MAX_PLAINTEXT,     TRUE },
+    { FALSE,     0, R_TLS_MAX_PLAINTEXT + 1, FALSE },
+    { TRUE,  16384, R_TLS_MAX_PLAINTEXT,     TRUE },
+    { TRUE,  40000, 40000,                   TRUE },
+    { TRUE,  39999, 40000,                   FALSE },
+  };
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+  RBuffer * app, * buf;
+  ruint8 * data;
+  rsize off = 0;
+
+  r_assert_cmpptr ((data = r_malloc0 (40000)), !=, NULL);
+  data[cases[__i].size - 1] = 1;
+  r_assert_cmpptr ((app = r_buffer_new_dup (data, cases[__i].size)), !=, NULL);
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, keys), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_max_early_data_size (fixture->server, 40000), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, R_TLS_VERSION_TLS_1_3);
+  r_assert_cmpptr ((session = r_tls_client_get_session (fixture->client)), !=, NULL);
+
+  r_tls_client_unref (fixture->client);
+  r_tls_server_unref (fixture->server);
+  fixture->server = r_test_tls13_new_server (fixture, keys);
+  r_assert_cmpint (r_tls_server_set_max_early_data_size (fixture->server, cases[__i].max), ==, R_TLS_ERROR_OK);
+  if (cases[__i].hrr)
+    r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server,
+          R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_session (fixture->client, session), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_set_early_data (fixture->client, app), ==, R_TLS_ERROR_OK);
+
+  fixture->cli_hs_done = fixture->srv_hs_done = FALSE;
+  r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), >, 1);
+  r_test_tls_loopback_pump (fixture);
+
+  if (cases[__i].ok) {
+    r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+    r_assert (!r_tls_server_get_early_data_accepted (fixture->server));
+    while ((buf = r_queue_pop (&fixture->srv_app)) != NULL) {
+      r_assert_cmpint (r_buffer_memcmp (buf, 0, data + off, r_buffer_get_size (buf)), ==, 0);
+      off += r_buffer_get_size (buf);
+      r_buffer_unref (buf);
+    }
+    r_assert_cmpuint (off, ==, cases[__i].size);
+    r_test_tls_assert_works (fixture);
+  } else {
+    r_assert (fixture->srv_error);
+    r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
+  }
+
+  r_free (data);
+  r_buffer_unref (app);
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
 /* The resuming server accepts 0-RTT but has a smaller max_early_data_size than
  * the ticket originally advertised; a client payload that overshoots that limit
  * is rejected on the server rather than delivered (RFC 8446 4.2.10). */

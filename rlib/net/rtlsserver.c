@@ -184,7 +184,7 @@ struct RTLSServer {
   rboolean early13_accepted;            /* 0-RTT accepted this handshake */
   rboolean early13_draining;            /* reading early data under the early key, awaiting EndOfEarlyData */
   rboolean early13_skip;                /* early data offered but rejected: discard the client's 0-RTT records */
-  rsize early13_skipped;                /* bytes of rejected early data discarded so far */
+  rsize early13_skipped;                /* bytes of rejected early data discarded so far, padding included */
   rsize early13_received;               /* bytes of accepted early data delivered so far */
 
   /* 1.3 client authentication, in the handshake (RFC 8446 4.3.2) and after it (4.6.2). */
@@ -1729,8 +1729,8 @@ r_tls_server_read_key_share (const RTLSServer * server, RTLSSupportedGroup group
  * accepted ClientHello. */
 #define R_TLS13_EARLY_DATA_WINDOW     (10 * R_SECOND)
 
-/* Cap on rejected 0-RTT ciphertext discarded before we stop trial-decrypting
- * and fail the record (bounds a peer that streams undecryptable data). */
+/* How much rejected 0-RTT data we discard, unless the server is set up to take more,
+ * before we fail the record (bounds a peer that streams undecryptable data). */
 #define R_TLS13_EARLY_DATA_SKIP_MAX   16384
 
 /* Seal the resumption state (res_master + @nonce, keyed to the negotiated
@@ -4738,6 +4738,21 @@ r_tls_server_replay_deferred13 (RTLSServer * server)
   }
 }
 
+/* Whether to discard a record as rejected 0-RTT, which the client can send as much of as
+ * we said we would take (RFC 8446 4.2.10). That is without its protection, and at least
+ * one byte so that a peer can't go on forever. */
+static rboolean
+r_tls_server_skip_early13 (RTLSServer * server, const RTLSParser * parser)
+{
+  rsize overhead = 1 + R_TLS13_AEAD_TAG_SIZE;
+
+  if (!server->early13_skip)
+    return FALSE;
+
+  server->early13_skipped += MAX (parser->fragment.size, overhead + 1) - overhead;
+  return server->early13_skipped <= MAX (R_TLS13_EARLY_DATA_SKIP_MAX, server->max_early_data13);
+}
+
 rboolean
 r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
 {
@@ -4865,9 +4880,7 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
           /* Rejected 0-RTT: the client's early-data records fail under the
            * handshake key. Discard them (no alert) up to a bound, until the
            * client Finished decrypts (RFC 8446 4.2.10). */
-          if (server->early13_skip &&
-              (server->early13_skipped += parser.fragment.size) <=
-                  R_TLS13_EARLY_DATA_SKIP_MAX)
+          if (r_tls_server_skip_early13 (server, &parser))
             continue;
           R_LOG_WARNING ("1.3 record unprotect returned: %d", err);
           r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
@@ -4880,8 +4893,7 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
         /* Rejected 0-RTT with no read key yet installed (e.g. after a
          * HelloRetryRequest): the early-data records are undecryptable, so
          * discard them up to the same bound. */
-        if ((server->early13_skipped += parser.fragment.size) <=
-                R_TLS13_EARLY_DATA_SKIP_MAX)
+        if (r_tls_server_skip_early13 (server, &parser))
           continue;
         r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
         continue;
