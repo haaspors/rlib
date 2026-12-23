@@ -1113,6 +1113,7 @@ r_pem_write_private_key (const RCryptoKey * key,
     return FALSE;
 
   if ((b64 = r_base64_encode_dup_full (asn1buf, asn1bufsize, linesize, &b64size)) == NULL) {
+    r_memclear_secure (asn1buf, asn1bufsize);
     r_free (asn1buf);
     return FALSE;
   }
@@ -1141,7 +1142,9 @@ r_pem_write_private_key (const RCryptoKey * key,
       *out = RPOINTER_TO_SIZE (p) - RPOINTER_TO_SIZE (data);
   }
 
+  r_memclear_secure (b64, b64size);
   r_free (b64);
+  r_memclear_secure (asn1buf, asn1bufsize);
   r_free (asn1buf);
   return ret;
 }
