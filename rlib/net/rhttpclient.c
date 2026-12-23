@@ -100,6 +100,7 @@ struct RHttpClientConn {
   RClockEntry * timer;        /* idle-eviction timer, set only when idle */
   rboolean recving;           /* recv watch armed */
   rboolean closing;
+  rboolean dropped;           /* being freed while open */
 };
 
 #define r_http_client_conn_ref   r_ref_ref
@@ -164,8 +165,11 @@ r_http_client_conn_free (RHttpClientConn * conn)
     /* When closed via conn_close the close is already done/scheduled
      * (closing == TRUE); otherwise (pool torn down with the client) close it
      * here, synchronously -- we are not inside an io callback. */
-    if (!conn->closing)
+    if (!conn->closing) {
+      conn->dropped = TRUE;
+      r_tls_client_close (conn->tls);
       r_ev_tcp_abort (conn->evtcp, NULL, NULL, NULL);
+    }
     r_ev_tcp_unref (conn->evtcp);
   }
   if (conn->tls != NULL)
@@ -177,12 +181,26 @@ r_http_client_conn_free (RHttpClientConn * conn)
 }
 
 static void
-r_http_client_conn_do_close (rpointer data, REvLoop * loop)
+r_http_client_conn_do_abort (rpointer data, REvLoop * loop)
 {
   RHttpClientConn * conn = data;
   (void) loop;
 
   r_ev_tcp_abort (conn->evtcp, NULL, NULL, NULL);
+}
+
+/* The loop sends what is queued before it gets to the callback added here, and does
+ * not wait for a server that no longer reads. */
+static void
+r_http_client_conn_do_close (rpointer data, REvLoop * loop)
+{
+  RHttpClientConn * conn = data;
+
+  if (r_tls_client_close (conn->tls))
+    r_ev_loop_add_callback (loop, FALSE, r_http_client_conn_do_abort,
+        r_http_client_conn_ref (conn), r_http_client_conn_unref);
+  else
+    r_http_client_conn_do_abort (conn, loop);
 }
 
 /* Close conn's socket. Idempotent. @defer is TRUE when called from inside one
@@ -336,6 +354,18 @@ r_http_client_tls_out (rpointer data, RBuffer * buf, rpointer session)
 {
   RHttpClientConn * conn = data;
   (void) session;
+
+  if (conn->dropped) {
+    /* The loop may never run again. What a full socket doesn't take is lost. */
+    RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+    rsize sent;
+
+    if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
+      r_socket_send (r_ev_tcp_get_socket (conn->evtcp), info.data, info.size, &sent);
+      r_buffer_unmap (buf, &info);
+    }
+    return TRUE;
+  }
 
   /* Borrowed buffer: the send path queues its own reference. */
   r_ev_tcp_send_and_forget (conn->evtcp, buf);
@@ -1067,8 +1097,12 @@ typedef struct {
 static void
 r_http_client_sync_free (RHttpClientSync * sync)
 {
+  ruint i;
+
   if (sync->client != NULL)
     r_http_client_unref (sync->client);
+  /* Closed connections hold the loop until it has run. */
+  for (i = 0; i < 4 && r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_NOWAIT) != 0; i++);
   r_ev_loop_unref (sync->loop);
   r_free (sync);
 }
