@@ -31,6 +31,7 @@
 #include <rlib/rstr.h>
 
 #define R_TLS_CLIENT_MAX_CHAIN  16
+#define R_TLS_CLIENT_MAX_GROUPS 10
 
 typedef enum {
   R_TLS_CLIENT_INITIAL = 0,
@@ -156,6 +157,10 @@ struct RTLSClient {
   const RCryptoCipherInfo * cs13_cipher;/* AEAD for the 1.3 suite */
   RTLSCipherSuite cs13_suite;           /* 0x1301 / 0x1302 */
   RMsgDigestType cs13_hash;             /* SHA-256 / SHA-384 */
+  RTLSCipherSuite offered_cs[24];       /* cipher suites in the ClientHello */
+  rsize offered_ncs;
+  RTLSSupportedGroup offered_groups[R_TLS_CLIENT_MAX_GROUPS]; /* and supported_groups */
+  rsize offered_ngroups;
   RTLSSupportedGroup ks_group;          /* offered key_share group */
   ruint8 flight13_step;                 /* sub-step within the encrypted flight */
   rboolean hrr_received;                /* a HelloRetryRequest was processed */
@@ -763,9 +768,10 @@ r_tls_client_write_hs_ext_encrypt_then_mac (ruint8 * ptr)
   return 4;
 }
 
-/* Offered in this order. The first also gets the key_share of a 1.3 ClientHello,
- * so it is the one that every 1.3 server has (RFC 8446 9.1). */
-static const RTLSSupportedGroup r_tls_client_groups[] = {
+/* Offered in this order, less those that the crypto backend can't do. The first
+ * also gets the key_share of a 1.3 ClientHello, so it is the one that every 1.3
+ * server has (RFC 8446 9.1). */
+static const RTLSSupportedGroup r_tls_client_groups[R_TLS_CLIENT_MAX_GROUPS] = {
   R_TLS_SUPPORTED_GROUP_SECP256R1, R_TLS_SUPPORTED_GROUP_X25519,
   R_TLS_SUPPORTED_GROUP_SECP384R1, R_TLS_SUPPORTED_GROUP_SECP521R1,
   R_TLS_SUPPORTED_GROUP_X448,
@@ -777,16 +783,18 @@ static const RTLSSupportedGroup r_tls_client_groups[] = {
 };
 
 static ruint16
-r_tls_client_write_hs_ext_supported_groups (ruint8 * ptr)
+r_tls_client_write_hs_ext_supported_groups (const RTLSClient * client, ruint8 * ptr)
 {
-  ruint16 listlen = (ruint16) (R_N_ELEMENTS (r_tls_client_groups) * sizeof (ruint16));
+  ruint16 listlen = (ruint16) (client->offered_ngroups * sizeof (ruint16));
   rsize i;
 
+  if (client->offered_ngroups == 0)
+    return 0;
   r_store_be16 (&ptr[0], (ruint16)R_TLS_EXT_TYPE_SUPPORTED_GROUPS);
   r_store_be16 (&ptr[2], (ruint16)(sizeof (ruint16) + listlen));  /* list length + groups */
   r_store_be16 (&ptr[4], listlen);                                /* named-group list length */
-  for (i = 0; i < R_N_ELEMENTS (r_tls_client_groups); i++)
-    r_store_be16 (&ptr[6 + i * sizeof (ruint16)], (ruint16) r_tls_client_groups[i]);
+  for (i = 0; i < client->offered_ngroups; i++)
+    r_store_be16 (&ptr[6 + i * sizeof (ruint16)], (ruint16) client->offered_groups[i]);
   return (ruint16) (6 + listlen);
 }
 
@@ -1253,14 +1261,92 @@ r_tls_client_psk_binder (RTLSClient * client, const ruint8 * chstart,
   return ok;
 }
 
+/* Choose the groups and cipher suites for the ClientHello, from those that the
+ * crypto backend can do. A retry after a HelloRetryRequest offers the same ones
+ * (RFC 8446 4.1.2). */
+static RTLSError
+r_tls_client_choose_offer (RTLSClient * client, rboolean v13)
+{
+  RTLSCipherSuite want[R_N_ELEMENTS (client->offered_cs)];
+  rsize n, i;
+
+  client->offered_ngroups = client->offered_ncs = 0;
+  for (i = 0; i < R_N_ELEMENTS (r_tls_client_groups); i++) {
+    if (r_tls_ke_group_supported (r_tls_client_groups[i]))
+      client->offered_groups[client->offered_ngroups++] = r_tls_client_groups[i];
+  }
+
+  if (v13) {
+    /* The 1.3 AEAD suites, honouring an application preference that names any. */
+    static const RTLSCipherSuite preferred[] = {
+      R_TLS_CS_AES_128_GCM_SHA256, R_TLS_CS_AES_256_GCM_SHA384,
+      R_TLS_CS_CHACHA20_POLY1305_SHA256
+    };
+    rboolean named = FALSE;
+
+    n = R_N_ELEMENTS (want);
+    if (client->cb.preferred_cipher_suites == NULL ||
+        !client->cb.preferred_cipher_suites (client->userdata, client->version, want, &n))
+      n = 0;
+    for (i = 0; i < n && !named; i++)
+      named = r_tls13_cipher_suite_is_known (want[i]);
+    if (!named) {
+      n = R_N_ELEMENTS (preferred);
+      r_memcpy (want, preferred, sizeof (preferred));
+    }
+    for (i = 0; i < n; i++) {
+      if (r_tls13_cipher_suite_is_supported (want[i]))
+        client->offered_cs[client->offered_ncs++] = want[i];
+    }
+    if (client->offered_ncs == 0 || client->offered_ngroups == 0)
+      return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  }
+
+  /* When 1.2 is within range, a 1.3 ClientHello also offers the 1.2 suites so a
+   * server may negotiate 1.2 from it (RFC 8446 hybrid); a 1.3 server ignores
+   * them. */
+  if (!v13 || client->min_version <= R_TLS_VERSION_TLS_1_2) {
+    RTLSVersion version = v13 ? R_TLS_VERSION_TLS_1_2 : client->version;
+    rsize max = R_N_ELEMENTS (client->offered_cs) - client->offered_ncs;
+
+    n = max;
+    if (client->cb.preferred_cipher_suites == NULL ||
+        !client->cb.preferred_cipher_suites (client->userdata, version, want, &n)) {
+      n = max;
+      r_tls_client_default_cipher_suites (client->userdata, version, want, &n);
+    }
+    for (i = 0; i < n; i++) {
+      /* The signalling values are no suites, but stay. */
+      if ((r_tls_cipher_suite_is_supported (want[i]) &&
+           !r_tls13_cipher_suite_is_known (want[i])) ||
+          want[i] == R_TLS_CS_EMPTY_RENEGOTIATION_INFO_SCSV ||
+          want[i] == R_TLS_CS_FALLBACK_SCSV)
+        client->offered_cs[client->offered_ncs++] = want[i];
+    }
+  }
+
+  return client->offered_ncs > 0 ? R_TLS_ERROR_OK : R_TLS_ERROR_HANDSHAKE_FAILURE;
+}
+
+/* Make a fresh (EC)DHE / ffdhe key_share for @group. */
+static RTLSError
+r_tls_client_choose_key_share (RTLSClient * client, RTLSSupportedGroup group)
+{
+  client->ks_group = group;
+  if (!r_tls_ecdhe_group_to_curve (group, &client->ecdhe_curve))
+    client->ecdhe_curve = R_ECURVE_ID_NONE;   /* ffdhe: no curve */
+  if (client->ecdhe_key != NULL)
+    r_crypto_key_unref (client->ecdhe_key);
+  return (client->ecdhe_key = r_tls_ke_keygen (group, client->prng)) != NULL ?
+      R_TLS_ERROR_OK : R_TLS_ERROR_HANDSHAKE_FAILURE;
+}
+
 static RTLSError
 r_tls_client_send_hello (RTLSClient * client, rboolean retry)
 {
   RBuffer * buf;
   RTLSError ret;
   RMemMapInfo info;
-  RTLSCipherSuite cs[24];
-  rsize ncs = R_N_ELEMENTS (cs);
   rboolean dtls = r_tls_version_is_dtls (client->version);
   /* A 1.3-capable offer: TLS 1.3 over a stream or DTLS 1.3 over datagrams. */
   rboolean v13 = (client->version == R_TLS_VERSION_TLS_1_3 ||
@@ -1287,52 +1373,14 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
     client->clirandompinned = TRUE;
   }
 
-  if (v13) {
-    /* Offer the 1.3 AEAD suites (honouring an application preference that names
-     * them) and generate the key_share ephemeral. */
-    RTLSCipherSuite want[24];
-    rsize nwant = R_N_ELEMENTS (want), i;
-
-    ncs = 0;
-    if (client->cb.preferred_cipher_suites != NULL &&
-        client->cb.preferred_cipher_suites (client->userdata, client->version, want, &nwant)) {
-      for (i = 0; i < nwant && ncs < R_N_ELEMENTS (cs); i++) {
-        if (r_tls13_cipher_suite_is_supported (want[i]))
-          cs[ncs++] = want[i];
-      }
-    }
-    if (ncs == 0) {
-      cs[0] = R_TLS_CS_AES_128_GCM_SHA256;
-      cs[1] = R_TLS_CS_AES_256_GCM_SHA384;
-      cs[2] = R_TLS_CS_CHACHA20_POLY1305_SHA256;
-      ncs = 3;
-    }
-    /* When 1.2 is within range, also offer the 1.2 suites so a server may
-     * negotiate 1.2 from this same ClientHello (RFC 8446 hybrid); a 1.3 server
-     * ignores them. */
-    if (client->min_version <= R_TLS_VERSION_TLS_1_2) {
-      rsize n12 = R_N_ELEMENTS (cs) - ncs;
-      if (client->cb.preferred_cipher_suites == NULL ||
-          !client->cb.preferred_cipher_suites (client->userdata,
-            R_TLS_VERSION_TLS_1_2, cs + ncs, &n12))
-        r_tls_client_default_cipher_suites (client->userdata,
-            R_TLS_VERSION_TLS_1_2, cs + ncs, &n12);
-      ncs += n12;
-    }
-    /* On a retry the group + ephemeral were re-selected for the
-     * HelloRetryRequest's group; keep them. */
-    if (!retry) {
-      client->ks_group = r_tls_client_groups[0];
-      if (!r_tls_ecdhe_group_to_curve (client->ks_group, &client->ecdhe_curve))
-        return R_TLS_ERROR_HANDSHAKE_FAILURE;
-    }
-    if (client->ecdhe_key == NULL &&
-        (client->ecdhe_key = r_tls_ecdhe_keygen (client->ecdhe_curve, client->prng)) == NULL)
-      return R_TLS_ERROR_HANDSHAKE_FAILURE;
-  } else if (client->cb.preferred_cipher_suites == NULL ||
-      !client->cb.preferred_cipher_suites (client->userdata, client->version, cs, &ncs)) {
-    ncs = R_N_ELEMENTS (cs);
-    r_tls_client_default_cipher_suites (client->userdata, client->version, cs, &ncs);
+  /* On a retry the group and its ephemeral were selected for the
+   * HelloRetryRequest; keep them. */
+  if (!retry) {
+    if ((ret = r_tls_client_choose_offer (client, v13)) != R_TLS_ERROR_OK)
+      return ret;
+    if (v13 && (ret = r_tls_client_choose_key_share (client,
+            client->offered_groups[0])) != R_TLS_ERROR_OK)
+      return ret;
   }
 
   if ((buf = r_tls_client_alloc_buffer (client)) == NULL)
@@ -1358,7 +1406,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
     if (ret == R_TLS_ERROR_OK)
       ret = r_tls_write_hs_client_hello (ptr, info.size - hssize, &size,
           wire, client->clirandom, NULL, 0, NULL, 0,
-          cs, (ruint16)ncs, client->comp);
+          client->offered_cs, (ruint16)client->offered_ncs, client->comp);
     ptr += size;
 
     extsize = 0;
@@ -1373,7 +1421,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
         extsize += r_tls_client_write_hs_ext_extended_ms (ptr + 2 + extsize);
         extsize += r_tls_client_write_hs_ext_encrypt_then_mac (ptr + 2 + extsize);
       }
-      extsize += r_tls_client_write_hs_ext_supported_groups (ptr + 2 + extsize);
+      extsize += r_tls_client_write_hs_ext_supported_groups (client, ptr + 2 + extsize);
       if (include12)
         extsize += r_tls_client_write_hs_ext_ec_point_formats (ptr + 2 + extsize);
       extsize += r_tls_client_write_hs_ext_signature_algorithms13 (ptr + 2 + extsize);
@@ -1415,7 +1463,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
       extsize += r_tls_client_write_hs_ext_renegotiation (ptr + 2 + extsize);
       extsize += r_tls_client_write_hs_ext_extended_ms (ptr + 2 + extsize);
       extsize += r_tls_client_write_hs_ext_encrypt_then_mac (ptr + 2 + extsize);
-      extsize += r_tls_client_write_hs_ext_supported_groups (ptr + 2 + extsize);
+      extsize += r_tls_client_write_hs_ext_supported_groups (client, ptr + 2 + extsize);
       extsize += r_tls_client_write_hs_ext_ec_point_formats (ptr + 2 + extsize);
       extsize += r_tls_client_write_hs_ext_signature_algorithms (ptr + 2 + extsize);
       if (client->server_name != NULL)
@@ -1993,16 +2041,8 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
     client->cookielen = clen;
   }
 
-  /* Regenerate the (EC)DHE / ffdhe share for the selected group. */
-  client->ks_group = selected;
-  if (!r_tls_ecdhe_group_to_curve (selected, &client->ecdhe_curve))
-    client->ecdhe_curve = R_ECURVE_ID_NONE;   /* ffdhe: no curve */
-  if (client->ecdhe_key != NULL) {
-    r_crypto_key_unref (client->ecdhe_key);
-    client->ecdhe_key = NULL;
-  }
-  if ((client->ecdhe_key = r_tls_ke_keygen (selected, client->prng)) == NULL)
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  if ((r = r_tls_client_choose_key_share (client, selected)) != R_TLS_ERROR_OK)
+    return r;
 
   /* Transcript rewrite (RFC 8446 4.4.1): the first ClientHello is replaced by
    * message_hash(CH1), then the HelloRetryRequest is folded. */

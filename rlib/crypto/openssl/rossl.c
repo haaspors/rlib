@@ -107,6 +107,22 @@ r_ossl_pkey_get_mpint (const EVP_PKEY * pkey, const rchar * name, rmpint * x)
 }
 
 rboolean
+r_ossl_keyexch_available (const rchar * type, const rchar * exch)
+{
+  EVP_KEYMGMT * keymgmt;
+  EVP_KEYEXCH * keyexch = NULL;
+  rboolean ok;
+
+  ERR_set_mark ();
+  ok = (keymgmt = EVP_KEYMGMT_fetch (NULL, type, NULL)) != NULL &&
+    (keyexch = EVP_KEYEXCH_fetch (NULL, exch, NULL)) != NULL;
+  EVP_KEYEXCH_free (keyexch);
+  EVP_KEYMGMT_free (keymgmt);
+  r_ossl_err_discard ();
+  return ok;
+}
+
+rboolean
 r_ossl_raw_keygen (const rchar * type, ruint8 * priv, rsize size)
 {
   EVP_PKEY * pkey;

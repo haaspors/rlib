@@ -20,6 +20,7 @@
 #include <rlib/net/proto/rtls.h>
 #include <rlib/net/proto/rtls13.h>
 #include "rtls-private.h"
+#include "../../crypto/rcrypto-private.h"
 
 #include <rlib/rtime.h>
 
@@ -235,8 +236,10 @@ r_tls_ke_group_supported (RTLSSupportedGroup group)
 {
   REcurveID curve;
   RDhNamedGroup dh;
-  return r_tls_ecdhe_group_to_curve (group, &curve) ||
-      r_tls_group_to_dh (group, &dh);
+  if (r_tls_ecdhe_group_to_curve (group, &curve))
+    return r_tls_ecdhe_curve_is_montgomery (curve) ?
+        r_xdh_curve_is_available (curve) : r_ecdh_curve_is_available (curve);
+  return r_tls_group_to_dh (group, &dh) && r_dh_is_available ();
 }
 
 RCryptoKey *

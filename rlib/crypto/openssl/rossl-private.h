@@ -48,6 +48,8 @@ R_API_HIDDEN rboolean r_ossl_param_push_mpint (OSSL_PARAM_BLD * bld,
 /* Read the BIGNUM parameter name of pkey into x. */
 R_API_HIDDEN rboolean r_ossl_pkey_get_mpint (const EVP_PKEY * pkey,
     const rchar * name, rmpint * x);
+/* Is there a key type and a key exchange of these names? */
+R_API_HIDDEN rboolean r_ossl_keyexch_available (const rchar * type, const rchar * exch);
 /* Generate a key of type and copy out its size byte raw private key. */
 R_API_HIDDEN rboolean r_ossl_raw_keygen (const rchar * type, ruint8 * priv, rsize size);
 /* Import the parameters built in bld as a key of type. */

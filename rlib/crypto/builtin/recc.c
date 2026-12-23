@@ -333,6 +333,7 @@ r_ecc_builtin_generate (REcurveID id, const REcurve * curve, RPrng * prng,
 
 static const REccOps g__r_ecc_builtin_ops = {
   { sizeof (REccBuiltin), NULL },
+  NULL,
   r_ecc_builtin_generate,
   r_ecc_builtin_public_from_private,
   r_ecc_builtin_setup,

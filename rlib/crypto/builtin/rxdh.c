@@ -78,6 +78,7 @@ r_xdh_builtin_generate (REcurveID curve, RPrng * prng, ruint8 * scalar)
 
 static const RXdhOps r_xdh_builtin = {
   { sizeof (RXdhBuiltin), r_xdh_builtin_clear },
+  NULL,
   r_xdh_builtin_generate,
   r_xdh_builtin_public_from_private,
   r_xdh_builtin_setup,
