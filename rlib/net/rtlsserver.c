@@ -337,6 +337,7 @@ r_tls_server_new (const RTLSCallbacks * cb, rpointer userdata, RDestroyNotify no
     ret->encrypt = r_tls_server_null_encrypt;
     ret->min_version = R_TLS_VERSION_TLS_1_2;
     ret->max_version = R_TLS_VERSION_TLS_1_3;
+    ret->dtls_srtp_profile = R_SRTP_CS_NONE;
   }
 
   return ret;
@@ -878,6 +879,23 @@ r_tls_server_write_hs_ext_ec_point_formats (const RTLSServer * server, ruint8 * 
   ptr[5] = R_TLS_EC_POINT_FORMAT_UNCOMPRESSED;
 
   return 6;
+}
+
+/* AES_128_CM_HMAC_SHA1_80 if the client offers it, else its 32-bit variant. */
+static void
+r_tls_server_select_srtp_profile (RTLSServer * server, const RTLSHelloExt * ext)
+{
+  ruint16 i, count = r_tls_hello_ext_use_srtp_profile_count (ext);
+
+  /* FIXME: Use SRTP cipher suite API */
+  for (i = 0; i < count; i++) {
+    if (r_tls_hello_ext_use_srtp_profile (ext, i) == R_SRTP_CS_AES_128_CM_HMAC_SHA1_80) {
+      server->dtls_srtp_profile = R_SRTP_CS_AES_128_CM_HMAC_SHA1_80;
+      break;
+    } else if (r_tls_hello_ext_use_srtp_profile (ext, i) == R_SRTP_CS_AES_128_CM_HMAC_SHA1_32) {
+      server->dtls_srtp_profile = R_SRTP_CS_AES_128_CM_HMAC_SHA1_32;
+    }
+  }
 }
 
 static ruint16
@@ -2069,6 +2087,14 @@ r_tls_server_nego_hello13 (RTLSServer * server)
     }
   }
 
+  /* use_srtp (RFC 5764) is answered in EncryptedExtensions. */
+  server->dtls_srtp_profile = R_SRTP_CS_NONE;
+  if (r_tls_version_is_dtls (server->version)) {
+    RTLSHelloExt srtp = R_TLS_HELLO_EXT_INIT;
+    if (r_tls_server_find_ext (server, R_TLS_EXT_TYPE_USE_SRTP, &srtp))
+      r_tls_server_select_srtp_profile (server, &srtp);
+  }
+
   /* record_size_limit (RFC 8449): the client's value caps the plaintext we send;
    * we advertise our own in EncryptedExtensions. */
   {
@@ -2753,7 +2779,8 @@ r_tls_server_write_flight13 (RTLSServer * server)
    * acceptance (empty extension) and the negotiated ALPN protocol -- otherwise
    * an empty list. */
   {
-    ruint8 ee[4 + 7 + 255 + 6]; /* early_data(4) + ALPN(7 + name<=255>) + record_size_limit(6) */
+    /* early_data(4) + ALPN(7 + name<=255>) + record_size_limit(6) + use_srtp(9 + mki<=255>) */
+    ruint8 ee[4 + 7 + 255 + 6 + 9 + 255];
     ruint16 eelen = 0;
     if (server->early13_accepted) {
       r_store_be16 (ee, (ruint16)R_TLS_EXT_TYPE_EARLY_DATA);
@@ -2762,6 +2789,7 @@ r_tls_server_write_flight13 (RTLSServer * server)
     }
     eelen += r_tls_server_write_hs_ext_alpn (server, ee + eelen);
     eelen += r_tls_server_write_hs_ext_record_size_limit (server, ee + eelen);
+    eelen += r_tls_server_write_hs_ext_use_srtp (server, ee + eelen);
     if ((ret = r_tls_write_hs_encrypted_extensions (body, sizeof (body),
             &bodylen, eelen ? ee : NULL, eelen)) != R_TLS_ERROR_OK)
       return ret;
@@ -3168,16 +3196,7 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
         server->support_new_session_ticket = TRUE;
         break;
       case R_TLS_EXT_TYPE_USE_SRTP:
-        /* FIXME: Use SRTP cipher suite API */
-        count = r_tls_hello_ext_use_srtp_profile_count (&hsext);
-        for (i = 0; i < count; i++) {
-          if (r_tls_hello_ext_use_srtp_profile (&hsext, i) == R_SRTP_CS_AES_128_CM_HMAC_SHA1_80) {
-            server->dtls_srtp_profile = R_SRTP_CS_AES_128_CM_HMAC_SHA1_80;
-            break;
-          } else if (r_tls_hello_ext_use_srtp_profile (&hsext, i) == R_SRTP_CS_AES_128_CM_HMAC_SHA1_32) {
-            server->dtls_srtp_profile = R_SRTP_CS_AES_128_CM_HMAC_SHA1_32;
-          }
-        }
+        r_tls_server_select_srtp_profile (server, &hsext);
         break;
       case R_TLS_EXT_TYPE_ENCRYPT_THEN_MAC:
         /* RFC 7366: only applies to block (CBC) cipher suites; AEAD and

@@ -2629,7 +2629,8 @@ typedef struct {
   ruint8 packed[2048];
   rsize npacked;
   ruint32 seen;               /* types of the encrypted messages from the other end */
-  ruint16 record_size_limit;  /* to have in its EncryptedExtensions, or 0 */
+  const ruint8 * ee;          /* what to have in its EncryptedExtensions */
+  ruint16 eesize;
 } RTestTls13Peer;
 
 static void
@@ -2933,8 +2934,7 @@ r_test_tls13_peer_answer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
 {
   static const ruint8 random[R_TLS_HELLO_RANDOM_BYTES] = { 0x17 };
   ruint8 ext[4 + 4 + sizeof (r_test_p256_pub)] = { 0x00, 0x33, 0x00, 0x45, 0x00, 0x17, 0x00, 0x41 };
-  ruint8 rsl[] = { 0x00, 0x1c, 0x00, 0x02, 0x00, 0x00 };
-  ruint8 body[8];
+  ruint8 body[32];
   rsize size;
   RTLSParser parser = R_TLS_PARSER_INIT;
   RTLSHelloMsg hello;
@@ -2958,9 +2958,8 @@ r_test_tls13_peer_answer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_tls_parser_clear (&parser);
   r_test_tls13_peer_set_key (peer, peer->sched.shs, 2);
 
-  r_store_be16 (rsl + 4, peer->record_size_limit);
-  r_assert_cmpint (r_tls_write_hs_encrypted_extensions (body, sizeof (body), &size, rsl,
-        peer->record_size_limit > 0 ? sizeof (rsl) : 0), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_write_hs_encrypted_extensions (body, sizeof (body), &size,
+        peer->ee, peer->eesize), ==, R_TLS_ERROR_OK);
   r_test_tls13_peer_send (fixture, peer, R_TLS_HANDSHAKE_TYPE_ENCRYPTED_EXTENSIONS, body, size);
 }
 
@@ -3081,6 +3080,72 @@ RTEST_LOOP_F (rtlsclient, tls13_packed_flight, RTEST_FAST, 2, 4)
   r_test_tls13_peer_finish (fixture, &peer);
   r_buffer_unref (ch);
   r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* A server answers use_srtp with one of the offered profiles and no other MKI
+ * than the client's (RFC 5764 4.1.1 and 4.1.3). */
+static const ruint8 r_test_use_srtp_answer[] = {
+  0x00, 0x0e, 0x00, 0x05, 0x00, 0x02, 0x00, 0x01, 0x00
+};
+static const ruint8 r_test_use_srtp_bad_answers[][10] = {
+  { 0x00, 0x0e, 0x00, 0x05, 0x00, 0x02, 0x00, 0x02, 0x00 },         /* not offered */
+  { 0x00, 0x0e, 0x00, 0x05, 0x00, 0x02, 0x00, 0x01, 0x01 },         /* an MKI that isn't there */
+  { 0x00, 0x0e, 0x00, 0x06, 0x00, 0x02, 0x00, 0x01, 0x01, 0x55 },   /* one that is */
+  { 0x00, 0x0e, 0x00, 0x05, 0x00, 0x00, 0x00, 0x01, 0x00 },         /* no profile */
+  { 0x00, 0x0e, 0x00, 0x05, 0x00, 0x03, 0x00, 0x01, 0x00 },         /* one and a half */
+  { 0x00, 0x0e, 0x00, 0x05, 0xff, 0xff, 0x00, 0x01, 0x00 },         /* more than there is */
+  { 0x00, 0x0e, 0x00, 0x00 },
+};
+
+RTEST_F (rtlsclient, dtls13_use_srtp_answer, RTEST_FAST)
+{
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, R_TLS_VERSION_DTLS_1_3);
+
+  peer.ee = r_test_use_srtp_answer;
+  peer.eesize = sizeof (r_test_use_srtp_answer);
+  r_test_tls13_peer_answer (fixture, &peer, ch);
+  r_test_tls13_peer_finish (fixture, &peer);
+  r_assert_cmphex (r_tls_client_get_dtls_srtp_profile (fixture->client), ==,
+      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+RTEST_LOOP_F (rtlsclient, dtls13_use_srtp_bad_answer, RTEST_FAST, 0, R_N_ELEMENTS (r_test_use_srtp_bad_answers))
+{
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, R_TLS_VERSION_DTLS_1_3);
+
+  peer.ee = r_test_use_srtp_bad_answers[__i];
+  peer.eesize = 4 + peer.ee[3];
+  r_test_tls13_peer_answer (fixture, &peer, ch);
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+RTEST_LOOP_F (rtlsclient, dtls12_use_srtp_bad_answer, RTEST_FAST, 0, R_N_ELEMENTS (r_test_use_srtp_bad_answers))
+{
+  RBuffer * sh = r_test_tls_first_server_record (fixture, R_TLS_VERSION_DTLS_1_2);
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint8 * p;
+
+  if (r_test_use_srtp_bad_answers[__i][3] != r_test_use_srtp_answer[3]) {
+    r_buffer_unref (sh);    /* it wouldn't fit */
+    return;
+  }
+
+  r_assert (r_buffer_map (sh, &info, R_MEM_MAP_WRITE));
+  p = r_mem_scan_data (info.data, info.size, r_test_use_srtp_answer, sizeof (r_test_use_srtp_answer));
+  r_assert_cmpptr (p, !=, NULL);
+  r_memcpy (p, r_test_use_srtp_bad_answers[__i], sizeof (r_test_use_srtp_answer));
+  r_assert (r_buffer_unmap (sh, &info));
+  r_test_tls_client_refuses (fixture, sh, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
 }
 RTEST_END;
 
@@ -3209,7 +3274,7 @@ RTEST_END;
  * (RFC 8449, section 4). The content type counts too. */
 RTEST_LOOP_F (rtlsclient, tls13_record_size_limit_incoming_overflow, RTEST_FAST, 0, 2 * 2)
 {
-  static const ruint8 data[64] = { 0 };
+  static const ruint8 data[64] = { 0 }, rsl[] = { 0x00, 0x1c, 0x00, 0x02, 0x00, 64 };
   RTLSVersion version = r_test_tls_versions[2 + __i % 2];
   rboolean server = __i / 2 == 0;
   RTestTls13Peer peer;
@@ -3227,7 +3292,8 @@ RTEST_LOOP_F (rtlsclient, tls13_record_size_limit_incoming_overflow, RTEST_FAST,
     r_test_tls13_peer_set_key (&peer, peer.sched.cap, 3);
   } else {
     ch = r_test_tls13_peer_start (fixture, &peer, version);
-    peer.record_size_limit = 64;
+    peer.ee = rsl;
+    peer.eesize = sizeof (rsl);
     r_test_tls13_peer_answer (fixture, &peer, ch);
     r_test_tls13_peer_finish (fixture, &peer);
     r_buffer_unref (ch);
@@ -3357,6 +3423,20 @@ r_test_tls_assert_works (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
   r_assert (!fixture->srv_error && !fixture->cli_error);
   r_assert (!fixture->srv_closed && !fixture->cli_closed);
 }
+
+/* SRTP is negotiated with DTLS, and with nothing else. */
+RTEST_LOOP_F (rtlsclient, use_srtp, RTEST_FAST, 0, 4)
+{
+  RSRTPCipherSuite expected = r_tls_version_is_dtls (r_test_tls_versions[__i]) ?
+      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80 : R_SRTP_CS_NONE;
+
+  r_assert_cmphex (r_tls_client_get_dtls_srtp_profile (fixture->client), ==, R_SRTP_CS_NONE);
+  r_assert_cmphex (r_tls_server_get_dtls_srtp_profile (fixture->server), ==, R_SRTP_CS_NONE);
+  r_test_tls_connect (fixture, r_test_tls_versions[__i]);
+  r_assert_cmphex (r_tls_client_get_dtls_srtp_profile (fixture->client), ==, expected);
+  r_assert_cmphex (r_tls_server_get_dtls_srtp_profile (fixture->server), ==, expected);
+}
+RTEST_END;
 
 /* A record that isn't protected, as anyone who can reach the socket can send it. */
 typedef struct {

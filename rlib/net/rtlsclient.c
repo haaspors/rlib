@@ -373,6 +373,7 @@ r_tls_client_new (const RTLSCallbacks * cb, rpointer userdata, RDestroyNotify no
     ret->encrypt = r_tls_client_null_encrypt;
     ret->min_version = R_TLS_VERSION_TLS_1_2;
     ret->max_version = R_TLS_VERSION_TLS_1_3;
+    ret->dtls_srtp_profile = R_SRTP_CS_NONE;
   }
 
   return ret;
@@ -1099,11 +1100,11 @@ r_tls_client_write_hs_ext_post_handshake_auth (ruint8 * ptr)
   return 4;
 }
 
-/* Whether an EncryptedExtensions handshake message (a full message: 4-byte
- * header then a uint16-prefixed extension list) carries an early_data
- * extension, i.e. the server accepted 0-RTT. */
+/* Find an extension in an EncryptedExtensions message, given with its header of
+ * hdrsize bytes. */
 static rboolean
-r_tls_client_ee_has_early_data (const ruint8 * msg, rsize msglen, rsize hdrsize)
+r_tls_client_ee_find_ext (const ruint8 * msg, rsize msglen, rsize hdrsize,
+    RTLSExtensionType type, RTLSHelloExt * ext)
 {
   const ruint8 * p, * end;
   ruint16 extslen;
@@ -1117,82 +1118,30 @@ r_tls_client_ee_has_early_data (const ruint8 * msg, rsize msglen, rsize hdrsize)
   if (RPOINTER_TO_SIZE (end) > RPOINTER_TO_SIZE (msg + msglen))
     return FALSE;
   while (p + 2 * sizeof (ruint16) <= end) {
-    ruint16 etype = r_load_be16 (p);
-    ruint16 elen = r_load_be16 (p + sizeof (ruint16));
-    p += 2 * sizeof (ruint16);
-    if (p + elen > end)
+    ext->start = p;
+    ext->type = r_load_be16 (p);
+    ext->len = r_load_be16 (p + sizeof (ruint16));
+    ext->data = p += 2 * sizeof (ruint16);
+    if (p + ext->len > end)
       return FALSE;
-    if (etype == R_TLS_EXT_TYPE_EARLY_DATA)
+    if (ext->type == (ruint16) type)
       return TRUE;
-    p += elen;
+    p += ext->len;
   }
   return FALSE;
 }
 
-/* Walk an EncryptedExtensions message for the server's ALPN selection and, when
- * present, apply it against our offered list. */
-static void
-r_tls_client_ee_apply_alpn (RTLSClient * client, const ruint8 * msg,
-    rsize msglen, rsize hdrsize)
+/* The server's answer to use_srtp has to be the one profile that is offered,
+ * and without an MKI as none is offered (RFC 5764 4.1.1 and 4.1.3). */
+static RTLSError
+r_tls_client_apply_use_srtp (RTLSClient * client, const RTLSHelloExt * ext)
 {
-  const ruint8 * p, * end;
-  ruint16 extslen;
-
-  if (client->alpn_count == 0 || msglen < hdrsize + sizeof (ruint16))
-    return;
-  p = msg + hdrsize;
-  extslen = r_load_be16 (p);
-  p += sizeof (ruint16);
-  end = p + extslen;
-  if (RPOINTER_TO_SIZE (end) > RPOINTER_TO_SIZE (msg + msglen))
-    return;
-  while (p + 2 * sizeof (ruint16) <= end) {
-    ruint16 etype = r_load_be16 (p);
-    ruint16 elen = r_load_be16 (p + sizeof (ruint16));
-    p += 2 * sizeof (ruint16);
-    if (p + elen > end)
-      return;
-    if (etype == R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION) {
-      r_tls_client_alpn_apply_selection (client, p, elen);
-      return;
-    }
-    p += elen;
-  }
-}
-
-/* Walk an EncryptedExtensions message for the server's record_size_limit and,
- * when present and valid, record it as the cap on our outgoing plaintext
- * (RFC 8449). */
-static void
-r_tls_client_ee_apply_record_size_limit (RTLSClient * client,
-    const ruint8 * msg, rsize msglen, rsize hdrsize)
-{
-  const ruint8 * p, * end;
-  ruint16 extslen;
-
-  if (msglen < hdrsize + sizeof (ruint16))
-    return;
-  p = msg + hdrsize;
-  extslen = r_load_be16 (p);
-  p += sizeof (ruint16);
-  end = p + extslen;
-  if (RPOINTER_TO_SIZE (end) > RPOINTER_TO_SIZE (msg + msglen))
-    return;
-  while (p + 2 * sizeof (ruint16) <= end) {
-    ruint16 etype = r_load_be16 (p);
-    ruint16 elen = r_load_be16 (p + sizeof (ruint16));
-    p += 2 * sizeof (ruint16);
-    if (p + elen > end)
-      return;
-    if (etype == R_TLS_EXT_TYPE_RECORD_SIZE_LIMIT && elen == sizeof (ruint16)) {
-      ruint16 limit = r_load_be16 (p);
-      if (limit >= 64)
-        client->peer_record_size_limit =
-            limit > R_TLS_MAX_PLAINTEXT ? R_TLS_MAX_PLAINTEXT : limit;
-      return;
-    }
-    p += elen;
-  }
+  if (ext->len != 5 || r_load_be16 (ext->data) != sizeof (ruint16) ||
+      r_tls_hello_ext_use_srtp_profile (ext, 0) != R_SRTP_CS_AES_128_CM_HMAC_SHA1_80 ||
+      r_tls_hello_ext_use_srtp_mki_size (ext) != 0)
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  client->dtls_srtp_profile = R_SRTP_CS_AES_128_CM_HMAC_SHA1_80;
+  return R_TLS_ERROR_OK;
 }
 
 /* Extract the per-entry extensions carried in a leaf CertificateEntry
@@ -1479,6 +1428,8 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
       extsize += r_tls_client_write_hs_ext_supported_versions13 (ptr + 2 + extsize, dtls, include12);
       if (dtls && client->cid_offered)
         extsize += r_tls_client_write_hs_ext_connection_id (client, ptr + 2 + extsize);
+      if (dtls)
+        extsize += r_tls_client_write_hs_ext_use_srtp (ptr + 2 + extsize);
       extsize += r_tls_client_write_hs_ext_key_share13 (client, ptr + 2 + extsize);
       if (retry && client->cookielen > 0)
         extsize += r_tls_client_write_hs_ext_cookie (client, ptr + 2 + extsize);
@@ -2386,9 +2337,13 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
       /* EncryptedExtensions is a handshake message: for DTLS the extensions
        * follow the 12-byte handshake header, for TLS the 4-byte one. */
       rsize eehdr = client->dtls13 ? R_DTLS_HS_HDR_SIZE : R_TLS_HS_HDR_SIZE;
+      const ruint8 * ee = parser->fragment.data;
+      rsize eelen = parser->fragment.size;
+      RTLSHelloExt ext = R_TLS_HELLO_EXT_INIT;
+
       if (client->early13_sent) {
-        client->early13_accepted = r_tls_client_ee_has_early_data (
-            parser->fragment.data, parser->fragment.size, eehdr);
+        client->early13_accepted = r_tls_client_ee_find_ext (ee, eelen, eehdr,
+            R_TLS_EXT_TYPE_EARLY_DATA, &ext);
         if (!client->early13_accepted) {
           client->early13_sent = FALSE;
           if (!r_tls_client_install_keys13 (client, &client->rk_write,
@@ -2396,11 +2351,18 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
             return R_TLS_ERROR_HANDSHAKE_FAILURE;
         }
       }
-      r_tls_client_ee_apply_alpn (client, parser->fragment.data,
-          parser->fragment.size, eehdr);
-      if (client->record_size_limit != 0)
-        r_tls_client_ee_apply_record_size_limit (client,
-            parser->fragment.data, parser->fragment.size, eehdr);
+      if (client->alpn_count > 0 && r_tls_client_ee_find_ext (ee, eelen, eehdr,
+            R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION, &ext))
+        r_tls_client_alpn_apply_selection (client, ext.data, ext.len);
+      /* The server's limit caps the plaintext that is sent (RFC 8449). */
+      if (client->record_size_limit != 0 && r_tls_client_ee_find_ext (ee, eelen,
+            eehdr, R_TLS_EXT_TYPE_RECORD_SIZE_LIMIT, &ext) &&
+          ext.len == sizeof (ruint16) && r_load_be16 (ext.data) >= 64)
+        client->peer_record_size_limit = MIN (r_load_be16 (ext.data), R_TLS_MAX_PLAINTEXT);
+      if (client->dtls13 && r_tls_client_ee_find_ext (ee, eelen, eehdr,
+            R_TLS_EXT_TYPE_USE_SRTP, &ext) &&
+          (err = r_tls_client_apply_use_srtp (client, &ext)) != R_TLS_ERROR_OK)
+        return err;
       }
       /* A resumed handshake authenticates via the PSK, so no Certificate /
        * CertificateVerify follow: jump straight to the server Finished. */
@@ -2657,8 +2619,9 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
           client->encrypt_then_mac = TRUE;
         break;
       case R_TLS_EXT_TYPE_USE_SRTP:
-        if (r_tls_hello_ext_use_srtp_profile_count (&ext) > 0)
-          client->dtls_srtp_profile = r_tls_hello_ext_use_srtp_profile (&ext, 0);
+        if (r_tls_version_is_dtls (client->version) &&
+            (r = r_tls_client_apply_use_srtp (client, &ext)) != R_TLS_ERROR_OK)
+          return r;
         break;
       case R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION:
         r_tls_client_alpn_apply_selection (client, ext.data, ext.len);
