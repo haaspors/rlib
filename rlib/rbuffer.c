@@ -488,9 +488,9 @@ r_buffer_append_view (RBuffer * buffer, RBuffer * from,
     size -= msize;
 
     for (i++; i < from->mem_count && size > 0 && ret; i++) {
-      msize = MIN (size, (rssize)(from->mem[i]->size - offset));
-      if ((mem = r_mem_view (from->mem[i], offset, msize)) == NULL)
-        if ((mem = r_mem_copy (from->mem[i], offset, msize)) == NULL)
+      msize = MIN (size, (rssize)from->mem[i]->size);
+      if ((mem = r_mem_view (from->mem[i], 0, msize)) == NULL)
+        if ((mem = r_mem_copy (from->mem[i], 0, msize)) == NULL)
           return FALSE;
 
       ret = r_buffer_mem_append (buffer, mem);
