@@ -2827,13 +2827,10 @@ r_tls_parser_parse_client_key_exchange_rsa (const RTLSParser * parser,
   if (R_UNLIKELY (type != R_TLS_HANDSHAKE_TYPE_CLIENT_KEY_EXCHANGE))
     return R_TLS_ERROR_WRONG_TYPE;
 
+  /* SSL 3.0 clients leave out the length (RFC 5246 7.4.7.1). */
   s = RPOINTER_TO_SIZE (end - ptr);
-  if ((s & 0b11) == 0b10 && RSIZE_POPCOUNT (s) == 2) {
-    ruint16 v16 = r_load_be16 (ptr);
-    if (R_UNLIKELY ((rsize)v16 > s))
-      return R_TLS_ERROR_CORRUPT_RECORD;
-
-    s = (rsize)v16;
+  if (s > sizeof (ruint16) && r_load_be16 (ptr) == s - sizeof (ruint16)) {
+    s -= sizeof (ruint16);
     ptr += sizeof (ruint16);
   }
 
