@@ -209,6 +209,12 @@ r_tls13_cipher_suite_is_supported (RTLSCipherSuite cs)
   return r_tls13_cipher_suite_is_known (cs) && r_tls_cipher_suite_is_supported (cs);
 }
 
+/* Point @msg at the handshake message @off bytes into the record of @parser, which can
+ * hold several (RFC 8446 5.1), and move @off past it. A message that isn't all there
+ * takes the rest of the record. @msg borrows from @parser, so it isn't to be cleared. */
+R_API_HIDDEN void r_tls_parser_handshake_at (const RTLSParser * parser, rsize * off,
+    RTLSParser * msg);
+
 /* Map a TLS signature scheme to the message-digest its hash uses. This cut
  * only handles rsa_pkcs1_sha256 (SHA-256) - the scheme used for both the mTLS
  * CertificateVerify and the ECDHE ServerKeyExchange signature. Returns FALSE

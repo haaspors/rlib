@@ -2651,6 +2651,9 @@ typedef struct {
   RTLS13Schedule sched;
   RTLS13RecordKeys wk;        /* without a cipher as long as nothing is encrypted */
   ruint16 msgseq;
+  rboolean pack;              /* put its encrypted messages in one record */
+  ruint8 packed[2048];
+  rsize npacked;
 } RTestTls13Peer;
 
 static void
@@ -2703,38 +2706,22 @@ r_test_tls13_fold_record (RMsgDigest * md, RBuffer * buf)
   r_tls_parser_clear (&parser);
 }
 
-/* Have the client receive a handshake message in a record of its own. */
+/* Have the client receive a record with handshake messages. */
 static void
-r_test_tls13_peer_send (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
-    RTestTls13Peer * peer, RTLSHandshakeType type, const ruint8 * body, rsize size)
+r_test_tls13_peer_send_record (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTestTls13Peer * peer, const ruint8 * msgs, rsize size)
 {
-  rboolean dtls = r_tls_version_is_dtls (peer->version);
-  rsize rechdr = R_TEST_TLS_HS (peer->version), hshdr, reclen;
-  rsize recsize = size + 64;
-  ruint8 * rec, * msg;
+  rsize recsize = size + 64, reclen;
+  ruint8 * rec;
   RBuffer * buf;
 
-  r_assert_cmpptr ((rec = r_malloc (2 * recsize)), !=, NULL);
-  msg = rec + recsize;
-  if (dtls)
-    r_assert_cmpint (r_dtls_write_handshake (msg, recsize, &hshdr, R_TLS_VERSION_DTLS_1_2, type,
-          (ruint16) size, 0, peer->msgseq, peer->msgseq, 0, (ruint32) size), ==, R_TLS_ERROR_OK);
-  else
-    r_assert_cmpint (r_tls_write_handshake (msg, recsize, &hshdr, R_TLS_VERSION_TLS_1_2, type,
-          (ruint16) size), ==, R_TLS_ERROR_OK);
-  r_memcpy (msg + hshdr, body, size);
-  size += hshdr - rechdr;
-  r_dtls13_hs_fold (peer->md, dtls, msg + rechdr, size);
-  peer->msgseq++;
-
-  if (peer->wk.cipher == NULL) {
-    r_memcpy (rec, msg, (reclen = rechdr + size));
-  } else if (dtls) {
+  r_assert_cmpptr ((rec = r_malloc (recsize)), !=, NULL);
+  if (r_tls_version_is_dtls (peer->version)) {
     r_assert_cmpint (r_dtls_write_protected_record13 (rec, recsize, &reclen, &peer->wk, NULL, 0,
-          R_TLS_CONTENT_TYPE_HANDSHAKE, msg + rechdr, size), ==, R_TLS_ERROR_OK);
+          R_TLS_CONTENT_TYPE_HANDSHAKE, msgs, size), ==, R_TLS_ERROR_OK);
   } else {
     r_assert (r_tls13_record_protect (peer->wk.cipher, peer->wk.iv, peer->wk.ivlen, peer->wk.seq,
-          R_TLS_CONTENT_TYPE_HANDSHAKE, msg + rechdr, size,
+          R_TLS_CONTENT_TYPE_HANDSHAKE, msgs, size,
           rec + R_TLS_RECORD_HDR_SIZE, recsize - R_TLS_RECORD_HDR_SIZE, &reclen));
     rec[0] = R_TLS_CONTENT_TYPE_APPLICATION_DATA;
     r_store_be16 (rec + 1, R_TLS_VERSION_TLS_1_2);
@@ -2747,6 +2734,44 @@ r_test_tls13_peer_send (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_tls_client_incoming_data (fixture->client, buf);
   r_buffer_unref (buf);
   r_free (rec);
+}
+
+/* Have the client receive a handshake message, in a record of its own unless they
+ * are to be packed. */
+static void
+r_test_tls13_peer_send (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTestTls13Peer * peer, RTLSHandshakeType type, const ruint8 * body, rsize size)
+{
+  rboolean dtls = r_tls_version_is_dtls (peer->version);
+  rsize rechdr = R_TEST_TLS_HS (peer->version), hshdr;
+  rsize recsize = size + 64;
+  ruint8 * msg;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((msg = r_malloc (recsize)), !=, NULL);
+  if (dtls)
+    r_assert_cmpint (r_dtls_write_handshake (msg, recsize, &hshdr, R_TLS_VERSION_DTLS_1_2, type,
+          (ruint16) size, 0, peer->msgseq, peer->msgseq, 0, (ruint32) size), ==, R_TLS_ERROR_OK);
+  else
+    r_assert_cmpint (r_tls_write_handshake (msg, recsize, &hshdr, R_TLS_VERSION_TLS_1_2, type,
+          (ruint16) size), ==, R_TLS_ERROR_OK);
+  r_memcpy (msg + hshdr, body, size);
+  size += hshdr - rechdr;
+  r_dtls13_hs_fold (peer->md, dtls, msg + rechdr, size);
+  peer->msgseq++;
+
+  if (peer->wk.cipher == NULL) {
+    r_assert_cmpptr ((buf = r_buffer_new_dup (msg, rechdr + size)), !=, NULL);
+    r_tls_client_incoming_data (fixture->client, buf);
+    r_buffer_unref (buf);
+  } else if (peer->pack) {
+    r_assert_cmpuint (peer->npacked + size, <=, sizeof (peer->packed));
+    r_memcpy (peer->packed + peer->npacked, msg + rechdr, size);
+    peer->npacked += size;
+  } else {
+    r_test_tls13_peer_send_record (fixture, peer, msg + rechdr, size);
+  }
+  r_free (msg);
 }
 
 /* A ServerHello, or with that random a HelloRetryRequest, with extensions after its
@@ -2858,6 +2883,8 @@ r_test_tls13_peer_finish (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_assert (r_tls13_finished_key_full (R_MSG_DIGEST_TYPE_SHA256, peer->version, peer->sched.shs, finkey));
   r_assert (r_tls13_verify_data (R_MSG_DIGEST_TYPE_SHA256, finkey, th, vd));
   r_test_tls13_peer_send (fixture, peer, R_TLS_HANDSHAKE_TYPE_FINISHED, vd, sizeof (vd));
+  if (peer->pack)
+    r_test_tls13_peer_send_record (fixture, peer, peer->packed, peer->npacked);
   r_assert (!fixture->cli_error);
   r_assert (fixture->cli_hs_done);
 
@@ -2905,6 +2932,139 @@ RTEST_LOOP_F (rtlsclient, tls13_client_key_schedule, RTEST_FAST, 2, 4)
   RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, r_test_tls_versions[__i]);
 
   r_test_tls13_peer_finish (fixture, &peer, ch);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* A record can hold several handshake messages (RFC 8446, section 5.1). */
+RTEST_LOOP_F (rtlsclient, tls13_packed_flight, RTEST_FAST, 2, 4)
+{
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, r_test_tls_versions[__i]);
+
+  peer.pack = TRUE;
+  r_test_tls13_peer_finish (fixture, &peer, ch);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* Put the plaintext handshake messages at the head of the queue in one record. */
+static ruint
+r_test_tls_pack_records (RQueue * q, RTLSVersion version)
+{
+  rsize rechdr = R_TEST_TLS_HS (version), size = 0;
+  ruint8 rec[8192];
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RQueue rest = R_QUEUE_INIT;
+  RBuffer * buf;
+  ruint n = 0;
+
+  while ((buf = r_queue_pop (q)) != NULL) {
+    r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+    if (r_queue_is_empty (&rest) && info.data[0] == R_TLS_CONTENT_TYPE_HANDSHAKE &&
+        (!r_tls_version_is_dtls (version) || r_load_be16 (info.data + 3) == 0)) {
+      rsize skip = size > 0 ? rechdr : 0;
+      r_assert_cmpuint (size + info.size - skip, <=, sizeof (rec));
+      r_memcpy (rec + size, info.data + skip, info.size - skip);
+      size += info.size - skip;
+      n++;
+      r_buffer_unmap (buf, &info);
+      r_buffer_unref (buf);
+    } else {
+      r_buffer_unmap (buf, &info);
+      r_queue_push (&rest, buf);
+    }
+  }
+
+  if (size > 0) {
+    r_store_be16 (rec + rechdr - 2, (ruint16) (size - rechdr));
+    r_queue_push (q, r_buffer_new_dup (rec, size));
+  }
+  while ((buf = r_queue_pop (&rest)) != NULL)
+    r_queue_push (q, buf);
+  return n;
+}
+
+RTEST_LOOP_F (rtlsclient, tls12_packed_flights, RTEST_FAST, 0, 2)
+{
+  RTLSVersion version = r_test_tls_versions[__i];
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_cert (fixture->client, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
+      ==, R_TLS_ERROR_OK);
+
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_tls_server_incoming_data (fixture->server, buf);
+  r_buffer_unref (buf);
+
+  /* ServerHello .. ServerHelloDone, then Certificate .. CertificateVerify. */
+  r_assert_cmpuint (r_test_tls_pack_records (&fixture->srv_out, version), ==, 5);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  r_tls_client_incoming_data (fixture->client, buf);
+  r_buffer_unref (buf);
+  r_assert_cmpuint (r_test_tls_pack_records (&fixture->cli_out, version), ==, 3);
+  r_test_tls_loopback_pump (fixture);
+
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert (!fixture->cli_error && !fixture->srv_error);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), !=, NULL);
+}
+RTEST_END;
+
+/* But nothing comes after a message that changes the keys, or it would be taken for
+ * encrypted when it isn't. */
+RTEST_F (rtlsclient, tls13_server_message_after_hello_refused, RTEST_FAST)
+{
+  static const ruint8 finished[4 + 32] = { R_TLS_HANDSHAKE_TYPE_FINISHED, 0, 0, 32 };
+  ruint8 rec[2048];
+  rsize size;
+  RBuffer * buf;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  size = r_buffer_extract (buf, 0, rec, sizeof (rec));
+  r_buffer_unref (buf);
+  r_assert_cmpuint (size + sizeof (finished), <=, sizeof (rec));
+  r_memcpy (rec + size, finished, sizeof (finished));
+  size += sizeof (finished);
+  r_store_be16 (rec + 3, (ruint16) (size - R_TLS_RECORD_HDR_SIZE));
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (rec, size)), !=, NULL);
+  r_tls_server_incoming_data (fixture->server, buf);
+  r_buffer_unref (buf);
+  r_assert (fixture->srv_error);
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, tls13_client_message_after_key_update_refused, RTEST_FAST)
+{
+  static const ruint8 msgs[] = {
+    R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, 0, 0, 1, R_TLS_KEY_UPDATE_NOT_REQUESTED,
+    R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, 0, 0, 1, R_TLS_KEY_UPDATE_NOT_REQUESTED };
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, R_TLS_VERSION_TLS_1_3);
+
+  r_test_tls13_peer_finish (fixture, &peer, ch);
+  r_test_tls13_peer_send_record (fixture, &peer, msgs, sizeof (msgs));
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
   r_buffer_unref (ch);
   r_test_tls13_peer_clear (&peer);
 }
