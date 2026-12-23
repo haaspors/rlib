@@ -3410,6 +3410,77 @@ RTEST_LOOP_F (rtlsclient, tls_forged_record_of_other_transport, RTEST_FAST, 0, 4
 }
 RTEST_END;
 
+/* A datagram that isn't made of records is dropped, and so is one that stops short: the
+ * next doesn't continue it (RFC 6347, section 4.1.1). What came before it is good. */
+RTEST_LOOP_F (rtlsclient, dtls_garbage, RTEST_FAST, 0, 2 * 2 * 8)
+{
+  static const struct { ruint8 data[20]; rsize size; rboolean cut; } garbage[] = {
+    { { 0xff, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0 }, 14, FALSE },    /* no such type */
+    { { R_TLS_CONTENT_TYPE_ACK, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0 }, 15, FALSE },
+    { { R_TLS_CONTENT_TYPE_ALERT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 2, 40 }, 15, FALSE },    /* no such version */
+    { { R_TLS_CONTENT_TYPE_ALERT, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 1, 0x3f, 0xff, 2, 40 }, 15, TRUE },
+    { { R_TLS_CONTENT_TYPE_APPLICATION_DATA, 0xfe, 0xfd, 0, 1, 0, 0, 0, 0, 0, 1, 0xff, 0xff }, 13, FALSE },
+    { { R_TLS_CONTENT_TYPE_ALERT, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0 }, 9, TRUE },
+    { { R_TLS_CONTENT_TYPE_ALERT }, 1, TRUE },
+    { { 0x2f, 0x00, 0x01, 0x3f, 0xff, 0 }, 6, TRUE },
+  };
+  RTLSVersion version = r_test_tls_versions[1 + 2 * (__i % 2)];
+  rboolean server = __i / 2 % 2 == 0;
+  const ruint8 * data = garbage[__i / 4].data;
+  rsize size = garbage[__i / 4].size;
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  RBuffer * buf, * rest;
+
+  r_test_tls_connect (fixture, version);
+  r_assert_cmpint (r_test_tls_deliver (fixture, server, data, size), ==, garbage[__i / 4].cut);
+  r_assert (r_queue_is_empty (out));
+  r_test_tls_assert_works (fixture);
+
+  /* The answer to a close_notify doesn't wait for the next datagram. */
+  r_assert (server ? r_tls_client_close (fixture->client) : r_tls_server_close (fixture->server));
+  r_assert_cmpptr ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)), !=, NULL);
+  r_assert_cmpptr ((rest = r_buffer_new_dup (data, size)), !=, NULL);
+  r_assert (r_buffer_append_mem_from_buffer (buf, rest));
+  r_buffer_unref (rest);
+  r_assert_cmpint (r_test_tls_deliver_buffer (fixture, server, buf), ==, garbage[__i / 4].cut);
+  r_buffer_unref (buf);
+  r_assert (server ? fixture->srv_closed : fixture->cli_closed);
+  r_assert_cmpuint (r_queue_size (out), ==, 1);
+}
+RTEST_END;
+
+/* A record that arrives before the hello that its keys come from is of no use, but not
+ * the end of the handshake either. */
+RTEST_LOOP_F (rtlsclient, dtls13_record_before_hello, RTEST_FAST, 0, 5)
+{
+  rboolean server = __i < 4;
+  RBuffer * hello, * rec;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  if (server) {
+    ruint8 early[] = { 0x2c, 0x00, 0x00, 0x00, 0x14, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+      11, 12, 13, 14, 15, 16, 17, 18, 19, 20 };
+    early[0] |= (ruint8) __i;               /* the epoch, 1 for early data */
+    r_assert (r_test_tls_deliver (fixture, TRUE, early, sizeof (early)));
+  } else {
+    r_assert_cmpptr ((hello = r_queue_pop (&fixture->cli_out)), !=, NULL);
+    r_test_tls_deliver_buffer (fixture, TRUE, hello);
+    r_buffer_unref (hello);
+    r_assert_cmpptr ((hello = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_assert_cmpptr ((rec = r_queue_peek (&fixture->srv_out)), !=, NULL);
+    r_assert (r_test_tls_deliver_buffer (fixture, FALSE, rec));
+    r_test_tls_deliver_buffer (fixture, FALSE, hello);
+    r_buffer_unref (hello);
+  }
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
 /* A Finished that overtakes the ChangeCipherSpec can't be read yet, and is sent again. */
 RTEST_LOOP_F (rtlsclient, dtls12_finished_before_change_cipher, RTEST_FAST, 0, 2)
 {

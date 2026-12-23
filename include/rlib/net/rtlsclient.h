@@ -318,7 +318,14 @@ R_API rboolean r_tls_client_get_early_data_accepted (const RTLSClient * client);
 R_API RTLSError r_tls_client_start (RTLSClient * client, REvLoop * loop,
     RPrng * prng, RTLSVersion version) R_ATTR_WARN_UNUSED_RESULT;
 
-/** @brief Feed received ciphertext bytes into the session. */
+/**
+ * @brief Feed received ciphertext bytes into the session.
+ *
+ * For DTLS @p buffer is a datagram. What can't be read or authenticated in it is
+ * dropped and doesn't affect the session.
+ *
+ * @return @c FALSE if there was something in @p buffer that can't be a record.
+ */
 R_API rboolean r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer);
 /** @brief Encrypt and send application data through the session. */
 R_API rboolean r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer);

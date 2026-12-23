@@ -3887,9 +3887,12 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
    * post-loop r_tls_parser_clear must not free an uninitialised pointer. */
   RTLSParser parser = R_TLS_PARSER_INIT;
   RTLSError err;
+  rboolean dtls;
 
   if (R_UNLIKELY (client == NULL)) return FALSE;
   if (R_UNLIKELY (buffer == NULL)) return FALSE;
+
+  dtls = r_tls_version_is_dtls (client->version);
 
   if (client->inbuf == NULL) {
     client->inbuf = r_buffer_ref (buffer);
@@ -3909,7 +3912,16 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
     r_buffer_unref (client->inbuf);
     client->inbuf = NULL;
 
+    /* A record that overtook the ServerHello, or one for a session that has no 1.3 keys
+     * at all. */
+    if (dtls && r_dtls13_is_unified_hdr ((ruint8) parser.content) && client->rk_read.cipher == NULL)
+      continue;
+
     client->recordver = parser.version;
+
+    /* Nobody has encrypted this. */
+    if (dtls && parser.epoch == 0 && parser.content == R_TLS_CONTENT_TYPE_APPLICATION_DATA)
+      continue;
 
     if (client->dtls13) {
       /* DTLS 1.3: protected records use the unified header (its first byte has
@@ -3974,8 +3986,6 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
         continue;
       }
     } else {
-      rboolean dtls = r_tls_version_is_dtls (client->version);
-
       /* What isn't under the keys that we read with can come from anyone. TLS ends the
        * session (RFC 5246 7.2.2); DTLS discards the record and keeps the association
        * (RFC 6347 4.1.2.7). */
@@ -4068,7 +4078,13 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
 
   r_tls_parser_clear (&parser);
 
-  if (err >= R_TLS_ERROR_OK) {
+  /* DTLS preserves the association: what can't be read is dropped along with the rest of
+   * its datagram, as no record goes on in the next (RFC 6347 4.1.1, 4.1.2.7). */
+  if (err >= R_TLS_ERROR_OK || dtls) {
+    if (client->inbuf != NULL) {
+      r_buffer_unref (client->inbuf);
+      client->inbuf = NULL;
+    }
     r_tls_client_send_out (client);
     r_tls_client_replay_deferred13 (client);
   } else {
@@ -4076,10 +4092,9 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
       r_buffer_unref (client->inbuf);
       client->inbuf = NULL;
     }
-    return (err == R_TLS_ERROR_BUF_TOO_SMALL);
   }
 
-  return TRUE;
+  return err >= R_TLS_ERROR_OK || err == R_TLS_ERROR_BUF_TOO_SMALL;
 }
 
 rboolean

@@ -4754,6 +4754,7 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
    * post-loop r_tls_parser_clear must not free an uninitialised pointer. */
   RTLSParser parser = R_TLS_PARSER_INIT;
   RTLSError err;
+  rboolean dtls;
 
   if (R_UNLIKELY (server == NULL)) return FALSE;
   if (R_UNLIKELY (buffer == NULL)) return FALSE;
@@ -4776,9 +4777,20 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
     r_buffer_unref (server->inbuf);
     server->inbuf = NULL;
 
+    /* Early data that overtook its ClientHello or came ahead of the answer to a
+     * HelloRetryRequest, or a record for a session that has no 1.3 keys at all. */
+    if (r_dtls13_is_unified_hdr ((ruint8) parser.content) && server->rk_read.cipher == NULL &&
+        (server->version == 0 || r_tls_version_is_dtls (server->version)))
+      continue;
+
     /* Remember the record-layer version so a fatal alert can be framed
      * correctly even before the version is negotiated. */
     server->recordver = parser.version;
+    dtls = r_tls_version_is_dtls (server->version != 0 ? server->version : parser.version);
+
+    /* Nobody has encrypted this. */
+    if (dtls && parser.epoch == 0 && parser.content == R_TLS_CONTENT_TYPE_APPLICATION_DATA)
+      continue;
 
     if (server->dtls13) {
       /* DTLS 1.3: protected records use the unified header (001 fixed bits in
@@ -4791,8 +4803,6 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
          * are about to install is buffered for replay (4.2.1); anything else we
          * cannot key. */
         RTLS13RecordKeys * rk;
-        if (server->rk_read.cipher == NULL)
-          continue;     /* early data ahead of a HelloRetryRequest's answer */
         if (parser.epoch == (server->rk_read.epoch & 0x03)) {
           rk = &server->rk_read;
         } else if (server->rk_read_prev.cipher != NULL &&
@@ -4860,8 +4870,6 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
         continue;
       }
     } else {
-      rboolean dtls = r_tls_version_is_dtls (server->version != 0 ? server->version : parser.version);
-
       /* What isn't under the keys that we read with can come from anyone. TLS ends the
        * session (RFC 5246 7.2.2); DTLS discards the record and keeps the association
        * (RFC 6347 4.1.2.7). */
@@ -4966,9 +4974,17 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
     }
   }
 
+  /* DTLS preserves the association: what can't be read is dropped along with the rest of
+   * its datagram, as no record goes on in the next (RFC 6347 4.1.1, 4.1.2.7). */
+  dtls = r_tls_version_is_dtls (server->version != 0 ? server->version :
+      parser.version != 0 ? parser.version : server->recordver);
   r_tls_parser_clear (&parser);
 
-  if (err >= R_TLS_ERROR_OK) {
+  if (err >= R_TLS_ERROR_OK || dtls) {
+    if (server->inbuf != NULL) {
+      r_buffer_unref (server->inbuf);
+      server->inbuf = NULL;
+    }
     r_tls_server_send_out (server);
     r_tls_server_replay_deferred13 (server);
   } else {
@@ -4988,10 +5004,9 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
       r_buffer_unref (server->inbuf);
       server->inbuf = NULL;
     }
-    return (err == R_TLS_ERROR_BUF_TOO_SMALL);
   }
 
-  return TRUE;
+  return err >= R_TLS_ERROR_OK || err == R_TLS_ERROR_BUF_TOO_SMALL;
 }
 
 rboolean
