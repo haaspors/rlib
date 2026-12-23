@@ -3276,18 +3276,24 @@ r_test_tls_assert_works (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
   r_assert (!fixture->srv_closed && !fixture->cli_closed);
 }
 
-static void
+static rboolean
+r_test_tls_deliver_buffer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server, RBuffer * buf)
+{
+  return server ? r_tls_server_incoming_data (fixture->server, buf) :
+      r_tls_client_incoming_data (fixture->client, buf);
+}
+
+static rboolean
 r_test_tls_deliver (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server,
     const ruint8 * data, rsize size)
 {
   RBuffer * buf;
+  rboolean ret;
 
   r_assert_cmpptr ((buf = r_buffer_new_dup (data, size)), !=, NULL);
-  if (server)
-    r_tls_server_incoming_data (fixture->server, buf);
-  else
-    r_tls_client_incoming_data (fixture->client, buf);
+  ret = r_test_tls_deliver_buffer (fixture, server, buf);
   r_buffer_unref (buf);
+  return ret;
 }
 
 /* A record that isn't protected, as anyone who can reach the socket can send it. */
@@ -3362,6 +3368,74 @@ RTEST_LOOP_F (rtlsclient, tls13_forged_record, RTEST_FAST, 0, 2 * 2 * 4)
       r_assert_cmpuint (r_queue_size (out), ==, 1);
     }
   }
+}
+RTEST_END;
+
+/* In DTLS 1.2 a record in the clear names an epoch from before the keys, or one that
+ * there are no keys for (RFC 6347, section 4.1). */
+RTEST_LOOP_F (rtlsclient, dtls12_forged_record, RTEST_FAST, 0, 2 * 2 * 4)
+{
+  static const ruint16 epochs[] = { 0, 7 };
+  rboolean server = __i / 2 % 2 == 0;
+
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_2);
+  r_test_tls_forge (fixture, server, R_TLS_VERSION_DTLS_1_2, epochs[__i % 2], &r_test_tls_forged[__i / 4]);
+  r_assert (r_queue_is_empty (server ? &fixture->srv_out : &fixture->cli_out));
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* A DTLS record has no place in a TLS session, nor the other way around. */
+RTEST_LOOP_F (rtlsclient, tls_forged_record_of_other_transport, RTEST_FAST, 0, 4 * 2 * 4)
+{
+  RTLSVersion version = r_test_tls_versions[__i % 4];
+  rboolean server = __i / 4 % 2 == 0;
+  const RTestTlsForged * forged = &r_test_tls_forged[__i / 8];
+
+  r_test_tls_connect (fixture, version);
+  if (r_tls_version_is_dtls (version)) {
+    r_test_tls_forge (fixture, server, R_TLS_VERSION_TLS_1_2, 0, forged);
+    r_assert (r_queue_is_empty (server ? &fixture->srv_out : &fixture->cli_out));
+    r_test_tls_assert_works (fixture);
+  } else {
+    r_test_tls_forge (fixture, server, R_TLS_VERSION_DTLS_1_2, 7, forged);
+    r_assert (!fixture->srv_closed && !fixture->cli_closed);
+    r_assert (r_queue_is_empty (&fixture->srv_app) && r_queue_is_empty (&fixture->cli_app));
+    if (version == R_TLS_VERSION_TLS_1_2) {
+      r_assert (server ? fixture->srv_error : fixture->cli_error);
+      r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==,
+          R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
+    }
+  }
+}
+RTEST_END;
+
+/* A Finished that overtakes the ChangeCipherSpec can't be read yet, and is sent again. */
+RTEST_LOOP_F (rtlsclient, dtls12_finished_before_change_cipher, RTEST_FAST, 0, 2)
+{
+  static const ruint8 ccs = R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC;
+  ruint overtaken = 0;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
+  while (!fixture->srv_hs_done || !fixture->cli_hs_done) {
+    rboolean server = !r_queue_is_empty (&fixture->cli_out);
+    RQueue * q = server ? &fixture->cli_out : &fixture->srv_out;
+    RBuffer * buf;
+
+    r_assert_cmpptr ((buf = r_queue_pop (q)), !=, NULL);
+    if (server == (__i == 0) && r_buffer_memcmp (buf, 0, &ccs, 1) == 0) {
+      r_assert_cmpuint (r_queue_size (q), ==, 1);
+      r_test_tls_deliver_buffer (fixture, server, r_queue_peek (q));
+      overtaken++;
+    }
+    r_test_tls_deliver_buffer (fixture, server, buf);
+    r_buffer_unref (buf);
+  }
+  r_assert_cmpuint (overtaken, ==, 1);
+  r_test_tls_assert_works (fixture);
 }
 RTEST_END;
 

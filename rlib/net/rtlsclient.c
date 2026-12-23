@@ -3974,17 +3974,28 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
         continue;
       }
     } else {
+      rboolean dtls = r_tls_version_is_dtls (client->version);
+
+      /* What isn't under the keys that we read with can come from anyone. TLS ends the
+       * session (RFC 5246 7.2.2); DTLS discards the record and keeps the association
+       * (RFC 6347 4.1.2.7). */
+      if (r_tls_parser_is_dtls (&parser) != dtls) {
+        if (!dtls)
+          r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
+        continue;
+      }
+      if (dtls && parser.epoch != client->server.epoch)
+        continue;
+
       /* TLS carries no explicit record sequence number; feed the running read
        * counter to the MAC. (DTLS reads epoch/seqno from the record header.) */
-      if (!r_tls_parser_is_dtls (&parser))
+      if (!dtls)
         parser.seqno = client->server.seqno;
 
-      if (!r_tls_parser_is_dtls (&parser) || parser.epoch == client->server.epoch) {
-        if ((err = client->decrypt (&parser, client->server.cipher, client->server.hmac,
-                client->encrypt_then_mac, client->server.fixediv)) != R_TLS_ERROR_OK) {
-          R_LOG_WARNING ("Decryption returned: %d", err);
-          continue;
-        }
+      if ((err = client->decrypt (&parser, client->server.cipher, client->server.hmac,
+              client->encrypt_then_mac, client->server.fixediv)) != R_TLS_ERROR_OK) {
+        R_LOG_WARNING ("Decryption returned: %d", err);
+        continue;
       }
     }
 

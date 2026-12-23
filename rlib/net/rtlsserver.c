@@ -4860,22 +4860,30 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
         continue;
       }
     } else {
+      rboolean dtls = r_tls_version_is_dtls (server->version != 0 ? server->version : parser.version);
+
+      /* What isn't under the keys that we read with can come from anyone. TLS ends the
+       * session (RFC 5246 7.2.2); DTLS discards the record and keeps the association
+       * (RFC 6347 4.1.2.7). */
+      if (r_tls_parser_is_dtls (&parser) != dtls) {
+        if (!dtls)
+          r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
+        continue;
+      }
+      if (dtls && parser.epoch != server->client.epoch)
+        continue;
+
       /* TLS carries no explicit record sequence number; feed the running read
        * counter to the MAC. (DTLS reads epoch/seqno from the record header.) */
-      if (!r_tls_parser_is_dtls (&parser))
+      if (!dtls)
         parser.seqno = server->client.seqno;
 
-      if (!r_tls_parser_is_dtls (&parser) || parser.epoch == server->client.epoch) {
-        if ((err = server->decrypt (&parser, server->client.cipher, server->client.hmac,
-                server->encrypt_then_mac, server->client.fixediv)) != R_TLS_ERROR_OK) {
-          /* A record that fails decrypt / MAC must not be processed. TLS reports
-           * it as fatal bad_record_mac (RFC 5246 7.2.2); DTLS silently discards
-           * the record and keeps the association (RFC 6347 4.1.2.7). */
-          R_LOG_WARNING ("Decryption returned: %d", err);
-          if (!r_tls_parser_is_dtls (&parser))
-            r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
-          continue;
-        }
+      if ((err = server->decrypt (&parser, server->client.cipher, server->client.hmac,
+              server->encrypt_then_mac, server->client.fixediv)) != R_TLS_ERROR_OK) {
+        R_LOG_WARNING ("Decryption returned: %d", err);
+        if (!dtls)
+          r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
+        continue;
       }
     }
 
