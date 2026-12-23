@@ -1393,9 +1393,36 @@ r_dtls13_rtx_capture (RDtls13Rtx * rtx, RBuffer * rec, ruint64 epoch, ruint64 se
   if (!rtx->capturing || (fr = r_mem_new (RDtls13FlightRec)) == NULL)
     return;
   fr->rec = r_buffer_ref (rec);
-  fr->num.epoch = epoch;
-  fr->num.seq = seq;
+  fr->epoch = epoch;
+  fr->seq[0] = seq;
+  fr->nseq = 1;
   r_ptr_array_add (&rtx->flight, fr, r_dtls13_flight_rec_free);
+}
+
+void
+r_dtls13_rtx_sent (RDtls13FlightRec * rec, ruint64 seq)
+{
+  if (rec->nseq == R_N_ELEMENTS (rec->seq))
+    rec->nseq--;
+  rec->seq[rec->nseq++] = seq;
+}
+
+RBuffer *
+r_dtls_record_renumber (RBuffer * rec, ruint64 seq)
+{
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RBuffer * ret;
+
+  if ((ret = r_buffer_copy (rec, 0, -1)) == NULL)
+    return NULL;
+  if (!r_buffer_map (ret, &info, R_MEM_MAP_RW)) {
+    r_buffer_unref (ret);
+    return NULL;
+  }
+  /* The upper half of these eight bytes ends with the epoch. */
+  r_store_be64 (info.data + 3, ((ruint64) r_load_be16 (info.data + 3) << 48) | seq);
+  r_buffer_unmap (ret, &info);
+  return ret;
 }
 
 rsize
@@ -1415,13 +1442,13 @@ r_dtls13_rtx_ack (RDtls13Rtx * rtx, const ruint8 * ack, rsize acklen)
     RDtls13FlightRec * fr = r_ptr_array_get (&rtx->flight, i);
     rboolean acked = FALSE;
     rsize j;
-    for (j = 0; j < nnums; j++) {
+    for (j = 0; j < nnums && !acked; j++) {
       const ruint8 * p = &ack[sizeof (ruint16) + j * 16];
-      if (r_load_be64 (p) == fr->num.epoch &&
-          r_load_be64 (p + sizeof (ruint64)) == fr->num.seq) {
-        acked = TRUE;
-        break;
-      }
+      ruint k;
+      if (r_load_be64 (p) != fr->epoch)
+        continue;
+      for (k = 0; k < fr->nseq && !acked; k++)
+        acked = r_load_be64 (p + sizeof (ruint64)) == fr->seq[k];
     }
     if (acked)
       r_ptr_array_remove_idx (&rtx->flight, i);   /* runs the free notify */
@@ -1560,12 +1587,14 @@ r_dtls13_rtx_cancel (RDtls13Rtx * rtx, REvLoop * loop)
   rtx->tries = 0;
 }
 
-void
-r_dtls13_rtx_reschedule (RDtls13Rtx * rtx, REvLoop * loop, REvFunc fire, rpointer ep)
+rboolean
+r_dtls13_rtx_retry (RDtls13Rtx * rtx)
 {
-  rtx->timeout = MIN (rtx->timeout * 2, (RClockTimeDiff) R_DTLS13_RTX_MAX);
+  if (rtx->tries >= R_DTLS13_RTX_TRIES)
+    return FALSE;
   rtx->tries++;
-  r_ev_loop_add_callback_later (loop, &rtx->timer, rtx->timeout, fire, ep, NULL);
+  rtx->timeout = MIN (rtx->timeout * 2, (RClockTimeDiff) R_DTLS13_RTX_MAX);
+  return TRUE;
 }
 
 RTLSError
