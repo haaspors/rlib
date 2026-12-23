@@ -270,7 +270,7 @@ r_rtc_ice_transport_new (RPrng * prng,
       r_rtc_ice_transport_unref (ret);
       return NULL;
     }
-    R_LOG_TRACE ("RtcIceTransport %p new %s - %s", ret, ret->ufrag, ret->pwd);
+    R_LOG_TRACE ("RtcIceTransport %p new %s", ret, ret->ufrag);
   }
 
   return ret;
