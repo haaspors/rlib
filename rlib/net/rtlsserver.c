@@ -455,7 +455,7 @@ r_tls_server_set_key_share_group (RTLSServer * server, RTLSSupportedGroup group)
 
   /* A configured group is required of TLS 1.3 clients: if a ClientHello does
    * not carry a key_share for it the server answers with a HelloRetryRequest.
-   * group 0 (the default) accepts the client's first offered key_share. */
+   * group 0 (the default) accepts any key_share that we support. */
   server->ks_pref_group = group;
   return R_TLS_ERROR_OK;
 }
@@ -1663,6 +1663,24 @@ r_tls_server_client_offers_group (const RTLSServer * server,
   return FALSE;
 }
 
+/* The first group in the ClientHello's supported_groups that we can do, or 0. */
+static RTLSSupportedGroup
+r_tls_server_first_common_group (const RTLSServer * server)
+{
+  RTLSHelloExt sg = R_TLS_HELLO_EXT_INIT;
+  ruint16 n, i;
+
+  if (!r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SUPPORTED_GROUPS, &sg))
+    return 0;
+  n = r_tls_hello_ext_supported_groups_count (&sg);
+  for (i = 0; i < n; i++) {
+    RTLSSupportedGroup group = r_tls_hello_ext_supported_group (&sg, i);
+    if (r_tls_ke_group_supported (group))
+      return group;
+  }
+  return 0;
+}
+
 /* Read the client's key_share for @group into a public key, or NULL when the
  * client offered no share for that group. */
 static RCryptoKey *
@@ -1926,14 +1944,13 @@ r_tls_server_nego_hello13 (RTLSServer * server)
   /* key_share / group selection. A configured preferred group is required of
    * the client: use the client's share for it, or leave ks_peer_pub NULL to
    * signal a HelloRetryRequest if the client lists the group (supported_groups)
-   * without a share. With no preference, pick the first offered share on a
-   * curve we support. */
+   * without a share. With no preference, pick the first offered share for a
+   * group we support, or signal a HelloRetryRequest for the first such group
+   * that the client lists if there is no share for any (RFC 8446 4.1.1). */
   if (server->ks_pref_group != 0) {
     if (!r_tls_ke_group_supported (server->ks_pref_group))
       return R_TLS_ERROR_HANDSHAKE_FAILURE;
     server->ks_group = server->ks_pref_group;
-    if (!r_tls_ecdhe_group_to_curve (server->ks_group, &server->ecdhe_curve))
-      server->ecdhe_curve = R_ECURVE_ID_NONE;   /* ffdhe: no curve */
     server->ks_peer_pub = r_tls_server_read_key_share (server, server->ks_group);
     if (server->ks_peer_pub == NULL &&
         !r_tls_server_client_offers_group (server, server->ks_group))
@@ -1941,19 +1958,23 @@ r_tls_server_nego_hello13 (RTLSServer * server)
   } else {
     if (!r_tls_server_find_ext (server, R_TLS_EXT_TYPE_KEY_SHARE, &ks))
       return R_TLS_ERROR_HANDSHAKE_FAILURE;
+    server->ks_group = 0;
     for (r = r_tls_hello_ext_key_share_first (&ks, &entry); r == R_TLS_ERROR_OK;
         r = r_tls_hello_ext_key_share_next (&ks, &entry)) {
       if (r_tls_ke_group_supported (entry.group)) {
         server->ks_group = entry.group;
-        if (!r_tls_ecdhe_group_to_curve (entry.group, &server->ecdhe_curve))
-          server->ecdhe_curve = R_ECURVE_ID_NONE;   /* ffdhe: no curve */
         server->ks_peer_pub = r_tls_ke_pub_read (entry.group, entry.key, entry.len);
+        if (server->ks_peer_pub == NULL)
+          return R_TLS_ERROR_HANDSHAKE_FAILURE;
         break;
       }
     }
-    if (server->ks_peer_pub == NULL)
+    if (server->ks_group == 0 &&
+        (server->ks_group = r_tls_server_first_common_group (server)) == 0)
       return R_TLS_ERROR_HANDSHAKE_FAILURE;
   }
+  if (!r_tls_ecdhe_group_to_curve (server->ks_group, &server->ecdhe_curve))
+    server->ecdhe_curve = R_ECURVE_ID_NONE;   /* ffdhe: no curve */
 
   /* CertificateVerify scheme follows the certificate key: ECDSA binds the curve
    * to its digest (secp256r1/384r1/521r1), ed25519 / ed448 are PureEdDSA, RSA

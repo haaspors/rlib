@@ -2109,6 +2109,99 @@ RTEST_LOOP_F (rtlsclient, ske_curve_not_offered, RTEST_FAST, 0, 2)
 }
 RTEST_END;
 
+/* Put a group we don't know in place of that of a 1.3 ClientHello's key_share, and
+ * optionally of all in its supported_groups. Returns the key_share value. */
+static ruint8 *
+r_test_tls13_hello_forget_groups (RMemMapInfo * info, rboolean all, rboolean share)
+{
+  static const ruint8 ks[] = { 0x00, 0x33, 0x00, 0x47, 0x00, 0x45 };    /* one P-256 share */
+  ruint8 sg[] = { 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00 };
+  ruint8 * p = NULL;
+  ruint n, i;
+
+  for (n = 10; n > 0 && p == NULL; n--) {       /* how many depends on the backend */
+    sg[3] = (ruint8) (2 * n + 2);
+    sg[5] = (ruint8) (2 * n);
+    p = r_mem_scan_data (info->data, info->size, sg, sizeof (sg));
+  }
+  r_assert_cmpptr (p, !=, NULL);
+  for (i = 0; all && i <= n; i++)
+    r_store_be16 (p + sizeof (sg) + 2 * i, 0x11ec);
+  r_assert_cmpptr ((p = r_mem_scan_data (info->data, info->size, ks, sizeof (ks))), !=, NULL);
+  if (share)
+    r_store_be16 (p + sizeof (ks), 0x11ec);
+  return p + sizeof (ks) + 4;
+}
+
+/* A client whose key_share is for a group we don't have is asked for another, if
+ * it lists one that we do (RFC 8446 4.1.1). A bad key_share for a group that we
+ * have is no reason to. */
+RTEST_LOOP_F (rtlsclient, tls13_no_usable_key_share, RTEST_FAST, 0, 6)
+{
+  RTLSVersion version = r_test_tls_versions[2 + __i % 2];
+  RBuffer * buf;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSHelloMsg hello;
+  RTLSHelloExt ext;
+  RTLSError e;
+  ruint8 * key;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_WRITE));
+  switch (__i / 2) {
+    case 0: r_test_tls13_hello_forget_groups (&info, FALSE, TRUE); break;
+    case 1: r_test_tls13_hello_forget_groups (&info, TRUE, TRUE); break;
+    default:
+      key = r_test_tls13_hello_forget_groups (&info, FALSE, FALSE);
+      key[64] ^= 0x01;
+      break;
+  }
+  r_assert (r_buffer_unmap (buf, &info));
+  r_tls_server_incoming_data (fixture->server, buf);
+  r_buffer_unref (buf);
+
+  if (__i / 2 > 0) {
+    r_assert (fixture->srv_error);
+    r_assert_cmpuint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+    return;
+  }
+
+  r_assert (!fixture->srv_error);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 1);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
+  r_assert (r_tls13_random_is_hrr (hello.random));
+  for (e = r_tls_hello_msg_extension_first (&hello, &ext);
+      e == R_TLS_ERROR_OK && ext.type != R_TLS_EXT_TYPE_KEY_SHARE;
+      e = r_tls_hello_msg_extension_next (&hello, &ext));
+  r_assert_cmpint (e, ==, R_TLS_ERROR_OK);
+  r_assert_cmphex (r_tls_hello_ext_key_share_group (&ext), ==, R_TLS_SUPPORTED_GROUP_SECP256R1);
+  r_tls_parser_clear (&parser);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+/* The same with a client that then sends the other one. */
+RTEST_LOOP_F (rtlsclient, tls13_key_share_openssl_lacks, RTEST_FAST, 2, 4)
+{
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_tls_versions[__i]), ==, R_TLS_ERROR_OK);
+  r_test_ossl_leave_out (r_test_no_nist_curves);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_done (fixture, r_test_tls_versions[__i]);
+  r_test_ossl_leave_out (NULL);
+}
+RTEST_END;
+#endif
+
 /* The retry ClientHello must echo the HelloRetryRequest cookie verbatim; a
  * corrupted echo is rejected by the server with illegal_parameter. */
 RTEST_F (rtlsclient, tls13_hrr_cookie_mismatch, RTEST_FAST)

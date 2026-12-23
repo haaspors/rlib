@@ -301,7 +301,8 @@ R_API rboolean r_tls_server_get_early_data_accepted (const RTLSServer * server);
  * @p group is answered with a HelloRetryRequest asking for it (provided the
  * client lists @p group in @c supported_groups); the client then retries with a
  * matching share. With @p group 0 (the default) the server accepts the client's
- * first offered key_share and never sends a HelloRetryRequest. Must be set
+ * first key_share for a group it supports, and sends a HelloRetryRequest only if
+ * there is none, for the first such group in @c supported_groups. Must be set
  * before the handshake starts.
  */
 R_API RTLSError r_tls_server_set_key_share_group (RTLSServer * server,
