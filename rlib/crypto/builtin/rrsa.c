@@ -173,7 +173,7 @@ r_rsa_builtin_public_op (rconstpointer state, const ruint8 * data,
  * The recombination doesn't branch on m1 or m2 either. What still shows is
  * how many digits the blinded result has. */
 static rboolean
-r_rsa_modexp_private (const RRsaBuiltin * pk, const rmpint * c, rmpint * m)
+r_rsa_modexp_private (const RRsaBuiltin * pk, const rmpint * c, rmpint * m, rboolean crt)
 {
   /* CRT path: ~4x faster than computing c^d mod n directly.
    *   m1 = c^dp mod p
@@ -188,7 +188,7 @@ r_rsa_modexp_private (const RRsaBuiltin * pk, const rmpint * c, rmpint * m)
   rmpint m1, m2;
   rboolean ok;
 
-  if (!pk->crt)
+  if (!crt)
     return r_mpint_fe_big_expmod_ct (m, c, pk->d, pk->n,
         &pk->ctx_n, &pk->r2_n, r_mpint_bits_used (pk->n));
 
@@ -226,6 +226,26 @@ r_rsa_modexp_private (const RRsaBuiltin * pk, const rmpint * c, rmpint * m)
   r_memclear_secure (&m_wide, sizeof (m_wide));
   r_mpint_clear (&m1);
   r_mpint_clear (&m2);
+  return ok;
+}
+
+/* The CRT values may not belong to n, with a third prime for instance, and a wrong result
+ * gives a factor of n away. So it only gets out if it is right, and without CRT otherwise. */
+static rboolean
+r_rsa_modexp_private_checked (const RRsaBuiltin * pk, const rmpint * c, rmpint * m)
+{
+  rmpint check;
+  rboolean ok, crt = pk->crt;
+
+  r_mpint_init_secure (&check);
+  for (;;) {
+    ok = r_rsa_modexp_private (pk, c, m, crt) &&
+      r_mpint_expmod (&check, m, pk->e, pk->n) && r_mpint_cmp (&check, c) == 0;
+    if (ok || !crt)
+      break;
+    crt = FALSE;
+  }
+  r_mpint_clear (&check);
   return ok;
 }
 
@@ -273,11 +293,11 @@ r_rsa_builtin_private_op (rconstpointer state, RPrng * prng,
     }
     r_mpint_set_binary (&r, rbuf, size);
     r_mpint_mod (&r, &r, pk->n);
-  } while (r_mpint_iszero (&r) || !r_mpint_invmod (&r_inv, &r, pk->n));
+  } while (r_mpint_iszero (&r) || !r_mpint_invmod (&r_inv, &r, pk->n) || r_mpint_iszero (&r_inv));
 
   ok = r_mpint_expmod (&r_e, &r, pk->e, pk->n)
     && r_mpint_mulmod (&c, &c, &r_e, pk->n)
-    && r_rsa_modexp_private (pk, &c, &m)
+    && r_rsa_modexp_private_checked (pk, &c, &m)
     && r_mpint_mulmod (&m, &m, &r_inv, pk->n)
     && r_mpint_to_binary_with_size (&m, out, size);
 
