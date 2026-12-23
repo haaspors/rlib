@@ -686,6 +686,34 @@ RTEST (rbuffer, append_view, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rbuffer, append_view_over_segments, RTEST_FAST)
+{
+  static const rchar * const segments[] = { "abcd", "ef", "ghij" };
+  rchar all[11] = { 0 }, got[11];
+  RBuffer * from, * view;
+  rsize i, offset, size;
+
+  r_assert_cmpptr ((from = r_buffer_new ()), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (segments); i++) {
+    r_assert_cmpptr ((view = r_buffer_new_dup (segments[i], r_strlen (segments[i]))), !=, NULL);
+    r_assert (r_buffer_append_mem_from_buffer (from, view));
+    r_buffer_unref (view);
+  }
+  r_assert_cmpuint (r_buffer_extract (from, 0, all, sizeof (all)), ==, sizeof (all) - 1);
+
+  for (offset = 0; offset < sizeof (all) - 1; offset++) {
+    for (size = 1; size <= sizeof (all) - 1 - offset; size++) {
+      r_assert_cmpptr ((view = r_buffer_new ()), !=, NULL);
+      r_assert (r_buffer_append_view (view, from, offset, (rssize) size));
+      r_assert_cmpuint (r_buffer_extract (view, 0, got, sizeof (got)), ==, size);
+      r_assert_cmpint (r_memcmp (got, all + offset, size), ==, 0);
+      r_buffer_unref (view);
+    }
+  }
+  r_buffer_unref (from);
+}
+RTEST_END;
+
 RTEST (rbuffer, merge_take, RTEST_FAST)
 {
   RBuffer * buf1, * buf2, * merged;
