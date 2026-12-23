@@ -64,8 +64,9 @@ typedef struct {
   RPtrArray flight;                       /* RDtlsFlightRec* of the outstanding flight */
   RClockEntry * timer;
   RClockTimeDiff timeout;
-  ruint tries;
+  ruint tries;                            /* over R_DTLS_RTX_TRIES once given up on */
   rboolean capturing;                     /* accumulate emitted records into the flight */
+  rboolean fresh;                         /* the flight has got more since the timer was armed */
   rint32 answers;                           /* message_seq that ends what the flight answers, or -1 */
   ruint repeats;                          /* how often that has come again without protection */
 } RDtlsRtx;
@@ -80,19 +81,24 @@ R_API_HIDDEN void r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec,
 R_API_HIDDEN void r_dtls_rtx_capture_record (RDtlsRtx * rtx, RBuffer * rec);
 /* @rec went out once more, as record @seq. */
 R_API_HIDDEN void r_dtls_rtx_sent (RDtlsFlightRec * rec, ruint64 seq);
-/* Arm the retransmit timer for the captured flight, if not already armed. */
+/* Arm the retransmit timer for the captured flight, if not already armed. What is new in
+ * the flight doesn't wait for as long as what has been lost before. */
 R_API_HIDDEN void r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop,
     REvFunc fire, rpointer ep);
 /* The peer confirmed the flight: cancel the timer, drop the flight, reset backoff. */
 R_API_HIDDEN void r_dtls_rtx_cancel (RDtlsRtx * rtx, REvLoop * loop);
 /* Drop from the flight the records acknowledged by the ACK message body @ack
- * (@acklen bytes: a uint16 length then 16-byte record numbers, RFC 9147 7).
- * Scans the body directly, so it handles an ACK of any length. Returns the
- * number of records still outstanding; when it reaches 0 the caller cancels. */
-R_API_HIDDEN rsize r_dtls_rtx_ack (RDtlsRtx * rtx, const ruint8 * ack,
-    rsize acklen);
+ * (@acklen bytes: a uint16 length then 16-byte record numbers, RFC 9147 7), and
+ * cancel if that is all of them. Scans the body directly, so it handles an ACK of any
+ * length. */
+R_API_HIDDEN void r_dtls_rtx_ack (RDtlsRtx * rtx, REvLoop * loop,
+    const ruint8 * ack, rsize acklen);
+/* Whether a message of @type that went out under 1.3 keys is still to be acknowledged. */
+R_API_HIDDEN rboolean r_dtls_rtx_has (RDtlsRtx * rtx, RTLSHandshakeType type);
+/* Drop the messages of @type, sent under 1.3 keys, as the peer has answered them. */
+R_API_HIDDEN void r_dtls_rtx_answered (RDtlsRtx * rtx, REvLoop * loop, RTLSHandshakeType type);
 /* The timer fired: double the backoff (capped) for when the flight is out again. FALSE
- * if that has been tried often enough. */
+ * if that has been tried often enough, which leaves the flight to a late ACK. */
 R_API_HIDDEN rboolean r_dtls_rtx_retry (RDtlsRtx * rtx);
 /* The DTLSPlaintext @rec with another sequence number. */
 R_API_HIDDEN RBuffer * r_dtls_record_renumber (RBuffer * rec, ruint64 seq);

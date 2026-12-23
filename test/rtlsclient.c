@@ -5781,7 +5781,17 @@ r_test_dtls_assert_settles (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
   r_test_tls_assert_works (fixture);
 }
 
-#define R_TEST_DTLS_HANDSHAKES 5
+static rboolean
+r_test_tls_client_has_session (RTLSClient * client)
+{
+  RTLSClientSession * session = r_tls_client_get_session (client);
+
+  if (session != NULL)
+    r_tls_client_session_unref (session);
+  return session != NULL;
+}
+
+#define R_TEST_DTLS_HANDSHAKES 6
 
 /* Start one of the handshakes that don't have the same flights. */
 static void
@@ -5795,9 +5805,15 @@ r_test_dtls_start_handshake (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rsize 
     r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
           R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
   }
+  if (which == 5) {
+    RTLSSessionTicketKeys * keys;
+    r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+    r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, keys), ==, R_TLS_ERROR_OK);
+    r_tls_session_ticket_keys_unref (keys);
+  }
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        which < 3 ? R_TLS_VERSION_DTLS_1_3 : R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
+        which == 3 || which == 4 ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
 }
 
 /* Whatever record is lost, the one that sent it sends it again (RFC 6347 4.2.4, RFC 9147
@@ -5814,21 +5830,24 @@ RTEST_LOOP_F (rtlsclient, dtls_lost_record, RTEST_FAST, 0, R_TEST_DTLS_HANDSHAKE
   }
   r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
   r_test_dtls_assert_settles (fixture);
+  r_assert (r_test_tls_client_has_session (fixture->client) == (__i % R_TEST_DTLS_HANDSHAKES == 5));
 }
 RTEST_END;
 
 /* The same with a quarter of all records, those that are sent again included. */
 RTEST_LOOP_F (rtlsclient, dtls_lost_records, RTEST_FAST, 0, R_TEST_DTLS_HANDSHAKES * 32)
 {
-  ruint64 lost, x = (ruint64) __i + 1;
-  rsize i, j, count;
+  ruint64 lost, x = 0;
+  rsize i, count;
 
   r_test_dtls_start_handshake (fixture, __i % R_TEST_DTLS_HANDSHAKES);
-  for (i = 0; i < 9 && !(fixture->cli_hs_done && fixture->srv_hs_done); i++) {
-    for (j = 0, lost = RUINT64_MAX; j < 2; j++) {
-      x = x * RUINT64_CONSTANT (6364136223846793005) + RUINT64_CONSTANT (1442695040888963407);
-      lost &= x ^ (x >> 32);
-    }
+  for (i = 0; i < 24 && !(fixture->cli_hs_done && fixture->srv_hs_done); i++) {
+    x = ((ruint64) __i << 32 | i) * RUINT64_CONSTANT (0x9e3779b97f4a7c15);
+    x = (x ^ (x >> 30)) * RUINT64_CONSTANT (0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)) * RUINT64_CONSTANT (0x94d049bb133111eb);
+    lost = x ^ (x >> 31);
+    x = (lost ^ (lost >> 30)) * RUINT64_CONSTANT (0xbf58476d1ce4e5b9);
+    lost &= x ^ (x >> 31);
     count = 0;
     r_test_dtls_pump_lossy (fixture, lost, &count);
     r_test_tls_wait (fixture, 61 * R_SECOND);
@@ -5897,6 +5916,76 @@ RTEST_F (rtlsclient, dtls12_repeated_flight, RTEST_FAST)
   }
   r_assert_cmpuint (i, ==, 7);
   r_buffer_unref (done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* What comes after the handshake is sent again too, until there is an ACK (RFC 9147 5.8.4). */
+RTEST_LOOP_F (rtlsclient, dtls13_lost_post_handshake, RTEST_FAST, 0, 4 * 10)
+{
+  rsize i, count = 0;
+
+  r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+
+  switch (__i % 4) {
+    case 0:
+      r_assert (r_tls_client_key_update (fixture->client, FALSE));
+      break;
+    case 1:
+      r_assert (r_tls_server_key_update (fixture->server, TRUE));
+      break;
+    case 2:     /* these cross */
+      r_assert (r_tls_client_key_update (fixture->client, TRUE));
+      r_assert (r_tls_server_key_update (fixture->server, TRUE));
+      break;
+    default:
+      r_assert_cmpint (r_tls_server_request_post_handshake_auth (fixture->server), ==, R_TLS_ERROR_OK);
+      break;
+  }
+  r_test_dtls_pump_lossy (fixture, RUINT64_CONSTANT (1) << (__i / 4), &count);
+  for (i = 0; i < 2; i++) {
+    r_test_tls_wait (fixture, 2 * R_SECOND);
+    r_test_dtls_pump_lossy (fixture, 0, &count);
+  }
+  r_test_tls_wait (fixture, 2 * R_SECOND);
+  r_assert (r_queue_is_empty (&fixture->cli_out) && r_queue_is_empty (&fixture->srv_out));
+  r_assert (fixture->srv_ph_auth_called == (__i % 4 == 3));
+  r_assert ((r_tls_server_get_peer_cert (fixture->server) != NULL) == (__i % 4 == 3));
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* A session goes on without a message that is never acknowledged, but what comes after it
+ * has to wait for it, so the next one gives it another chance. */
+RTEST_F (rtlsclient, dtls13_give_up_post_handshake, RTEST_FAST)
+{
+  RBuffer * buf;
+  rsize i;
+
+  r_test_dtls_start_handshake (fixture, 5);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
+  r_test_tls_relay (fixture, TRUE);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);     /* the ticket */
+  r_buffer_unref (buf);
+  r_test_tls_relay (fixture, FALSE);
+  for (i = 0; i < 12; i++) {
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+    r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, i < 8 ? 1 : 0);
+    r_queue_clear (&fixture->srv_out, r_buffer_unref);
+    r_test_tls_assert_works (fixture);
+  }
+
+  r_assert (r_tls_server_key_update (fixture->server, FALSE));
+  r_test_tls_loopback_pump (fixture);
+  r_assert (!r_test_tls_client_has_session (fixture->client));
+  r_test_tls_wait (fixture, 2 * R_SECOND);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (r_test_tls_client_has_session (fixture->client));
   r_test_dtls_assert_settles (fixture);
 }
 RTEST_END;
@@ -6050,13 +6139,9 @@ RTEST_END;
  * client may not get. */
 RTEST_F (rtlsclient, dtls13_ack_beside_ticket, RTEST_FAST)
 {
-  RTLSSessionTicketKeys * keys;
   RBuffer * buf;
 
-  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
-  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, keys), ==, R_TLS_ERROR_OK);
-  r_tls_session_ticket_keys_unref (keys);
-  r_test_dtls_start_handshake (fixture, 0);
+  r_test_dtls_start_handshake (fixture, 5);
   r_test_tls_relay (fixture, TRUE);
   r_test_tls_relay (fixture, FALSE);
   r_test_tls_relay (fixture, TRUE);
@@ -6228,7 +6313,7 @@ RTEST_F (rtlsclient, dtls13_key_update_prev_epoch_record, RTEST_FAST)
   static const ruint8 one[] = { 'o', 'n', 'e' };
   static const ruint8 two[] = { 't', 'w', 'o' };
   static const ruint8 both[] = { 'o', 'n', 'e', 't', 'w', 'o' };
-  RBuffer * app, * held, * ku, * later;
+  RBuffer * app, * held, * later;
 
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
@@ -6245,23 +6330,84 @@ RTEST_F (rtlsclient, dtls13_key_update_prev_epoch_record, RTEST_FAST)
   r_assert_cmpptr ((held = r_queue_pop (&fixture->cli_out)), !=, NULL);
   r_assert (r_queue_is_empty (&fixture->cli_out));
 
-  /* Client rekeys, then sends another record under the new epoch. */
+  /* KeyUpdate advances the server to epoch 4, and the client once it is acknowledged. */
   r_assert (r_tls_client_key_update (fixture->client, FALSE));
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
   r_assert_cmpptr ((app = r_buffer_new_wrapped (R_MEM_FLAG_NONE,
           (rpointer) two, sizeof (two), sizeof (two), 0, NULL, NULL)), !=, NULL);
   r_assert (r_tls_client_send_appdata (fixture->client, app));
   r_buffer_unref (app);
-  r_assert_cmpptr ((ku = r_queue_pop (&fixture->cli_out)), !=, NULL);
   r_assert_cmpptr ((later = r_queue_pop (&fixture->cli_out)), !=, NULL);
 
-  /* KeyUpdate advances the server to epoch 4; then the withheld old-epoch record
-   * arrives, then the new-epoch record. */
-  r_tls_server_incoming_data (fixture->server, ku); r_buffer_unref (ku);
+  /* The withheld old-epoch record arrives, then the new-epoch record. */
   r_tls_server_incoming_data (fixture->server, held); r_buffer_unref (held);
   r_tls_server_incoming_data (fixture->server, later); r_buffer_unref (later);
 
   r_test_tls_assert_appdata (&fixture->srv_app, both, sizeof (both));
   r_assert (!fixture->cli_error && !fixture->srv_error);
+}
+RTEST_END;
+
+/* Send a record of data, and return the epoch that it says it has. */
+static ruint
+r_test_dtls13_epoch_out (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean client)
+{
+  static const ruint8 data[] = { 'x' };
+  RQueue * out = client ? &fixture->cli_out : &fixture->srv_out;
+  RBuffer * app, * buf;
+  ruint8 hdr;
+
+  r_assert (r_queue_is_empty (out));
+  r_assert_cmpptr ((app = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+  r_assert (client ? r_tls_client_send_appdata (fixture->client, app) :
+      r_tls_server_send_appdata (fixture->server, app));
+  r_buffer_unref (app);
+  r_assert_cmpptr ((buf = r_queue_pop (out)), !=, NULL);
+  r_assert_cmpuint (r_buffer_extract (buf, 0, &hdr, sizeof (hdr)), ==, sizeof (hdr));
+  r_test_tls_deliver_buffer (fixture, client, buf);
+  r_buffer_unref (buf);
+  r_test_tls_assert_appdata (client ? &fixture->srv_app : &fixture->cli_app, data, sizeof (data));
+  return hdr & 0x03;
+}
+
+/* New keys aren't used before the KeyUpdate is acknowledged, and nor is there another one
+ * (RFC 9147 8). One that the peer asks for in the meantime is sent after that. */
+RTEST_LOOP_F (rtlsclient, dtls13_key_update_waits_for_ack, RTEST_FAST, 0, 2)
+{
+  rboolean client = __i == 0;
+  RQueue * out = client ? &fixture->cli_out : &fixture->srv_out;
+  RBuffer * ku;
+  rsize i;
+
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_loopback_pump (fixture);
+  r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, client), ==, 3);
+
+  for (i = 0; i < 6; i++) {
+    r_assert (client ? r_tls_client_key_update (fixture->client, FALSE) :
+        r_tls_server_key_update (fixture->server, FALSE));
+    r_assert (!(client ? r_tls_client_key_update (fixture->client, FALSE) :
+        r_tls_server_key_update (fixture->server, FALSE)));
+    r_assert_cmpuint (r_queue_size (out), ==, 1);
+    ku = r_queue_pop (out);
+    r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, client), ==, (3 + i) % 4);
+    r_test_tls_deliver_buffer (fixture, client, ku);
+    r_buffer_unref (ku);
+    r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, client), ==, (3 + i) % 4);
+    r_test_tls_relay (fixture, !client);
+    r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, client), ==, (4 + i) % 4);
+  }
+
+  /* The other end asks for one that crosses ours, so ours isn't the answer. */
+  r_assert (client ? r_tls_client_key_update (fixture->client, FALSE) :
+      r_tls_server_key_update (fixture->server, FALSE));
+  r_assert (client ? r_tls_server_key_update (fixture->server, TRUE) :
+      r_tls_client_key_update (fixture->client, TRUE));
+  r_test_tls_loopback_pump (fixture);
+  r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, client), ==, (3 + 6 + 2) % 4);
+  r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, !client), ==, (3 + 1) % 4);
+  r_test_dtls_assert_settles (fixture);
 }
 RTEST_END;
 
