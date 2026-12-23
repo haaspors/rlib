@@ -174,6 +174,7 @@ r_rtc_dtls_transport_ice_packet (rpointer data, RBuffer * buf, rpointer ctx)
 
   r_assert_cmpptr (ice, ==, dtls->crypto.ice);
 
+  r_ref_ref (dtls);     /* the listener may drop the transport */
   if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
     if (r_rtp_is_valid_hdr (info.data, info.size)) {
       r_buffer_unmap (buf, &info);
@@ -213,7 +214,9 @@ r_rtc_dtls_transport_ice_packet (rpointer data, RBuffer * buf, rpointer ctx)
   } else {
     R_LOG_WARNING ("Unable to map buffer %p", buf);
   }
+  r_ref_unref (dtls);
 }
+
 static RRtcError
 r_rtc_dtls_transport_start (rpointer rtc, REvLoop * loop)
 {

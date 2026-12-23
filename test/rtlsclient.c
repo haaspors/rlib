@@ -9176,3 +9176,302 @@ RTEST_LOOP_F (rtlsclient, close_over_direct_transport, RTEST_FAST, 0, R_N_ELEMEN
   r_tls_server_unref (srv.session);
 }
 RTEST_END;
+
+/* A session whose last reference goes in one of its callbacks. */
+typedef enum {
+  R_TEST_TLS_DROP_HANDSHAKE_DONE,
+  R_TEST_TLS_DROP_APPDATA,
+  R_TEST_TLS_DROP_CLOSED,
+  R_TEST_TLS_DROP_ERROR,
+  R_TEST_TLS_DROP_OUT,
+} RTestTlsDropWhen;
+
+typedef struct {
+  RTestTlsDropWhen when;
+  rpointer session;
+  rboolean server, freed;
+  RQueue out;
+} RTestTlsDrop;
+
+static void
+r_test_tls_drop_in (RTestTlsDrop * drop, RTestTlsDropWhen when)
+{
+  rpointer session = drop->session;
+
+  r_assert (!drop->freed);
+  if (when == drop->when && session != NULL) {
+    drop->session = NULL;
+    r_ref_unref (session);
+    r_assert (!drop->freed);
+  }
+}
+
+static void
+r_test_tls_drop_handshake_done (rpointer ctx, rpointer session)
+{
+  (void) session;
+  r_test_tls_drop_in (ctx, R_TEST_TLS_DROP_HANDSHAKE_DONE);
+}
+
+static rboolean
+r_test_tls_drop_out (rpointer ctx, RBuffer * buf, rpointer session)
+{
+  RTestTlsDrop * drop = ctx;
+  (void) session;
+
+  r_queue_push (&drop->out, r_buffer_ref (buf));
+  r_test_tls_drop_in (drop, R_TEST_TLS_DROP_OUT);
+  return TRUE;
+}
+
+static rboolean
+r_test_tls_drop_appdata (rpointer ctx, RBuffer * buf, rpointer session)
+{
+  (void) buf;
+  (void) session;
+  r_test_tls_drop_in (ctx, R_TEST_TLS_DROP_APPDATA);
+  return TRUE;
+}
+
+static void
+r_test_tls_drop_error (rpointer ctx, RTLSAlertType alert, rpointer session)
+{
+  (void) alert;
+  (void) session;
+  r_test_tls_drop_in (ctx, R_TEST_TLS_DROP_ERROR);
+}
+
+static void
+r_test_tls_drop_closed (rpointer ctx, rpointer session)
+{
+  (void) session;
+  r_test_tls_drop_in (ctx, R_TEST_TLS_DROP_CLOSED);
+}
+
+static void
+r_test_tls_drop_notify (rpointer ctx)
+{
+  RTestTlsDrop * drop = ctx;
+
+  r_assert (!drop->freed);
+  drop->freed = TRUE;
+}
+
+static const RTLSCallbacks r_test_tls_drop_callbacks = {
+  NULL,
+  r_test_tls_drop_handshake_done,
+  r_test_tls_drop_out,
+  r_test_tls_drop_appdata,
+  r_test_tls_drop_error,
+  NULL,
+  r_test_tls_drop_closed,
+  NULL,
+};
+
+static void
+r_test_tls_drop_start (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTestTlsDrop * drop,
+    rboolean server, RTLSVersion version, RTestTlsDropWhen when)
+{
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RTLSClient * client = fixture->client;
+
+  r_memclear (drop, sizeof (*drop));
+  drop->when = when;
+  drop->server = server;
+  if (server) {
+    r_assert_cmpptr ((drop->session = r_tls_server_new (&r_test_tls_drop_callbacks, drop,
+            r_test_tls_drop_notify)), !=, NULL);
+    r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+    r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+    r_assert_cmpint (r_tls_server_set_cert (drop->session, cert, pk), ==, R_TLS_ERROR_OK);
+    r_crypto_key_unref (pk);
+    r_crypto_cert_unref (cert);
+    r_assert_cmpint (r_tls_server_start (drop->session, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  } else {
+    r_assert_cmpptr ((drop->session = r_tls_client_new (&r_test_tls_drop_callbacks, drop,
+            r_test_tls_drop_notify)), !=, NULL);
+    client = drop->session;
+    r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  }
+  r_assert_cmpint (r_tls_client_start (client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+}
+
+static void
+r_test_tls_drop_deliver (RTestTlsDrop * drop, RBuffer * buf)
+{
+  if (drop->session == NULL)
+    return;
+  if (drop->server)
+    r_tls_server_incoming_data (drop->session, buf);
+  else
+    r_tls_client_incoming_data (drop->session, buf);
+  r_assert (drop->freed == (drop->session == NULL));
+}
+
+static void
+r_test_tls_drop_pump (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTestTlsDrop * drop)
+{
+  RQueue * peer = drop->server ? &fixture->cli_out : &fixture->srv_out;
+  RBuffer * buf;
+  rboolean ours;
+
+  while ((ours = !r_queue_is_empty (&drop->out)) || !r_queue_is_empty (peer)) {
+    buf = r_queue_pop (ours ? &drop->out : peer);
+    if (ours)
+      r_test_tls_deliver_buffer (fixture, !drop->server, buf);
+    else
+      r_test_tls_drop_deliver (drop, buf);
+    r_buffer_unref (buf);
+  }
+}
+
+static const RTestTlsDropWhen r_test_tls_drops[] = {
+  R_TEST_TLS_DROP_HANDSHAKE_DONE, R_TEST_TLS_DROP_APPDATA, R_TEST_TLS_DROP_CLOSED,
+};
+
+RTEST_LOOP_F (rtlsclient, drop_in_callback, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_tls_drops))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  RTestTlsDropWhen when = R_TEST_PICK (&left, r_test_tls_drops);
+  RTestTlsDrop drop;
+  RBuffer * app;
+
+  r_test_tls_drop_start (fixture, &drop, server, version, when);
+  r_test_tls_drop_pump (fixture, &drop);
+  if (when != R_TEST_TLS_DROP_HANDSHAKE_DONE) {
+    r_assert (!drop.freed);
+    r_assert_cmpptr ((app = r_buffer_new_dup ("hi", 2)), !=, NULL);
+    if (when == R_TEST_TLS_DROP_APPDATA)
+      r_assert (server ? r_tls_client_send_appdata (fixture->client, app) :
+          r_tls_server_send_appdata (fixture->server, app));
+    else
+      r_assert (server ? r_tls_client_close (fixture->client) : r_tls_server_close (fixture->server));
+    r_buffer_unref (app);
+    r_test_tls_drop_pump (fixture, &drop);
+  }
+  r_assert (drop.freed);
+}
+RTEST_END;
+
+typedef enum {
+  R_TEST_TLS_SEND_APPDATA,
+  R_TEST_TLS_SEND_CLOSE,
+  R_TEST_TLS_SEND_KEY_UPDATE,
+  R_TEST_TLS_SEND_AUTH_REQUEST,
+} RTestTlsSend;
+
+static const RTestTlsSend r_test_tls_sends[] = {
+  R_TEST_TLS_SEND_APPDATA, R_TEST_TLS_SEND_CLOSE, R_TEST_TLS_SEND_KEY_UPDATE,
+  R_TEST_TLS_SEND_AUTH_REQUEST,
+};
+
+static rboolean
+r_test_tls_drop_send (RTestTlsDrop * drop, RTestTlsSend send)
+{
+  RBuffer * app;
+  rboolean ret = FALSE;
+
+  switch (send) {
+    case R_TEST_TLS_SEND_APPDATA:
+      r_assert_cmpptr ((app = r_buffer_new_dup ("hi", 2)), !=, NULL);
+      ret = drop->server ? r_tls_server_send_appdata (drop->session, app) :
+        r_tls_client_send_appdata (drop->session, app);
+      r_buffer_unref (app);
+      break;
+    case R_TEST_TLS_SEND_CLOSE:
+      ret = drop->server ? r_tls_server_close (drop->session) : r_tls_client_close (drop->session);
+      break;
+    case R_TEST_TLS_SEND_KEY_UPDATE:
+      ret = drop->server ? r_tls_server_key_update (drop->session, FALSE) :
+        r_tls_client_key_update (drop->session, FALSE);
+      break;
+    case R_TEST_TLS_SEND_AUTH_REQUEST:   /* only a server asks */
+      ret = drop->server && r_tls_server_request_post_handshake_auth (drop->session) == R_TLS_ERROR_OK;
+      break;
+  }
+
+  return ret;
+}
+
+/* The callback that sends can be called from any function, not just for a record. */
+RTEST_LOOP_F (rtlsclient, drop_in_out_callback, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_tls_sends))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  RTestTlsSend send = R_TEST_PICK (&left, r_test_tls_sends);
+  rboolean v13 = version == R_TLS_VERSION_TLS_1_3 || version == R_TLS_VERSION_DTLS_1_3;
+  rboolean sends = send == R_TEST_TLS_SEND_APPDATA || send == R_TEST_TLS_SEND_CLOSE ||
+    (v13 && (server || send != R_TEST_TLS_SEND_AUTH_REQUEST));
+  RTestTlsDrop drop;
+
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_tls_drop_start (fixture, &drop, server, version, R_TEST_TLS_DROP_ERROR);
+  r_test_tls_drop_pump (fixture, &drop);
+  r_assert (!drop.freed);
+
+  drop.when = R_TEST_TLS_DROP_OUT;
+  r_assert (r_test_tls_drop_send (&drop, send) == sends);
+  r_assert (drop.freed == sends);
+  if (!sends)
+    r_ref_unref (drop.session);
+  r_queue_clear (&drop.out, r_buffer_unref);
+}
+RTEST_END;
+
+/* The first thing a client does is to send. */
+RTEST_LOOP_F (rtlsclient, drop_when_starting, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions))
+{
+  RTestTlsDrop drop;
+
+  r_test_tls_drop_start (fixture, &drop, FALSE, r_test_tls_versions[__i], R_TEST_TLS_DROP_OUT);
+  r_assert (drop.freed);
+  r_queue_clear (&drop.out, r_buffer_unref);
+}
+RTEST_END;
+
+/* An alert from the peer, and one of our own for a record that makes no sense. */
+RTEST_LOOP_F (rtlsclient, drop_in_error_callback, RTEST_FAST, 0, R_N_ELEMENTS (r_test_stream_versions) * R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_on_off))
+{
+  static const ruint8 alert[] = { R_TLS_CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02,
+    R_TLS_ALERT_LEVEL_FATAL, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE };
+  static const ruint8 junk[] = { R_TLS_CONTENT_TYPE_HANDSHAKE, 0x03, 0x03, 0x00, 0x04, 0x63, 0x00, 0x00, 0x00 };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_stream_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  rboolean peer = R_TEST_PICK (&left, r_test_on_off);
+  RTestTlsDrop drop;
+  RBuffer * buf;
+
+  r_test_tls_drop_start (fixture, &drop, server, version, R_TEST_TLS_DROP_ERROR);
+  r_assert_cmpptr ((buf = peer ? r_buffer_new_dup (alert, sizeof (alert)) : r_buffer_new_dup (junk, sizeof (junk))), !=, NULL);
+  r_test_tls_drop_deliver (&drop, buf);
+  r_buffer_unref (buf);
+  r_assert (drop.freed);
+  r_queue_clear (&drop.out, r_buffer_unref);
+}
+RTEST_END;
+
+RTEST_LOOP_F (rtlsclient, drop_in_timeout, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  rsize left = __i, i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_dtls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  RTestTlsDrop drop;
+  RBuffer * buf;
+
+  r_test_tls_drop_start (fixture, &drop, server, version, R_TEST_TLS_DROP_ERROR);
+  if (server) {
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+    r_test_tls_drop_deliver (&drop, buf);
+    r_buffer_unref (buf);
+  }
+  for (i = 0; i < 20 && drop.session != NULL; i++)
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+  r_assert (drop.freed);
+  r_queue_clear (&drop.out, r_buffer_unref);
+}
+RTEST_END;

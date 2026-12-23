@@ -4627,12 +4627,8 @@ r_tls_server_resend_flight (RTLSServer * server)
 /* Send the flight again and wait twice as long for the answer (RFC 6347 4.2.4.1, RFC 9147
  * 5.8.2). Give up after R_DTLS_RTX_TRIES times. */
 static void
-r_tls_server_rtx_fire (rpointer data, REvLoop * loop)
+r_tls_server_retransmit (RTLSServer * server)
 {
-  RTLSServer * server = data;
-  (void) loop;
-
-  server->rtx.timer = NULL;                 /* one-shot: it has fired */
   if (!r_dtls_rtx_retry (&server->rtx)) {
     /* The session works without what comes after the handshake. */
     if (server->state == R_TLS_SERVER_APPDATA)
@@ -4648,15 +4644,29 @@ r_tls_server_rtx_fire (rpointer data, REvLoop * loop)
 }
 
 static void
+r_tls_server_rtx_fire (rpointer data, REvLoop * loop)
+{
+  RTLSServer * server = data;
+  (void) loop;
+
+  server->rtx.timer = NULL;                 /* one-shot: it has fired */
+  r_tls_server_ref (server);     /* a callback may drop the last one */
+  r_tls_server_retransmit (server);
+  r_tls_server_unref (server);
+}
+
+static void
 r_tls_server_send_out (RTLSServer * server)
 {
   RBuffer * buf;
 
+  r_tls_server_ref (server);     /* a callback may drop the last one */
   while ((buf = r_queue_pop (&server->qsend)) != NULL) {
     server->cb.out (server->userdata, buf, server);
     r_buffer_unref (buf);
   }
   r_dtls_rtx_arm (&server->rtx, server->loop, r_tls_server_rtx_fire, server);
+  r_tls_server_unref (server);
 }
 
 /* ACK the received handshake records so the peer stops retransmitting its final
@@ -4814,6 +4824,8 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
   return R_TLS_ERROR_OK;
 }
 
+static rboolean r_tls_server_recv (RTLSServer * server, RBuffer * buffer);
+
 /* Replay records that were buffered before their keys existed, now that the read
  * epoch may have advanced (RFC 9147 4.2.1). Records still ahead of the installed
  * epoch are left queued for a later advance. In 1.2 that is once we read with keys,
@@ -4832,7 +4844,7 @@ r_tls_server_replay_deferred (RTLSServer * server, RTLSServerState oldstate)
       r_queue_push (&ready, rec);
   }
   while ((rec = r_queue_pop (&ready)) != NULL) {
-    r_tls_server_incoming_data (server, rec);
+    r_tls_server_recv (server, rec);
     r_buffer_unref (rec);
   }
 }
@@ -4852,8 +4864,8 @@ r_tls_server_skip_early13 (RTLSServer * server, const RTLSParser * parser)
   return server->early13_skipped <= MAX (R_TLS13_EARLY_DATA_SKIP_MAX, server->max_early_data13);
 }
 
-rboolean
-r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
+static rboolean
+r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
 {
   static RTLSServerStateFunc statefuncs[] = {
     r_tls_server_state_error,
@@ -4874,9 +4886,6 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
   RTLSServerState oldstate;
   RTLSError err;
   rboolean dtls, held;
-
-  if (R_UNLIKELY (server == NULL)) return FALSE;
-  if (R_UNLIKELY (buffer == NULL)) return FALSE;
 
   oldstate = server->state;
 
@@ -5166,6 +5175,22 @@ r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
   r_tls_server_replay_deferred (server, oldstate);
 
   return err >= R_TLS_ERROR_OK || err == R_TLS_ERROR_BUF_TOO_SMALL;
+}
+
+rboolean
+r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer)
+{
+  rboolean ret;
+
+  if (R_UNLIKELY (server == NULL)) return FALSE;
+  if (R_UNLIKELY (buffer == NULL)) return FALSE;
+
+  /* A callback may drop the last reference. */
+  r_tls_server_ref (server);
+  ret = r_tls_server_recv (server, buffer);
+  r_tls_server_unref (server);
+
+  return ret;
 }
 
 static RTLSError

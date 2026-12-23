@@ -157,7 +157,13 @@ typedef RTLSError (*RTLSServerNameCb) (rpointer ctx, const rchar * name, rpointe
  */
 typedef void (*RTLSPostHandshakeAuthCb) (rpointer ctx, rboolean ok, rpointer session);
 
-/** @brief Callback bundle wiring a session to its transport and policy. */
+/**
+ * @brief Callback bundle wiring a session to its transport and policy.
+ *
+ * A callback may drop the last reference to the session. The session is then freed,
+ * and its userdata's notify called, once the function that led to the callback is
+ * done. Until then there can be more callbacks, so the userdata must last until notify.
+ */
 typedef struct {
   RTLSPreferredCipherSuitesCb   preferred_cipher_suites; /**< Choose cipher suites; may be @c NULL for defaults. */
   RTLSHandshakeDoneCb           handshake_done;          /**< Fired once the handshake finishes. */
