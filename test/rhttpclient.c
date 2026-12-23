@@ -1848,7 +1848,10 @@ typedef struct {
   RTLSServer * tls;
   RPrng * prng;
   const rchar * response;
+  rboolean close;       /* in one go with the response */
+  RBuffer * out;
   rboolean closed, eos;
+  REvLoop * loop;
 } RTestHttpTLSServer;
 
 static rboolean
@@ -1856,7 +1859,13 @@ r_test_http_tls_server_out (rpointer data, RBuffer * buf, rpointer session)
 {
   RTestHttpTLSServer * s = data;
   (void) session;
-  return r_ev_tcp_send_and_forget (s->conn, buf);
+
+  if (!s->close)
+    return r_ev_tcp_send_and_forget (s->conn, buf);
+  if (s->out == NULL)
+    r_assert_cmpptr ((s->out = r_buffer_new ()), !=, NULL);
+  r_assert (r_buffer_append_mem_from_buffer (s->out, buf));
+  return TRUE;
 }
 
 static rboolean
@@ -1869,6 +1878,8 @@ r_test_http_tls_server_appdata (rpointer data, RBuffer * buf, rpointer session)
   r_assert_cmpptr ((res = r_buffer_new_dup (s->response, r_strlen (s->response))), !=, NULL);
   r_assert (r_tls_server_send_appdata (session, res));
   r_buffer_unref (res);
+  if (s->close)
+    r_assert (r_tls_server_close (session));
   return TRUE;
 }
 
@@ -1890,6 +1901,11 @@ r_test_http_tls_server_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
     r_tls_server_incoming_data (s->tls, buf);
   else
     s->eos = TRUE;
+  if (s->out != NULL) {
+    r_ev_tcp_send_and_forget (s->conn, s->out);
+    r_buffer_unref (s->out);
+    s->out = NULL;
+  }
 }
 
 static void
@@ -1900,6 +1916,51 @@ r_test_http_tls_server_ready (rpointer data, REvTCP * newtcp, REvTCP * listening
 
   s->conn = r_ev_tcp_ref (newtcp);
   r_assert (r_ev_tcp_recv_start (newtcp, NULL, r_test_http_tls_server_recv, s, NULL));
+}
+
+static RSocketAddress *
+r_test_http_tls_server_start (RTestHttpTLSServer * s, REvLoop * loop,
+    const rchar * response, rboolean close)
+{
+  static const RTLSCallbacks cbs = {
+    NULL, NULL, r_test_http_tls_server_out, r_test_http_tls_server_appdata,
+    NULL, NULL, r_test_http_tls_server_closed, NULL
+  };
+  RSocketAddress * addr;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_memclear (s, sizeof (*s));
+  s->loop = loop;
+  s->response = response;
+  s->close = close;
+  r_assert_cmpptr ((s->prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((s->tls = r_tls_server_new (&cbs, s, NULL)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_cert (s->tls, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_assert_cmpint (r_tls_server_start (s->tls, loop, s->prng), ==, R_TLS_ERROR_OK);
+
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((s->listen = r_ev_tcp_new_bind (addr, loop)), !=, NULL);
+  r_socket_address_unref (addr);
+  r_assert_cmpint (r_ev_tcp_listen (s->listen, R_SOCKET_DEFAULT_BACKLOG,
+        r_test_http_tls_server_ready, s, NULL), >=, R_SOCKET_OK);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (s->listen)), !=, NULL);
+  return addr;
+}
+
+static void
+r_test_http_tls_server_clear (RTestHttpTLSServer * s)
+{
+  r_ev_tcp_abort (s->conn, NULL, NULL, NULL);
+  r_ev_tcp_unref (s->conn);
+  r_ev_tcp_abort (s->listen, NULL, NULL, NULL);
+  r_ev_tcp_unref (s->listen);
+  r_tls_server_unref (s->tls);
+  r_prng_unref (s->prng);
 }
 
 #define R_TEST_HTTP_RESPONSE(connection)                                      \
@@ -1922,38 +1983,16 @@ static const struct {
  * Last, the server has reset the idle one, so that there is nobody to tell. */
 RTEST_LOOP (rhttpclient, https_close_notify, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_endings))
 {
-  static const RTLSCallbacks cbs = {
-    NULL, NULL, r_test_http_tls_server_out, r_test_http_tls_server_appdata,
-    NULL, NULL, r_test_http_tls_server_closed, NULL
-  };
-  RTestHttpTLSServer s = { NULL, NULL, NULL, NULL, NULL, FALSE, FALSE };
+  RTestHttpTLSServer s;
   REvLoop * loop;
   RClock * clock;
   RHttpClient * client;
   RSocketAddress * addr;
-  RCryptoCert * cert;
-  RCryptoKey * pk;
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
 
-  s.response = r_test_https_endings[__i].response;
-  r_assert_cmpptr ((s.prng = r_prng_new_crypto ()), !=, NULL);
-  r_assert_cmpptr ((s.tls = r_tls_server_new (&cbs, &s, NULL)), !=, NULL);
-  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
-  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
-  r_assert_cmpint (r_tls_server_set_cert (s.tls, cert, pk), ==, R_TLS_ERROR_OK);
-  r_crypto_key_unref (pk);
-  r_crypto_cert_unref (cert);
-  r_assert_cmpint (r_tls_server_start (s.tls, loop, s.prng), ==, R_TLS_ERROR_OK);
-
-  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
-  r_assert_cmpptr ((s.listen = r_ev_tcp_new_bind (addr, loop)), !=, NULL);
-  r_socket_address_unref (addr);
-  r_assert_cmpint (r_ev_tcp_listen (s.listen, R_SOCKET_DEFAULT_BACKLOG,
-        r_test_http_tls_server_ready, &s, NULL), >=, R_SOCKET_OK);
-  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (s.listen)), !=, NULL);
-
+  addr = r_test_http_tls_server_start (&s, loop, r_test_https_endings[__i].response, FALSE);
   r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
   r_http_client_set_insecure (client, TRUE);
   r_assert_cmpint (r_test_https_get (loop, client, "https://127.0.0.1/", addr),
@@ -1977,14 +2016,189 @@ RTEST_LOOP (rhttpclient, https_close_notify, RTEST_FAST | RTEST_SYSTEM, 0, R_N_E
   r_socket_address_unref (addr);
   if (client != NULL)
     r_http_client_unref (client);
-  r_ev_tcp_abort (s.conn, NULL, NULL, NULL);
-  r_ev_tcp_unref (s.conn);
-  r_ev_tcp_abort (s.listen, NULL, NULL, NULL);
-  r_ev_tcp_unref (s.listen);
-  r_tls_server_unref (s.tls);
-  r_prng_unref (s.prng);
+  r_test_http_tls_server_clear (&s);
   r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
   r_ev_loop_unref (loop);
   r_clock_unref (clock);
+}
+RTEST_END;
+
+/* Nor does the client's loop have to run for that. */
+RTEST (rhttpclient, https_close_notify_without_loop, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestHttpTLSServer s;
+  RTestHttpSyncState st = { NULL, R_HTTP_CLIENT_CONNECT_FAILED, FALSE };
+  REvLoop * loop, * srvloop;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RSocketAddress * addr;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srvloop = r_ev_loop_new ()), !=, NULL);
+  addr = r_test_http_tls_server_start (&s, srvloop, R_TEST_HTTP_RESPONSE ("keep-alive"), FALSE);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "https://127.0.0.1/", NULL, NULL)), !=, NULL);
+  r_assert (r_http_client_request_to_addr (client, req, addr, r_test_http_send_cb, &st, NULL));
+  r_http_request_unref (req);
+  r_socket_address_unref (addr);
+  while (!st.done) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_ev_loop_run (srvloop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_assert_cmpint (st.result, ==, R_HTTP_CLIENT_OK);
+  r_http_response_unref (st.res);
+
+  r_http_client_unref (client);
+  while (!s.closed && !s.eos)
+    r_ev_loop_run (srvloop, R_EV_LOOP_RUN_ONCE);
+  r_assert (s.closed);
+
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
+  r_test_http_tls_server_clear (&s);
+  r_ev_loop_run (srvloop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (srvloop);
+}
+RTEST_END;
+
+static rpointer
+r_test_http_tls_server_run (rpointer data)
+{
+  RTestHttpTLSServer * s = data;
+
+  while (!s->eos)
+    r_ev_loop_run (s->loop, R_EV_LOOP_RUN_ONCE);
+  r_test_http_tls_server_clear (s);
+  r_ev_loop_run (s->loop, R_EV_LOOP_RUN_LOOP);
+
+  return NULL;
+}
+
+/* A blocking client has a loop of its own, that nobody else can run. Loops with the
+ * system clock share its timers, so the one in the other thread gets another clock. */
+RTEST (rhttpclientsync, https_close_notify, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestHttpTLSServer s;
+  REvLoop * loop;
+  RClock * clock;
+  RThread * thread;
+  RHttpClientSync * sync;
+  RHttpClientResult result;
+  RHttpRequest * req;
+  RHttpResponse * res;
+  RSocketAddress * addr;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  addr = r_test_http_tls_server_start (&s, loop, R_TEST_HTTP_RESPONSE ("keep-alive"), FALSE);
+  r_assert_cmpptr ((thread = r_thread_new (NULL, r_test_http_tls_server_run, &s)), !=, NULL);
+
+  r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
+  r_http_client_sync_set_insecure (sync, TRUE);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "https://127.0.0.1/", NULL, NULL)), !=, NULL);
+  res = r_http_client_sync_request_to_addr (sync, req, addr, &result);
+  r_assert_cmpint (result, ==, R_HTTP_CLIENT_OK);
+  r_http_response_unref (res);
+  r_http_request_unref (req);
+  r_socket_address_unref (addr);
+  r_http_client_sync_unref (sync);
+
+  r_thread_join (thread);
+  r_thread_unref (thread);
+  r_assert (s.closed);
+
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
+typedef struct {
+  RHttpClient * client;
+  rboolean done;
+} RTestHttpClientDrop;
+
+static void
+r_test_http_client_drop (rpointer data, RHttpResponse * res, RHttpClientResult result,
+    RHttpClient * client)
+{
+  RTestHttpClientDrop * drop = data;
+  (void) client;
+
+  r_assert_cmpint (result, ==, R_HTTP_CLIENT_OK);
+  r_assert_cmpptr (res, !=, NULL);
+  drop->done = TRUE;
+  if (drop->client != NULL)
+    r_http_client_unref (drop->client);
+}
+
+static const struct {
+  const rchar * uri;
+  rboolean tls;
+  rboolean in_callback;         /* or as soon as the request is on its way */
+} r_test_http_client_drops[] = {
+  { "http://127.0.0.1/", FALSE, FALSE }, { "http://127.0.0.1/", FALSE, TRUE },
+  { "https://127.0.0.1/", TRUE, FALSE }, { "https://127.0.0.1/", TRUE, TRUE },
+};
+
+/* The connection of the last request can stay longer than the client. */
+RTEST_LOOP (rhttpclient, drop_client, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_client_drops))
+{
+  REvLoop * loop;
+  RHttpServer * srv;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RSocketAddress * addr;
+  RTestHttpClientDrop drop = { NULL, FALSE };
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_test_http_client_drops[__i].tls ?
+        r_test_http_client_server_tls (loop, "/", R_HTTP_STATUS_OK, &addr) :
+        r_test_http_client_server (loop, "/", R_HTTP_STATUS_OK, &addr)), !=, NULL);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
+          r_test_http_client_drops[__i].uri, NULL, NULL)), !=, NULL);
+  if (r_test_http_client_drops[__i].in_callback)
+    drop.client = client;
+  r_assert (r_http_client_request_to_addr (client, req, addr, r_test_http_client_drop, &drop, NULL));
+  if (!r_test_http_client_drops[__i].in_callback)
+    r_http_client_unref (client);
+  r_http_request_unref (req);
+  r_socket_address_unref (addr);
+
+  while (!drop.done)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_test_http_client_teardown (loop, NULL, srv);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+/* The server ends the session with the response that drops the client. */
+RTEST (rhttpclient, drop_client_before_close_notify, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestHttpTLSServer s;
+  REvLoop * loop;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RSocketAddress * addr;
+  RTestHttpClientDrop drop = { NULL, FALSE };
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  addr = r_test_http_tls_server_start (&s, loop, R_TEST_HTTP_RESPONSE ("keep-alive"), TRUE);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "https://127.0.0.1/", NULL, NULL)), !=, NULL);
+  drop.client = client;
+  r_assert (r_http_client_request_to_addr (client, req, addr, r_test_http_client_drop, &drop, NULL));
+  r_http_request_unref (req);
+  r_socket_address_unref (addr);
+
+  while (!drop.done || !s.eos)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+
+  r_test_http_tls_server_clear (&s);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
 }
 RTEST_END;
