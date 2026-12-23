@@ -251,6 +251,8 @@ struct RRtcIceTransport {
   rpointer selected_conn; /* selected pair's TCP connection, or NULL */
   rpointer selected_alloc;/* selected pair's TURN allocation, or NULL */
   RClockEntry * ta_timer; /* Ta-paced connectivity-check scheduler */
+  RClockEntry * redial_timer; /* next attempt to get selected_conn back */
+  ruint redials;          /* attempts since it was lost */
   rboolean nominated;     /* a pair has been selected + ready fired */
 
   RRtcIceCandidateCb on_candidate; /* fired for each gathered srflx candidate */
