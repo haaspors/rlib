@@ -492,7 +492,7 @@ R_API RTLSError r_tls_server_export_keying_material (const RTLSServer * server,
 R_API RTLSVersion r_tls_server_get_version (const RTLSServer * server);
 /** @brief Negotiated cipher suite, or @c NULL before the handshake completes. */
 R_API const RTLSCipherSuiteInfo * r_tls_server_get_cipher_suite (const RTLSServer * server);
-/** @brief Negotiated DTLS-SRTP protection profile (for @ref r_srtp). */
+/** @brief Negotiated DTLS-SRTP protection profile (for @ref r_srtp), or @c R_SRTP_CS_NONE. */
 R_API RSRTPCipherSuite r_tls_server_get_dtls_srtp_profile (const RTLSServer * server);
 /** @brief Negotiated DTLS-SRTP MKI; @p size receives its byte length. */
 R_API const ruint8 * r_tls_server_get_dtls_srtp_mki (const RTLSServer * server, ruint8 * size);

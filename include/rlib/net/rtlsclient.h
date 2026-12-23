@@ -393,7 +393,7 @@ R_API RTLSVersion r_tls_client_get_version (const RTLSClient * client);
 R_API const RTLSCipherSuiteInfo * r_tls_client_get_cipher_suite (const RTLSClient * client);
 /** @brief The server's end-entity certificate (borrowed), or @c NULL. */
 R_API RCryptoCert * r_tls_client_get_peer_cert (const RTLSClient * client);
-/** @brief Negotiated DTLS-SRTP protection profile (for @ref r_srtp). */
+/** @brief Negotiated DTLS-SRTP protection profile (for @ref r_srtp), or @c R_SRTP_CS_NONE. */
 R_API RSRTPCipherSuite r_tls_client_get_dtls_srtp_profile (const RTLSClient * client);
 /**
  * @brief Negotiated ALPN protocol, or @c NULL if none was negotiated.
