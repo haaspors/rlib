@@ -3001,10 +3001,12 @@ r_test_tls_dtls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
   r_msg_digest_free (md);
 }
 
+static const rboolean r_test_dtls_resume_lost[] = { FALSE, TRUE };
+
 /* End-to-end DTLS resumption: a full DTLS handshake issues a ticket, then a
  * second server sharing the key store resumes from it through the abbreviated
  * handshake (exercises the DTLS record-header transcript fold). */
-RTEST_LOOP_F (rtlsserver, dtls_session_resume, RTEST_FAST, 0, 2)
+RTEST_LOOP_F (rtlsserver, dtls_session_resume, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_resume_lost))
 {
   RTLSParser parser = R_TLS_PARSER_INIT;
   RCryptoCipher * cipher = NULL;
@@ -3068,7 +3070,7 @@ RTEST_LOOP_F (rtlsserver, dtls_session_resume, RTEST_FAST, 0, 2)
   r_assert_cmpint (r_tls_server_start (srv2, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
 
-  r_test_tls_dtls_client_resume (srv2, fixture->prng, &fixture->qout, ms, ticket, ticketlen, __i == 1);
+  r_test_tls_dtls_client_resume (srv2, fixture->prng, &fixture->qout, ms, ticket, ticketlen, r_test_dtls_resume_lost[__i]);
   r_assert (fixture->hs_done);
   r_assert_cmphex (r_tls_server_get_version (srv2), ==, R_TLS_VERSION_DTLS_1_2);
 
