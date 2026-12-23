@@ -848,6 +848,41 @@ RTEST (revtcp, send_larger_than_socket_buffer, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* A peer which sends no more still gets all of a buffer it has begun to read. */
+RTEST (revtcp, send_after_peer_shutdown, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestRecvCount rc = { 0, FALSE };
+  RSocketStatus res;
+  ruint8 * in;
+  rsize got, n;
+  const rsize total = 8 * RTEST_BLOCKING_SEND_SIZE;
+
+  r_test_conn_init (&c);
+  r_assert_cmpptr ((in = r_malloc (total)), !=, NULL);
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, data_count_eos, &rc, NULL));
+  r_assert (r_ev_tcp_send_take (c.conn, r_malloc0 (total), total, NULL, NULL, NULL));
+  r_test_conn_run (&c, 4);
+  r_assert_cmpint (r_socket_shutdown (c.peer, FALSE, TRUE), ==, R_SOCKET_OK);
+  while (!rc.eos)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  r_assert (r_ev_tcp_close (c.conn, NULL, NULL, NULL));
+
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+  for (got = 0; ; got += n) {
+    while ((res = r_socket_receive (c.peer, in, total, &n)) == R_SOCKET_WOULD_BLOCK)
+      r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+    r_assert_cmpint (res, ==, R_SOCKET_OK);
+    if (n == 0)
+      break;
+  }
+  r_assert_cmpuint (got, ==, total);
+
+  r_free (in);
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+
 static void
 send_next (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
