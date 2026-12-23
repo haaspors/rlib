@@ -426,8 +426,9 @@ R_API RMemAllocator * r_mem_allocator_find            (const rchar * name) R_ATT
  *
  * @param allocator Allocator to register (must have a non-NULL
  *                  @c mem_type).
+ * @return @c TRUE on success, @c FALSE when out of memory.
  */
-R_API void            r_mem_allocator_register        (RMemAllocator * allocator);
+R_API rboolean        r_mem_allocator_register        (RMemAllocator * allocator);
 
 /* Abstract RMemAllocator functionality */
 
