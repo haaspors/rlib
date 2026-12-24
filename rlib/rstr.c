@@ -22,6 +22,7 @@
 
 #include <rlib/rmem.h>
 
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <ctype.h>
@@ -1151,7 +1152,17 @@ r_vasprintf (rchar ** str, const rchar * fmt, va_list args)
   }
 
 #if defined (HAVE_VASPRINTF)
-  ret = vasprintf (str, fmt, args);
+  {
+    rchar * tmp;
+
+    /* From the allocator of libc, which needn't be the one that r_free uses. */
+    if ((ret = vasprintf (&tmp, fmt, args)) >= 0) {
+      *str = r_memdup (tmp, (rsize) ret + 1);
+      free (tmp);
+    } else {
+      *str = NULL;
+    }
+  }
 #elif defined (HAVE_VSPRINTF)
   va_list args_copy;
   va_copy (args_copy, args);
@@ -1172,6 +1183,8 @@ r_vasprintf (rchar ** str, const rchar * fmt, va_list args)
         *str = NULL;
       }
     }
+  } else {
+    *str = NULL;
   }
 #else
 #pragma message ("r_vasprintf not implemented")
@@ -1180,7 +1193,7 @@ r_vasprintf (rchar ** str, const rchar * fmt, va_list args)
   *str = NULL;
   ret = 0;
 #endif
-  return ret;
+  return *str != NULL ? ret : -1;
 }
 
 rchar *
