@@ -290,7 +290,7 @@ r_http_header_next (const rchar ** pp, const rchar * end,
 /* TRUE if the message is HTTP/1.1. That is how the status line of a response
  * begins ("HTTP/1.1 200 OK"), and how the line of a request ends
  * ("GET / HTTP/1.1"). */
-static rboolean
+rboolean
 r_http_msg_is_http_1_1 (RHttpMsg * msg)
 {
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;

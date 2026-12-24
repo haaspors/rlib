@@ -80,6 +80,9 @@
  * request, which then has a @c Content-Length and no @c Transfer-Encoding. What
  * follows its last chunk (trailer fields) is dropped.
  *
+ * A client that asks before it sends a body, with @c Expect: @c 100-continue
+ * (RFC 9110 10.1.1), is told to go on unless the server refuses the request.
+ *
  * Built on the @ref r_http_proto wire codec.
  *
  * @{
