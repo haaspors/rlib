@@ -1184,6 +1184,8 @@ r_rsa_pkcs1v1_5_sign_msg_hash (const RCryptoKey * key, RPrng * prng,
     return R_CRYPTO_BUFFER_TOO_SMALL;
   if (r_rsa_oid_from_msg_digest (mdtype, oidbuf) == 0)
     return R_CRYPTO_HASH_FAILED;
+  if (R_UNLIKELY (hashsize != r_msg_digest_type_size (mdtype)))
+    return R_CRYPTO_INVAL;
 
   if ((di = r_rsa_pkcs1v1_5_digest_info (mdtype, hash, hashsize, &di_size)) == NULL)
     return R_CRYPTO_SIGN_FAILED;
@@ -1287,6 +1289,8 @@ r_rsa_pkcs1v1_5_verify_msg_with_hash (const RCryptoKey * key,
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (hashsize == 0 || hashsize != r_msg_digest_type_size (mdtype)))
+    return R_CRYPTO_INVAL;
 
   if (sigsize != r_rsa_modulus_size ((const RRsaPubKey *)key))
     return R_CRYPTO_VERIFY_FAILED;

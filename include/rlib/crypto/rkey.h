@@ -172,7 +172,8 @@ R_API RCryptoResult r_crypto_key_decrypt (const RCryptoKey * key, RPrng * prng,
  * encoded by @p mdtype (e.g. @c R_MSG_DIGEST_TYPE_SHA256) and
  * folded into the signature where the algorithm needs it (e.g.
  * RSA-PKCS#1 v1.5). EdDSA is "pure" and treats @p hash as the
- * full message regardless of @p mdtype.
+ * full message regardless of @p mdtype. With an RSA key the result is
+ * @c R_CRYPTO_INVAL if @p hashsize isn't that of @p mdtype.
  *
  * @note For DSA / ECDSA, @p prng supplies the per-signature secret
  * nonce; a predictable nonce leaks the private key, so it must be
