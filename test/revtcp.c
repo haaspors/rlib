@@ -936,6 +936,62 @@ RTEST (revtcp, abort_while_closing, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+typedef struct {
+  REvTCP * evtcp;
+  ruint closed;
+  ruint notified;
+} RTestCloseAgain;
+
+static void
+closed_once (rpointer data, REvIO * evio)
+{
+  (void) evio;
+  ((RTestCloseAgain *) data)->closed++;
+}
+
+static void
+close_notified (rpointer data)
+{
+  ((RTestCloseAgain *) data)->notified++;
+}
+
+static void
+send_and_close_again (rpointer data, REvLoop * loop)
+{
+  RTestCloseAgain * c = data;
+
+  if (c->closed > 0)
+    return;
+  r_assert (!r_ev_tcp_send_dup (c->evtcp, "late", 4, NULL, NULL, NULL));
+  r_assert (!r_ev_tcp_close (c->evtcp, NULL, NULL, NULL));
+  r_assert (r_ev_loop_add_callback (loop, FALSE, send_and_close_again, c, NULL));
+}
+
+/* From the first close until it is done, there is no sending nor another close. */
+RTEST (revtcp, close_again_until_closed, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestCloseAgain again = { NULL, 0, 0 };
+  ruint8 in[32];
+  rsize got = 0, n;
+
+  r_test_conn_init (&c);
+  again.evtcp = c.conn;
+  r_assert (r_ev_loop_add_callback (c.loop, FALSE, send_and_close_again, &again, NULL));
+  r_assert (r_ev_tcp_send_dup (c.conn, "last", 4, NULL, NULL, NULL));
+  r_assert (r_ev_tcp_close (c.conn, closed_once, &again, close_notified));
+  while (again.closed == 0)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  while (r_socket_receive (c.peer, in + got, sizeof (in) - got, &n) == R_SOCKET_OK && n > 0)
+    got += n;
+  r_assert_cmpmemsize (in, got, ==, "last", 4);
+
+  r_test_conn_clear (&c);
+  r_assert_cmpuint (again.closed, ==, 1);
+  r_assert_cmpuint (again.notified, ==, 1);
+}
+RTEST_END;
+
 static void
 send_next (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
