@@ -1394,7 +1394,7 @@ r_http_server_stop (RHttpServer * server, RHttpServerStop func,
     ctx->data = data;
     ctx->notify = notify;
 
-    ret = r_ptr_array_remove_all_full (server->listen,
+    r_ptr_array_remove_all_full (server->listen,
         r_http_server_tcp_close, ctx);
     ret = r_ptr_array_remove_all_full (server->clients,
         r_http_server_close_client_ctx, ctx);
@@ -1403,7 +1403,7 @@ r_http_server_stop (RHttpServer * server, RHttpServerStop func,
     ret = 0;
   }
 
-  R_LOG_INFO ("%p: Close %"RSIZE_FMT" sockets", server, ret);
+  R_LOG_INFO ("%p: Close %"RSIZE_FMT" client connections", server, ret);
   return ret;
 }
 

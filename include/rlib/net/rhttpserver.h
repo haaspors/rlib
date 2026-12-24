@@ -287,7 +287,7 @@ R_API RCryptoCert * r_http_server_get_peer_cert (RHttpServer * server,
 R_API RSocketAddress * r_http_server_get_local_address (RHttpServer * server);
 /**
  * @brief Stop the server; @p func fires once shutdown completes.
- * @return Number of sockets (listeners + client connections) being closed.
+ * @return Number of client connections being closed. The listeners aren't counted.
  */
 R_API rsize r_http_server_stop (RHttpServer * server, RHttpServerStop func,
     rpointer data, RDestroyNotify notify);
