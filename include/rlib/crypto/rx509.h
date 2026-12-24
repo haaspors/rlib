@@ -246,9 +246,10 @@ R_API rboolean r_crypto_x509_cert_has_policy (const RCryptoCert * cert, const rc
  * When @p host is an IPv4 / IPv6 literal it is matched against the
  * @c iPAddress @c SubjectAltName entries by octet; otherwise it is matched
  * against the @c dNSName entries, case-insensitively and honouring a single
- * leftmost-label @c * wildcard (which matches exactly one label). The
- * deprecated subject @c CN is intentionally not consulted, matching modern TLS
- * clients. Identity only -- this does not establish trust (see
+ * leftmost-label @c * wildcard (which matches exactly one label). A dot at the
+ * end of @p host, as a fully qualified name may have (RFC 3986 3.2.2), makes no
+ * difference. The deprecated subject @c CN is intentionally not consulted,
+ * matching modern TLS clients. Identity only -- this does not establish trust (see
  * @ref r_trust_store_verify).
  *
  * @return @c TRUE if a SubjectAltName matches @p host.

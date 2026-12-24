@@ -1787,6 +1787,7 @@ RTEST_END;
 
 static const struct { const rchar * vhost, * uri; RHttpClientResult result; } r_test_https_names[] = {
   { "localhost", "https://localhost/", R_HTTP_CLIENT_OK },
+  { "localhost", "https://localhost./", R_HTTP_CLIENT_OK },
   { "127.0.0.1", "https://127.0.0.1/", R_HTTP_CLIENT_TLS_FAILED },
   { "elsewhere.invalid", "https://localhost/", R_HTTP_CLIENT_TLS_FAILED },
 };

@@ -1637,16 +1637,17 @@ r_crypto_x509_cert_has_policy (const RCryptoCert * cert, const rchar * policy)
  * case-insensitive, with a single leftmost-label '*' wildcard that matches
  * exactly one label and never spans a dot. */
 static rboolean
-r_x509_host_match_dns (const rchar * host, const rchar * pattern)
+r_x509_host_match_dns (const rchar * host, rsize size, const rchar * pattern)
 {
-  if (r_strcasecmp (host, pattern) == 0)
+  if (r_strcasecmp_size (host, size, pattern, -1) == 0)
     return TRUE;
 
   if (pattern[0] == '*' && pattern[1] == '.') {
     const rchar * hdot = r_strchr (host, '.');
     /* host's first label must be non-empty and the remainder must equal the
      * pattern's suffix (the part from the dot after '*'). */
-    if (hdot != NULL && hdot != host && r_strcasecmp (hdot, pattern + 1) == 0)
+    if (hdot != NULL && hdot != host &&
+        r_strcasecmp_size (hdot, size - (rsize)(hdot - host), pattern + 1, -1) == 0)
       return TRUE;
   }
 
@@ -1659,7 +1660,7 @@ r_crypto_x509_host_match_dns (const rchar * host, const rchar * pattern)
   if (R_UNLIKELY (host == NULL || pattern == NULL ||
         *host == '\0' || *pattern == '\0'))
     return FALSE;
-  return r_x509_host_match_dns (host, pattern);
+  return r_x509_host_match_dns (host, r_strlen (host), pattern);
 }
 
 /* Render @host as raw IP octets if it is an IPv4/IPv6 literal; returns the
@@ -1688,10 +1689,16 @@ rboolean
 r_crypto_x509_cert_verify_host (const RCryptoCert * cert, const rchar * host)
 {
   ruint8 wantip[16];
-  rsize wantlen, i, n;
+  rsize wantlen, hostlen, i, n;
 
   if (R_UNLIKELY (cert == NULL || host == NULL || *host == '\0'))
     return FALSE;
+
+  /* A dot at the end only says that the name is complete (RFC 3986 3.2.2); a
+   * dNSName never has it. */
+  hostlen = r_strlen (host);
+  if (hostlen > 1 && host[hostlen - 1] == '.')
+    hostlen--;
 
   n = r_crypto_x509_cert_subject_alt_name_count (cert);
   wantlen = r_x509_host_ip_octets (host, wantip);
@@ -1717,7 +1724,7 @@ r_crypto_x509_cert_verify_host (const RCryptoCert * cert, const rchar * host)
          * shorter than the attested bytes, so "good.example.com\0.evil" must
          * not be allowed to match "good.example.com". */
         if (dns != NULL && r_strlen (dns) == gn->rawsize &&
-            r_x509_host_match_dns (host, dns))
+            r_x509_host_match_dns (host, hostlen, dns))
           return TRUE;
       }
     }
