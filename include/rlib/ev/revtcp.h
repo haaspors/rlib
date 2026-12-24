@@ -167,6 +167,20 @@ R_API RSocketStatus r_ev_tcp_listen (REvTCP * evtcp, ruint8 backlog,
 /**
  * @brief Start receiving; @p alloc provides each buffer, @p recv
  * delivers the bytes read.
+ *
+ * Connect the socket first. A connection that was lost since may be found out
+ * here or later depending on the platform; in the latter case the callbacks
+ * report it, so handle both.
+ *
+ * @param evtcp       the connection to receive from.
+ * @param alloc       provides the buffers; @c NULL for a default.
+ * @param recv        called with the data, see @ref REvTCPBufferFunc.
+ * @param data        user data passed to @p alloc and @p recv.
+ * @param datanotify  invoked on @p data once it is no longer used; may be
+ *                    @c NULL.
+ * @return @c FALSE if nothing was started, because @p recv is @c NULL, the
+ *         connection is closed, it is receiving already, or it can't be
+ *         watched. @p datanotify isn't called then.
  */
 R_API rboolean r_ev_tcp_recv_start (REvTCP * evtcp,
     REvTCPBufferAllocFunc alloc, REvTCPBufferFunc recv,
@@ -199,7 +213,21 @@ R_API void r_ev_tcp_set_error_handler (REvTCP * evtcp,
     REvTCPErrorFunc error, rpointer data, RDestroyNotify datanotify);
 /** @brief Send @p buf without a completion callback. */
 #define r_ev_tcp_send_and_forget(evtcp, buf) r_ev_tcp_send (evtcp, buf, NULL, NULL, NULL)
-/** @brief Send @p buf; @p done fires when the write completes. */
+/**
+ * @brief Send @p buf, after what is queued already.
+ *
+ * @param evtcp       the connection to send on.
+ * @param buf         the data; a reference is kept until it is sent.
+ * @param done        fires when all of @p buf is written; may be @c NULL.
+ * @param data        user data passed to @p done.
+ * @param datanotify  invoked on @p data after @p done, or when the buffer is
+ *                    dropped because it can't be sent; may be @c NULL.
+ * @return @c TRUE if @p buf was queued. A send that fails after that is
+ *         reported to the handler set with @ref r_ev_tcp_set_error_handler.
+ *         @c FALSE if the connection is closed or being closed, or without
+ *         memory for it; when closed, neither @p done nor @p datanotify is
+ *         called.
+ */
 R_API rboolean r_ev_tcp_send (REvTCP * evtcp, RBuffer * buf,
     REvTCPBufferFunc done, rpointer data, RDestroyNotify datanotify);
 /** @brief Send @p size bytes from @p buffer, taking ownership of it. */
