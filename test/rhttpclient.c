@@ -2186,6 +2186,184 @@ RTEST_LOOP (rhttpclient, https_keepalive_policy, RTEST_FAST | RTEST_SYSTEM, 0, R
 }
 RTEST_END;
 
+typedef struct {
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  REvLoop * loop;
+  rchar * subject;      /* of the client's certificate at the last request, or NULL */
+  rauint done;
+} RTestHttpMtlsServer;
+
+static RHttpResponse *
+r_test_http_mtls_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
+    RHttpServer * server)
+{
+  RTestHttpMtlsServer * s = data;
+  RCryptoCert * peer = r_http_server_get_peer_cert (server, req);
+  (void) addr;
+
+  r_free (s->subject);
+  s->subject = peer != NULL ? r_strdup (r_crypto_x509_cert_subject (peer)) : NULL;
+  return r_http_response_new (req, R_HTTP_STATUS_OK, NULL, NULL, NULL);
+}
+
+static void
+r_test_http_mtls_server_start (RTestHttpMtlsServer * s, REvLoop * loop, RTLSClientCertMode mode)
+{
+  RTrustStore * store;
+
+  r_memclear (s, sizeof (*s));
+  s->loop = loop;
+  r_assert_cmpptr ((s->srv = r_test_https_pki_server (loop, &s->addr)), !=, NULL);
+  r_assert (r_http_server_set_handler (s->srv, "/cert", -1, r_test_http_mtls_handler, s, NULL));
+  r_assert_cmpptr ((store = r_trust_store_new_certs ()), !=, NULL);
+  r_assert_cmpint (r_trust_store_add_pem (store, rtest_root_pem, -1), ==, 1);
+  r_http_server_set_client_trust_store (s->srv, store);
+  r_trust_store_unref (store);
+  r_http_server_set_client_cert_mode (s->srv, mode);
+}
+
+typedef struct { const rchar * cert, * key; } RTestHttpCert;
+#define R_TEST_HTTP_CERT_CLIENT   { rtest_leaf_clientauth_pem, rtest_leaf_clientauth_key_pem }
+#define R_TEST_HTTP_CERT_SERVER   { rtest_leaf_root_pem, rtest_leaf_root_key_pem }
+#define R_TEST_HTTP_CERT_NONE     { NULL, NULL }
+
+static void
+r_test_http_cert_load (const RTestHttpCert * c, RCryptoCert ** cert, RCryptoKey ** pk)
+{
+  *cert = NULL;
+  *pk = NULL;
+  if (c->cert != NULL) {
+    r_assert_cmpptr ((*cert = r_pem_parse_cert_from_data (c->cert, -1)), !=, NULL);
+    r_assert_cmpptr ((*pk = r_pem_parse_key_from_data (c->key, -1, NULL, 0)), !=, NULL);
+  }
+}
+
+/* One request with the first certificate, and one with the second on the same client. */
+static const struct {
+  RTLSClientCertMode mode;
+  struct {
+    RTestHttpCert cert;
+    RHttpClientResult result;
+    const rchar * subject;
+  } step[2];
+} r_test_https_client_certs[] = {
+  { R_TLS_CLIENT_CERT_MODE_NONE, {
+      { R_TEST_HTTP_CERT_CLIENT, R_HTTP_CLIENT_OK, NULL },
+      { R_TEST_HTTP_CERT_NONE, R_HTTP_CLIENT_OK, NULL } } },
+  { R_TLS_CLIENT_CERT_MODE_REQUEST, {
+      { R_TEST_HTTP_CERT_CLIENT, R_HTTP_CLIENT_OK, "CN=rlib Test Client" },
+      { R_TEST_HTTP_CERT_NONE, R_HTTP_CLIENT_OK, NULL } } },
+  { R_TLS_CLIENT_CERT_MODE_REQUEST, {
+      { R_TEST_HTTP_CERT_NONE, R_HTTP_CLIENT_OK, NULL },
+      { R_TEST_HTTP_CERT_CLIENT, R_HTTP_CLIENT_OK, "CN=rlib Test Client" } } },
+  { R_TLS_CLIENT_CERT_MODE_REQUIRE, {
+      { R_TEST_HTTP_CERT_CLIENT, R_HTTP_CLIENT_OK, "CN=rlib Test Client" },
+      { R_TEST_HTTP_CERT_NONE, R_HTTP_CLIENT_TLS_FAILED, NULL } } },
+  { R_TLS_CLIENT_CERT_MODE_REQUIRE, {
+      { R_TEST_HTTP_CERT_SERVER, R_HTTP_CLIENT_TLS_FAILED, NULL },
+      { R_TEST_HTTP_CERT_CLIENT, R_HTTP_CLIENT_OK, "CN=rlib Test Client" } } },
+};
+
+RTEST_LOOP (rhttpclient, https_client_cert, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_client_certs))
+{
+  RTestHttpMtlsServer s;
+  REvLoop * loop;
+  RClock * clock;
+  RHttpClient * client;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  rsize i;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_clock_unref (clock);
+
+  r_test_http_mtls_server_start (&s, loop, r_test_https_client_certs[__i].mode);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+
+  for (i = 0; i < R_N_ELEMENTS (r_test_https_client_certs[__i].step); i++) {
+    r_test_http_cert_load (&r_test_https_client_certs[__i].step[i].cert, &cert, &pk);
+    r_assert (r_http_client_set_cert (client, cert, pk));
+    if (cert != NULL) {
+      /* One without the other changes nothing. */
+      r_assert (!r_http_client_set_cert (client, cert, NULL));
+      r_assert (!r_http_client_set_cert (client, NULL, pk));
+      r_crypto_cert_unref (cert);
+      r_crypto_key_unref (pk);
+    }
+
+    r_free (s.subject);
+    s.subject = NULL;
+    r_assert_cmpint (r_test_https_get (loop, client, "https://127.0.0.1/cert", s.addr),
+        ==, r_test_https_client_certs[__i].step[i].result);
+    r_assert_cmpstr (s.subject, ==, r_test_https_client_certs[__i].step[i].subject);
+  }
+
+  r_free (s.subject);
+  r_socket_address_unref (s.addr);
+  r_test_http_client_teardown (loop, client, s.srv);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+static rpointer
+r_test_http_mtls_server_run (rpointer data)
+{
+  RTestHttpMtlsServer * s = data;
+
+  while (!r_atomic_uint_load (&s->done)) {
+    r_ev_loop_run (s->loop, R_EV_LOOP_RUN_NOWAIT);
+    r_thread_usleep (500);
+  }
+  r_test_http_client_teardown (s->loop, NULL, s->srv);
+  return NULL;
+}
+
+RTEST (rhttpclientsync, https_client_cert, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const RTestHttpCert client_cert = R_TEST_HTTP_CERT_CLIENT;
+  RTestHttpMtlsServer s;
+  REvLoop * loop;
+  RThread * thread;
+  RHttpClientSync * sync;
+  RHttpClientResult result;
+  RHttpRequest * req;
+  RHttpResponse * res;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_test_http_mtls_server_start (&s, loop, R_TLS_CLIENT_CERT_MODE_REQUIRE);
+  r_assert_cmpptr ((thread = r_thread_new (NULL, r_test_http_mtls_server_run, &s)), !=, NULL);
+
+  r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
+  r_http_client_sync_set_insecure (sync, TRUE);
+  r_test_http_cert_load (&client_cert, &cert, &pk);
+  r_assert (!r_http_client_sync_set_cert (sync, cert, NULL));
+  r_assert (r_http_client_sync_set_cert (sync, cert, pk));
+  r_crypto_cert_unref (cert);
+  r_crypto_key_unref (pk);
+
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "https://127.0.0.1/cert", NULL, NULL)), !=, NULL);
+  res = r_http_client_sync_request_to_addr (sync, req, s.addr, &result);
+  r_assert_cmpint (result, ==, R_HTTP_CLIENT_OK);
+  r_http_response_unref (res);
+  r_http_request_unref (req);
+  r_http_client_sync_unref (sync);
+
+  r_atomic_uint_store (&s.done, TRUE);
+  r_thread_join (thread);
+  r_thread_unref (thread);
+  r_assert_cmpstr (s.subject, ==, "CN=rlib Test Client");
+
+  r_free (s.subject);
+  r_socket_address_unref (s.addr);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* A TLS server that answers every request with the same text and notes whether the
  * client ended the session or just went away. */
 typedef struct {

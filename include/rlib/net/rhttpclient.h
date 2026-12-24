@@ -35,6 +35,8 @@
 #include <rlib/ev/revloop.h>
 
 #include <rlib/net/rsocketaddress.h>
+#include <rlib/crypto/rcert.h>
+#include <rlib/crypto/rkey.h>
 #include <rlib/crypto/rtruststore.h>
 
 /**
@@ -70,7 +72,8 @@
  * (@ref r_crypto_x509_cert_verify_host). With no trust store configured an
  * HTTPS request fails closed; @ref r_http_client_set_insecure deliberately
  * disables verification (encrypted but unauthenticated) for testing or
- * self-signed peers.
+ * self-signed peers. For a server that authenticates its clients too, set a
+ * certificate with @ref r_http_client_set_cert.
  *
  * @{
  */
@@ -156,6 +159,25 @@ R_API void r_http_client_set_trust_store (RHttpClient * client, RTrustStore * st
 R_API void r_http_client_set_insecure (RHttpClient * client, rboolean insecure);
 /** @brief Whether certificate verification is disabled (see @ref r_http_client_set_insecure). */
 R_API rboolean r_http_client_get_insecure (RHttpClient * client);
+/**
+ * @brief Set the certificate and private key that identify the client to HTTPS
+ * servers (mutual TLS).
+ *
+ * They are only used with a server that asks for a certificate, but with any one
+ * that does. Without a certificate such a server is told that there is none, and
+ * decides itself whether it goes on. If it refuses, the request fails with
+ * @ref R_HTTP_CLIENT_TLS_FAILED. Requests made after a change do not reuse a
+ * connection from before it.
+ *
+ * @param client  The client.
+ * @param cert    The certificate (referenced), or @c NULL for none. It is sent
+ *                without those of its issuers.
+ * @param privkey The private key of @p cert (referenced), or @c NULL if @p cert is.
+ *                See @ref r_tls_client_set_cert for the types that can be used.
+ * @return @c FALSE, with nothing changed, if only one of the two is @c NULL.
+ */
+R_API rboolean r_http_client_set_cert (RHttpClient * client,
+    RCryptoCert * cert, RCryptoKey * privkey);
 
 /**
  * @brief Asynchronously send @p req to @p addr and deliver the response.
@@ -235,6 +257,9 @@ R_API RClockTimeDiff r_http_client_sync_get_idle_timeout (RHttpClientSync * clie
 R_API void r_http_client_sync_set_trust_store (RHttpClientSync * client, RTrustStore * store);
 /** @brief @ref r_http_client_set_insecure on the underlying client. */
 R_API void r_http_client_sync_set_insecure (RHttpClientSync * client, rboolean insecure);
+/** @brief @ref r_http_client_set_cert on the underlying client. */
+R_API rboolean r_http_client_sync_set_cert (RHttpClientSync * client,
+    RCryptoCert * cert, RCryptoKey * privkey);
 
 /**
  * @brief Send @p req to @p addr and block until the response arrives.

@@ -58,7 +58,9 @@ struct RHttpClient {
   RPrng * prng;         /* lazily created on the first HTTPS request */
   RTrustStore * trust;  /* anchors/pins for HTTPS server verification */
   rboolean insecure;    /* skip certificate verification (opt-in) */
-  ruint policy;         /* counts the changes of the two above */
+  RCryptoCert * cert;   /* for servers that ask for one, or NULL */
+  RCryptoKey * privkey;
+  ruint policy;         /* counts the changes of the four above */
 };
 
 struct RHttpClientReqCtx {
@@ -505,6 +507,8 @@ r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr,
       r_http_client_conn_unref (conn);
       return NULL;
     }
+    if (client->cert != NULL)
+      r_tls_client_set_cert (conn->tls, client->cert, client->privkey);
     r_http_client_conn_set_server_name (conn);
   }
   r_ev_tcp_set_error_handler (conn->evtcp, r_http_client_conn_error, conn, NULL);
@@ -1053,6 +1057,10 @@ r_http_client_free (RHttpClient * client)
     r_prng_unref (client->prng);
   if (client->trust != NULL)
     r_trust_store_unref (client->trust);
+  if (client->cert != NULL) {
+    r_crypto_cert_unref (client->cert);
+    r_crypto_key_unref (client->privkey);
+  }
   r_ev_loop_unref (client->loop);
   r_free (client);
 }
@@ -1077,6 +1085,8 @@ r_http_client_new (REvLoop * loop)
     ret->prng = NULL;
     ret->trust = NULL;
     ret->insecure = FALSE;
+    ret->cert = NULL;
+    ret->privkey = NULL;
     ret->policy = 0;
 
     R_LOG_INFO ("New HTTP client %p", ret);
@@ -1137,6 +1147,27 @@ rboolean
 r_http_client_get_insecure (RHttpClient * client)
 {
   return client != NULL ? client->insecure : FALSE;
+}
+
+rboolean
+r_http_client_set_cert (RHttpClient * client, RCryptoCert * cert, RCryptoKey * privkey)
+{
+  if (R_UNLIKELY (client == NULL)) return FALSE;
+  if (R_UNLIKELY ((cert == NULL) != (privkey == NULL))) return FALSE;
+
+  if (client->cert != cert || client->privkey != privkey)
+    client->policy++;
+  if (cert != NULL) {
+    r_crypto_cert_ref (cert);
+    r_crypto_key_ref (privkey);
+  }
+  if (client->cert != NULL) {
+    r_crypto_cert_unref (client->cert);
+    r_crypto_key_unref (client->privkey);
+  }
+  client->cert = cert;
+  client->privkey = privkey;
+  return TRUE;
 }
 
 
@@ -1233,6 +1264,12 @@ r_http_client_sync_set_insecure (RHttpClientSync * sync, rboolean insecure)
 {
   if (R_UNLIKELY (sync == NULL)) return;
   r_http_client_set_insecure (sync->client, insecure);
+}
+
+rboolean
+r_http_client_sync_set_cert (RHttpClientSync * sync, RCryptoCert * cert, RCryptoKey * privkey)
+{
+  return sync != NULL ? r_http_client_set_cert (sync->client, cert, privkey) : FALSE;
 }
 
 static void
