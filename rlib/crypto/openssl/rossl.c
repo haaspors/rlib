@@ -123,6 +123,22 @@ r_ossl_keyexch_available (const rchar * type, const rchar * exch)
 }
 
 rboolean
+r_ossl_signature_available (const rchar * name)
+{
+  EVP_KEYMGMT * keymgmt;
+  EVP_SIGNATURE * sig = NULL;
+  rboolean ok;
+
+  ERR_set_mark ();
+  ok = (keymgmt = EVP_KEYMGMT_fetch (NULL, name, NULL)) != NULL &&
+    (sig = EVP_SIGNATURE_fetch (NULL, name, NULL)) != NULL;
+  EVP_SIGNATURE_free (sig);
+  EVP_KEYMGMT_free (keymgmt);
+  r_ossl_err_discard ();
+  return ok;
+}
+
+rboolean
 r_ossl_raw_keygen (const rchar * type, ruint8 * priv, rsize size)
 {
   EVP_PKEY * pkey;

@@ -266,6 +266,7 @@ typedef struct {
       ruint8 * sig);
   RCryptoResult (*verify) (rconstpointer state, const ruint8 * msg, rsize size,
       const ruint8 * sig);
+  rboolean (*available) (void);     /* NULL for a backend that always can */
 } REdDsaOps;
 
 #ifdef R_CRYPTO_BACKEND_OPENSSL

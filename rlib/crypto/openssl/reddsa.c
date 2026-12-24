@@ -155,11 +155,16 @@ r_ossl_##n##_verify (rconstpointer state, const ruint8 * msg, rsize size,     \
 {                                                                             \
   return r_ossl_eddsa_verify (&r_ossl_##n##_algo, state, msg, size, sig);     \
 }                                                                             \
+static rboolean                                                               \
+r_ossl_##n##_available (void)                                                 \
+{                                                                             \
+  return r_ossl_signature_available (r_ossl_##n##_algo.name);                 \
+}                                                                             \
 static const REdDsaOps r_ossl_##n = {                                         \
   { sizeof (ROsslEdDsa), r_ossl_eddsa_clear },                                \
   r_ossl_##n##_generate,                                                      \
   r_ossl_##n##_setup_public, r_ossl_##n##_setup_private,                      \
-  r_ossl_##n##_sign, r_ossl_##n##_verify,                                     \
+  r_ossl_##n##_sign, r_ossl_##n##_verify, r_ossl_##n##_available,             \
 };                                                                            \
 const REdDsaOps *                                                             \
 r_##n##_openssl_ops (void)                                                    \

@@ -99,6 +99,24 @@ r_eddsa_ops (const REdDsaParams * params)
 #endif
 }
 
+static rboolean
+r_eddsa_is_available (const REdDsaOps * ops)
+{
+  return ops->available == NULL || ops->available ();
+}
+
+rboolean
+r_ed25519_is_available (void)
+{
+  return r_eddsa_is_available (r_eddsa_ops (&g_ed25519));
+}
+
+rboolean
+r_ed448_is_available (void)
+{
+  return r_eddsa_is_available (r_eddsa_ops (&g_ed448));
+}
+
 /* RFC 8032 requires S < L. S is little-endian and may be longer than L. */
 static rboolean
 r_eddsa_s_is_canonical (const REdDsaParams * params, const ruint8 * s)

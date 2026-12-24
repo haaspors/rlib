@@ -1293,7 +1293,8 @@ r_tls_server_write_cert_req (RTLSServer * server)
 {
   static const ruint8 certtypes[] = {
     R_TLS_CLIENT_CERT_TYPE_ECDSA_SIGN, R_TLS_CLIENT_CERT_TYPE_RSA_SIGN };
-  static const RTLSSignatureScheme schemes[] = { R_TLS_SIGN_SCHEMES };
+  RTLSSignatureScheme schemes[R_TLS_SIGN_SCHEMES_MAX];
+  ruint16 nschemes = r_tls_sign_schemes (FALSE, schemes);
   RBuffer * buf;
   RTLSError ret;
   RMemMapInfo info;
@@ -1314,7 +1315,7 @@ r_tls_server_write_cert_req (RTLSServer * server)
 
     /* cert-type count(1) + types + sig-scheme len(2) + schemes + CA len(2) */
     bodylen = 1 + R_N_ELEMENTS (certtypes) +
-        2 + R_N_ELEMENTS (schemes) * sizeof (ruint16) + 2;
+        2 + nschemes * sizeof (ruint16) + 2;
     if (r_tls_version_is_dtls (server->version)) {
       ret = r_dtls_write_handshake (info.data, info.size, &hssize,
           server->version, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, (ruint16)bodylen,
@@ -1328,7 +1329,7 @@ r_tls_server_write_cert_req (RTLSServer * server)
     if (ret == R_TLS_ERROR_OK &&
         (ret = r_tls_write_hs_certificate_request (info.data + hssize,
             info.size - hssize, &bodylen, certtypes, R_N_ELEMENTS (certtypes),
-            schemes, R_N_ELEMENTS (schemes), NULL, 0)) == R_TLS_ERROR_OK) {
+            schemes, nschemes, NULL, 0)) == R_TLS_ERROR_OK) {
       r_tls_server_hs_fold (server, info.data + hdrsize,
           (hssize + bodylen) - hdrsize);
       r_buffer_unmap (buf, &info);
@@ -4282,8 +4283,6 @@ r_tls_server_recv_key_update13 (RTLSServer * server, const RTLSParser * parser)
   return R_TLS_ERROR_OK;
 }
 
-static const RTLSSignatureScheme r_tls_server_auth13_schemes[] = { R_TLS_SIGN_SCHEMES13 };
-
 /* Send a CertificateRequest (RFC 8446 4.3.2). A post-handshake one (4.6.2) has a fresh
  * certificate_request_context of @ctxlen bytes, which binds the client's answer to it.
  * In the handshake that is empty. */
@@ -4291,6 +4290,8 @@ static RTLSError
 r_tls_server_send_certificate_request13 (RTLSServer * server, ruint8 ctxlen)
 {
   ruint8 body[1 + sizeof (server->auth13_ctx) + 64];
+  RTLSSignatureScheme schemes[R_TLS_SIGN_SCHEMES_MAX];
+  ruint16 nschemes = r_tls_sign_schemes (TRUE, schemes);
   rsize bodylen = 0;
   RTLSError ret;
 
@@ -4299,8 +4300,7 @@ r_tls_server_send_certificate_request13 (RTLSServer * server, ruint8 ctxlen)
   server->auth13_ctxlen = ctxlen;
 
   if ((ret = r_tls_write_hs_certificate_request13 (body, sizeof (body), &bodylen,
-          server->auth13_ctx, ctxlen, r_tls_server_auth13_schemes,
-          R_N_ELEMENTS (r_tls_server_auth13_schemes))) != R_TLS_ERROR_OK ||
+          server->auth13_ctx, ctxlen, schemes, nschemes)) != R_TLS_ERROR_OK ||
       (ret = r_tls_server_send_hs13 (server,
           R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, body, bodylen)) != R_TLS_ERROR_OK)
     return ret;

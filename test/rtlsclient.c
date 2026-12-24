@@ -1242,6 +1242,8 @@ typedef struct {
   ruint ngroups;
   RTLSSupportedGroup share;     /* the one group with a key_share, or 0 */
   ruint16 sharelen;
+  RTLSSignatureScheme schemes[16];
+  ruint nschemes;
   rboolean psk, early_data;
 } RTestTlsOffer;
 
@@ -1275,6 +1277,11 @@ r_test_tls_client_offer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTestTlsOf
       r_assert_cmpuint (offer->ngroups, <=, R_N_ELEMENTS (offer->groups));
       for (i = 0; i < offer->ngroups; i++)
         offer->groups[i] = r_tls_hello_ext_supported_group (&ext, i);
+    } else if (ext.type == R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS) {
+      offer->nschemes = r_tls_hello_ext_sign_scheme_count (&ext);
+      r_assert_cmpuint (offer->nschemes, <=, R_N_ELEMENTS (offer->schemes));
+      for (i = 0; i < offer->nschemes; i++)
+        offer->schemes[i] = r_tls_hello_ext_sign_scheme (&ext, i);
     } else if (ext.type == R_TLS_EXT_TYPE_KEY_SHARE) {
       r_assert_cmpint (r_tls_hello_ext_key_share_first (&ext, &entry), ==, R_TLS_ERROR_OK);
       offer->share = entry.group;
@@ -1479,6 +1486,42 @@ RTEST_LOOP_F (rtlsclient, offer_without_ecdh_and_dh, RTEST_FAST, 0, R_N_ELEMENTS
   r_assert_cmphex (offer.groups[1], ==, R_TLS_SUPPORTED_GROUP_X448);
 
   r_test_tls_loopback_done (fixture, version);
+  r_test_ossl_leave_out (NULL);
+}
+RTEST_END;
+
+/* No one is asked for a signature that OpenSSL can't check. The client gets by without a
+ * certificate then, instead of signing with a key that the server has no use for. */
+RTEST_LOOP_F (rtlsclient, signatures_follow_openssl, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions))
+{
+  static const rchar * const names[] = { "ED25519", "ED448", NULL };
+  RTLSVersion version = r_test_tls_versions[__i];
+  RTestTlsOffer all, offer;
+  RTLSClient * client;
+  ruint i, n = 0;
+
+  r_assert_cmpptr ((client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_client_start (client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_offer (fixture, &all);
+  r_tls_client_unref (client);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+
+  r_test_tls_set_client_cert (fixture, testcertpem_ed25519, testpkpem_ed25519);
+  r_test_ossl_leave_out (names);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUEST), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_offer (fixture, &offer);
+  for (i = 0; i < all.nschemes; i++) {
+    if (all.schemes[i] != R_TLS_SIGN_SCHEME_ED25519 && all.schemes[i] != R_TLS_SIGN_SCHEME_ED448)
+      r_assert_cmphex (offer.schemes[n++], ==, all.schemes[i]);
+  }
+  r_assert_cmpuint (offer.nschemes, ==, n);
+  r_assert_cmpuint (n, ==, all.nschemes - 2);
+
+  r_test_tls_loopback_done (fixture, version);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), ==, NULL);
   r_test_ossl_leave_out (NULL);
 }
 RTEST_END;

@@ -340,6 +340,7 @@ static const REdDsaOps r_ed448_builtin = {
   r_ed448_builtin_setup_private,
   r_ed448_builtin_sign,
   r_ed448_builtin_verify,
+  NULL,
 };
 
 const REdDsaOps *
