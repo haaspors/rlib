@@ -969,7 +969,8 @@ r_ev_tcp_listen_cb (rpointer data, REvIOEvents events, REvIO * evio)
 
   (void) events;
 
-  while ((newtcp = r_ev_tcp_accept (ltcp, &res)) != NULL) {
+  /* No listen_iocb_ctx means closed by the callback. */
+  while (ltcp->listen_iocb_ctx != NULL && (newtcp = r_ev_tcp_accept (ltcp, &res)) != NULL) {
     R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT" accept "R_EV_IO_FORMAT,
         evio->loop, R_EV_IO_ARGS (evio), R_EV_IO_ARGS (newtcp));
     ltcp->connection (data, newtcp, ltcp);
