@@ -109,6 +109,7 @@ typedef struct {
   rboolean begun;       /* there is a part of a request; as of when @timer was set */
 
   rboolean head;        /* asks for the headers only */
+  rboolean expect;      /* the client waits for a word before it sends the body */
   rboolean keepalive;
 } RHttpClientCtx;
 
@@ -246,6 +247,16 @@ r_http_client_ctx_send (RHttpClientCtx * ctx, RBuffer * buf)
   return TRUE;
 }
 
+/* As it goes on the wire. */
+static rboolean
+r_http_client_ctx_send_buffer (RHttpClientCtx * ctx, RBuffer * buf)
+{
+  /* With TLS the records go out through r_http_client_ctx_tls_out. */
+  if (ctx->tls != NULL)
+    return r_tls_server_send_appdata (ctx->tls, buf) && ctx->unsent > 0;
+  return r_http_client_ctx_send (ctx, buf);
+}
+
 /* The response as it goes on the wire, framed for a connection that stays open. */
 static RBuffer *
 r_http_client_ctx_create_response_buffer (RHttpClientCtx * ctx, RHttpResponse * res)
@@ -299,11 +310,7 @@ r_http_client_ctx_send_response (RHttpClientCtx * ctx, RHttpResponse * res)
       ctx->server, buf, R_EV_IO_ARGS (ctx->evtcp), ctx->keepalive ? "keepalive" : "close");
   R_LOG_BUF_DUMP (R_LOG_LEVEL_TRACE, buf);
 
-  /* With TLS the records go out through r_http_client_ctx_tls_out. */
-  if (ctx->tls != NULL)
-    ret = r_tls_server_send_appdata (ctx->tls, buf) && ctx->unsent > 0;
-  else
-    ret = r_http_client_ctx_send (ctx, buf);
+  ret = r_http_client_ctx_send_buffer (ctx, buf);
   r_buffer_unref (buf);
 
   return ret;
@@ -445,6 +452,20 @@ r_http_client_ctx_skip_empty_lines (RHttpClientCtx * ctx)
   }
 }
 
+/* The request is one to go on with, and the rest of it has to come (RFC 9110 10.1.1). */
+static void
+r_http_client_ctx_continue (RHttpClientCtx * ctx)
+{
+  static const rchar interim[] = "HTTP/1.1 100 Continue\r\n\r\n";
+  RBuffer * buf;
+
+  if (ctx->expect && (buf = r_buffer_new_dup (interim, sizeof (interim) - 1)) != NULL) {
+    r_http_client_ctx_send_buffer (ctx, buf);
+    r_buffer_unref (buf);
+  }
+  ctx->expect = FALSE;
+}
+
 /* Take what there is of a chunked body off what was received. FALSE if the request is
  * to wait for more, or refused. */
 static rboolean
@@ -460,8 +481,10 @@ r_http_client_ctx_parse_chunks (RHttpClientCtx * ctx)
     r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_PAYLOAD_TOO_LARGE);
     return FALSE;
   }
-  if (err == R_HTTP_BUF_TOO_SMALL)
+  if (err == R_HTTP_BUF_TOO_SMALL) {
+    r_http_client_ctx_continue (ctx);
     return FALSE;
+  }
   if (err != R_HTTP_OK || (body = r_http_chunk_decoder_finish (dec)) == NULL) {
     r_http_client_ctx_refuse (ctx, err == R_HTTP_DECODE_ERROR ?
         R_HTTP_STATUS_BAD_REQUEST : R_HTTP_STATUS_INTERNAL_SERVER_ERROR);
@@ -513,6 +536,10 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
      * explicit keep-alive persists, and HTTP/1.1 persists by default. */
     ctx->keepalive = r_http_request_is_keepalive (ctx->req);
     ctx->head = r_http_request_get_method (ctx->req) == R_HTTP_METHOD_HEAD;
+    /* It doesn't wait if some of the body is here already. */
+    ctx->expect = (ctx->inbuf == NULL || r_buffer_get_size (ctx->inbuf) == 0) &&
+        r_http_msg_is_http_1_1 ((RHttpMsg *) ctx->req) &&
+        r_http_request_has_header_of_value (ctx->req, "Expect", -1, "100-continue", -1);
 
     R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" request created %p [%s] waiting for body size %"RSSIZE_FMT,
         ctx->server, R_EV_IO_ARGS (ctx->evtcp), ctx->req, ctx->keepalive ? "keepalive" : "close", ctx->bodysize);
@@ -536,8 +563,10 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
     rsize cur = ctx->inbuf != NULL ? r_buffer_get_size (ctx->inbuf) : 0;
     RBuffer * body, * rest;
 
-    if (cur < (rsize) ctx->bodysize)
+    if (cur < (rsize) ctx->bodysize) {
+      r_http_client_ctx_continue (ctx);
       return;
+    }
     if (cur == (rsize) ctx->bodysize) {
       body = ctx->inbuf;
       rest = NULL;

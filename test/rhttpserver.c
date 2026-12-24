@@ -1457,6 +1457,18 @@ r_test_http_conn_step (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f)
   }
 }
 
+/* Loopback delivery is asynchronous on some platforms, and there is nothing to see
+ * of a part of a request. */
+static void
+r_test_http_conn_settle (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f)
+{
+  ruint i;
+
+  r_thread_usleep (50 * 1000);
+  for (i = 0; i < 10; i++)
+    r_test_http_conn_step (f);
+}
+
 /* The status codes of the answers so far, "200,400,". */
 static const rchar *
 r_test_http_conn_statuses (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f, rchar * str, rsize size)
@@ -1568,6 +1580,49 @@ RTEST_LOOP_F (rhttpserverconn, chunked_request, RTEST_FAST | RTEST_SYSTEM, 0, R_
     r_test_http_conn_step (fixture);
 
   r_test_http_conn_assert (fixture, r_test_http_chunked[__i].handled, r_test_http_chunked[__i].statuses);
+}
+RTEST_END;
+
+static const struct {
+  const rchar * request;
+  const rchar * body;
+  const rchar * first;      /* what the client gets before it sends the body */
+  const rchar * handled;
+  const rchar * statuses;
+} r_test_http_expect[] = {
+  { "POST /a HTTP/1.1\r\nHost: x\r\nExpect: 100-Continue\r\nContent-Length: 3\r\n\r\n", "xyz",
+    "HTTP/1.1 100 Continue\r\n\r\n", "/a:xyz;", "100,200," },
+  { "POST /a HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n",
+    "3\r\nxyz\r\n0\r\n\r\n", "HTTP/1.1 100 Continue\r\n\r\n", "/a:xyz;", "100,200," },
+  /* There is nothing to wait for */
+  { "POST /a HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\nx", "yz",
+    "", "/a:xyz;", "200," },
+  { "GET /a HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n\r\n", "",
+    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n/a", "/a:;", "200," },
+  /* For HTTP/1.0 it would be the response */
+  { "POST /a HTTP/1.0\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n", "xyz",
+    "", "/a:xyz;", "200," },
+  /* The client can spare itself the body */
+  { "POST /a HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 99999999\r\n\r\n", "",
+    "HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", "", "413," },
+  { "POST /a HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", "",
+    "HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", "", "501," },
+};
+
+RTEST_LOOP_F (rhttpserverconn, expect_continue, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_expect))
+{
+  r_test_http_conn_send (fixture, r_test_http_expect[__i].request);
+  while (fixture->size < r_strlen (r_test_http_expect[__i].first))
+    r_test_http_conn_step (fixture);
+  r_test_http_conn_settle (fixture);
+  r_assert_cmpstr (fixture->answer, ==, r_test_http_expect[__i].first);
+  if (r_test_http_expect[__i].body[0] != 0)
+    r_test_http_conn_send (fixture, r_test_http_expect[__i].body);
+  r_assert_cmpint (r_socket_shutdown (fixture->s, FALSE, TRUE), ==, R_SOCKET_OK);
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_test_http_conn_assert (fixture, r_test_http_expect[__i].handled, r_test_http_expect[__i].statuses);
 }
 RTEST_END;
 
@@ -1942,13 +1997,7 @@ static const struct {
 static void
 r_test_http_conn_wait (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f, RClockTime time)
 {
-  ruint i;
-
-  /* Loopback delivery is asynchronous on some platforms, and there is nothing to
-   * see of a part of a request. */
-  r_thread_usleep (50 * 1000);
-  for (i = 0; i < 10; i++)
-    r_test_http_conn_step (f);
+  r_test_http_conn_settle (f);
   r_assert (!f->eos);
   r_assert (r_test_clock_update_time (f->clock, r_clock_get_time (f->clock) + time));
 }
