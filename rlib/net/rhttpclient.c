@@ -64,9 +64,10 @@ struct RHttpClient {
   RPrng * prng;         /* lazily created on the first HTTPS request */
   RTrustStore * trust;  /* anchors/pins for HTTPS server verification */
   rboolean insecure;    /* skip certificate verification (opt-in) */
+  ruint min_rsa_bits;   /* shortest RSA key taken in a server certificate */
   RCryptoCert * cert;   /* for servers that ask for one, or NULL */
   RCryptoKey * privkey;
-  ruint policy;         /* counts the changes of the four above */
+  ruint policy;         /* counts the changes of the five above */
 };
 
 struct RHttpClientReqCtx {
@@ -525,6 +526,7 @@ r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr,
       r_http_client_conn_unref (conn);
       return NULL;
     }
+    r_tls_client_set_min_rsa_bits (conn->tls, client->min_rsa_bits);
     if (client->cert != NULL)
       r_tls_client_set_cert (conn->tls, client->cert, client->privkey);
     r_http_client_conn_set_server_name (conn);
@@ -1135,6 +1137,7 @@ r_http_client_new (REvLoop * loop)
     ret->prng = NULL;
     ret->trust = NULL;
     ret->insecure = FALSE;
+    ret->min_rsa_bits = R_TLS_MIN_RSA_BITS_DEFAULT;
     ret->cert = NULL;
     ret->privkey = NULL;
     ret->policy = 0;
@@ -1212,6 +1215,24 @@ rboolean
 r_http_client_get_insecure (RHttpClient * client)
 {
   return client != NULL ? client->insecure : FALSE;
+}
+
+rboolean
+r_http_client_set_min_rsa_bits (RHttpClient * client, ruint bits)
+{
+  if (R_UNLIKELY (client == NULL)) return FALSE;
+  if (R_UNLIKELY (bits < R_TLS_MIN_RSA_BITS_LOWEST)) return FALSE;
+
+  if (client->min_rsa_bits != bits)
+    client->policy++;
+  client->min_rsa_bits = bits;
+  return TRUE;
+}
+
+ruint
+r_http_client_get_min_rsa_bits (RHttpClient * client)
+{
+  return client != NULL ? client->min_rsa_bits : 0;
 }
 
 rboolean
@@ -1346,6 +1367,18 @@ r_http_client_sync_set_insecure (RHttpClientSync * sync, rboolean insecure)
 {
   if (R_UNLIKELY (sync == NULL)) return;
   r_http_client_set_insecure (sync->client, insecure);
+}
+
+rboolean
+r_http_client_sync_set_min_rsa_bits (RHttpClientSync * sync, ruint bits)
+{
+  return sync != NULL ? r_http_client_set_min_rsa_bits (sync->client, bits) : FALSE;
+}
+
+ruint
+r_http_client_sync_get_min_rsa_bits (RHttpClientSync * sync)
+{
+  return sync != NULL ? r_http_client_get_min_rsa_bits (sync->client) : 0;
 }
 
 rboolean
