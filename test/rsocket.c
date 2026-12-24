@@ -17,28 +17,40 @@ RTEST (rsocket, new_close, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-RTEST (rsocket, bind, RTEST_FAST | RTEST_SYSTEM)
+/* With a port that nobody has right now. */
+static RSocketAddress *
+r_test_socket_free_address (RSocketType type, RSocketProtocol proto)
 {
   RSocket * socket;
   RSocketAddress * addr;
 
+  r_assert_cmpptr ((socket = r_socket_new (R_SOCKET_FAMILY_IPV4, type, proto)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (socket, addr, FALSE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_socket_get_local_address (socket)), !=, NULL);
+  r_socket_unref (socket);
+  return addr;
+}
+
+RTEST (rsocket, bind, RTEST_FAST | RTEST_SYSTEM)
+{
+  RSocket * socket, * other;
+  RSocketAddress * addr;
+
   r_assert_cmpptr ((socket = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
+  r_assert_cmpptr ((other = r_socket_new (R_SOCKET_FAMILY_IPV4,
           R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
 
   r_assert_cmpint (r_socket_bind (socket, NULL, FALSE), ==, R_SOCKET_INVAL);
 
-  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (255, 0, 0, 255, 0x4242)), !=, NULL);
-  r_assert_cmpint (r_socket_bind (socket, addr, TRUE), ==, R_SOCKET_ERROR);
-  r_socket_address_unref (addr);
+  /* What fails wherever the tests run is a port that is taken. */
+  addr = r_test_socket_free_address (R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP);
+  r_assert_cmpint (r_socket_bind (other, addr, FALSE), ==, R_SOCKET_OK);
+  r_assert_cmpint (r_socket_bind (socket, addr, FALSE), ==, R_SOCKET_ERROR);
+  r_socket_unref (other);
 
-#ifdef R_OS_UNIX
-  /* FIXME: There might be systems that allow you to bind to known services port */
-  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 80)), !=, NULL);
-  r_assert_cmpint (r_socket_bind (socket, addr, TRUE), ==, R_SOCKET_ERROR);
-  r_socket_address_unref (addr);
-#endif
-
-  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0x4242)), !=, NULL);
   r_assert_cmpint (r_socket_bind (socket, addr, TRUE), ==, R_SOCKET_OK);
   r_socket_address_unref (addr);
 
@@ -58,7 +70,7 @@ RTEST (rsocket, bind_reuse, RTEST_FAST | RTEST_SYSTEM)
           R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
 
   /* A port that was asked for can be shared. */
-  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0x4242)), !=, NULL);
+  addr = r_test_socket_free_address (R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP);
   r_assert_cmpint (r_socket_bind (a, addr, TRUE), ==, R_SOCKET_OK);
   r_assert_cmpint (r_socket_bind (b, addr, TRUE), ==, R_SOCKET_OK);
   r_socket_address_unref (addr);
@@ -86,7 +98,7 @@ RTEST_END;
 RTEST (rsocket, get_local_address, RTEST_FAST | RTEST_SYSTEM)
 {
   RSocket * socket;
-  RSocketAddress * addr;
+  RSocketAddress * addr, * bound;
 
   r_assert_cmpptr ((socket = r_socket_new (R_SOCKET_FAMILY_IPV4,
           R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
@@ -98,14 +110,14 @@ RTEST (rsocket, get_local_address, RTEST_FAST | RTEST_SYSTEM)
   r_socket_address_unref (addr);
 #endif
 
-  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0x4242)), !=, NULL);
-  r_assert_cmpint (r_socket_bind (socket, addr, TRUE), ==, R_SOCKET_OK);
-  r_socket_address_unref (addr);
+  bound = r_test_socket_free_address (R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP);
+  r_assert_cmpint (r_socket_bind (socket, bound, TRUE), ==, R_SOCKET_OK);
 
   r_assert_cmpptr ((addr = r_socket_get_local_address (socket)), !=, NULL);
-  r_assert_cmphex (r_socket_address_ipv4_get_port (addr), ==, 0x4242);
+  r_assert_cmphex (r_socket_address_ipv4_get_port (addr), ==, r_socket_address_ipv4_get_port (bound));
   r_assert_cmphex (r_socket_address_ipv4_get_ip (addr), ==, 0x7f000001);
   r_socket_address_unref (addr);
+  r_socket_address_unref (bound);
 
   r_assert_cmpint (r_socket_close (socket), ==, R_SOCKET_OK);
   r_socket_unref (socket);
@@ -136,7 +148,7 @@ RTEST (rsocket, listen, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpint (r_socket_listen (socket), ==, R_SOCKET_NOT_BOUND);
 #endif
 
-  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0x4242)), !=, NULL);
+  addr = r_test_socket_free_address (R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP);
   r_assert_cmpint (r_socket_bind (socket, addr, TRUE), ==, R_SOCKET_OK);
   r_socket_address_unref (addr);
   r_assert_cmpint (r_socket_listen (socket), ==, R_SOCKET_OK);
@@ -149,7 +161,7 @@ RTEST_END;
 
 RTEST (rsocket, connect_would_block, RTEST_FAST | RTEST_SYSTEM)
 {
-  RSocket * socket;
+  RSocket * socket, * holder;
   RSocketAddress * addr;
   RSocketStatus res;
 
@@ -164,8 +176,14 @@ RTEST (rsocket, connect_would_block, RTEST_FAST | RTEST_SYSTEM)
   /* A non-blocking connect to a closed port may report progress (WOULD_BLOCK)
    * or be refused synchronously -- loopback often refuses immediately
    * (CONN_REFUSED); both are valid, but it never succeeds. Only the in-progress
-   * case leaves the socket "connecting", and it is never "connected". */
-  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0x4242)), !=, NULL);
+   * case leaves the socket "connecting", and it is never "connected".
+   * The port is held, or it might be the one that the socket connects from. */
+  r_assert_cmpptr ((holder = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (holder, addr, FALSE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_socket_get_local_address (holder)), !=, NULL);
   res = r_socket_connect (socket, addr);
   r_socket_address_unref (addr);
   r_assert_cmpint (res, !=, R_SOCKET_OK);
@@ -175,6 +193,7 @@ RTEST (rsocket, connect_would_block, RTEST_FAST | RTEST_SYSTEM)
 
   r_assert_cmpint (r_socket_close (socket), ==, R_SOCKET_OK);
   r_socket_unref (socket);
+  r_socket_unref (holder);
 }
 RTEST_END;
 
@@ -187,7 +206,7 @@ RTEST (rsocket, accept, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpptr ((socket = r_socket_new (R_SOCKET_FAMILY_IPV4,
           R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
 
-  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0x4242)), !=, NULL);
+  addr = r_test_socket_free_address (R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP);
   r_assert_cmpint (r_socket_bind (socket, addr, TRUE), ==, R_SOCKET_OK);
   r_socket_address_unref (addr);
 
