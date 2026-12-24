@@ -694,10 +694,12 @@ RTEST_END;
 /* A minimal raw-TCP "server" that sends a fixed byte blob and closes, used to
  * feed the client responses RHttpServer cannot itself produce. */
 typedef struct {
+  REvLoop * loop;
   REvTCP * listen;
   REvTCP * conn;
   const rchar * blob;
   rsize blen;
+  rboolean pieces;      /* a byte in each round of the loop */
 } RTestRawServer;
 
 static void
@@ -710,12 +712,28 @@ r_test_raw_sent (rpointer data, RBuffer * buf, REvTCP * evtcp)
 }
 
 static void
+r_test_raw_send_piece (rpointer data, REvLoop * loop)
+{
+  RTestRawServer * s = data;
+
+  if (--s->blen > 0) {
+    r_ev_tcp_send_dup (s->conn, s->blob++, 1, NULL, NULL, NULL);
+    r_ev_loop_add_callback (loop, FALSE, r_test_raw_send_piece, s, NULL);
+  } else {
+    r_ev_tcp_send_dup (s->conn, s->blob, 1, r_test_raw_sent, NULL, NULL);
+  }
+}
+
+static void
 r_test_raw_conn_ready (rpointer data, REvTCP * newtcp, REvTCP * listening)
 {
   RTestRawServer * s = data;
   (void) listening;
   s->conn = r_ev_tcp_ref (newtcp);
-  r_ev_tcp_send_dup (newtcp, s->blob, s->blen, r_test_raw_sent, NULL, NULL);
+  if (s->pieces)
+    r_ev_loop_add_callback (s->loop, FALSE, r_test_raw_send_piece, s, NULL);
+  else
+    r_ev_tcp_send_dup (newtcp, s->blob, s->blen, r_test_raw_sent, NULL, NULL);
 }
 
 static RTestRawServer *
@@ -729,6 +747,7 @@ r_test_raw_server_new (REvLoop * loop, const rchar * blob,
    * r_test_http_listen_ephemeral. */
   r_assert_cmpptr ((bind = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)),
       !=, NULL);
+  s->loop = loop;
   s->blob = blob;
   s->blen = blen;
   r_assert_cmpptr ((s->listen = r_ev_tcp_new_bind (bind, loop)), !=, NULL);
@@ -753,7 +772,8 @@ r_test_raw_server_free (RTestRawServer * s)
 }
 
 static RHttpClientResult
-r_test_http_client_raw_body (const rchar * blob, const rchar * expect_body)
+r_test_http_client_raw_full (const rchar * blob, rboolean pieces, RHttpStatus * status,
+    const rchar * expect_body)
 {
   REvLoop * loop;
   RClock * clock;
@@ -769,6 +789,7 @@ r_test_http_client_raw_body (const rchar * blob, const rchar * expect_body)
   r_clock_unref (clock);
 
   raw = r_test_raw_server_new (loop, blob, r_strlen (blob), &addr);
+  raw->pieces = pieces;
   r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
           "http://127.0.0.1/", NULL, NULL)), !=, NULL);
@@ -781,6 +802,8 @@ r_test_http_client_raw_body (const rchar * blob, const rchar * expect_body)
     r_free (body);
   }
   r_http_request_unref (req);
+  if (status != NULL)
+    *status = res != NULL ? r_http_response_get_status (res) : (RHttpStatus) 0;
   if (res != NULL)
     r_http_response_unref (res);
 
@@ -790,6 +813,12 @@ r_test_http_client_raw_body (const rchar * blob, const rchar * expect_body)
   r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
   r_ev_loop_unref (loop);
   return result;
+}
+
+static RHttpClientResult
+r_test_http_client_raw_body (const rchar * blob, const rchar * expect_body)
+{
+  return r_test_http_client_raw_full (blob, FALSE, NULL, expect_body);
 }
 
 static RHttpClientResult
@@ -816,6 +845,23 @@ RTEST (rhttpclient, response_chunked, RTEST_FAST | RTEST_SYSTEM)
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
         "4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n", "Wikipedia"),
       ==, R_HTTP_CLIENT_OK);
+}
+RTEST_END;
+
+static const rchar * const r_test_http_response_pieces[] = {
+  "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi",
+  "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;x=y\r\nh\r\n1\r\ni\r\n0\r\nX: y\r\n\r\n",
+  "HTTP/1.1 200 OK\r\n\r\nhi",
+};
+
+/* It doesn't matter how the bytes are split up, those of the header fields neither. */
+RTEST_LOOP (rhttpclient, response_in_pieces, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_response_pieces))
+{
+  RHttpStatus status;
+
+  r_assert_cmpint (r_test_http_client_raw_full (r_test_http_response_pieces[__i], TRUE, &status, "hi"),
+      ==, R_HTTP_CLIENT_OK);
+  r_assert_cmpint (status, ==, R_HTTP_STATUS_OK);
 }
 RTEST_END;
 
