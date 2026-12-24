@@ -99,6 +99,7 @@ static rboolean
 r_tls_sign_scheme_fits_key (RTLSSignatureScheme scheme, const RCryptoKey * key, rboolean tls13)
 {
   RCryptoAlgorithm algo = r_crypto_key_get_algo (key);
+  RMsgDigestType md;
 
   switch (scheme) {
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256:
@@ -108,7 +109,10 @@ r_tls_sign_scheme_fits_key (RTLSSignatureScheme scheme, const RCryptoKey * key, 
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA256:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA384:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA512:
-      return algo == R_CRYPTO_ALGO_RSA;
+      /* The digest, a salt of the same length and two octets have to fit in one bit
+       * less than the modulus (RFC 8017 9.1.1). */
+      return algo == R_CRYPTO_ALGO_RSA && r_tls_sign_scheme_to_md (scheme, &md) &&
+          (r_crypto_key_get_bitsize (key) + 6) / 8 >= 2 * r_msg_digest_type_size (md) + 2;
     case R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256:
       return algo == R_CRYPTO_ALGO_ECDSA &&
           (!tls13 || r_ecc_key_get_curve (key) == R_ECURVE_ID_SECP256R1);
