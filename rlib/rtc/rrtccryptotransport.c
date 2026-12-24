@@ -130,6 +130,8 @@ r_rtc_crypto_transport_close (RRtcCryptoTransport * crypto)
 
   R_LOG_TRACE ("RtcCryptoTransport %p close", crypto);
 
+  if (crypto->stop != NULL)
+    crypto->stop (crypto, NULL);
   if (crypto->ice != NULL)
     r_rtc_ice_transport_close (crypto->ice);
   r_rtc_rtp_listener_notify_close (crypto->listener, crypto);

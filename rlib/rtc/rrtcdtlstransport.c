@@ -25,18 +25,32 @@
 #include <rlib/rstr.h>
 
 
+/* Let go of the session, along with the timer for what it would send again. */
+static void
+r_rtc_dtls_transport_stop (rpointer rtc, rpointer user)
+{
+  RRtcDtlsTransport * dtls = rtc;
+  (void) user;
+
+  if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
+    RTLSClient * cli = dtls->dtls.cli;
+    dtls->dtls.cli = NULL;
+    if (cli != NULL)
+      r_tls_client_unref (cli);
+  } else {
+    RTLSServer * srv = dtls->dtls.srv;
+    dtls->dtls.srv = NULL;
+    if (srv != NULL)
+      r_tls_server_unref (srv);
+  }
+}
+
 static void
 r_rtc_dtls_transport_free (RRtcDtlsTransport * dtls)
 {
   r_rtc_crypto_transport_clear ((RRtcCryptoTransport *)dtls);
 
-  if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
-    if (dtls->dtls.cli != NULL)
-      r_tls_client_unref (dtls->dtls.cli);
-  } else {
-    if (dtls->dtls.srv != NULL)
-      r_tls_server_unref (dtls->dtls.srv);
-  }
+  r_rtc_dtls_transport_stop (dtls, NULL);
   if (dtls->srtp != NULL)
     r_srtp_ctx_unref (dtls->srtp);
 
@@ -316,6 +330,7 @@ r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
     r_ref_init (ret, r_rtc_dtls_transport_free);
     r_rtc_crypto_transport_init (ret, ice, r_rtc_dtls_transport_start,
         r_rtc_dtls_transport_ice_packet, r_rtc_dtls_transport_send);
+    ret->crypto.stop = r_rtc_dtls_transport_stop;
 
     ret->srtp = r_srtp_ctx_new ();
     ret->role = role;
