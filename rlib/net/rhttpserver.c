@@ -89,6 +89,7 @@ typedef struct {
   RBuffer * inbuf;
   ruint unsent;         /* buffers on their way to the socket */
 
+  rboolean head;        /* asks for the headers only */
   rboolean keepalive;
 } RHttpClientCtx;
 
@@ -206,6 +207,43 @@ r_http_client_ctx_send (RHttpClientCtx * ctx, RBuffer * buf)
   return TRUE;
 }
 
+/* The response as it goes on the wire, framed for a connection that stays open. */
+static RBuffer *
+r_http_client_ctx_create_response_buffer (RHttpClientCtx * ctx, RHttpResponse * res)
+{
+  RHttpStatus status = r_http_response_get_status (res);
+  RBuffer * body = r_http_response_get_body_buffer (res), * buf, * ret;
+  rsize size = body != NULL ? r_buffer_get_size (body) : 0;
+  /* These end after the headers, whatever those say (RFC 9112 6.3). */
+  rboolean nobody = (status >= 100 && status < 200) ||
+    status == R_HTTP_STATUS_NO_CONTENT || status == R_HTTP_STATUS_NOT_MODIFIED;
+
+  if (body != NULL)
+    r_buffer_unref (body);
+
+  /* A response on a kept-alive connection must be self-delimiting or the client
+   * cannot tell where it ends (it would wait for a close that never comes).
+   * Frame any response that is neither chunked nor already length-delimited --
+   * notably the bodyless 404 and 500 of the server itself. For a HEAD it is the
+   * length that a GET would have, and only a handler that set a body knows it. */
+  if (ctx->keepalive && !nobody && (!ctx->head || size > 0) &&
+      !r_http_response_has_header (res, "Content-Length", -1) &&
+      !r_http_response_has_header (res, "Transfer-Encoding", -1)) {
+    rchar len[24];
+
+    r_sprintf (len, "%"RSIZE_FMT, size);
+    r_http_response_set_header (res, "Content-Length", -1, len, -1);
+  }
+
+  if ((buf = r_http_response_get_buffer (res)) == NULL || size == 0 || !(nobody || ctx->head))
+    return buf;
+
+  /* The client would take the body for the next response. */
+  ret = r_buffer_view (buf, 0, (rssize) (r_buffer_get_size (buf) - size));
+  r_buffer_unref (buf);
+  return ret;
+}
+
 static void
 r_http_client_ctx_response_ready (rpointer data, RHttpResponse * res,
     RHttpServer * server)
@@ -220,23 +258,7 @@ r_http_client_ctx_response_ready (rpointer data, RHttpResponse * res,
   if (res != NULL && r_http_response_has_header_of_value (res, "Connection", -1, "close", -1))
     ctx->keepalive = FALSE;
 
-  /* A response on a kept-alive connection must be self-delimiting or the client
-   * cannot tell where it ends (it would wait for a close that never comes).
-   * Frame any response that is neither chunked nor already length-delimited --
-   * notably the bodyless 404 and 500 of the server itself. */
-  if (res != NULL && ctx->keepalive &&
-      !r_http_response_has_header (res, "Content-Length", -1) &&
-      !r_http_response_has_header (res, "Transfer-Encoding", -1)) {
-    RBuffer * body = r_http_response_get_body_buffer (res);
-    rchar len[16];
-
-    r_sprintf (len, "%"RSIZE_FMT, body != NULL ? r_buffer_get_size (body) : 0);
-    r_http_response_set_header (res, "Content-Length", -1, len, -1);
-    if (body != NULL)
-      r_buffer_unref (body);
-  }
-
-  if (res == NULL || (buf = r_http_response_get_buffer (res)) == NULL) {
+  if (res == NULL || (buf = r_http_client_ctx_create_response_buffer (ctx, res)) == NULL) {
     R_LOG_WARNING ("%p: "R_EV_IO_FORMAT" closing, unable to respond",
         server, R_EV_IO_ARGS (ctx->evtcp));
     r_http_client_ctx_close (ctx);
@@ -331,6 +353,7 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
     /* Persistent unless the request says otherwise: explicit close closes,
      * explicit keep-alive persists, and HTTP/1.1 persists by default. */
     ctx->keepalive = r_http_request_is_keepalive (ctx->req);
+    ctx->head = r_http_request_get_method (ctx->req) == R_HTTP_METHOD_HEAD;
 
     R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" request created %p [%s] waiting for body size %"RSSIZE_FMT,
         ctx->server, R_EV_IO_ARGS (ctx->evtcp), ctx->req, ctx->keepalive ? "keepalive" : "close", ctx->bodysize);

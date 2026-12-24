@@ -1513,6 +1513,69 @@ r_test_http_closing_handler (rpointer data, RHttpRequest * req, RSocketAddress *
   return res;
 }
 
+/* Answers with the status that the path begins with, and the rest of it as body. */
+static RHttpResponse *
+r_test_http_status_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
+    RHttpServer * server)
+{
+  RHttpResponse * res;
+  RUri * uri;
+  RBuffer * buf;
+  rchar * path;
+  (void) data;
+  (void) addr;
+  (void) server;
+
+  r_assert_cmpptr ((uri = r_http_request_get_uri (req)), !=, NULL);
+  r_assert_cmpptr ((path = r_uri_get_path (uri)), !=, NULL);
+  r_uri_unref (uri);
+  r_assert_cmpptr ((res = r_http_response_new (req,
+          (RHttpStatus) r_str_to_int (path + 1, NULL, 10, NULL), "X", NULL, NULL)), !=, NULL);
+  if (path[4] != 0) {
+    r_assert_cmpptr ((buf = r_buffer_new_dup (path + 4, r_strlen (path + 4))), !=, NULL);
+    r_http_response_set_body_buffer (res, buf);
+    r_buffer_unref (buf);
+  }
+  r_free (path);
+  return res;
+}
+
+static const struct {
+  const rchar * request;
+  const rchar * answer;
+} r_test_http_bodies[] = {
+  { "GET /200/a", "HTTP/1.1 200 X\r\nContent-Length: 2\r\n\r\n/a" },
+  { "GET /200", "HTTP/1.1 200 X\r\nContent-Length: 0\r\n\r\n" },
+  { "HEAD /200/a", "HTTP/1.1 200 X\r\nContent-Length: 2\r\n\r\n" },
+  { "HEAD /200", "HTTP/1.1 200 X\r\n\r\n" },
+  { "GET /204", "HTTP/1.1 204 X\r\n\r\n" },
+  { "GET /204/a", "HTTP/1.1 204 X\r\n\r\n" },
+  { "GET /304", "HTTP/1.1 304 X\r\n\r\n" },
+  { "GET /304/a", "HTTP/1.1 304 X\r\n\r\n" },
+  { "GET /103/a", "HTTP/1.1 103 X\r\n\r\n" },
+};
+
+/* A body that the client doesn't expect would be the beginning of the next response. */
+RTEST_LOOP_F (rhttpserverconn, response_without_body, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_bodies))
+{
+  rchar * str;
+
+  r_assert (r_http_server_set_handler (fixture->srv, "/", -1, r_test_http_status_handler, NULL, NULL));
+  r_assert_cmpptr ((str = r_strprintf ("%s HTTP/1.1\r\nHost: x\r\n\r\nGET /201 HTTP/1.1\r\nHost: x\r\n\r\n",
+          r_test_http_bodies[__i].request)), !=, NULL);
+  r_test_http_conn_send (fixture, str);
+  r_free (str);
+  r_assert_cmpint (r_socket_shutdown (fixture->s, FALSE, TRUE), ==, R_SOCKET_OK);
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_assert_cmpptr ((str = r_strprintf ("%sHTTP/1.1 201 X\r\nContent-Length: 0\r\n\r\n",
+          r_test_http_bodies[__i].answer)), !=, NULL);
+  r_assert_cmpstr (fixture->answer, ==, str);
+  r_free (str);
+}
+RTEST_END;
+
 static const struct {
   const rchar * requests;
   const rchar * handled;
