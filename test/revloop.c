@@ -525,6 +525,56 @@ task_done (rpointer data, REvLoop * loop)
   r_assert_cmpptr (*(RThread **)data, !=, r_thread_current ());
 }
 
+typedef struct {
+  RClockTime last, shortest;
+  ruint left;
+} RTestLoopRounds;
+
+static void
+r_test_loop_rounds_mark (RTestLoopRounds * r)
+{
+  RClockTime now = r_time_get_ts_monotonic ();
+
+  r->shortest = MIN (r->shortest, now - r->last);
+  r->last = now;
+}
+
+static void
+r_test_loop_rounds_cb (rpointer data, REvLoop * loop)
+{
+  RTestLoopRounds * r = data;
+
+  r_test_loop_rounds_mark (r);
+  if (r->left-- > 0)
+    r_assert (r_ev_loop_add_callback (loop, FALSE, r_test_loop_rounds_cb, r, NULL));
+}
+
+/* A round of the loop doesn't take any time by itself: neither one that isn't to wait
+ * nor one with a callback to run. The shortest is the one that nothing else held up. */
+RTEST (revloop, round_without_wait, RTEST_FAST)
+{
+  REvLoop * loop;
+  RClockEntry * timer = NULL;
+  RTestLoopRounds nowait = { 0, R_SECOND, 32 }, callback = { 0, R_SECOND, 32 };
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert (r_ev_loop_add_callback_later (loop, &timer, R_SECOND * 3600, r_test_loop_rounds_cb, NULL, NULL));
+
+  for (nowait.last = r_time_get_ts_monotonic (); nowait.left > 0; nowait.left--) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_test_loop_rounds_mark (&nowait);
+  }
+  r_assert_cmpuint (nowait.shortest, <, R_MSECOND);
+
+  r_assert (r_ev_loop_cancel_timer (loop, timer));
+  r_assert (r_ev_loop_add_callback (loop, FALSE, r_test_loop_rounds_cb, &callback, NULL));
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (callback.shortest, <, R_MSECOND);
+
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 RTEST (revloop, add_task, RTEST_FAST)
 {
   REvLoop * loop;

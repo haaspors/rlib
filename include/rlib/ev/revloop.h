@@ -117,7 +117,12 @@ R_API ruint r_ev_loop_task_group_count (REvLoop * loop);
 /** @brief Run @p prepare_cb before each poll; returns whether to stay registered. */
 R_API rboolean r_ev_loop_add_prepare (REvLoop * loop, REvFuncReturn prepare_cb,
     rpointer data, RDestroyNotify datanotify);
-/** @brief Run @p idle_cb when the loop is otherwise idle; returns whether to stay registered. */
+/**
+ * @brief Run @p idle_cb when the loop is otherwise idle; returns whether to stay registered.
+ *
+ * As long as it is registered the loop doesn't wait for anything, so one that stays
+ * keeps a CPU busy.
+ */
 R_API rboolean r_ev_loop_add_idle (REvLoop * loop, REvFuncReturn idle_cb,
     rpointer data, RDestroyNotify datanotify);
 /**

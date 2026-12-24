@@ -28,6 +28,7 @@
 #include <rlib/net/rtlsclient.h>
 #include <rlib/crypto/rtruststore.h>
 #include <rlib/crypto/rx509.h>
+#include <rlib/concurrency/rthreads.h>
 #include <rlib/data/rptrarray.h>
 
 #include <rlib/rrand.h>
@@ -1109,8 +1110,12 @@ r_http_client_sync_free (RHttpClientSync * sync)
 
   if (sync->client != NULL)
     r_http_client_unref (sync->client);
-  /* Closed connections hold the loop until it has run. */
-  for (i = 0; i < 4 && r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_NOWAIT) != 0; i++);
+  /* Closed connections hold the loop until it has run, and some systems take a
+   * moment to cancel a receive. */
+  for (i = 0; i < 100 && r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_NOWAIT) != 0; i++) {
+    if (i >= 4)
+      r_thread_usleep (1000);
+  }
   r_ev_loop_unref (sync->loop);
   r_free (sync);
 }
