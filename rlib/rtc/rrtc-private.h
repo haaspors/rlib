@@ -159,6 +159,7 @@ struct RRtcCryptoTransport {
   RRtcIceTransport * ice;
   RRtcBufferSend send;
   RRtcStart start;
+  RFunc stop;                   /* end what it takes to protect it, or NULL */
 
   RRtcBufferCb packet;          /* raw datagram delivery, or NULL for RTP demux */
   rpointer packet_data;

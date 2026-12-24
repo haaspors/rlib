@@ -697,6 +697,13 @@ test_dtls13_peer_ready_drop (rpointer data, rpointer ctx)
   test_dtls13_peer_drop (data);
 }
 
+static void
+test_dtls13_peer_ready_close (rpointer data, rpointer ctx)
+{
+  test_dtls13_peer_ready (data, ctx);
+  r_assert_cmpint (r_rtc_crypto_transport_close (((TestDtls13Peer *) data)->dtls), ==, R_RTC_OK);
+}
+
 /* The records of DTLS 1.3 reach the server, and SRTP comes up. */
 RTEST (rrtc, dtls13_client, RTEST_FAST)
 {
@@ -714,12 +721,42 @@ RTEST (rrtc, dtls13_client, RTEST_FAST)
 }
 RTEST_END;
 
-/* An application may let go of all that it has when SRTP comes up. */
-RTEST (rrtc, dtls_drop_when_ready, RTEST_FAST)
+static const RRtcCryptoRole test_dtls_roles[] = { R_RTC_CRYPTO_ROLE_SERVER, R_RTC_CRYPTO_ROLE_CLIENT };
+
+/* After the transport is closed nothing is left of a handshake that didn't get an answer. */
+RTEST_LOOP (rrtc, dtls_close_during_handshake, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_roles))
+{
+  TestDtls13Peer peer;
+  rsize count;
+
+  test_dtls13_peer_setup (&peer, test_dtls_roles[__i], test_dtls13_peer_ready);
+  if (peer.client != NULL)
+    r_tls_client_unref (peer.client);
+  peer.client = NULL;
+  r_assert_cmpuint ((count = r_queue_size (&peer.in)), >, 0);
+
+  r_assert_cmpint (r_rtc_crypto_transport_close (peer.dtls), ==, R_RTC_OK);
+  r_assert_cmpuint (r_clock_timeout_count (peer.clock), ==, 0);
+  r_assert (r_test_clock_update_time (peer.clock, 2 * R_SECOND));
+  r_ev_loop_run (peer.loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (r_queue_size (&peer.in), ==, count);
+  r_assert_cmpuint (peer.ready, ==, 0);
+
+  /* Nor does what comes later start it again. */
+  r_assert_cmpint (r_rtc_crypto_transport_send (peer.raw, r_queue_peek (&peer.in)), ==, R_RTC_OK);
+  r_assert_cmpuint (r_queue_size (&peer.in), ==, count);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+static const RRtcEventCb test_dtls13_ready_cbs[] = { test_dtls13_peer_ready_drop, test_dtls13_peer_ready_close };
+
+/* An application may let go of all that it has when SRTP comes up, or close the transport. */
+RTEST_LOOP (rrtc, dtls_drop_when_ready, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls13_ready_cbs))
 {
   TestDtls13Peer peer;
 
-  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, test_dtls13_peer_ready_drop);
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, test_dtls13_ready_cbs[__i]);
   test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ready, ==, 1);
   test_dtls13_peer_teardown (&peer);
