@@ -81,6 +81,8 @@ struct REvUDP {
   INT iocp_recv_addrlen;
   DWORD iocp_recv_flags;
   rboolean iocp_recv_active;
+  RBuffer * iocp_recv_held;    /* datagram that arrived while stopping, for the next start */
+  RSocketAddress * iocp_recv_held_addr;
   RDestroyNotify recv_datanotify;
 
   REvIOCPOp iocp_send;
@@ -99,6 +101,10 @@ r_ev_udp_free (REvUDP * evudp)
   /* No op can be in flight (each holds a ref); release leftovers. */
   if (evudp->iocp_recv_buf != NULL)
     r_buffer_unref (evudp->iocp_recv_buf);
+  if (evudp->iocp_recv_held != NULL) {
+    r_buffer_unref (evudp->iocp_recv_held);
+    r_socket_address_unref (evudp->iocp_recv_held_addr);
+  }
   if (evudp->recv_datanotify != NULL)
     evudp->recv_datanotify (evudp->recv_data);
 #endif
@@ -401,6 +407,19 @@ r_ev_udp_iocp_recv_deliver (REvUDP * evudp, RBuffer * buf, RSocketAddress * addr
 }
 
 static void
+r_ev_udp_iocp_recv_resume (rpointer data, REvLoop * loop)
+{
+  REvUDP * evudp = data;
+  RBuffer * buf;
+  (void) loop;
+
+  if (evudp->iocp_recv_active && (buf = evudp->iocp_recv_held) != NULL) {
+    evudp->iocp_recv_held = NULL;
+    r_ev_udp_iocp_recv_deliver (evudp, buf, evudp->iocp_recv_held_addr);
+  }
+}
+
+static void
 r_ev_udp_iocp_recv_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
 {
   REvUDP * evudp = op->data;
@@ -414,20 +433,25 @@ r_ev_udp_iocp_recv_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   r_buffer_unmap (buf, &evudp->iocp_recv_map);
   evudp->iocp_recv_buf = NULL;
 
-  if (!evudp->iocp_recv_active) {
-    /* Stopped, but the op completed before the cancel took effect. The user data
-     * may be gone, so drop the datagram rather than call back. */
+  if (err == 0) {
+    /* A zero-length datagram is valid: deliver an empty buffer, not EOS. */
+    RSocketAddress * addr = r_socket_address_new_from_native (
+        &evudp->iocp_recv_addr, (rsize) evudp->iocp_recv_addrlen);
+    r_buffer_set_size (buf, got);
+    if (evudp->iocp_recv_active) {
+      r_ev_udp_iocp_recv_deliver (evudp, buf, addr);
+    } else {
+      /* Stopped, but the op completed before the cancel took effect. The user data
+       * may be gone, so don't call back. */
+      evudp->iocp_recv_held = buf;
+      evudp->iocp_recv_held_addr = addr;
+    }
+  } else if (!evudp->iocp_recv_active) {
     r_buffer_unref (buf);
   } else if (err == ERROR_OPERATION_ABORTED) {
     /* Restarted before the cancelled op completed. */
     r_buffer_unref (buf);
     r_ev_udp_iocp_recv_next (evudp);
-  } else if (err == 0) {
-    /* A zero-length datagram is valid: deliver an empty buffer, not EOS. */
-    RSocketAddress * addr = r_socket_address_new_from_native (
-        &evudp->iocp_recv_addr, (rsize) evudp->iocp_recv_addrlen);
-    r_buffer_set_size (buf, got);
-    r_ev_udp_iocp_recv_deliver (evudp, buf, addr);
   } else {
     r_buffer_unref (buf);
     R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" recv err %lu",
@@ -594,6 +618,9 @@ r_ev_udp_recv_start (REvUDP * evudp,
   /* A cancelled receive is still in flight: its completion carries on for us. */
   if (evudp->iocp_recv_buf != NULL)
     return TRUE;
+  if (evudp->iocp_recv_held != NULL)
+    return r_ev_loop_add_callback (evudp->evio.loop, FALSE,
+        r_ev_udp_iocp_recv_resume, r_ev_udp_ref (evudp), r_ev_udp_unref);
   if (R_UNLIKELY (r_ev_udp_iocp_post_recv (evudp) != R_SOCKET_OK)) {
     evudp->iocp_recv_active = FALSE;
     evudp->recv = NULL;

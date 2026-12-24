@@ -90,8 +90,8 @@ R_API rboolean r_ev_udp_recv_start (REvUDP * evudp,
     REvUDPBufferAllocFunc alloc, REvUDPBufferFunc recv,
     rpointer data, RDestroyNotify datanotify);
 /**
- * @brief Stop receiving. The callbacks aren't called again. A datagram which
- * arrives while stopping may be dropped on Windows.
+ * @brief Stop receiving. The callbacks aren't called again, and a datagram which
+ * arrives while stopping is kept for the next @ref r_ev_udp_recv_start.
  *
  * The @c datanotify given at the start runs here or, on Windows, at the latest
  * with the next start or when the socket is freed.
