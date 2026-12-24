@@ -173,6 +173,8 @@ struct RTLSClient {
   rsize offered_ncs;
   RTLSSupportedGroup offered_groups[R_TLS_CLIENT_MAX_GROUPS]; /* and supported_groups */
   rsize offered_ngroups;
+  RTLSSignatureScheme offered_schemes[R_TLS_SIGN_SCHEMES_MAX]; /* and signature_algorithms */
+  ruint16 offered_nschemes;
   RTLSSupportedGroup ks_group;          /* offered key_share group */
   ruint8 flight13_step;                 /* sub-step within the encrypted flight */
   rboolean cert_requested13;            /* and it had a CertificateRequest */
@@ -914,17 +916,16 @@ r_tls_client_write_hs_ext_ec_point_formats (ruint8 * ptr)
 }
 
 static ruint16
-r_tls_client_write_hs_ext_signature_algorithms (ruint8 * ptr)
+r_tls_client_write_hs_ext_signature_algorithms (const RTLSClient * client, ruint8 * ptr)
 {
-  static const RTLSSignatureScheme schemes[] = { R_TLS_SIGN_SCHEMES };
-  ruint16 listlen = (ruint16) (R_N_ELEMENTS (schemes) * sizeof (ruint16));
+  ruint16 listlen = (ruint16) (client->offered_nschemes * sizeof (ruint16));
   rsize i;
 
   r_store_be16 (&ptr[0], (ruint16)R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS);
   r_store_be16 (&ptr[2], (ruint16)(sizeof (ruint16) + listlen));
   r_store_be16 (&ptr[4], listlen);
-  for (i = 0; i < R_N_ELEMENTS (schemes); i++)
-    r_store_be16 (&ptr[6 + i * sizeof (ruint16)], (ruint16) schemes[i]);
+  for (i = 0; i < client->offered_nschemes; i++)
+    r_store_be16 (&ptr[6 + i * sizeof (ruint16)], (ruint16) client->offered_schemes[i]);
   return (ruint16) (6 + listlen);
 }
 
@@ -1291,8 +1292,8 @@ r_tls_client_psk_binder (RTLSClient * client, const ruint8 * chstart,
   return ok;
 }
 
-/* Choose the groups and cipher suites for the ClientHello, from those that the
- * crypto backend can do. A retry after a HelloRetryRequest offers the same ones
+/* Choose the groups, signatures and cipher suites for the ClientHello, from those that
+ * the crypto backend can do. A retry after a HelloRetryRequest offers the same ones
  * (RFC 8446 4.1.2). */
 static RTLSError
 r_tls_client_choose_offer (RTLSClient * client, rboolean v13)
@@ -1305,6 +1306,7 @@ r_tls_client_choose_offer (RTLSClient * client, rboolean v13)
     if (r_tls_ke_group_supported (r_tls_client_groups[i]))
       client->offered_groups[client->offered_ngroups++] = r_tls_client_groups[i];
   }
+  client->offered_nschemes = r_tls_sign_schemes (FALSE, client->offered_schemes);
 
   if (v13) {
     /* The 1.3 AEAD suites, honouring an application preference that names any. */
@@ -1480,7 +1482,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
       extsize += r_tls_client_write_hs_ext_supported_groups (client, ptr + 2 + extsize);
       if (include12)
         extsize += r_tls_client_write_hs_ext_ec_point_formats (ptr + 2 + extsize);
-      extsize += r_tls_client_write_hs_ext_signature_algorithms (ptr + 2 + extsize);
+      extsize += r_tls_client_write_hs_ext_signature_algorithms (client, ptr + 2 + extsize);
       extsize += r_tls_client_write_hs_ext_supported_versions13 (ptr + 2 + extsize, dtls, include12);
       if (dtls && client->cid_offered)
         extsize += r_tls_client_write_hs_ext_connection_id (client, ptr + 2 + extsize);
@@ -1525,7 +1527,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
       extsize += r_tls_client_write_hs_ext_encrypt_then_mac (ptr + 2 + extsize);
       extsize += r_tls_client_write_hs_ext_supported_groups (client, ptr + 2 + extsize);
       extsize += r_tls_client_write_hs_ext_ec_point_formats (ptr + 2 + extsize);
-      extsize += r_tls_client_write_hs_ext_signature_algorithms (ptr + 2 + extsize);
+      extsize += r_tls_client_write_hs_ext_signature_algorithms (client, ptr + 2 + extsize);
       if (client->server_name != NULL)
         extsize += r_tls_client_write_hs_ext_server_name (ptr + 2 + extsize, client->server_name);
       if (client->alpn_count > 0)

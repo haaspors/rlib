@@ -50,6 +50,8 @@ R_API_HIDDEN rboolean r_ossl_pkey_get_mpint (const EVP_PKEY * pkey,
     const rchar * name, rmpint * x);
 /* Is there a key type and a key exchange of these names? */
 R_API_HIDDEN rboolean r_ossl_keyexch_available (const rchar * type, const rchar * exch);
+/* Are there a key type and a signature of this name? */
+R_API_HIDDEN rboolean r_ossl_signature_available (const rchar * name);
 /* Generate a key of type and copy out its size byte raw private key. */
 R_API_HIDDEN rboolean r_ossl_raw_keygen (const rchar * type, ruint8 * priv, rsize size);
 /* Import the parameters built in bld as a key of type. */

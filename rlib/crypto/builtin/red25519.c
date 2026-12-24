@@ -330,6 +330,7 @@ static const REdDsaOps r_ed25519_builtin = {
   r_ed25519_builtin_setup_private,
   r_ed25519_builtin_sign,
   r_ed25519_builtin_verify,
+  NULL,
 };
 
 const REdDsaOps *

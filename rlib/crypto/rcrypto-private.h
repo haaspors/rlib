@@ -118,6 +118,8 @@ R_API_HIDDEN rboolean r_msg_digest_type_is_available (RMsgDigestType type);
 R_API_HIDDEN rboolean r_xdh_curve_is_available (REcurveID curve);
 R_API_HIDDEN rboolean r_ecdh_curve_is_available (REcurveID curve);
 R_API_HIDDEN rboolean r_dh_is_available (void);
+R_API_HIDDEN rboolean r_ed25519_is_available (void);
+R_API_HIDDEN rboolean r_ed448_is_available (void);
 
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_null_cipher;
 R_API_HIDDEN extern const RCryptoCipherInfo g__r_crypto_cipher_aes_128_ecb;

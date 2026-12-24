@@ -127,6 +127,37 @@ r_tls_sign_scheme_fits_key (RTLSSignatureScheme scheme, const RCryptoKey * key, 
   }
 }
 
+ruint16
+r_tls_sign_schemes (rboolean tls13, RTLSSignatureScheme schemes[R_TLS_SIGN_SCHEMES_MAX])
+{
+  static const RTLSSignatureScheme all[R_TLS_SIGN_SCHEMES_MAX] = {
+    R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256,
+    R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384,
+    R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512,
+    R_TLS_SIGN_SCHEME_ED25519,
+    R_TLS_SIGN_SCHEME_ED448,
+    R_TLS_SIGN_SCHEME_RSA_PSS_SHA256,
+    R_TLS_SIGN_SCHEME_RSA_PSS_SHA384,
+    R_TLS_SIGN_SCHEME_RSA_PSS_SHA512,
+    R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256,
+    R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA384,
+    R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512,
+  };
+  ruint16 ret = 0;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (all); i++) {
+    if ((all[i] == R_TLS_SIGN_SCHEME_ED25519 && !r_ed25519_is_available ()) ||
+        (all[i] == R_TLS_SIGN_SCHEME_ED448 && !r_ed448_is_available ()))
+      continue;
+    if (tls13 && all[i] == R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256)
+      break;
+    schemes[ret++] = all[i];
+  }
+
+  return ret;
+}
+
 RTLSSignatureScheme
 r_tls_sign_scheme_choose (const RCryptoKey * key, rboolean tls13,
     const ruint8 * list, rsize count)

@@ -276,22 +276,12 @@ R_API_HIDDEN void r_tls_hs_reassembler_clear (RTLSHsReassembler * r);
  * and RSA has PKCS#1 v1.5 too (RFC 8446 4.2.3). */
 #define R_TLS_SIGN_SCHEME_NONE    ((RTLSSignatureScheme) 0)
 
-/* The schemes we can check, most preferred first. PKCS#1 v1.5 is for certificates in
- * TLS 1.3, and for the handshake too in 1.2. */
-#define R_TLS_SIGN_SCHEMES13                                                   \
-    R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256,                                  \
-    R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384,                                  \
-    R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512,                                  \
-    R_TLS_SIGN_SCHEME_ED25519,                                                 \
-    R_TLS_SIGN_SCHEME_ED448,                                                   \
-    R_TLS_SIGN_SCHEME_RSA_PSS_SHA256,                                          \
-    R_TLS_SIGN_SCHEME_RSA_PSS_SHA384,                                          \
-    R_TLS_SIGN_SCHEME_RSA_PSS_SHA512
-#define R_TLS_SIGN_SCHEMES                                                     \
-    R_TLS_SIGN_SCHEMES13,                                                      \
-    R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256,                                        \
-    R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA384,                                        \
-    R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512
+/* The schemes we can check, most preferred first, without those of EdDSA that the crypto
+ * backend hasn't got. Returns how many there are. PKCS#1 v1.5 is only for certificates in
+ * TLS 1.3, but for the handshake too in 1.2: @tls13 leaves it out. */
+#define R_TLS_SIGN_SCHEMES_MAX    11
+R_API_HIDDEN ruint16 r_tls_sign_schemes (rboolean tls13,
+    RTLSSignatureScheme schemes[R_TLS_SIGN_SCHEMES_MAX]);
 
 /* The scheme to sign with, of the @count that the peer has at @list: the usual one for
  * @key, or else the peer's first that fits it. R_TLS_SIGN_SCHEME_NONE if there is none.
