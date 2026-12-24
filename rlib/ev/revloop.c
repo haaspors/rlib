@@ -293,6 +293,7 @@ r_ev_loop_next_deadline (REvLoop * loop, REvLoopRunMode mode)
   if (loop->stop_request) return loop->ts;
   if (loop->idle != NULL) return loop->ts;
   if (r_cbqueue_size (&loop->acbs) > 0) return loop->ts;
+  if (r_cbqueue_size (&loop->bcbs) > 0) return loop->ts;
   if (r_clock_timeout_count (loop->clock) == 0 &&
       r_queue_size (&loop->active) == 0 &&
 #ifdef USE_IOCP
