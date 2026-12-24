@@ -2399,8 +2399,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
         leafextlen = tlscert.extlen;
       }
       while (n < R_TLS_CLIENT_MAX_CHAIN && err == R_TLS_ERROR_OK) {
-        if ((chain[n] = r_tls_certificate_get_cert (&tlscert)) != NULL)
-          n++;
+        if (!r_tls_certificate_append_to_chain (&tlscert, chain, &n))
+          return R_TLS_ERROR_CORRUPT_CERTIFICATE;
         err = r_tls_parser_parse_certificate13_next (parser, &tlscert);
       }
       if (n == 0)
@@ -3301,14 +3301,15 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
     } else {
       RTLSCertificate tlscert = R_TLS_CERTIFICATE_INIT;
 
-      while (n < R_TLS_CLIENT_MAX_CHAIN &&
+      while (err == R_TLS_ERROR_OK && n < R_TLS_CLIENT_MAX_CHAIN &&
           r_tls_parser_parse_certificate_next (parser, &tlscert) == R_TLS_ERROR_OK) {
-        if ((chain[n] = r_tls_certificate_get_cert (&tlscert)) != NULL)
-          n++;
+        if (!r_tls_certificate_append_to_chain (&tlscert, chain, &n))
+          err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
       }
 
       if (n == 0) {
-        err = R_TLS_ERROR_NO_CERTIFICATE;
+        if (err == R_TLS_ERROR_OK)
+          err = R_TLS_ERROR_NO_CERTIFICATE;
       } else if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) || (client->cb.verify_cert != NULL &&
             !client->cb.verify_cert (client->userdata, chain, n))) {
         err = R_TLS_ERROR_CORRUPT_CERTIFICATE;

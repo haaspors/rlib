@@ -8293,6 +8293,59 @@ RTEST_LOOP_F (rtlsclient, min_rsa_bits_raised, RTEST_FAST, 0, R_N_ELEMENTS (r_te
 }
 RTEST_END;
 
+/* What is sent of the certificate says that its key is for RSASSA-PSS, which rlib doesn't
+ * read, so it doesn't load at the other end. */
+static void
+r_test_tls_spoil_cert (RCryptoCert * cert)
+{
+  static const ruint8 rsa[] = { 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01 };
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RBuffer * buf;
+  rsize off;
+
+  r_assert_cmpptr ((buf = r_crypto_cert_get_data_buffer (cert)), !=, NULL);
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_WRITE));
+  for (off = 0; off + sizeof (rsa) <= info.size && r_memcmp (info.data + off, rsa, sizeof (rsa)) != 0; off++);
+  r_assert_cmpuint (off + sizeof (rsa), <=, info.size);
+  info.data[off + sizeof (rsa) - 1] = 0x0a;
+  r_assert (r_buffer_unmap (buf, &info));
+  r_buffer_unref (buf);
+}
+
+/* A certificate that doesn't load is refused, and not taken for none at all. */
+RTEST_LOOP_F (rtlsclient, cert_does_not_load, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_test_tls_spoil_cert (cert);
+  if (server) {
+    r_assert_cmpint (r_tls_client_set_cert (fixture->client, cert, pk), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+          R_TLS_CLIENT_CERT_MODE_REQUEST), ==, R_TLS_ERROR_OK);
+  } else {
+    r_assert_cmpint (r_tls_server_set_cert (fixture->server, cert, pk), ==, R_TLS_ERROR_OK);
+  }
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+
+  r_assert (server ? fixture->srv_error : fixture->cli_error);
+  r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
+  r_assert (!fixture->srv_hs_done);
+  r_assert_cmpuint (fixture->verify_calls, ==, server ? 1 : 0);
+}
+RTEST_END;
+
 /* None, one with a weak key, and one that the server's application doesn't want. */
 static const struct {
   rboolean weak, good;
