@@ -1534,15 +1534,73 @@ RTEST_LOOP_F (rhttpserverconn, malformed, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEM
 }
 RTEST_END;
 
-/* Not supported, which is something else than wrong. */
-RTEST_F (rhttpserverconn, chunked_request, RTEST_FAST | RTEST_SYSTEM)
+static const struct {
+  const rchar * coding;
+  const rchar * body;
+  const rchar * handled;
+  const rchar * statuses;
+} r_test_http_chunked[] = {
+  { "Chunked", "3\r\nabc\r\n0\r\n\r\n", "/a:abc;/b:;", "200,200," },
+  { "chunked", "3;x=y\r\nabc\r\n0a \r\ndefghijklm\r\n00\r\nX: y\r\nY: z\r\n\r\n",
+    "/a:abcdefghijklm;/b:;", "200,200," },
+  { "chunked", "0\r\n\r\n", "/a:;/b:;", "200,200," },
+  { "chunked", "3\r\nabcd\r\n0\r\n\r\n", "", "400," },
+  { "chunked", "3;\nabc\r\n0\r\n\r\n", "", "400," },
+  { "chunked", "-3\r\nabc\r\n0\r\n\r\n", "", "400," },
+  { "chunked", "0\r\nX: y\n\n", "", "400," },
+  /* What is in the chunks isn't the body itself */
+  { "gzip, chunked", "3\r\nabc\r\n0\r\n\r\n", "", "501," },
+  /* The next request isn't a trailer field */
+  { "chunked", "3\r\nabc\r\n0\r\n", "", "400," },
+};
+
+RTEST_LOOP_F (rhttpserverconn, chunked_request, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_chunked))
 {
-  r_test_http_conn_send (fixture, "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n\r\n"
-      "3\r\nabc\r\n0\r\n\r\n");
+  rchar * req;
+
+  r_assert_cmpptr ((req = r_strprintf ("POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: %s\r\n\r\n%s"
+          "GET /b HTTP/1.1\r\nHost: x\r\n\r\n",
+          r_test_http_chunked[__i].coding, r_test_http_chunked[__i].body)), !=, NULL);
+  r_test_http_conn_send (fixture, req);
+  r_free (req);
+  r_assert_cmpint (r_socket_shutdown (fixture->s, FALSE, TRUE), ==, R_SOCKET_OK);
   while (!fixture->eos)
     r_test_http_conn_step (fixture);
 
-  r_test_http_conn_assert (fixture, "", "501,");
+  r_test_http_conn_assert (fixture, r_test_http_chunked[__i].handled, r_test_http_chunked[__i].statuses);
+}
+RTEST_END;
+
+/* Answers with the request as it is for a handler. */
+static RHttpResponse *
+r_test_http_echo_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
+    RHttpServer * server)
+{
+  RHttpResponse * res;
+  RBuffer * buf;
+  (void) data;
+  (void) addr;
+  (void) server;
+
+  r_assert_cmpptr ((res = r_http_response_new (req, R_HTTP_STATUS_OK, NULL, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((buf = r_http_request_get_buffer (req)), !=, NULL);
+  r_http_response_set_body_buffer (res, buf);
+  r_buffer_unref (buf);
+  return res;
+}
+
+/* A handler can pass the request on without another end than the one it had. */
+RTEST_F (rhttpserverconn, chunked_request_fields, RTEST_FAST | RTEST_SYSTEM)
+{
+  r_assert (r_http_server_set_handler (fixture->srv, "/echo", -1, r_test_http_echo_handler, NULL, NULL));
+  r_test_http_conn_send (fixture, "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\nHost: x\r\n"
+      "Trailer: X\r\n\r\n3\r\nabc\r\n0\r\nX: y\r\n\r\n");
+  r_assert_cmpint (r_socket_shutdown (fixture->s, FALSE, TRUE), ==, R_SOCKET_OK);
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_assert_cmpstr (r_strstr (fixture->answer, "POST"), ==,
+      "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc");
 }
 RTEST_END;
 
@@ -1672,6 +1730,7 @@ static const struct {
     "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nxyz",
     "/a:;", "200,", "/a" },
   { "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n", "", "", "" },
+  { "POST /b HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nxyz\r\n", "", "", "" },
   { "GET /a HTTP/1.1\r\nHost: x\r\n", "", "", "" },
   { "", "", "", "" },
 };
@@ -1703,17 +1762,22 @@ RTEST_LOOP_F (rhttpserverconn, sequence, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEME
 }
 RTEST_END;
 
-/* The connection stays, and it doesn't matter how the bytes are split up. */
-RTEST_F (rhttpserverconn, in_pieces, RTEST_FAST | RTEST_SYSTEM)
-{
-  static const rchar req[] =
-    "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nxyz"
-    "GET /b HTTP/1.1\r\nHost: x\r\n\r\n";
-  rchar piece[2] = { 0, 0 };
-  rsize i;
+static const rchar * const r_test_http_pieces[] = {
+  "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nxyz"
+  "GET /b HTTP/1.1\r\nHost: x\r\n\r\n",
+  "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+  "2;a=b\r\nxy\r\n1\r\nz\r\n0\r\nX: y\r\n\r\n"
+  "GET /b HTTP/1.1\r\nHost: x\r\n\r\n",
+};
 
-  for (i = 0; i < sizeof (req) - 1; i++) {
-    piece[0] = req[i];
+/* The connection stays, and it doesn't matter how the bytes are split up. */
+RTEST_LOOP_F (rhttpserverconn, in_pieces, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_pieces))
+{
+  const rchar * p;
+  rchar piece[2] = { 0, 0 };
+
+  for (p = r_test_http_pieces[__i]; *p != 0; p++) {
+    piece[0] = *p;
     r_test_http_conn_send (fixture, piece);
     r_test_http_conn_step (fixture);
   }
@@ -1812,6 +1876,15 @@ static const struct {
   { 3, "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n", "", "413," },
   { 16 << 20, "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 16777217\r\n\r\n", "", "413," },
   { 0, "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nwxyz", "/a:wxyz;", "200," },
+  /* All chunks together, and the size of a chunk is enough to know */
+  { 3, "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nxy\r\n1\r\nz\r\n0\r\n\r\n",
+    "/a:xyz;", "200," },
+  { 3, "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nwx\r\n2\r\n", "", "413," },
+  { 3, "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\nffffffffffffffff\r\n",
+    "", "413," },
+  { 3, "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwxyz\r\n0\r\n\r\n", "", "413," },
+  { 0, "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwxyz\r\n0\r\n\r\n",
+    "/a:wxyz;", "200," },
 };
 
 RTEST_LOOP_F (rhttpserverconn, body_limit, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_body_limits))

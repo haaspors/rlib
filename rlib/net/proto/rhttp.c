@@ -363,6 +363,7 @@ r_http_parse_digits (const rchar * str, rsize size, ruint base, ruint64 * val)
 typedef struct {
   rboolean te;        /* there is a Transfer-Encoding ... */
   rboolean chunked;   /* ... and chunked is its last coding, and only that */
+  rboolean coded;     /* ... and there are other ones */
   rboolean cl;        /* there is a Content-Length ... */
   rssize size;        /* ... with this value, or -1 if it isn't a valid one */
 } RHttpFraming;
@@ -375,7 +376,7 @@ r_http_msg_get_framing (RHttpMsg * msg, RHttpFraming * framing)
   rsize nsize, vsize, esize;
   rboolean tebad = FALSE;
 
-  framing->te = framing->chunked = framing->cl = FALSE;
+  framing->te = framing->chunked = framing->coded = framing->cl = FALSE;
   framing->size = -1;
 
   if (!r_buffer_map (msg->hdr, &info, R_MEM_MAP_READ))
@@ -395,6 +396,8 @@ r_http_msg_get_framing (RHttpMsg * msg, RHttpFraming * framing)
         if (framing->chunked)
           tebad = TRUE;
         framing->chunked = esize == 7 && r_strncasecmp (elem, "chunked", 7) == 0;
+        if (!framing->chunked)
+          framing->coded = TRUE;
       }
     } else if (nsize == 14 && r_strncasecmp (name, "Content-Length", 14) == 0) {
       while (r_http_list_next (&value, vend, &elem, &esize)) {
@@ -414,6 +417,14 @@ r_http_msg_get_framing (RHttpMsg * msg, RHttpFraming * framing)
 
   r_buffer_unmap (msg->hdr, &info);
   return TRUE;
+}
+
+rboolean
+r_http_msg_is_only_chunked (RHttpMsg * msg)
+{
+  RHttpFraming framing;
+
+  return r_http_msg_get_framing (msg, &framing) && framing.chunked && !framing.coded;
 }
 
 rboolean
