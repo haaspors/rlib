@@ -575,6 +575,40 @@ RTEST (revloop, round_without_wait, RTEST_FAST)
 }
 RTEST_END;
 
+static void
+r_test_loop_slow_task (rpointer data, RTaskQueue * queue, RTask * task)
+{
+  r_thread_usleep (50 * 1000);
+  register_thread_task (data, queue, task);
+}
+
+/* Some systems count the time to wait in ms and with 32 bits, where this timer is due
+ * at once. */
+RTEST (revloop, far_timer, RTEST_FAST)
+{
+  REvLoop * loop;
+  RClock * clock;
+  RClockEntry * timer = NULL;
+  RThread * thread = NULL;
+  RTask * task;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert (r_ev_loop_add_callback_later (loop, &timer, RUINT32_MAX * R_MSECOND, r_test_loop_rounds_cb, NULL, NULL));
+
+  r_assert_cmpptr ((task = r_ev_loop_add_task (loop, r_test_loop_slow_task, task_done, &thread, NULL)), !=, NULL);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE), ==, 1);
+  r_assert_cmpuint (r_ev_loop_get_idle_count (loop), ==, 0);
+  r_assert_cmpptr (thread, !=, NULL);
+  r_task_unref (task);
+
+  r_assert (r_ev_loop_cancel_timer (loop, timer));
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
 RTEST (revloop, add_task, RTEST_FAST)
 {
   REvLoop * loop;

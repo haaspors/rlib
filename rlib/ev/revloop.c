@@ -519,7 +519,7 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
   if (deadline == R_CLOCK_TIME_INFINITE)
     tms = -1;
   else if (deadline > loop->ts)
-    tms = R_TIME_AS_MSECONDS (deadline - loop->ts) + 1;
+    tms = (int) MIN (R_TIME_AS_MSECONDS (deadline - loop->ts), RINT_MAX - 1) + 1;
   else
     tms = 0;
 
@@ -722,7 +722,7 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
   if (deadline == R_CLOCK_TIME_INFINITE)
     timeout = INFINITE;
   else if (deadline > loop->ts)
-    timeout = (DWORD) R_TIME_AS_MSECONDS (deadline - loop->ts) + 1;
+    timeout = (DWORD) MIN (R_TIME_AS_MSECONDS (deadline - loop->ts), INFINITE - 2) + 1;
   else
     timeout = 0;
 
@@ -847,9 +847,10 @@ r_ev_loop_run (REvLoop * loop, REvLoopRunMode mode)
     R_LOG_TRACE ("loop %p: now %"R_TIME_FORMAT" WAIT until %"R_TIME_FORMAT,
         loop, R_TIME_ARGS (loop->ts), R_TIME_ARGS (deadline));
     while ((res = r_ev_loop_io_wait (loop, deadline)) == 0) {
-      /* Make sure we actually wait until deadline,
-       * this is needed on some systems because io_wait returns early */
-      if (r_clock_is_synthetic (loop->clock) || deadline <= r_clock_get_time (loop->clock)) {
+      /* Make sure we actually wait until deadline: some systems return early,
+       * or can't wait for that long. */
+      loop->ts = r_clock_get_time (loop->clock);
+      if (r_clock_is_synthetic (loop->clock) || deadline <= loop->ts) {
         r_ev_loop_idle (loop);
         loop->idle_count++;
         break;

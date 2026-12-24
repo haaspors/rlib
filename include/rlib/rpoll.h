@@ -86,6 +86,7 @@ typedef struct {
  * @param handles Array of @p count descriptors to watch.
  * @param count   Number of descriptors.
  * @param timeout Maximum time to wait, or @c R_CLOCK_TIME_INFINITE for "wait forever".
+ *                Some systems wait for 24 days at most.
  * @return Number of descriptors with non-zero @c revents, @c 0 on
  *         timeout, or @c -1 on error.
  */
