@@ -50,6 +50,10 @@
  *     it is provided for protocol-level work that does its own
  *     framing (e.g. building TLS internals).
  *
+ * A key that RFC 8017 doesn't allow isn't constructed: the modulus must be odd, and
+ * the public exponent odd, at least 3 and less than the modulus. With an exponent
+ * of 1 anyone could make a signature that verifies.
+ *
  * A key that takes too long to use, as one that a peer sends could, loads but
  * every operation gives @c R_CRYPTO_NOT_AVAILABLE. That is one with a modulus over
  * 16384 bits, or over 3072 bits with a public exponent of more than 64 bits.
@@ -93,14 +97,18 @@ typedef enum {
 /**
  * @brief Build an RSA public key from already-parsed @c rmpint
  * components @c (n, e).
+ *
+ * @param n  Modulus, odd.
+ * @param e  Public exponent, odd, at least 3 and less than @p n.
+ * @return New @ref RCryptoKey, or @c NULL if @p n or @p e is @c NULL or not
+ * allowed.
  */
 R_API RCryptoKey * r_rsa_pub_key_new (const rmpint * n, const rmpint * e) R_ATTR_MALLOC;
 
 /**
  * @brief Build an RSA public key from raw big-endian byte buffers.
  *
- * Convenience wrapper that parses @p n and @p e into @c rmpints
- * before calling @ref r_rsa_pub_key_new.
+ * Takes and refuses the same values as @ref r_rsa_pub_key_new.
  */
 R_API RCryptoKey * r_rsa_pub_key_new_binary (rconstpointer n, rsize nsize,
     rconstpointer e, rsize esize) R_ATTR_MALLOC;
@@ -111,6 +119,8 @@ R_API RCryptoKey * r_rsa_pub_key_new_binary (rconstpointer n, rsize nsize,
  * The CRT components (@c p, @c q, @c dp, @c dq, @c qp) are left
  * unset; private operations will use the slower @c (n, d) path.
  * For CRT-accelerated keys use @ref r_rsa_priv_key_new_full.
+ *
+ * Gives @c NULL for the same @p n and @p e as @ref r_rsa_pub_key_new.
  */
 R_API RCryptoKey * r_rsa_priv_key_new (const rmpint * n, const rmpint * e,
     const rmpint * d) R_ATTR_MALLOC;
@@ -129,6 +139,8 @@ R_API RCryptoKey * r_rsa_priv_key_new (const rmpint * n, const rmpint * e,
  *
  * Components @c dp / @c dq / @c qp accelerate private operations via
  * the Chinese Remainder Theorem.
+ *
+ * Gives @c NULL for the same values as @ref r_rsa_priv_key_new.
  */
 R_API RCryptoKey * r_rsa_priv_key_new_full (rint32 ver,
     const rmpint * n, const rmpint * e, /* public part */

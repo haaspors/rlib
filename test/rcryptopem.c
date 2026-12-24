@@ -1658,7 +1658,7 @@ RTEST (rcryptopem, privkey_writer_rejects_pub_only, RTEST_FAST)
   RCryptoKey * pub;
   rchar * pem;
 
-  r_mpint_init_str (&n, "0xC0FFEE", NULL, 16);
+  r_mpint_init_str (&n, "0xC0FFEF", NULL, 16);
   r_mpint_init_str (&e, "65537", NULL, 10);
   r_assert_cmpptr ((pub = r_rsa_pub_key_new (&n, &e)), !=, NULL);
 
