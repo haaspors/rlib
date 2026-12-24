@@ -36,6 +36,11 @@
 
 /* Default maximum size of a request body. */
 #define R_HTTP_SERVER_MAX_BODY_SIZE   (16 * 1024 * 1024)
+/* Default time to wait for a request to begin, and for all of it once it has. The
+ * first is more than what the client of rlib keeps a connection for, so that it is
+ * the client that closes, and not the server while the next request comes in. */
+#define R_HTTP_SERVER_IDLE_TIMEOUT    (75 * R_SECOND)
+#define R_HTTP_SERVER_REQUEST_TIMEOUT (300 * R_SECOND)
 
 typedef struct RHttpServerHandlerCtx RHttpServerHandlerCtx;
 typedef struct RHttpVhost RHttpVhost;
@@ -50,6 +55,8 @@ struct RHttpServer {
   RPtrArray * listen;
 
   rsize max_body_size;      /* 0: no limit */
+  RClockTimeDiff idle_timeout;
+  RClockTimeDiff request_timeout;
 
   /* Per-listener TLS config (cert/key) for HTTPS listeners, plus the shared
    * PRNG every per-connection RTLSServer draws from. */
@@ -93,6 +100,8 @@ typedef struct {
   rssize bodysize;
   RBuffer * inbuf;
   ruint unsent;         /* buffers on their way to the socket */
+  RClockEntry * timer;  /* set while waiting for the client */
+  rboolean begun;       /* there is a part of a request; as of when @timer was set */
 
   rboolean head;        /* asks for the headers only */
   rboolean keepalive;
@@ -116,8 +125,18 @@ static rboolean r_http_server_process_request_full (RHttpServer * server,
 static void r_http_client_ctx_error (rpointer data, REvTCP * evtcp, RSocketStatus error);
 
 static void
+r_http_client_ctx_stop_timer (RHttpClientCtx * ctx)
+{
+  if (ctx->timer != NULL) {
+    r_ev_loop_cancel_timer (ctx->server->loop, ctx->timer);
+    ctx->timer = NULL;
+  }
+}
+
+static void
 r_http_client_ctx_free (RHttpClientCtx * ctx)
 {
+  r_http_client_ctx_stop_timer (ctx);
   if (ctx->inbuf != NULL)
     r_buffer_unref (ctx->inbuf);
   if (ctx->req != NULL)
@@ -166,6 +185,7 @@ r_http_client_ctx_close (RHttpClientCtx * ctx)
   if (ctx->state == R_HTTP_CLIENT_CTX_CLOSING)
     return;
   ctx->state = R_HTTP_CLIENT_CTX_CLOSING;
+  r_http_client_ctx_stop_timer (ctx);
 
   R_LOG_INFO ("%p: "R_EV_IO_FORMAT, ctx->server, R_EV_IO_ARGS (ctx->evtcp));
 
@@ -306,6 +326,37 @@ r_http_client_ctx_refuse (RHttpClientCtx * ctx, RHttpStatus status)
     r_http_response_unref (res);
 }
 
+static void
+r_http_client_ctx_timeout (rpointer data, REvLoop * loop)
+{
+  RHttpClientCtx * ctx = data;
+  (void) loop;
+
+  ctx->timer = NULL;
+  if (ctx->begun)
+    r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_REQUEST_TIMEOUT);
+  else
+    r_http_client_ctx_close (ctx);
+}
+
+/* Wait for a request to begin, or for the rest of it. The time for that starts with
+ * its first byte, and not again with each one that a client takes its time for. */
+static void
+r_http_client_ctx_wait (RHttpClientCtx * ctx)
+{
+  rboolean begun = ctx->req != NULL || ctx->inbuf != NULL;
+  RClockTimeDiff timeout = begun ? ctx->server->request_timeout : ctx->server->idle_timeout;
+
+  if (ctx->timer != NULL && ctx->begun == begun)
+    return;
+
+  r_http_client_ctx_stop_timer (ctx);
+  ctx->begun = begun;
+  if (timeout > 0)
+    r_ev_loop_add_callback_later (ctx->server->loop, &ctx->timer, timeout,
+        r_http_client_ctx_timeout, ctx, NULL);
+}
+
 /* Hand the request to its handler. */
 static void
 r_http_client_ctx_process (RHttpClientCtx * ctx)
@@ -314,6 +365,7 @@ r_http_client_ctx_process (RHttpClientCtx * ctx)
   RCryptoCert * peer = ctx->tls != NULL ? r_tls_server_get_peer_cert (ctx->tls) : NULL;
 
   ctx->state = R_HTTP_CLIENT_CTX_HANDLING;
+  r_http_client_ctx_stop_timer (ctx);
   r_ev_tcp_recv_stop (ctx->evtcp);
 
   if (!r_http_server_process_request_full (ctx->server, ctx->req, addr,
@@ -328,6 +380,23 @@ r_http_client_ctx_process (RHttpClientCtx * ctx)
     r_socket_address_unref (addr);
 }
 
+/* Empty lines in front of a request are to be ignored (RFC 9112 2.2), so they don't
+ * begin one either. */
+static void
+r_http_client_ctx_skip_empty_lines (RHttpClientCtx * ctx)
+{
+  RBuffer * rest;
+  rsize off = 0, size = r_buffer_get_size (ctx->inbuf);
+
+  while (off + 2 <= size && r_buffer_memcmp (ctx->inbuf, off, "\r\n", 2) == 0)
+    off += 2;
+  if (off > 0) {
+    rest = off < size ? r_buffer_view (ctx->inbuf, off, -1) : NULL;
+    r_buffer_unref (ctx->inbuf);
+    ctx->inbuf = rest;
+  }
+}
+
 /* Take a request off what was received, and hand it over if all of it is there. */
 static void
 r_http_client_ctx_parse (RHttpClientCtx * ctx)
@@ -335,6 +404,10 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
   if (ctx->req == NULL) {
     RBuffer * rest = NULL;
     RHttpError err;
+
+    r_http_client_ctx_skip_empty_lines (ctx);
+    if (ctx->inbuf == NULL)
+      return;
 
     if ((ctx->req = r_http_request_new_from_buffer (ctx->inbuf, &err, &rest)) == NULL) {
       if (rest != NULL)         /* another reference to inbuf */
@@ -428,6 +501,8 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
   /* One buffer from the socket can hold several TLS records. */
   if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING)
     r_http_client_ctx_parse (ctx);
+  if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING)
+    r_http_client_ctx_wait (ctx);
 }
 
 static void r_http_client_ctx_tls_recv (rpointer data, RBuffer * buf, REvTCP * evtcp);
@@ -442,10 +517,13 @@ r_http_client_ctx_next (RHttpClientCtx * ctx)
   if (ctx->inbuf != NULL)
     r_http_client_ctx_parse (ctx);
 
-  if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING &&
-      !r_ev_tcp_recv_start (ctx->evtcp, NULL, ctx->tls != NULL ?
+  if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING) {
+    if (r_ev_tcp_recv_start (ctx->evtcp, NULL, ctx->tls != NULL ?
           r_http_client_ctx_tls_recv : r_http_client_ctx_tcp_recv, ctx, NULL))
-    r_http_client_ctx_close (ctx);
+      r_http_client_ctx_wait (ctx);
+    else
+      r_http_client_ctx_close (ctx);
+  }
 }
 
 
@@ -485,6 +563,8 @@ r_http_server_new (REvLoop * loop)
     ret->listen = r_ptr_array_new ();
 
     ret->max_body_size = R_HTTP_SERVER_MAX_BODY_SIZE;
+    ret->idle_timeout = R_HTTP_SERVER_IDLE_TIMEOUT;
+    ret->request_timeout = R_HTTP_SERVER_REQUEST_TIMEOUT;
 
     ret->tls_listeners = r_ptr_array_new ();
     ret->prng = NULL;
@@ -555,6 +635,32 @@ rsize
 r_http_server_get_max_body_size (RHttpServer * server)
 {
   return server != NULL ? server->max_body_size : 0;
+}
+
+void
+r_http_server_set_idle_timeout (RHttpServer * server, RClockTimeDiff timeout)
+{
+  if (R_UNLIKELY (server == NULL)) return;
+  server->idle_timeout = timeout;
+}
+
+RClockTimeDiff
+r_http_server_get_idle_timeout (RHttpServer * server)
+{
+  return server != NULL ? server->idle_timeout : 0;
+}
+
+void
+r_http_server_set_request_timeout (RHttpServer * server, RClockTimeDiff timeout)
+{
+  if (R_UNLIKELY (server == NULL)) return;
+  server->request_timeout = timeout;
+}
+
+RClockTimeDiff
+r_http_server_get_request_timeout (RHttpServer * server)
+{
+  return server != NULL ? server->request_timeout : 0;
 }
 
 struct RHttpServerHandlerCtx {
@@ -941,6 +1047,7 @@ r_http_server_tcp_connection_ready_tls (rpointer data,
     R_LOG_TRACE ("%p: New TLS connection "R_EV_IO_FORMAT" on "R_EV_IO_FORMAT,
         server, R_EV_IO_ARGS (newtcp), R_EV_IO_ARGS (listening));
     r_ptr_array_add (server->clients, ctx, r_ref_unref);
+    r_http_client_ctx_wait (ctx);
   } else if (ctx != NULL) {
     R_LOG_WARNING ("%p: New TLS connection "R_EV_IO_FORMAT" setup failed",
         server, R_EV_IO_ARGS (newtcp));
@@ -967,6 +1074,7 @@ r_http_server_tcp_connection_ready (rpointer data,
        * callback borrows it. Keeping a second ref here would leak the ctx
        * (and thus never close the accepted socket) once it leaves the array. */
       r_ptr_array_add (server->clients, ctx, r_ref_unref);
+      r_http_client_ctx_wait (ctx);
     } else {
       r_ref_unref (ctx);
     }
@@ -1205,6 +1313,7 @@ r_http_server_close_client_ctx (rpointer data, rpointer user)
   R_LOG_DEBUG ("%p: Force close client socket "R_EV_IO_FORMAT,
       ctx->server, R_EV_IO_ARGS (cli->evtcp));
   cli->state = R_HTTP_CLIENT_CTX_CLOSING;
+  r_http_client_ctx_stop_timer (cli);
   /* Close only; the array removal (and the context's last unref) is done by
    * the r_ptr_array_remove_all_full walk that invoked this. Calling
    * r_http_client_ctx_close here would remove the entry mid-walk and drop the

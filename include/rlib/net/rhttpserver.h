@@ -71,6 +71,7 @@
  * | Status | Request |
  * | ------ | ------- |
  * | 400    | Malformed, or without a clear end (RFC 9112 6.3) |
+ * | 408    | Not complete within @ref r_http_server_set_request_timeout |
  * | 413    | Body larger than @ref r_http_server_set_max_body_size |
  * | 431    | Header fields of more than 64 KiB |
  * | 501    | @c Transfer-Encoding: @c chunked, which isn't implemented |
@@ -133,6 +134,39 @@ R_API void r_http_server_set_max_body_size (RHttpServer * server, rsize size);
 /** @brief The largest request body that is accepted, 0 for no limit (see
  *  @ref r_http_server_set_max_body_size). */
 R_API rsize r_http_server_get_max_body_size (RHttpServer * server);
+
+/**
+ * @brief Set how long a connection may wait without a request.
+ *
+ * Counts from when the connection is accepted, or the last response is sent,
+ * until the first byte of a request. The connection is closed then, without a
+ * response. With TLS the handshake has to complete within this time, too.
+ *
+ * A client that keeps connections for reuse should have the shorter timeout, or
+ * its request can meet a connection that is just being closed.
+ *
+ * @param server  The server. The new value goes for connections that begin to
+ *                wait after this.
+ * @param timeout Time to wait, 0 for no limit. The default is 75 seconds.
+ */
+R_API void r_http_server_set_idle_timeout (RHttpServer * server, RClockTimeDiff timeout);
+/** @brief The idle timeout (see @ref r_http_server_set_idle_timeout). */
+R_API RClockTimeDiff r_http_server_get_idle_timeout (RHttpServer * server);
+/**
+ * @brief Set how long a request may take to arrive, from its first byte to the
+ * last one of its body.
+ *
+ * A request that isn't complete by then is answered with 408 (Request Timeout).
+ * The time for its handler and for the response doesn't count.
+ *
+ * @param server  The server. The new value goes for requests that begin after
+ *                this.
+ * @param timeout Time to wait, 0 for no limit. The default is 300 seconds. Allow
+ *                for the largest body on the slowest link.
+ */
+R_API void r_http_server_set_request_timeout (RHttpServer * server, RClockTimeDiff timeout);
+/** @brief The request timeout (see @ref r_http_server_set_request_timeout). */
+R_API RClockTimeDiff r_http_server_get_request_timeout (RHttpServer * server);
 
 /** @brief Add a plaintext (HTTP) listening address; may be called repeatedly. */
 R_API rboolean r_http_server_add_listen_addr (RHttpServer * server,
