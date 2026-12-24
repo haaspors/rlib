@@ -225,7 +225,7 @@ r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
 }
 
 REvLoop *
-r_ev_loop_new_full (RClock * clock, RTaskQueue * tq)
+r_ev_loop_new_private (RClock * clock, RTaskQueue * tq)
 {
   REvLoop * loop;
 
@@ -234,14 +234,22 @@ r_ev_loop_new_full (RClock * clock, RTaskQueue * tq)
     return NULL;
 
   if ((loop = r_mem_new (REvLoop)) != NULL) {
-    REvLoop * prev = NULL;
     r_ref_init (loop, r_ev_loop_free);
     r_ev_loop_setup (loop, clock, tq);
-
-    r_atomic_ptr_cmp_xchg_strong (&g__r_ev_loop_default, &prev, loop);
   } else {
     r_clock_unref (clock);
   }
+
+  return loop;
+}
+
+REvLoop *
+r_ev_loop_new_full (RClock * clock, RTaskQueue * tq)
+{
+  REvLoop * loop, * prev = NULL;
+
+  if ((loop = r_ev_loop_new_private (clock, tq)) != NULL)
+    r_atomic_ptr_cmp_xchg_strong (&g__r_ev_loop_default, &prev, loop);
 
   return loop;
 }

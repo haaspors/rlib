@@ -851,6 +851,18 @@ r_test_http_blocking_responder (rpointer data)
   return NULL;
 }
 
+/* Nobody else gets to run the loop of a blocking client. */
+RTEST (rhttpclientsync, private_loop, RTEST_FAST)
+{
+  RHttpClientSync * sync;
+  REvLoop * def = r_ev_loop_default ();
+
+  r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
+  r_assert_cmpptr (r_ev_loop_default (), ==, def);
+  r_http_client_sync_unref (sync);
+}
+RTEST_END;
+
 RTEST (rhttpclientsync, request, RTEST_FAST | RTEST_SYSTEM)
 {
   RSocket * listen;
