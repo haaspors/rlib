@@ -989,9 +989,95 @@ r_http_request_fields_check (const rchar * p, const rchar * end)
   }
 }
 
+/* A host, and maybe a port (RFC 9110 7.2). Anything else in it would become a part of
+ * the user, the path or the query of the URI. */
+static rboolean
+r_http_is_host (const rchar * p, const rchar * end)
+{
+  const rchar * host = p;
+
+  if (p < end && *p == '[') {
+    while (++p < end && (r_ascii_isalnum (*p) || *p == ':' || *p == '.'));
+    if (p == end || *p++ != ']')
+      return FALSE;
+  } else {
+    while (p < end && (r_ascii_isalnum (*p) ||
+          (*p != 0 && r_str_idx_of_c (R_STR_WITH_SIZE_ARGS ("-._~%!$&'()*+,;="), *p) >= 0))) p++;
+  }
+  if (p == host)
+    return FALSE;
+
+  if (p < end && *p == ':')
+    while (++p < end && r_ascii_isdigit (*p));
+  return p == end;
+}
+
+/* The URI that is asked for, from the form of the target (RFC 9112 3.2). */
+static RUri *
+r_http_request_create_uri (RHttpMethod method, const RStrChunk * target,
+    const rchar * host, rsize hostsize)
+{
+  const rchar * path = target->str, * end = path + target->size;
+  RUri * uri;
+  rchar * str;
+
+  if (method == R_HTTP_METHOD_CONNECT) {
+    host = path;
+    hostsize = target->size;
+    path = end;
+    if (!r_http_is_host (host, end))
+      return NULL;
+  } else if (method == R_HTTP_METHOD_OPTIONS && target->size == 1 && *path == '*') {
+    path = end;
+  } else if (*path != '/') {
+    /* The host in it is the one that counts. */
+    if (target->size > 7 && r_strncasecmp (path, "http://", 7) == 0)
+      host = path + 7;
+    else if (target->size > 8 && r_strncasecmp (path, "https://", 8) == 0)
+      host = path + 8;
+    else
+      return NULL;
+    for (path = host; path < end && *path != '/' && *path != '?' && *path != '#'; path++);
+    if (!r_http_is_host (host, path))
+      return NULL;
+    return r_uri_new_unescaped (target->str, (rssize) target->size);
+  }
+
+  if ((str = r_strprintf ("http://%.*s%.*s", (int) hostsize, host, (int) (end - path), path)) == NULL)
+    return NULL;
+  uri = r_uri_new_unescaped (str, -1);
+  r_free (str);
+  return uri;
+}
+
+/* The value of the only Host field. Without one it is empty, which goes for a
+ * request of HTTP/1.0. */
+static RHttpError
+r_http_request_get_host (const rchar * p, rsize size, rboolean required,
+    const rchar ** host, rsize * hostsize)
+{
+  const rchar * end = p + size, * name, * value;
+  rsize nsize, vsize;
+  rboolean found = FALSE;
+
+  *host = "";
+  *hostsize = 0;
+  while (r_http_header_next (&p, end, &name, &nsize, &value, &vsize)) {
+    if (nsize != 4 || r_strncasecmp (name, "Host", 4) != 0)
+      continue;
+    if (found || (vsize > 0 && !r_http_is_host (value, value + vsize)))
+      return R_HTTP_DECODE_ERROR;
+    found = TRUE;
+    *host = value;
+    *hostsize = vsize;
+  }
+
+  return required && *hostsize == 0 ? R_HTTP_MISSING_HOST : R_HTTP_OK;
+}
+
 static RHttpError
 r_http_request_parse (rconstpointer data, rsize size,
-    RHttpMethod * method, RStrChunk * target,
+    RHttpMethod * method, RStrChunk * target, const rchar ** host, rsize * hostsize,
     rsize * hdroff, rsize * hdrsize)
 {
   const rchar * p = data, * line;
@@ -1005,8 +1091,10 @@ r_http_request_parse (rconstpointer data, rsize size,
 
   *hdroff = r_http_start_line (p, size, &line, &len);
   *hdrsize = size - *hdroff;
-  if ((ret = r_http_request_line_parse (line, line + len, method, target)) == R_HTTP_OK)
-    ret = r_http_request_fields_check (p + *hdroff, p + size);
+  if ((ret = r_http_request_line_parse (line, line + len, method, target)) == R_HTTP_OK &&
+      (ret = r_http_request_fields_check (p + *hdroff, p + size)) == R_HTTP_OK)
+    ret = r_http_request_get_host (p + *hdroff, *hdrsize,
+        r_strncmp (line + len - 3, "1.0", 3) != 0, host, hostsize);
 
   return ret;
 }
@@ -1030,11 +1118,8 @@ r_http_request_new_from_buffer (RBuffer * buf, RHttpError * err,
     RUri * uri;
 
     if ((res = r_http_request_parse (info.data, info.size,
-          &method, &target, &hdroff, &hdrsize)) == R_HTTP_OK) {
-      if ((host = r_http_get_header (info.data + hdroff, hdrsize,
-              R_STR_WITH_SIZE_ARGS ("Host"), &hostsize)) == NULL || hostsize == 0) {
-        res = R_HTTP_MISSING_HOST;
-      } else if ((uri = r_uri_new_http_sized (host, hostsize, target.str, target.size)) == NULL) {
+          &method, &target, &host, &hostsize, &hdroff, &hdrsize)) == R_HTTP_OK) {
+      if ((uri = r_http_request_create_uri (method, &target, host, hostsize)) == NULL) {
         res = R_HTTP_INVALID_URI;
       } else if ((ret = r_mem_new (RHttpRequest)) != NULL) {
         r_http_msg_init ((RHttpMsg *)ret, (RDestroyNotify)r_http_request_free,

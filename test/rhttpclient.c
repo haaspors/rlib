@@ -264,7 +264,6 @@ RTEST (rhttpclient, request_get, RTEST_FAST | RTEST_SYSTEM)
 
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
           "http://127.0.0.1/", NULL, NULL)), !=, NULL);
-  r_assert (r_http_request_add_header (req, "Host", -1, "127.0.0.1", -1));
 
   res = r_test_http_send (loop, client, req, addr, &result);
   r_http_request_unref (req);
@@ -377,7 +376,6 @@ RTEST (rhttpclient, request_not_found, RTEST_FAST | RTEST_SYSTEM)
 
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
           "http://127.0.0.1/other", NULL, NULL)), !=, NULL);
-  r_assert (r_http_request_add_header (req, "Host", -1, "127.0.0.1", -1));
 
   res = r_test_http_send (loop, client, req, addr, &result);
   r_http_request_unref (req);
@@ -485,7 +483,6 @@ RTEST (rhttpclient, request_large_body, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
           "http://127.0.0.1/", NULL, NULL)), !=, NULL);
-  r_assert (r_http_request_add_header (req, "Host", -1, "127.0.0.1", -1));
 
   res = r_test_http_send (loop, client, req, addr, &result);
   r_http_request_unref (req);
@@ -531,7 +528,6 @@ RTEST (rhttpclient, request_head, RTEST_FAST | RTEST_SYSTEM)
 
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_HEAD,
           "http://127.0.0.1/", NULL, NULL)), !=, NULL);
-  r_assert (r_http_request_add_header (req, "Host", -1, "127.0.0.1", -1));
 
   res = r_test_http_send (loop, client, req, addr, &result);
   r_http_request_unref (req);
@@ -1022,7 +1018,6 @@ RTEST (rhttpclientsync, request, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
           "http://127.0.0.1/", NULL, NULL)), !=, NULL);
-  r_assert (r_http_request_add_header (req, "Host", -1, "127.0.0.1", -1));
 
   res = r_http_client_sync_request_to_addr (sync, req, addr, &result);
   r_http_request_unref (req);
@@ -1873,7 +1868,6 @@ RTEST (rhttpclient, https_get, RTEST_FAST | RTEST_SYSTEM)
   /* https scheme selects TLS; the explicit addr selects the loopback port. */
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
           "https://127.0.0.1/", NULL, NULL)), !=, NULL);
-  r_assert (r_http_request_add_header (req, "Host", -1, "127.0.0.1", -1));
 
   res = r_test_http_send (loop, client, req, addr, &result);
   r_http_request_unref (req);
@@ -1924,7 +1918,6 @@ RTEST (rhttpclient, https_tls13_only, RTEST_FAST | RTEST_SYSTEM)
   r_http_client_set_insecure (client, TRUE);
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
           "https://one.example.com/", NULL, NULL)), !=, NULL);
-  r_assert (r_http_request_add_header (req, "Host", -1, "one.example.com", -1));
 
   res = r_test_http_send (loop, client, req, addr, &result);
   r_http_request_unref (req);
@@ -1998,7 +1991,6 @@ RTEST_LOOP (rhttpclient, https_large_body, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELE
   r_assert_cmpptr ((body = r_buffer_new_dup (mem, size)), !=, NULL);
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_POST,
           "https://127.0.0.1/echo", NULL, NULL)), !=, NULL);
-  r_assert (r_http_request_add_header (req, "Host", -1, "127.0.0.1", -1));
   r_assert (r_http_request_add_header (req, "Connection", -1, r_test_https_large[__i].connection, -1));
   r_snprintf (length, sizeof (length), "%u", (ruint) size);
   r_assert (r_http_request_add_header (req, "Content-Length", -1, length, -1));
@@ -2048,7 +2040,6 @@ RTEST (rhttpclient, http_to_tls_port_fails, RTEST_FAST | RTEST_SYSTEM)
   /* http scheme -> plaintext bytes sent to the TLS listener. */
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
           "http://127.0.0.1/", NULL, NULL)), !=, NULL);
-  r_assert (r_http_request_add_header (req, "Host", -1, "127.0.0.1", -1));
 
   res = r_test_http_send (loop, client, req, addr, &result);
   r_http_request_unref (req);
@@ -2137,7 +2128,6 @@ RTEST (rhttpclient, https_keepalive_reuse, RTEST_FAST | RTEST_SYSTEM)
   for (i = 0; i < 2; i++) {
     r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
             "https://127.0.0.1/", NULL, NULL)), !=, NULL);
-    r_assert (r_http_request_add_header (req, "Host", -1, "127.0.0.1", -1));
     res = r_test_http_send (loop, client, req, addr, &result);
     r_http_request_unref (req);
     r_assert_cmpint (result, ==, R_HTTP_CLIENT_OK);

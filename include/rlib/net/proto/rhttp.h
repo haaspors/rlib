@@ -63,10 +63,10 @@ typedef enum {
   R_HTTP_INVAL,           /**< Invalid argument. */
   R_HTTP_OOM,             /**< Out of memory. */
   R_HTTP_BUF_TOO_SMALL,   /**< The message goes on after what there is. */
-  R_HTTP_INVALID_URI,     /**< The URI can't be parsed. */
+  R_HTTP_INVALID_URI,     /**< The URI, or the target of a request, isn't a valid one. */
   R_HTTP_DECODE_ERROR,    /**< Not a valid message. */
   R_HTTP_ENCODE_ERROR,    /**< Not used. */
-  R_HTTP_MISSING_HOST,    /**< A request without a host. */
+  R_HTTP_MISSING_HOST,    /**< A request of HTTP/1.1 without a host. */
   R_HTTP_BAD_DATA,        /**< Not used. */
   R_HTTP_NOT_SUPPORTED,   /**< Not used. */
   R_HTTP_COMPLETE,        /**< Not used. */
@@ -264,11 +264,16 @@ R_API RHttpRequest * r_http_request_new_with_uri (RHttpMethod method,
  * or a value shouldn't have are left to the caller. One empty line in front of the
  * request is skipped, and the request line may end in only @c LF.
  *
+ * The URI of the request has its host from the @c Host field, of which there can be
+ * only one, and its path and query from the target. If the target is a URI itself,
+ * that is the one, whatever the @c Host. The path is empty for @c * and for
+ * @c CONNECT, and the host for a request of HTTP/1.0 that has none (RFC 9112 3.2).
+ *
  * @param buf       Input bytes to parse.
  * @param err       Optional out-pointer for the reason of a failure:
  *                  @ref R_HTTP_BUF_TOO_SMALL when more bytes are needed,
  *                  @ref R_HTTP_MISSING_HOST without a @c Host or with an empty
- *                  one.
+ *                  one, @ref R_HTTP_INVALID_URI for a target that isn't one.
  * @param remainder Out-pointer receiving any bytes past the header fields, or
  *                  another reference to @p buf with @ref R_HTTP_BUF_TOO_SMALL.
  */
