@@ -80,7 +80,13 @@ typedef rboolean (*REvFuncReturn) (rpointer data, REvLoop * loop);
  * the clock is used after that.
  */
 R_API REvLoop * r_ev_loop_new_full (RClock * clock, RTaskQueue * tq) R_ATTR_MALLOC;
-/** @brief Return the process-wide default loop, creating it on first use. */
+/**
+ * @brief Return the process-wide default loop.
+ *
+ * That is the loop which was created while there was no default one, until it is
+ * freed.
+ * @return The loop, without a reference, or @c NULL if there is none.
+ */
 R_API REvLoop * r_ev_loop_default (void);
 /** @brief Return the loop running on the calling thread, or @c NULL. */
 R_API REvLoop * r_ev_loop_current (void);

@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "../rlib-private.h"
+#include "../ev/rev-private.h"
 #include <rlib/net/rhttpclient.h>
 
 #include <rlib/ev/revtcp.h>
@@ -1122,7 +1123,7 @@ r_http_client_sync_new (void)
 
   /* A private loop (real system clock) the blocking request drives itself, so
    * the caller never manages an event loop. */
-  if ((loop = r_ev_loop_new_full (NULL, NULL)) == NULL)
+  if ((loop = r_ev_loop_new_private (NULL, NULL)) == NULL)
     return NULL;
 
   if ((ret = r_mem_new0 (RHttpClientSync)) != NULL) {
