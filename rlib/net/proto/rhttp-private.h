@@ -1,0 +1,56 @@
+/* RLIB - Convenience library for useful things
+ * Copyright (C) 2026 Haakon Sporsheim <haakon.sporsheim@gmail.com>
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3.0 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library.
+ * See the COPYING file at the root of the source repository.
+ */
+
+#ifndef __R_NET_PROTO_HTTP_PRIV_H__
+#define __R_NET_PROTO_HTTP_PRIV_H__
+
+#if !defined(RLIB_COMPILATION)
+#error "rhttp-private.h should only be used internally in rlib!"
+#endif
+
+#include <rlib/rtypes.h>
+#include <rlib/rbuffer.h>
+#include <rlib/net/proto/rhttp.h>
+
+R_BEGIN_DECLS
+
+typedef enum {
+  R_HTTP_CHUNK_SIZE,      /* the line with the size of a chunk */
+  R_HTTP_CHUNK_DATA,
+  R_HTTP_CHUNK_DATA_END,  /* CRLF */
+  R_HTTP_CHUNK_TRAILER,   /* lines up to an empty one */
+} RHttpChunkState;
+
+/* Takes a chunked body (RFC 9112 7.1) as it comes in. All zero is how it begins. */
+typedef struct {
+  RHttpChunkState state;
+  ruint64 left;           /* of the chunk */
+  ruint8 * body;
+  rsize size, alloc;      /* of what is decoded */
+} RHttpChunkDecoder;
+
+R_API_HIDDEN void r_http_chunk_decoder_clear (RHttpChunkDecoder * dec);
+/* Takes what it can off @buf, which is NULL then if nothing is left of it. Returns
+ * R_HTTP_BUF_TOO_SMALL until the end of the body. */
+R_API_HIDDEN RHttpError r_http_chunk_decoder_feed (RHttpChunkDecoder * dec, RBuffer ** buf);
+/* The body, once it is complete. */
+R_API_HIDDEN RBuffer * r_http_chunk_decoder_finish (RHttpChunkDecoder * dec);
+
+R_END_DECLS
+
+#endif /* __R_NET_PROTO_HTTP_PRIV_H__ */

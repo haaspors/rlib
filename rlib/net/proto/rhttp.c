@@ -17,12 +17,15 @@
  */
 
 #include "config.h"
-#include <rlib/net/proto/rhttp.h>
+#include "rhttp-private.h"
 
 #include <rlib/charset/rascii.h>
 
 #include <rlib/rmem.h>
 #include <rlib/rstr.h>
+
+/* No line within a chunked body is near this long. */
+#define R_HTTP_CHUNK_LINE_MAX   (64 * 1024)
 
 static const rchar * r_http_method_supported[] = {
   "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE",
@@ -634,83 +637,196 @@ r_http_msg_set_header (RHttpMsg * msg, const rchar * field, rssize fsize,
   return r_http_msg_add_header (msg, field, fsize, value, vsize);
 }
 
+/* A character of a token (RFC 9110 5.6.2): a method, or a field name. */
+static rboolean
+r_http_is_token_char (rchar c)
+{
+  return r_ascii_isalnum (c) ||
+    (c != 0 && r_str_idx_of_c (R_STR_WITH_SIZE_ARGS ("!#$%&'*+-.^_`|~"), c) >= 0);
+}
+
+/* A line ends with CRLF, but for some with either of them alone. */
+static rboolean
+r_http_is_one_line (const rchar * line, const rchar * eol)
+{
+  for (; line < eol; line++) {
+    if (*line == '\r' || *line == '\n' || *line == 0)
+      return FALSE;
+  }
+
+  return TRUE;
+}
+
+/* What isn't quite a field line (RFC 9112 5) is an error: skipped here, somebody
+ * else may take it for a Content-Length. That goes for whitespace before the
+ * colon, a line that continues the one before it, and one that is two for others. */
+static rboolean
+r_http_is_field_line (const rchar * line, const rchar * eol)
+{
+  const rchar * p = line;
+
+  while (p < eol && r_http_is_token_char (*p)) p++;
+  return p > line && p < eol && *p == ':' && r_http_is_one_line (p, eol);
+}
+
+static rboolean
+r_http_chunk_decoder_append (RHttpChunkDecoder * dec, const rchar * data, rsize size)
+{
+  if (dec->alloc - dec->size < size) {
+    rsize alloc = MAX (dec->size + size, dec->alloc * 2);
+    ruint8 * body;
+
+    if ((body = r_realloc (dec->body, alloc)) == NULL)
+      return FALSE;
+    dec->body = body;
+    dec->alloc = alloc;
+  }
+
+  r_memcpy (dec->body + dec->size, data, size);
+  dec->size += size;
+  return TRUE;
+}
+
+/* The size of a chunk: hex digits, and maybe an extension that begins with ';'.
+ * Some servers fill up with spaces. */
+static rboolean
+r_http_chunk_size_parse (const rchar * line, rsize len, ruint64 * size)
+{
+  rsize digits;
+
+  for (digits = 0; digits < len && r_ascii_isxdigit (line[digits]); digits++);
+  return r_http_parse_digits (line, digits, 16, size) &&
+    (digits == len || line[digits] == ';' || line[digits] == ' ' || line[digits] == '\t') &&
+    r_http_is_one_line (line + digits, line + len);
+}
+
+static RHttpError
+r_http_chunk_decoder_decode (RHttpChunkDecoder * dec, const rchar * data, rsize size, rsize * used)
+{
+  const rchar * p = data, * end = data + size;
+
+  *used = 0;
+  while (p < end) {
+    if (dec->state == R_HTTP_CHUNK_DATA) {
+      rsize n = (rsize) MIN (dec->left, (ruint64) (end - p));
+
+      if (!r_http_chunk_decoder_append (dec, p, n))
+        return R_HTTP_OOM;
+      p += n;
+      if ((dec->left -= n) == 0)
+        dec->state = R_HTTP_CHUNK_DATA_END;
+    } else if (dec->state == R_HTTP_CHUNK_DATA_END) {
+      if (end - p < 2)
+        break;
+      if (p[0] != '\r' || p[1] != '\n')
+        return R_HTTP_DECODE_ERROR;
+      p += 2;
+      dec->state = R_HTTP_CHUNK_SIZE;
+    } else {
+      const rchar * line = p;
+      rsize len;
+      rssize idx;
+
+      if ((idx = r_str_idx_of_str (p, (rsize) (end - p), "\r\n", 2)) < 0) {
+        if (end - p > R_HTTP_CHUNK_LINE_MAX)
+          return R_HTTP_DECODE_ERROR;
+        break;
+      }
+      len = (rsize) idx;
+      p += len + 2;
+
+      if (dec->state == R_HTTP_CHUNK_SIZE) {
+        if (!r_http_chunk_size_parse (line, len, &dec->left))
+          return R_HTTP_DECODE_ERROR;
+        dec->state = dec->left > 0 ? R_HTTP_CHUNK_DATA : R_HTTP_CHUNK_TRAILER;
+      } else if (len == 0) {
+        *used = (rsize) (p - data);
+        return R_HTTP_OK;
+      } else if (!r_http_is_field_line (line, line + len)) {
+        return R_HTTP_DECODE_ERROR;
+      }
+    }
+    *used = (rsize) (p - data);
+  }
+
+  return R_HTTP_BUF_TOO_SMALL;
+}
+
+void
+r_http_chunk_decoder_clear (RHttpChunkDecoder * dec)
+{
+  r_free (dec->body);
+  r_memset (dec, 0, sizeof (RHttpChunkDecoder));
+}
+
+RHttpError
+r_http_chunk_decoder_feed (RHttpChunkDecoder * dec, RBuffer ** buf)
+{
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RBuffer * rest = NULL;
+  RHttpError ret;
+  rsize used, size;
+
+  if (*buf == NULL)
+    return R_HTTP_BUF_TOO_SMALL;
+  if (!r_buffer_map (*buf, &info, R_MEM_MAP_READ))
+    return R_HTTP_INVAL;
+  size = info.size;
+  ret = r_http_chunk_decoder_decode (dec, (const rchar *) info.data, size, &used);
+  r_buffer_unmap (*buf, &info);
+
+  if (used == 0)
+    return ret;
+  if (used < size && (rest = r_buffer_view (*buf, used, -1)) == NULL)
+    return R_HTTP_OOM;
+  r_buffer_unref (*buf);
+  *buf = rest;
+  return ret;
+}
+
+RBuffer *
+r_http_chunk_decoder_finish (RHttpChunkDecoder * dec)
+{
+  RBuffer * ret;
+
+  if (dec->size == 0) {
+    ret = r_buffer_new ();
+  } else {
+    ruint8 * body;
+
+    if ((body = r_realloc (dec->body, dec->size)) != NULL)
+      dec->body = body;
+    ret = r_buffer_new_take (dec->body, dec->size);     /* also takes it if that fails */
+    dec->body = NULL;
+  }
+
+  r_http_chunk_decoder_clear (dec);
+  return ret;
+}
+
 RHttpError
 r_http_chunked_decode (RBuffer * buf, RBuffer ** out, rsize * consumed)
 {
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-  RHttpError err = R_HTTP_BUF_TOO_SMALL;
-  RBuffer * body = NULL;
-  rsize used = 0;
+  RHttpChunkDecoder dec = { R_HTTP_CHUNK_SIZE, 0, NULL, 0, 0 };
+  RHttpError ret;
+  rsize used;
 
-  if (R_UNLIKELY (buf == NULL || out == NULL)) return R_HTTP_INVAL;
+  if (R_UNLIKELY (out == NULL)) return R_HTTP_INVAL;
+  *out = NULL;
+  if (R_UNLIKELY (buf == NULL)) return R_HTTP_INVAL;
   if (!r_buffer_map (buf, &info, R_MEM_MAP_READ)) return R_HTTP_INVAL;
 
-  if ((body = r_buffer_new ()) != NULL) {
-    const rchar * data = (const rchar *) info.data, * end = data + info.size;
-    const rchar * p = data;
-
-    for (;;) {
-      ruint64 csize;
-      rssize crlf, digits;
-
-      /* chunk-size line: hex size, optional ";ext", terminated by CRLF. */
-      if ((crlf = r_str_idx_of_str (p, (rsize) (end - p), "\r\n", 2)) < 0)
-        break;                                  /* size line incomplete */
-      for (digits = 0; digits < crlf && r_ascii_isxdigit (p[digits]); digits++);
-      if (!r_http_parse_digits (p, (rsize) digits, 16, &csize) ||
-          (digits < crlf && p[digits] != ';' && p[digits] != ' ' && p[digits] != '\t')) {
-        err = R_HTTP_DECODE_ERROR;
-        break;
-      }
-      p += crlf + 2;
-
-      if (csize == 0) {
-        /* last chunk; consume any trailers up to the terminating empty line. */
-        for (;;) {
-          if ((crlf = r_str_idx_of_str (p, (rsize) (end - p), "\r\n", 2)) < 0) {
-            err = R_HTTP_BUF_TOO_SMALL;
-            break;
-          }
-          p += crlf + 2;
-          if (crlf == 0) {                      /* empty line: complete */
-            err = R_HTTP_OK;
-            used = (rsize) (p - data);
-            break;
-          }
-        }
-        break;
-      }
-
-      /* need the chunk data plus its trailing CRLF. */
-      if (end - p < 2 || (ruint64) (end - p) - 2 < csize) {
-        err = R_HTTP_BUF_TOO_SMALL;
-        break;
-      }
-      if (!r_buffer_append_view (body, buf, (rsize) (p - data), (rssize) csize)) {
-        err = R_HTTP_INVAL;
-        break;
-      }
-      p += csize;
-      if (p[0] != '\r' || p[1] != '\n') {
-        err = R_HTTP_DECODE_ERROR;
-        break;
-      }
-      p += 2;
-    }
+  if ((ret = r_http_chunk_decoder_decode (&dec, (const rchar *) info.data, info.size, &used)) == R_HTTP_OK) {
+    if ((*out = r_http_chunk_decoder_finish (&dec)) == NULL)
+      ret = R_HTTP_OOM;
+    else if (consumed != NULL)
+      *consumed = used;
   }
-
+  r_http_chunk_decoder_clear (&dec);
   r_buffer_unmap (buf, &info);
 
-  if (err == R_HTTP_OK) {
-    *out = body;
-    if (consumed != NULL)
-      *consumed = used;
-  } else {
-    if (body != NULL)
-      r_buffer_unref (body);
-    *out = NULL;
-  }
-  return err;
+  return ret;
 }
 
 
@@ -821,14 +937,6 @@ r_http_method_parse (const rchar * data, rsize size)
   return R_HTTP_METHOD_UNKNOWN;
 }
 
-/* A character of a token (RFC 9110 5.6.2): a method, or a field name. */
-static rboolean
-r_http_is_token_char (rchar c)
-{
-  return r_ascii_isalnum (c) ||
-    (c != 0 && r_str_idx_of_c (R_STR_WITH_SIZE_ARGS ("!#$%&'*+-.^_`|~"), c) >= 0);
-}
-
 /* "method SP request-target SP HTTP-version" (RFC 9112 3), and nothing else. */
 static RHttpError
 r_http_request_line_parse (const rchar * p, const rchar * eol,
@@ -853,31 +961,20 @@ r_http_request_line_parse (const rchar * p, const rchar * eol,
   return R_HTTP_OK;
 }
 
-/* Field lines up to and with the empty line at @end. What isn't quite a field
- * line (RFC 9112 5) is an error: skipped here, somebody else may take it for a
- * Content-Length. That goes for whitespace before the colon, a line that
- * continues the one before it, and a line that ends in a bare CR or LF. */
+/* Field lines up to and with the empty line at @end. */
 static RHttpError
 r_http_request_fields_check (const rchar * p, const rchar * end)
 {
   for (;;) {
-    const rchar * eol, * name = p;
     rssize idx;
 
     if ((idx = r_str_idx_of_str (p, (rsize) (end - p), "\r\n", 2)) < 0)
       return R_HTTP_DECODE_ERROR;
-    eol = p + idx;
     if (idx == 0)
-      return eol + 2 == end ? R_HTTP_OK : R_HTTP_DECODE_ERROR;
-
-    while (p < eol && r_http_is_token_char (*p)) p++;
-    if (p == name || p == eol || *p != ':')
+      return p + 2 == end ? R_HTTP_OK : R_HTTP_DECODE_ERROR;
+    if (!r_http_is_field_line (p, p + idx))
       return R_HTTP_DECODE_ERROR;
-    while (++p < eol) {
-      if (*p == '\r' || *p == '\n' || *p == 0)
-        return R_HTTP_DECODE_ERROR;
-    }
-    p = eol + 2;
+    p += idx + 2;
   }
 }
 
