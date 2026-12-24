@@ -3080,6 +3080,29 @@ RTEST (rrtcicetransport, unref_on_relayed_packet, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static const rboolean test_ice_relayed[] = { FALSE, TRUE };
+
+/* Anyone can send a packet to a transport that has no crypto transport to take it. */
+RTEST_LOOP (rrtcicetransport, packet_for_nobody, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_relayed))
+{
+  TestTurnIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+
+  test_turn_id_setup_full (&st, FALSE);
+  if (test_ice_relayed[__i]) {
+    test_ice_relay_connect (&st);
+    test_send_channel_data (ctx->udp, ctx->addr, st.chan.channel, (const ruint8 *) "media", 5);
+  } else {
+    test_ice_send (ctx->udp, ctx->addr, (const ruint8 *) "media", 5);
+  }
+  test_ice_id_run (ctx);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==,
+      test_ice_relayed[__i] ? R_RTC_ICE_STATE_CONNECTED : R_RTC_ICE_STATE_CHECKING);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
 #if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))
 /* A transport that uses TCP, and a peer that is driven by the test. */
 typedef struct {
@@ -3501,6 +3524,23 @@ RTEST (rrtcicetransport, unref_on_tcp_packet, RTEST_FAST | RTEST_SYSTEM)
 
   test_ice_tcp_run_until (&ctx, ctx.closed);
   r_assert_cmpptr (ctx.ice, ==, NULL);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+RTEST (rrtcicetransport, tcp_packet_for_nobody, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+  ruint8 out[64];
+  rsize size;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", FALSE);
+  test_ice_tcp_dial (&ctx);
+  size = test_ice_tcp_frame (out, (const ruint8 *) "media", 5);
+  r_assert (r_ev_tcp_send_dup (ctx.tcp, out, size, NULL, NULL, NULL));
+  test_ice_tcp_send_check (&ctx);
+  test_ice_tcp_run_until (&ctx, ctx.responses > 0);
+
   test_ice_tcp_teardown (&ctx);
 }
 RTEST_END;
