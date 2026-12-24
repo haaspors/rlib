@@ -74,7 +74,11 @@
  * | 408    | Not complete within @ref r_http_server_set_request_timeout |
  * | 413    | Body larger than @ref r_http_server_set_max_body_size |
  * | 431    | Header fields of more than 64 KiB |
- * | 501    | @c Transfer-Encoding: @c chunked, which isn't implemented |
+ * | 501    | A @c Transfer-Encoding with more than @c chunked |
+ *
+ * A chunked body (RFC 9112 7.1) is complete and decoded when the handler gets the
+ * request, which then has a @c Content-Length and no @c Transfer-Encoding. What
+ * follows its last chunk (trailer fields) is dropped.
  *
  * Built on the @ref r_http_proto wire codec.
  *
@@ -129,9 +133,9 @@ R_API rboolean r_http_server_set_handler (RHttpServer * server,
 /**
  * @brief Set the largest request body that is accepted.
  *
- * The server keeps the body in memory until all of it has arrived. A request
- * whose @c Content-Length is larger is answered with 413 (Content Too Large)
- * before its body is read.
+ * The server keeps the body in memory until all of it has arrived. A request with a
+ * larger one is answered with 413 (Content Too Large) as soon as that is known: from
+ * its @c Content-Length, or the size of the chunk that is too much.
  *
  * @param server The server.
  * @param size   Largest body in bytes, 0 for no limit. The default is 16 MiB.

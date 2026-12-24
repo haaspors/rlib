@@ -44,6 +44,10 @@ typedef struct {
   rsize size, alloc;      /* of what is decoded */
 } RHttpChunkDecoder;
 
+/* TRUE if chunked is the only transfer coding, so that the body is what the message
+ * is about once it is decoded. */
+R_API_HIDDEN rboolean r_http_msg_is_only_chunked (RHttpMsg * msg);
+
 R_API_HIDDEN void r_http_chunk_decoder_clear (RHttpChunkDecoder * dec);
 /* Takes what it can off @buf, which is NULL then if nothing is left of it. Returns
  * R_HTTP_BUF_TOO_SMALL until the end of the body. */

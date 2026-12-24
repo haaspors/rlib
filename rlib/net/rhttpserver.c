@@ -19,6 +19,7 @@
 #include "config.h"
 #include "../rlib-private.h"
 #include "../ev/rev-private.h"
+#include "proto/rhttp-private.h"
 #include <rlib/net/rhttpserver.h>
 
 #include <rlib/ev/revtcp.h>
@@ -101,6 +102,7 @@ typedef struct {
   RHttpRequest * req;   /* waits for its body */
   RHttpBodyParseType bodytype;
   rssize bodysize;
+  RHttpChunkDecoder chunks;
   RBuffer * inbuf;
   ruint unsent;         /* buffers on their way to the socket */
   RClockEntry * timer;  /* set while waiting for the client */
@@ -142,6 +144,7 @@ r_http_client_ctx_free (RHttpClientCtx * ctx)
   r_http_client_ctx_stop_timer (ctx);
   if (ctx->inbuf != NULL)
     r_buffer_unref (ctx->inbuf);
+  r_http_chunk_decoder_clear (&ctx->chunks);
   if (ctx->req != NULL)
     r_http_request_unref (ctx->req);
   if (ctx->tls != NULL)
@@ -319,6 +322,7 @@ r_http_client_ctx_linger (RHttpClientCtx * ctx)
     r_buffer_unref (ctx->inbuf);
     ctx->inbuf = NULL;
   }
+  r_http_chunk_decoder_clear (&ctx->chunks);
   if (ctx->tls != NULL)
     r_tls_server_close (ctx->tls);
   r_http_client_ctx_recv_start (ctx);   /* if it isn't on already */
@@ -441,6 +445,39 @@ r_http_client_ctx_skip_empty_lines (RHttpClientCtx * ctx)
   }
 }
 
+/* Take what there is of a chunked body off what was received. FALSE if the request is
+ * to wait for more, or refused. */
+static rboolean
+r_http_client_ctx_parse_chunks (RHttpClientCtx * ctx)
+{
+  RHttpChunkDecoder * dec = &ctx->chunks;
+  rsize max = ctx->server->max_body_size;
+  RHttpError err = r_http_chunk_decoder_feed (dec, &ctx->inbuf);
+  RBuffer * body;
+  rchar len[24];
+
+  if (max > 0 && (dec->size > max || dec->left > max - dec->size)) {
+    r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_PAYLOAD_TOO_LARGE);
+    return FALSE;
+  }
+  if (err == R_HTTP_BUF_TOO_SMALL)
+    return FALSE;
+  if (err != R_HTTP_OK || (body = r_http_chunk_decoder_finish (dec)) == NULL) {
+    r_http_client_ctx_refuse (ctx, err == R_HTTP_DECODE_ERROR ?
+        R_HTTP_STATUS_BAD_REQUEST : R_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    return FALSE;
+  }
+
+  /* For the handler the body has a length like any other (RFC 9112 7.1.3). */
+  r_sprintf (len, "%"RSIZE_FMT, r_buffer_get_size (body));
+  r_http_request_remove_header (ctx->req, "Transfer-Encoding", -1);
+  r_http_request_remove_header (ctx->req, "Trailer", -1);
+  r_http_request_set_header (ctx->req, "Content-Length", -1, len, -1);
+  r_http_request_set_body_buffer (ctx->req, body);
+  r_buffer_unref (body);
+  return TRUE;
+}
+
 /* Take a request off what was received, and hand it over if all of it is there. */
 static void
 r_http_client_ctx_parse (RHttpClientCtx * ctx)
@@ -481,20 +518,21 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
         ctx->server, R_EV_IO_ARGS (ctx->evtcp), ctx->req, ctx->keepalive ? "keepalive" : "close", ctx->bodysize);
   }
 
-  if (ctx->bodysize < 0) {
-    /* Reading a chunked body isn't implemented; with any other framing that
-     * has no size, the body would be taken for the next request. */
-    r_http_client_ctx_refuse (ctx, ctx->bodytype == R_HTTP_BODY_PARSE_CHUNKED ?
-        R_HTTP_STATUS_NOT_IMPLEMENTED : R_HTTP_STATUS_BAD_REQUEST);
+  if (ctx->bodytype == R_HTTP_BODY_PARSE_CHUNKED) {
+    if (!r_http_msg_is_only_chunked ((RHttpMsg *) ctx->req)) {
+      r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_NOT_IMPLEMENTED);
+      return;
+    }
+    if (!r_http_client_ctx_parse_chunks (ctx))
+      return;
+  } else if (ctx->bodysize < 0) {
+    /* Without knowing its size, the body would be taken for the next request. */
+    r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_BAD_REQUEST);
     return;
-  }
-
-  if (ctx->server->max_body_size > 0 && (rsize) ctx->bodysize > ctx->server->max_body_size) {
+  } else if (ctx->server->max_body_size > 0 && (rsize) ctx->bodysize > ctx->server->max_body_size) {
     r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_PAYLOAD_TOO_LARGE);
     return;
-  }
-
-  if (ctx->bodysize > 0) {
+  } else if (ctx->bodysize > 0) {
     rsize cur = ctx->inbuf != NULL ? r_buffer_get_size (ctx->inbuf) : 0;
     RBuffer * body, * rest;
 
