@@ -1291,6 +1291,7 @@ typedef struct {
   const RTestHttpTurn * turns;
   ruint count;
   ruint connections;
+  rauint closed;            /* connections that it has closed */
 } RTestHttpScript;
 
 static void
@@ -1300,6 +1301,7 @@ r_test_http_script_drop_conn (RTestHttpScript * s)
     r_socket_close (s->conn);
     r_socket_unref (s->conn);
     s->conn = NULL;
+    r_atomic_uint_fetch_add (&s->closed, 1);
   }
 }
 
@@ -1350,13 +1352,29 @@ static const struct {
   /* What follows a 101 isn't HTTP. */
   { R_HTTP_METHOD_GET, { { "HTTP/1.1 101 Switching Protocols\r\n\r\n", FALSE }, { R_TEST_HTTP_HO, FALSE } },
     2, NULL, R_HTTP_CLIENT_OK, "ho", 2 },
+  /* Closed, or something said, while there was no request */
+  { R_HTTP_METHOD_GET, { { R_TEST_HTTP_HI, TRUE }, { R_TEST_HTTP_HO, FALSE } }, 2, NULL, R_HTTP_CLIENT_OK, "ho", 2 },
+  { R_HTTP_METHOD_POST, { { R_TEST_HTTP_HI, TRUE }, { R_TEST_HTTP_HO, FALSE } }, 2, NULL, R_HTTP_CLIENT_OK, "ho", 2 },
+  { R_HTTP_METHOD_GET, { { R_TEST_HTTP_HI, FALSE }, { R_TEST_HTTP_HO, FALSE } }, 2,
+    "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", R_HTTP_CLIENT_OK, "ho", 2 },
+  { R_HTTP_METHOD_GET, { { R_TEST_HTTP_HI, FALSE }, { R_TEST_HTTP_HO, FALSE } }, 2, R_TEST_HTTP_HI,
+    R_HTTP_CLIENT_OK, "ho", 2 },
 };
 
-/* With a loop of its own, and with one that isn't run between the requests. */
-RTEST_LOOP (rhttpclient, second_request, RTEST_FAST | RTEST_SYSTEM, 0, 2 * R_N_ELEMENTS (r_test_http_second))
+static RHttpResponse *
+r_test_http_sync_send (RHttpClientSync * sync, RHttpRequest * req, RSocketAddress * addr,
+    RHttpClientResult * result)
 {
-  rsize i = __i / 2, n;
-  RTestHttpScript s = { NULL, NULL, r_test_http_second[i].turns, r_test_http_second[i].count, 0 };
+  return addr != NULL ? r_http_client_sync_request_to_addr (sync, req, addr, result) :
+    r_http_client_sync_request (sync, req, result);
+}
+
+/* With one's own loop, which isn't run between the requests, and with a blocking client,
+ * to an address and to the one of the URI. */
+RTEST_LOOP (rhttpclient, second_request, RTEST_FAST | RTEST_SYSTEM, 0, 3 * R_N_ELEMENTS (r_test_http_second))
+{
+  rsize i = __i / 3, n;
+  RTestHttpScript s = { NULL, NULL, r_test_http_second[i].turns, r_test_http_second[i].count, 0, 0 };
   RHttpClientSync * sync = NULL;
   RHttpClient * client = NULL;
   REvLoop * loop = NULL;
@@ -1365,19 +1383,20 @@ RTEST_LOOP (rhttpclient, second_request, RTEST_FAST | RTEST_SYSTEM, 0, 2 * R_N_E
   RHttpRequest * req;
   RHttpResponse * res;
   RHttpClientResult result;
-  rchar * body;
+  rchar * uri, * body;
 
   s.listen = r_test_http_listen_blocking (&addr);
   r_assert_cmpptr ((thread = r_thread_new (NULL, r_test_http_script_run, &s)), !=, NULL);
-  if (__i & 1) {
+  r_assert_cmpptr ((uri = r_strprintf ("http://127.0.0.1:%u/", (ruint) r_socket_address_ipv4_get_port (addr))), !=, NULL);
+  if (__i % 3 == 0) {
     r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
     r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
   } else {
     r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
   }
 
-  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "http://127.0.0.1/", NULL, NULL)), !=, NULL);
-  res = sync != NULL ? r_http_client_sync_request_to_addr (sync, req, addr, &result) :
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, uri, NULL, NULL)), !=, NULL);
+  res = sync != NULL ? r_test_http_sync_send (sync, req, __i % 3 == 1 ? addr : NULL, &result) :
       r_test_http_send (loop, client, req, addr, &result);
   r_http_request_unref (req);
   r_assert_cmpint (result, ==, R_HTTP_CLIENT_OK);
@@ -1386,11 +1405,14 @@ RTEST_LOOP (rhttpclient, second_request, RTEST_FAST | RTEST_SYSTEM, 0, 2 * R_N_E
   if (r_test_http_second[i].late != NULL)
     r_assert_cmpint (r_socket_send (s.conn, (const ruint8 *) r_test_http_second[i].late,
           r_strlen (r_test_http_second[i].late), &n), ==, R_SOCKET_OK);
+  while (r_test_http_second[i].turns[0].close && r_atomic_uint_load (&s.closed) == 0)
+    r_thread_usleep (1000);
   if (r_test_http_second[i].late != NULL || r_test_http_second[i].turns[0].close)
     r_thread_usleep (50 * 1000);  /* loopback delivery is asynchronous on some platforms */
 
-  r_assert_cmpptr ((req = r_http_request_new (r_test_http_second[i].method, "http://127.0.0.1/", NULL, NULL)), !=, NULL);
-  res = sync != NULL ? r_http_client_sync_request_to_addr (sync, req, addr, &result) :
+  r_assert_cmpptr ((req = r_http_request_new (r_test_http_second[i].method, uri, NULL, NULL)), !=, NULL);
+  r_free (uri);
+  res = sync != NULL ? r_test_http_sync_send (sync, req, __i % 3 == 1 ? addr : NULL, &result) :
       r_test_http_send (loop, client, req, addr, &result);
   r_http_request_unref (req);
   r_assert_cmpint (result, ==, r_test_http_second[i].result);
@@ -1413,6 +1435,34 @@ RTEST_LOOP (rhttpclient, second_request, RTEST_FAST | RTEST_SYSTEM, 0, 2 * R_N_E
     r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
     r_ev_loop_unref (loop);
   }
+}
+RTEST_END;
+
+/* The time that passes between two requests counts, although the loop doesn't run. */
+RTEST (rhttpclientsync, keepalive_idle_timeout, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestKaServer s = { NULL, 2, FALSE, 0, 0, FALSE };
+  RThread * thread;
+  RSocketAddress * addr;
+  RHttpClientSync * sync;
+
+  thread = r_test_ka_start (&s, &addr);
+  r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
+  r_http_client_sync_set_idle_timeout (sync, 10 * R_MSECOND);
+  r_assert_cmpint (r_http_client_sync_get_idle_timeout (sync), ==, 10 * R_MSECOND);
+
+  r_test_ka_request (sync, addr);
+  r_thread_usleep (50 * 1000);
+  r_test_ka_request (sync, addr);
+
+  r_thread_join (thread);
+  r_thread_unref (thread);
+  r_assert_cmpint (s.connections, ==, 2);
+
+  r_http_client_sync_unref (sync);
+  r_socket_close (s.listen);
+  r_socket_unref (s.listen);
+  r_socket_address_unref (addr);
 }
 RTEST_END;
 

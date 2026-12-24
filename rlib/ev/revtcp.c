@@ -25,6 +25,7 @@
 #include <rlib/ev/revtcp.h>
 
 #include <rlib/rmem.h>
+#include <rlib/rpoll.h>
 
 #define R_LOG_CAT_DEFAULT &revlogcat
 
@@ -1454,6 +1455,25 @@ r_ev_tcp_recv_stop (REvTCP * evtcp)
 #else
   return r_ev_tcp_stop_iocb (evtcp, &evtcp->recv_iocb_ctx);
 #endif
+}
+
+rboolean
+r_ev_tcp_has_input (REvTCP * evtcp)
+{
+  RPoll p;
+
+#if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
+  if (evtcp->iocp_recv_held != NULL || evtcp->iocp_recv_held_err != R_SOCKET_OK)
+    return TRUE;
+  /* The receive in flight takes what comes, so that the socket has nothing to read. */
+  if (evtcp->iocp_recv_buf != NULL)
+    return r_ev_loop_iocp_is_done (evtcp->evio.loop, &evtcp->iocp_recv);
+#endif
+
+  p.handle = evtcp->evio.handle;
+  p.events = R_IO_IN;
+  p.revents = 0;
+  return r_poll (&p, 1, 0) != 0;
 }
 
 void

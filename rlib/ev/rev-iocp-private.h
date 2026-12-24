@@ -63,6 +63,10 @@ struct REvIOCPOp {
   REvIOCPOpFunc cb;
   rpointer data;
   WSABUF wbuf;
+  /* From when its completion is taken off the port, until the loop calls back */
+  rboolean done;
+  rsize bytes;
+  REvIOCPOp * next;
 };
 
 static inline void
@@ -71,6 +75,9 @@ r_ev_iocp_op_init (REvIOCPOp * op, REvIOCPOpFunc cb, rpointer data)
   r_memclear (&op->overlapped, sizeof (OVERLAPPED));
   op->cb = cb;
   op->data = data;
+  op->done = FALSE;
+  op->bytes = 0;
+  op->next = NULL;
 }
 
 /* Whether a completion follows although the call that posted @op failed with @err. That
@@ -98,6 +105,9 @@ R_API_HIDDEN rboolean r_ev_loop_iocp_associate (REvLoop * loop, RIOHandle handle
  * op keeps the loop alive until its completion arrives. */
 R_API_HIDDEN void r_ev_loop_iocp_submit (REvLoop * loop);
 R_API_HIDDEN void r_ev_loop_iocp_unsubmit (REvLoop * loop);
+/* Whether @op is complete, though the loop hasn't called back for it yet. Its OVERLAPPED
+ * can't tell: the system only fills that in when the completion is taken off the port. */
+R_API_HIDDEN rboolean r_ev_loop_iocp_is_done (REvLoop * loop, const REvIOCPOp * op);
 
 R_END_DECLS
 
