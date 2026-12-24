@@ -129,8 +129,9 @@ R_API RClockTime r_clock_first_timeout (RClock * clock);
 /**
  * @brief Run every entry whose timestamp has already passed.
  * @param clock Clock to drain.
- * @param out   Optional out-pointer: receives the timestamp of the
- *              next still-pending entry, or @c R_CLOCK_TIME_NONE.
+ * @param out   Optional out-pointer: receives the time of @p clock that the
+ *              entries were compared with. See @ref r_clock_first_timeout for
+ *              the next entry.
  * @return Number of entries that fired.
  */
 R_API ruint r_clock_process_entries (RClock * clock, RClockTime * out);
