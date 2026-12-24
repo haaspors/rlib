@@ -185,6 +185,7 @@ static const struct {
   { "GET http://x/ HTTP/1.1\r\n\r\n", R_HTTP_MISSING_HOST },
   { "GET / HTTP/1.1\r\nHost:\r\n\r\n", R_HTTP_MISSING_HOST },
   { "GET / HTTP/1.1\r\nHost: \t\r\n\r\n", R_HTTP_MISSING_HOST },
+  { "GET / HTTP/1.2\r\n\r\n", R_HTTP_MISSING_HOST },
   /* Another major version */
   { "GET / HTTP/2.0\r\nHost: x\r\n\r\n", R_HTTP_NOT_SUPPORTED },
   { "GET / HTTP/0.9\r\nHost: x\r\n\r\n", R_HTTP_NOT_SUPPORTED },
@@ -349,6 +350,7 @@ static const RTestHttpFraming r_test_http_request_framing[] = {
   { "1.1", "Transfer-Encoding: chunked\r\nContent-Length: 44\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
   { "1.1", "Content-Length: 44\r\nTransfer-Encoding: chunked\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
   { "1.0", "Transfer-Encoding: chunked\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.2", "Transfer-Encoding: chunked\r\n", R_HTTP_BODY_PARSE_CHUNKED, -1 },
 };
 
 /* A body whose end isn't clear would be read as the next request. */
@@ -1017,6 +1019,11 @@ RTEST (rhttp, msg_is_keepalive, RTEST_FAST)
   /* HTTP/1.1 is persistent by default. */
   r_assert (r_test_response_blob_keepalive (
         "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
+  /* A later version of HTTP/1 is taken for that. */
+  r_assert (r_test_response_blob_keepalive (
+        "HTTP/1.2 200 OK\r\nContent-Length: 0\r\n\r\n"));
+  r_assert (r_test_response_blob_keepalive (
+        "HTTP/1.9 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"));
   /* Explicit keep-alive persists. */
   r_assert (r_test_response_blob_keepalive (
         "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n"));

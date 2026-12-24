@@ -299,9 +299,9 @@ r_http_header_next (const rchar ** pp, const rchar * end,
   return FALSE;
 }
 
-/* TRUE if the message is HTTP/1.1. That is how the status line of a response
- * begins ("HTTP/1.1 200 OK"), and how the line of a request ends
- * ("GET / HTTP/1.1"). */
+/* TRUE if the message is HTTP/1.1, or a later HTTP/1.x, which is to be taken for that
+ * (RFC 9110 6.2). The version is what the status line of a response begins with
+ * ("HTTP/1.1 200 OK"), and what the line of a request ends with ("GET / HTTP/1.1"). */
 rboolean
 r_http_msg_is_http_1_1 (RHttpMsg * msg)
 {
@@ -312,11 +312,10 @@ r_http_msg_is_http_1_1 (RHttpMsg * msg)
     const rchar * line;
     rsize len;
 
-    if (r_http_start_line ((const rchar *) info.data, info.size, &line, &len) > 0 && len >= 9) {
-      if (r_strncmp (line, "HTTP/", 5) == 0)
-        ret = r_strncmp (line, "HTTP/1.1 ", 9) == 0;
-      else
-        ret = r_strncmp (line + len - 9, " HTTP/1.1", 9) == 0;
+    if (r_http_start_line ((const rchar *) info.data, info.size, &line, &len) > 0 && len >= 8) {
+      if (r_strncmp (line, "HTTP/", 5) != 0)
+        line += len - 8;
+      ret = r_http_version_check (line, 8) == R_HTTP_OK && line[7] != '0';
     }
 
     r_buffer_unmap (msg->start, &info);

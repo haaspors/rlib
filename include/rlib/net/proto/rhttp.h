@@ -66,7 +66,7 @@ typedef enum {
   R_HTTP_INVALID_URI,     /**< The URI, or the target of a request, isn't a valid one. */
   R_HTTP_DECODE_ERROR,    /**< Not a valid message. */
   R_HTTP_ENCODE_ERROR,    /**< Not used. */
-  R_HTTP_MISSING_HOST,    /**< A request of HTTP/1.1 without a host. */
+  R_HTTP_MISSING_HOST,    /**< A request without a host, unless it is of HTTP/1.0. */
   R_HTTP_BAD_DATA,        /**< Not used. */
   R_HTTP_NOT_SUPPORTED,   /**< The message is of another major version than HTTP/1. */
   R_HTTP_COMPLETE,        /**< Not used. */
@@ -207,8 +207,8 @@ R_API rchar * r_http_msg_get_header (RHttpMsg * msg, const rchar * field, rssize
  * originating request to agree, and ignores body framing (a @ref
  * R_HTTP_BODY_PARSE_CLOSE body still requires the connection to close) -- the
  * caller combines those. The exception is a message with a
- * @c Transfer-Encoding that also has a @c Content-Length, or that isn't
- * HTTP/1.1: this is @c FALSE for it, whatever it asks for (RFC 9112 6.1).
+ * @c Transfer-Encoding that also has a @c Content-Length, or that is of
+ * HTTP/1.0: this is @c FALSE for it, whatever it asks for (RFC 9112 6.1).
  */
 R_API rboolean r_http_msg_is_keepalive (RHttpMsg * msg);
 /**
@@ -322,8 +322,8 @@ R_API RHttpBodyParseType r_http_request_get_body_parse_type (RHttpRequest * req)
  * The request is @ref R_HTTP_BODY_PARSE_INVALID if its @c Content-Length isn't
  * a number, is too large for an @c rssize or is repeated with another value,
  * if @c chunked isn't the last coding of its @c Transfer-Encoding, or if it has
- * a @c Transfer-Encoding together with a @c Content-Length or in another
- * version than HTTP/1.1. Such a request can't be told from what follows it:
+ * a @c Transfer-Encoding together with a @c Content-Length or in HTTP/1.0.
+ * Such a request can't be told from what follows it:
  * answer 400 (Bad Request) and close the connection.
  *
  * @param req  The request.
