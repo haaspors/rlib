@@ -679,30 +679,16 @@ r_http_client_req_recv_data (RHttpClientReqCtx * ctx, RBuffer * buf)
     RBuffer * remainder = NULL;
 
     ctx->res = r_http_response_new_from_buffer (ctx->req, ctx->inbuf, &err, &remainder);
-    if (ctx->res != NULL) {
-      ctx->bodysize = r_http_response_calc_body_size (ctx->res, &ctx->bodytype);
-    } else if (err == R_HTTP_BUF_TOO_SMALL) {
-      if (r_buffer_get_size (ctx->inbuf) > R_HTTP_CLIENT_MAX_HEADER) {
-        r_buffer_unref (ctx->inbuf);
-        ctx->inbuf = remainder;
+    if (ctx->res == NULL) {
+      /* On R_HTTP_BUF_TOO_SMALL wait for more header bytes. */
+      if (err != R_HTTP_BUF_TOO_SMALL || r_buffer_get_size (ctx->inbuf) > R_HTTP_CLIENT_MAX_HEADER)
         r_http_client_req_complete (ctx, R_HTTP_CLIENT_PARSE_FAILED, TRUE);
-        return;
-      }
-      /* Wait for more header bytes (remainder re-holds the pending data). */
-    } else {
-      r_buffer_unref (ctx->inbuf);
-      ctx->inbuf = remainder;
-      r_http_client_req_complete (ctx, R_HTTP_CLIENT_PARSE_FAILED, TRUE);
       return;
     }
 
-    /* On success remainder is the post-header bytes; on BUF_TOO_SMALL it
-     * re-holds the pending data. Either way it becomes the new inbuf. */
     r_buffer_unref (ctx->inbuf);
     ctx->inbuf = remainder;
-
-    if (ctx->res == NULL)
-      return;
+    ctx->bodysize = r_http_response_calc_body_size (ctx->res, &ctx->bodytype);
   }
 
   /* Headers parsed; collect the body per its framing. */
