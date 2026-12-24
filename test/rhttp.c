@@ -314,6 +314,7 @@ static const struct {
   { "HTTP/1.1 200\r\n", R_HTTP_STATUS_OK, "" },
   { "\r\nHTTP/1.1 200 OK\r\n", R_HTTP_STATUS_OK, "OK" },
   { "HTTP/1.1 200 OK\n", R_HTTP_STATUS_OK, "OK" },
+  { "HTTP/1.1 100 Continue\r\n", R_HTTP_STATUS_CONTINUE, "Continue" },
   { "HTTP/1.1 200 OK\n\r\n", 0, NULL },
   { "HTTP/1.1 999 X\r\n", R_HTTP_STATUS_MAX, "X" },
   { "HTTP/1.1 099 X\r\n", 0, NULL },
@@ -345,7 +346,8 @@ RTEST_LOOP (rhttp, status_line, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_status_
     r_assert_cmpint (r_http_response_get_status (res), ==, r_test_http_status_lines[__i].status);
     r_assert_cmpstr ((str = r_http_response_get_phrase (res)), ==, r_test_http_status_lines[__i].phrase);
     r_free (str);
-    r_assert_cmpint (r_http_response_calc_body_size (res, NULL), ==, 4);
+    r_assert_cmpint (r_http_response_calc_body_size (res, NULL), ==,
+        r_test_http_status_lines[__i].status >= R_HTTP_STATUS_OK ? 4 : 0);
     r_assert_cmpbufsstr (rest, 0, -1, ==, "rest");
     r_buffer_unref (rest);
     r_http_response_unref (res);

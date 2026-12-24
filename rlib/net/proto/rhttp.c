@@ -1107,7 +1107,7 @@ r_http_response_parse (rconstpointer data, rsize size,
     return R_HTTP_DECODE_ERROR;
 
   return r_http_status_line_parse (line, len, status, &phrase) &&
-    *status > R_HTTP_STATUS_MIN ? R_HTTP_OK : R_HTTP_DECODE_ERROR;
+    *status >= R_HTTP_STATUS_MIN ? R_HTTP_OK : R_HTTP_DECODE_ERROR;
 }
 
 RHttpResponse *

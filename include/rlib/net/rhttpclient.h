@@ -57,6 +57,10 @@
  * TLS only for the same host. Built on the @ref r_http_proto wire codec and
  * @ref r_evtcp.
  *
+ * Interim responses (1xx) are passed over, only the final one is delivered. A 101
+ * (Switching Protocols) is final, but there is no way to take the connection over:
+ * it is closed.
+ *
  * An HTTPS server is told which host is asked for (RFC 6066, server_name), unless
  * that is an address, so that it can present the certificate of that host.
  *

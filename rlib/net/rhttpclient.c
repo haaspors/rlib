@@ -555,7 +555,8 @@ r_http_client_req_reusable (RHttpClientReqCtx * ctx, RHttpClientConn * conn)
 
   if (!ctx->client->keepalive || conn->closing || conn->evtcp == NULL)
     return FALSE;
-  if (ctx->res == NULL)
+  if (ctx->res == NULL ||
+      r_http_response_get_status (ctx->res) == R_HTTP_STATUS_SWITCHING_PROTOCOLS)
     return FALSE;
   /* Only self-delimited bodies are poolable (a read-until-close body needs the
    * connection to close). */
@@ -674,8 +675,9 @@ r_http_client_req_recv_data (RHttpClientReqCtx * ctx, RBuffer * buf)
     r_buffer_append_mem_from_buffer (ctx->inbuf, buf);
 
   /* Parse the status line + headers once enough bytes have arrived. */
-  if (ctx->res == NULL) {
+  while (ctx->res == NULL) {
     RHttpError err;
+    RHttpStatus status;
     RBuffer * remainder = NULL;
 
     ctx->res = r_http_response_new_from_buffer (ctx->req, ctx->inbuf, &err, &remainder);
@@ -688,6 +690,19 @@ r_http_client_req_recv_data (RHttpClientReqCtx * ctx, RBuffer * buf)
 
     r_buffer_unref (ctx->inbuf);
     ctx->inbuf = remainder;
+
+    /* An interim response comes before the one that the request gets, any number of
+     * times (RFC 9110 15.2). After a 101 it isn't HTTP any more. */
+    status = r_http_response_get_status (ctx->res);
+    if (status < R_HTTP_STATUS_OK && status != R_HTTP_STATUS_SWITCHING_PROTOCOLS) {
+      R_LOG_TRACE ("%p: request %p interim response %d", ctx->client, ctx, (int) status);
+      r_http_response_unref (ctx->res);
+      ctx->res = NULL;
+      if (ctx->inbuf == NULL)
+        return;
+      continue;
+    }
+
     ctx->bodysize = r_http_response_calc_body_size (ctx->res, &ctx->bodytype);
   }
 
