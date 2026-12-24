@@ -7609,6 +7609,51 @@ RTEST_LOOP_F (rtlsclient, tls13_mtls_loopback, RTEST_FAST, 0, R_N_ELEMENTS (r_te
 }
 RTEST_END;
 
+static const rsize r_test_tls_cert_paddings[] = { 0, 4000, 12000 };
+
+/* A client certificate may well be larger than a few kilobytes. Its signature is what has
+ * grown here, as nobody checks that. */
+RTEST_LOOP_F (rtlsclient, mtls_large_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_cert_paddings))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rsize size, padding = r_test_tls_cert_paddings[left];
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RBuffer * buf;
+  ruint8 * der, * bits;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((buf = r_crypto_cert_get_data_buffer (cert)), !=, NULL);
+  size = r_buffer_get_size (buf);
+  r_assert_cmpptr ((der = r_malloc0 (size + padding)), !=, NULL);
+  r_assert_cmpuint (r_buffer_extract (buf, 0, der, size), ==, size);
+  r_buffer_unref (buf);
+  r_crypto_cert_unref (cert);
+
+  bits = der + size - (4 + 1 + 256);
+  r_assert_cmphex (r_load_be16 (der), ==, 0x3082);
+  r_assert_cmphex (r_load_be16 (bits), ==, 0x0382);
+  r_store_be16 (der + 2, (ruint16) (r_load_be16 (der + 2) + padding));
+  r_store_be16 (bits + 2, (ruint16) (r_load_be16 (bits + 2) + padding));
+
+  r_assert_cmpptr ((cert = r_crypto_x509_cert_new (der, size + padding)), !=, NULL);
+  r_free (der);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_cert (fixture->client, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, version);
+  r_assert_cmpptr ((buf = r_crypto_cert_get_data_buffer (r_tls_server_get_peer_cert (fixture->server))), !=, NULL);
+  r_assert_cmpuint (r_buffer_get_size (buf), ==, size + padding);
+  r_buffer_unref (buf);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
 /* The Certificate in fragments, and everything out of order. */
 RTEST_F (rtlsclient, dtls13_mtls_reordered_fragments, RTEST_FAST)
 {

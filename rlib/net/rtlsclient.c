@@ -2710,7 +2710,7 @@ r_tls_client_send_certificate (RTLSClient * client)
   RTLSError ret;
   RMemMapInfo info, dinfo = R_MEM_MAP_INFO_INIT;
   const ruint8 * der = NULL;
-  rsize dersize = 0;
+  rsize dersize = 0, totalbody, hdrsize, hssize;
 
   if (client->cert_scheme != R_TLS_SIGN_SCHEME_NONE) {
     if ((certder = r_crypto_cert_get_data_buffer (client->cert)) == NULL)
@@ -2723,26 +2723,33 @@ r_tls_client_send_certificate (RTLSClient * client)
     dersize = dinfo.size;
   }
 
-  if ((buf = r_tls_client_alloc_buffer (client)) == NULL) {
+  if (r_tls_version_is_dtls (client->version)) {
+    hdrsize = R_DTLS_RECORD_HDR_SIZE;
+    hssize = R_DTLS_HS_HDR_SIZE;
+  } else {
+    hdrsize = R_TLS_RECORD_HDR_SIZE;
+    hssize = R_TLS_HS_HDR_SIZE;
+  }
+  totalbody = 3 + ((der != NULL && dersize > 0) ? (3 + dersize) : 0);
+
+  /* What doesn't fit in one record is an error below. */
+  if ((buf = r_buffer_new_alloc (NULL,
+          hdrsize + MIN (hssize + totalbody, R_TLS_MAX_PLAINTEXT), NULL)) == NULL) {
     if (certder != NULL) { r_buffer_unmap (certder, &dinfo); r_buffer_unref (certder); }
     return R_TLS_ERROR_OOM;
   }
 
   if (r_buffer_map (buf, &info, R_MEM_MAP_WRITE)) {
-    rsize hssize, bodylen;
-    ruint8 hdrsize;
-    rsize totalbody = 3 + ((der != NULL && dersize > 0) ? (3 + dersize) : 0);
+    rsize bodylen;
 
     if (r_tls_version_is_dtls (client->version)) {
       ret = r_dtls_write_handshake (info.data, info.size, &hssize,
           client->version, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, (ruint16)totalbody,
           client->client.epoch, client->client.seqno, client->client.msgseq,
           0, (ruint32)totalbody);
-      hdrsize = R_DTLS_RECORD_HDR_SIZE;
     } else {
       ret = r_tls_write_handshake (info.data, info.size, &hssize,
           client->version, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, (ruint16)totalbody);
-      hdrsize = R_TLS_RECORD_HDR_SIZE;
     }
 
     if (ret == R_TLS_ERROR_OK &&
