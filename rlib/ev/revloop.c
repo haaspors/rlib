@@ -947,7 +947,7 @@ r_ev_loop_add_callback_later (REvLoop * loop, RClockEntry ** timer,
     RClockTimeDiff delay, REvFunc cb, rpointer data, RDestroyNotify datanotify)
 {
   if (R_UNLIKELY (loop == NULL)) return FALSE;
-  return r_ev_loop_add_callback_at (loop, timer, loop->ts + delay,
+  return r_ev_loop_add_callback_at (loop, timer, r_clock_get_time (loop->clock) + delay,
       cb, data, datanotify);
 }
 
