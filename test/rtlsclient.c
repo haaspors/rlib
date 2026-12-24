@@ -5902,6 +5902,130 @@ RTEST_F (rtlsclient, tls13_close_notify, RTEST_FAST)
 }
 RTEST_END;
 
+/* With half_close the end of what the client sends isn't that of the session, and it can
+ * come in one piece with the last data. */
+RTEST_LOOP_F (rtlsclient, server_half_close, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_on_off))
+{
+  static const ruint8 last[] = { 'l', 'a', 's', 't' };
+  static const ruint8 garbage[] = "not a record";
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean on = R_TEST_PICK (&left, r_test_on_off);
+  rboolean open = on && !r_tls_version_is_dtls (version);
+  RBuffer * buf, * data, * rest;
+
+  r_assert_cmpint (r_tls_server_set_half_close (NULL, on), ==, R_TLS_ERROR_INVAL);
+  r_assert_cmpint (r_tls_server_set_half_close (fixture->server, on), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, version);
+
+  r_assert_cmpptr ((data = r_buffer_new_dup (last, sizeof (last))), !=, NULL);
+  r_assert (r_tls_client_send_appdata (fixture->client, data));
+  r_assert (r_tls_client_close (fixture->client));
+  r_assert_cmpptr ((rest = r_buffer_new_dup (garbage, sizeof (garbage))), !=, NULL);
+  r_queue_push (&fixture->cli_out, rest);
+  r_assert_cmpptr ((buf = r_test_tls_queue_agg (&fixture->cli_out)), !=, NULL);
+  r_tls_server_incoming_data (fixture->server, buf);
+  r_buffer_unref (buf);
+  r_test_tls_assert_appdata (&fixture->srv_app, last, sizeof (last));
+  r_assert (fixture->srv_closed);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, open ? 0 : 1);
+
+  /* There is no answer to what comes after it, and no second close. */
+  r_assert (!fixture->srv_error);
+  fixture->srv_closed = FALSE;
+  r_test_tls_deliver (fixture, TRUE, garbage, sizeof (garbage));
+  r_assert (!fixture->srv_closed && !fixture->srv_error);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, open ? 0 : 1);
+
+  r_assert_cmpint (r_tls_server_send_appdata (fixture->server, data), ==, open);
+  r_assert_cmpint (r_tls_server_close (fixture->server), ==, open);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, open ? 2 : 1);
+  r_assert (!r_tls_server_send_appdata (fixture->server, data));
+  r_assert (!r_tls_server_close (fixture->server));
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, open ? 2 : 1);
+  r_buffer_unref (data);
+}
+RTEST_END;
+
+/* A client that closes its side ahead of the answer can read that, and the end of it. */
+RTEST_F (rtlsclient, tls13_server_half_close_answer, RTEST_FAST)
+{
+  static const ruint8 question[] = { '?' }, answer[] = { '4', '2' };
+  static const ruint8 end[] = { R_TLS_ALERT_LEVEL_WARNING, R_TLS_ALERT_TYPE_CLOSE_NOTIFY };
+  static const ruint8 update[] = {
+    R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, 0, 0, 1, R_TLS_KEY_UPDATE_REQUESTED };
+  static const struct {
+    RTLSContentType ct;
+    const ruint8 * data;
+  } expected[] = {
+    { R_TLS_CONTENT_TYPE_APPLICATION_DATA, answer },
+    { R_TLS_CONTENT_TYPE_ALERT, end },
+  };
+  RTestTls13Peer peer;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RBuffer * buf;
+  rsize i;
+
+  r_assert_cmpint (r_tls_server_set_half_close (fixture->server, TRUE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_connect (fixture, &peer, R_TLS_VERSION_TLS_1_3);
+  r_test_tls13_peer_done (fixture, &peer);
+  r_assert (r_queue_is_empty (&fixture->srv_out));
+
+  r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA,
+      question, sizeof (question));
+  r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_ALERT, end, sizeof (end));
+  r_test_tls_assert_appdata (&fixture->srv_app, question, sizeof (question));
+  r_assert (fixture->srv_closed);
+
+  /* It is over for the client, whatever else it says. */
+  r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA,
+      question, sizeof (question));
+  r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_HANDSHAKE, update, sizeof (update));
+  r_assert_cmpint (r_tls_server_request_post_handshake_auth (fixture->server), ==, R_TLS_ERROR_WRONG_STATE);
+  r_assert (r_queue_is_empty (&fixture->srv_app));
+  r_assert (r_queue_is_empty (&fixture->srv_out));
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (answer, sizeof (answer))), !=, NULL);
+  r_assert (r_tls_server_send_appdata (fixture->server, buf));
+  r_buffer_unref (buf);
+  r_assert (r_tls_server_close (fixture->server));
+
+  r_test_tls13_peer_set_key (&peer, peer.sched.sap, 3);
+  for (i = 0; i < R_N_ELEMENTS (expected); i++) {
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+    r_buffer_unref (buf);
+    r_assert_cmpint (r_tls_parser_unprotect13 (&parser, peer.wk.cipher, peer.wk.iv, peer.wk.ivlen, i),
+        ==, R_TLS_ERROR_OK);
+    r_assert_cmpuint (parser.content, ==, expected[i].ct);
+    r_assert_cmpuint (parser.fragment.size, ==, 2);
+    r_assert_cmpmem (parser.fragment.data, ==, expected[i].data, 2);
+    r_tls_parser_clear (&parser);
+  }
+  r_assert (r_queue_is_empty (&fixture->srv_out));
+  r_assert (!fixture->srv_error);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* A session that isn't established has nothing to go on with. */
+RTEST_F (rtlsclient, tls13_server_half_close_in_handshake, RTEST_FAST)
+{
+  static const ruint8 end[] = { R_TLS_ALERT_LEVEL_WARNING, R_TLS_ALERT_TYPE_CLOSE_NOTIFY };
+  RTestTls13Peer peer;
+
+  r_assert_cmpint (r_tls_server_set_half_close (fixture->server, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_connect (fixture, &peer, R_TLS_VERSION_TLS_1_3);
+  r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_ALERT, end, sizeof (end));
+  r_assert (fixture->srv_closed);
+  r_assert (!fixture->srv_hs_done && !fixture->srv_error);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 1);
+  r_assert (!r_tls_server_close (fixture->server));
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 RTEST_F (rtlsclient, dtls_loopback, RTEST_FAST)
 {
   r_test_tls_loopback (fixture, R_TLS_VERSION_DTLS_1_2);
