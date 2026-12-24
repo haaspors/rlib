@@ -121,6 +121,41 @@ RTEST (rtls13, record_protect_roundtrip, R_TEST_TYPE_FAST)
 }
 RTEST_END;
 
+static const struct { rsize size, padding; rboolean ok; } r_test_tls13_paddings[] = {
+  { 9, 0, TRUE }, { 9, 1, TRUE }, { 9, 30, TRUE }, { 1, 30, TRUE }, { 0, 1, FALSE }, { 0, 30, FALSE }
+};
+
+/* The content is followed by its type, and any number of zeros (RFC 8446 5.4). */
+RTEST_LOOP (rtls13, record_padding, R_TEST_TYPE_FAST, 0, R_N_ELEMENTS (r_test_tls13_paddings))
+{
+  static const ruint8 key[16] = { 1 }, iv[12] = { 2 };
+  static const ruint8 inner[] = { 0, 1, 2, 0, 4, 5, 0, 0, R_TLS_CONTENT_TYPE_APPLICATION_DATA };
+  rsize size = r_test_tls13_paddings[__i].size;
+  rsize innerlen = size + r_test_tls13_paddings[__i].padding;
+  ruint8 aad[] = { R_TLS_CONTENT_TYPE_APPLICATION_DATA, 0x03, 0x03, 0, (ruint8) (innerlen + R_TLS13_AEAD_TAG_SIZE) };
+  ruint8 rec[64] = { 0 }, plain[64], nonce[12];
+  RTLSContentType type = R_TLS_CONTENT_TYPE_FIRST;
+  rsize plainlen = 0;
+  RCryptoCipher * cipher;
+
+  r_memcpy (rec, inner + sizeof (inner) - size, size);
+  r_assert_cmpptr ((cipher = r_cipher_aes_128_gcm_new (key)), !=, NULL);
+  r_assert (r_tls13_aead_nonce (iv, sizeof (iv), 7, nonce));
+  r_assert_cmpint (r_crypto_cipher_encrypt_aead (cipher, rec, innerlen, rec, aad, sizeof (aad),
+        nonce, sizeof (nonce), rec + innerlen, R_TLS13_AEAD_TAG_SIZE), ==, R_CRYPTO_CIPHER_OK);
+
+  r_assert_cmpint (r_tls13_record_unprotect (cipher, iv, sizeof (iv), 7, rec,
+        innerlen + R_TLS13_AEAD_TAG_SIZE, plain, sizeof (plain), &plainlen, &type), ==,
+      r_test_tls13_paddings[__i].ok);
+  if (r_test_tls13_paddings[__i].ok) {
+    r_assert_cmphex (type, ==, R_TLS_CONTENT_TYPE_APPLICATION_DATA);
+    r_assert_cmpuint (plainlen, ==, size - 1);
+    r_assert_cmpmem (plain, ==, inner + sizeof (inner) - size, size - 1);
+  }
+  r_crypto_cipher_unref (cipher);
+}
+RTEST_END;
+
 RTEST (rtls13, dtls13_sn_mask, R_TEST_TYPE_FAST)
 {
   /* AES path: FIPS-197 C.1 known-answer. AES-ECB(key, sample) starts 0x69 0xc4,
@@ -268,6 +303,38 @@ RTEST (rtls13, dtls13_replay_window, R_TEST_TYPE_FAST)
   r_assert (r_dtls13_replay_check (&keys, 200 - R_DTLS13_REPLAY_WINDOW + 1)); /* edge, new */
 
   r_assert (!r_dtls13_replay_check (NULL, 0));
+}
+RTEST_END;
+
+static const struct { ruint64 expected, seq; } r_test_dtls13_seqs[] = {
+  { 0, 0 }, { 0, 0x7fff }, { 5, 3 }, { 0x7fff, 0 }, { 0xffff, 0x10000 }, { 0x10000, 0xffff },
+  { 0x10000, 0x10000 }, { 0x18000, 0x10001 }, { 0x18000, 0x1ffff }, { 0x2fff0, 0x30010 },
+  { 0x30010, 0x2fff0 }, { RUINT64_CONSTANT (0x100000000), 0xffffffff },
+  { 0xffffffff, RUINT64_CONSTANT (0x100000005) },
+};
+
+/* A record has the low 16 bits of its number, and the rest is that of the closest one to
+ * what is expected next (RFC 9147 4.2.2). */
+RTEST_LOOP (rtls13, dtls13_reconstruct_seqno, R_TEST_TYPE_FAST, 0, R_N_ELEMENTS (r_test_dtls13_seqs))
+{
+  static const ruint8 secret[32] = { 3 }, content[] = { 'd', 'a', 't', 'a' };
+  const RCryptoCipherInfo * info = r_crypto_cipher_find_by_type (
+      R_CRYPTO_CIPHER_ALGO_AES, R_CRYPTO_CIPHER_MODE_GCM, 128);
+  RTLS13RecordKeys keys = R_TLS13_RECORD_KEYS_INIT;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  ruint8 rec[64];
+  rsize reclen = 0;
+
+  r_assert (r_dtls13_traffic_keys (R_MSG_DIGEST_TYPE_SHA256, secret, info, 3, &keys));
+  keys.seq = r_test_dtls13_seqs[__i].seq;
+  r_assert_cmpint (r_dtls_write_protected_record13 (rec, sizeof (rec), &reclen, &keys, NULL, 0,
+        R_TLS_CONTENT_TYPE_APPLICATION_DATA, content, sizeof (content)), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_init (&parser, rec, reclen), ==, R_TLS_ERROR_OK);
+  keys.seq = r_test_dtls13_seqs[__i].expected;
+  r_assert_cmpint (r_dtls_parser_unprotect13 (&parser, &keys), ==, R_TLS_ERROR_OK);
+  r_assert_cmphex (parser.seqno, ==, r_test_dtls13_seqs[__i].seq);
+  r_tls_parser_clear (&parser);
+  r_crypto_cipher_unref (keys.cipher);
 }
 RTEST_END;
 

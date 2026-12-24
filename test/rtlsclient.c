@@ -3158,6 +3158,19 @@ r_test_tls13_peer_finish (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTestTls1
   r_test_tls13_peer_set_key (peer, peer->sched.sap, 3);
 }
 
+/* Send the Finished of a client without a certificate, and go over to the keys for data. */
+static void
+r_test_tls13_peer_done (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTestTls13Peer * peer)
+{
+  ruint8 th[32];
+
+  r_assert (r_msg_digest_get_data (peer->md, th, sizeof (th), NULL));
+  r_assert (r_tls13_schedule_master (&peer->sched, th));
+  r_test_tls13_peer_send_finished (fixture, peer);
+  r_assert (fixture->srv_hs_done);
+  r_test_tls13_peer_set_key (peer, peer->sched.cap, 3);
+}
+
 /* Take the place of the client, up to the Finished of the server. */
 static void
 r_test_tls13_peer_connect (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
@@ -4070,6 +4083,45 @@ RTEST_LOOP_F (rtlsclient, tls_interrupted_message, RTEST_FAST, 0, R_N_ELEMENTS (
 }
 RTEST_END;
 
+static const struct { ruint8 first[4], next[2]; rsize nfirst, nnext; RTLSContentType type; } r_test_tls13_split_updates[] = {
+  { { R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, 0, 0, 1 }, { 0 }, 4, 1, R_TLS_CONTENT_TYPE_HANDSHAKE },
+  { { R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, 0, 0 }, { 1, 0 }, 3, 2, R_TLS_CONTENT_TYPE_HANDSHAKE },
+  { { R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, 0, 0, 1 }, { 0 }, 4, 1, R_TLS_CONTENT_TYPE_APPLICATION_DATA },
+  { { R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, 0, 0 }, { 1, 0 }, 3, 2, R_TLS_CONTENT_TYPE_APPLICATION_DATA },
+};
+
+/* Not even data that is properly encrypted. */
+RTEST_LOOP_F (rtlsclient, tls13_interrupted_key_update, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_tls13_split_updates))
+{
+  rsize left = __i;
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  rboolean ok = r_test_tls13_split_updates[left].type == R_TLS_CONTENT_TYPE_HANDSHAKE;
+  RTestTls13Peer peer;
+  RBuffer * buf;
+
+  if (server) {
+    r_test_tls13_peer_connect (fixture, &peer, R_TLS_VERSION_TLS_1_3);
+    r_test_tls13_peer_done (fixture, &peer);
+  } else {
+    buf = r_test_tls13_peer_start (fixture, &peer, R_TLS_VERSION_TLS_1_3);
+    r_test_tls13_peer_answer (fixture, &peer, buf);
+    r_buffer_unref (buf);
+    r_test_tls13_peer_finish (fixture, &peer);
+  }
+
+  r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_HANDSHAKE,
+      r_test_tls13_split_updates[left].first, r_test_tls13_split_updates[left].nfirst);
+  r_assert (!fixture->srv_error && !fixture->cli_error);
+  r_test_tls13_peer_send_content (fixture, &peer, r_test_tls13_split_updates[left].type,
+      r_test_tls13_split_updates[left].next, r_test_tls13_split_updates[left].nnext);
+  r_assert_cmpint (server ? fixture->srv_error : fixture->cli_error, ==, !ok);
+  if (!ok)
+    r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+  r_assert (r_queue_is_empty (server ? &fixture->srv_app : &fixture->cli_app));
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 /* One that says that it is long isn't believed at any length. */
 RTEST_LOOP_F (rtlsclient, tls_oversize_message, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_on_off))
 {
@@ -4664,6 +4716,24 @@ RTEST_LOOP_F (rtlsclient, dtls13_record_before_hello, RTEST_FAST, 0, R_N_ELEMENT
 }
 RTEST_END;
 
+/* Data that nobody has encrypted isn't taken at any time, but isn't an error either. */
+RTEST_LOOP_F (rtlsclient, dtls_clear_data_before_hello, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const ruint8 data[] = { R_TLS_CONTENT_TYPE_APPLICATION_DATA, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_dtls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_assert (r_test_tls_deliver (fixture, server, data, sizeof (data)));
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
+  r_assert (r_queue_is_empty (&fixture->srv_app) && r_queue_is_empty (&fixture->cli_app));
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
 static const struct { ruint8 data[32]; rsize size; RTLSAlertType alert; } r_test_tls_broken[] = {
   { { 'H', 'T', 'T', 'P', '/', '1', '.', '1' }, 8, R_TLS_ALERT_TYPE_DECODE_ERROR },
   { { R_TLS_CONTENT_TYPE_APPLICATION_DATA, 0, 0, 0, 1, 0 }, 6, R_TLS_ALERT_TYPE_PROTOCOL_VERSION },
@@ -4904,21 +4974,89 @@ RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_wrong_context, RTEST_FAST, 0
 {
   static const ruint8 ctx[32] = { 0 };
   RTestTls13Peer peer;
-  ruint8 th[32];
 
   r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
   r_test_tls13_peer_connect (fixture, &peer, r_test_tls13_versions[__i]);
-  r_assert (r_msg_digest_get_data (peer.md, th, sizeof (th), NULL));
-  r_assert (r_tls13_schedule_master (&peer.sched, th));
-  r_test_tls13_peer_send_finished (fixture, &peer);
-  r_assert (fixture->srv_hs_done);
-
-  r_test_tls13_peer_set_key (&peer, peer.sched.cap, 3);
+  r_test_tls13_peer_done (fixture, &peer);
   r_assert_cmpint (r_tls_server_request_post_handshake_auth (fixture->server), ==, R_TLS_ERROR_OK);
   r_assert (!fixture->srv_error);
   r_test_tls13_peer_send_certificate (fixture, &peer, NULL, ctx, sizeof (ctx));
   r_assert (fixture->srv_error);
   r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+static const struct { rboolean cert; RTLSHandshakeType type; } r_test_tls13_bad_answers[] = {
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_VERIFY }, { FALSE, R_TLS_HANDSHAKE_TYPE_FINISHED },
+  { TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_VERIFY }, { TRUE, R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO },
+};
+
+/* The answer is a Certificate, and a Finished right after that if it is empty. */
+RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_wrong_message, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_bad_answers))
+{
+  static const ruint8 body[32] = { 0 };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  RTestTls13Peer peer;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSCertReq13 req;
+  RBuffer * buf;
+
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_connect (fixture, &peer, version);
+  r_test_tls13_peer_done (fixture, &peer);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUEST), ==, R_TLS_ERROR_OK);
+  r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  r_assert_cmpint (r_tls_server_request_post_handshake_auth (fixture->server), ==, R_TLS_ERROR_OK);
+
+  if (r_test_tls13_bad_answers[left].cert) {
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+    r_buffer_unref (buf);
+    r_test_tls13_peer_set_key (&peer, peer.sched.sap, 3);
+    if (r_tls_version_is_dtls (version))
+      r_assert_cmpint (r_dtls_parser_unprotect13 (&parser, &peer.wk), ==, R_TLS_ERROR_OK);
+    else
+      r_assert_cmpint (r_tls_parser_unprotect13 (&parser, peer.wk.cipher, peer.wk.iv,
+            peer.wk.ivlen, 0), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_parser_parse_certificate_request13 (&parser, &req), ==, R_TLS_ERROR_OK);
+    r_test_tls13_peer_set_key (&peer, peer.sched.cap, 3);
+    r_test_tls13_peer_send_certificate (fixture, &peer, NULL, req.context, req.contextlen);
+    r_tls_parser_clear (&parser);
+  }
+  r_assert (!fixture->srv_error);
+  r_test_tls13_peer_send (fixture, &peer, r_test_tls13_bad_answers[left].type, body, sizeof (body));
+  r_assert (fixture->srv_error);
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+  r_assert (!fixture->srv_ph_auth_called);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* Data can overtake the KeyUpdate that its keys come from. Of what does, the last few
+ * records are kept for when it is there. */
+RTEST_F (rtlsclient, dtls13_data_before_key_update, RTEST_FAST)
+{
+  static const ruint8 data[] = { 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l' };
+  static const ruint8 no[] = { R_TLS_KEY_UPDATE_NOT_REQUESTED };
+  RTestTls13Peer peer;
+  rsize i;
+
+  r_test_tls13_peer_connect (fixture, &peer, R_TLS_VERSION_DTLS_1_3);
+  r_test_tls13_peer_done (fixture, &peer);
+  r_assert (r_tls13_traffic_update_full (R_MSG_DIGEST_TYPE_SHA256, R_TLS_VERSION_DTLS_1_3,
+        peer.sched.cap, peer.sched.chs));
+  r_test_tls13_peer_set_key (&peer, peer.sched.chs, 4);
+  for (i = 0; i < sizeof (data); i++)
+    r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA, data + i, 1);
+  r_assert (r_queue_is_empty (&fixture->srv_app));
+
+  r_test_tls13_peer_set_key (&peer, peer.sched.cap, 3);
+  r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, no, sizeof (no));
+  r_assert (!fixture->srv_error);
+  r_test_tls_assert_appdata (&fixture->srv_app, data + sizeof (data) - 8, 8);
   r_test_tls13_peer_clear (&peer);
 }
 RTEST_END;
@@ -5145,6 +5283,41 @@ RTEST_LOOP_F (rtlsclient, tls13_hrr_cookie_only, RTEST_FAST, 0, R_N_ELEMENTS (r_
   r_test_tls13_peer_finish (fixture, &peer);
   r_buffer_unref (ch[0]);
   r_buffer_unref (ch[1]);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+static const rsize r_test_hrr_cookies[] = { 1, 256, 257, 400 };
+
+/* The client has room for a cookie of 256 bytes, and refuses a longer one. */
+RTEST_LOOP_F (rtlsclient, tls13_hrr_cookie_sizes, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_hrr_cookies))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rsize i, size = r_test_hrr_cookies[left];
+  RTestTls13Peer peer;
+  RBuffer * ch;
+  ruint8 ext[6 + 400];
+
+  r_store_be16 (ext, R_TLS_EXT_TYPE_COOKIE);
+  r_store_be16 (ext + 2, (ruint16) (size + 2));
+  r_store_be16 (ext + 4, (ruint16) size);
+  for (i = 0; i < size; i++)
+    ext[6 + i] = (ruint8) i;
+
+  ch = r_test_tls13_peer_start (fixture, &peer, version);
+  r_test_tls13_peer_send_hrr (fixture, &peer, ch, ext, 6 + size);
+  r_buffer_unref (ch);
+  if (size <= 256) {
+    r_assert (!fixture->cli_error);
+    r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
+    r_test_tls13_peer_answer (fixture, &peer, ch);
+    r_test_tls13_peer_finish (fixture, &peer);
+    r_buffer_unref (ch);
+  } else {
+    r_assert (fixture->cli_error);
+    r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+  }
   r_test_tls13_peer_clear (&peer);
 }
 RTEST_END;
@@ -6165,6 +6338,42 @@ RTEST_LOOP_F (rtlsclient, dtls13_lost_post_handshake, RTEST_FAST, 0, R_N_ELEMENT
   r_assert (r_queue_is_empty (&fixture->cli_out) && r_queue_is_empty (&fixture->srv_out));
   r_assert_cmpint (fixture->srv_ph_auth_called, ==, auth);
   r_assert_cmpint (r_tls_server_get_peer_cert (fixture->server) != NULL, ==, auth);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* The keys stay until the peer has everything that was sent under them, so that whatever is
+ * lost can be sent again. Data gets through all the time. */
+RTEST_LOOP_F (rtlsclient, dtls13_key_updates_after_lost_message, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends) * R_TEST_DTLS_MAX_RECORDS)
+{
+  rsize left = __i;
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  rsize i, count = 0;
+
+  r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_3);
+
+  r_assert (server ? r_tls_server_key_update (fixture->server, FALSE) :
+      r_tls_client_key_update (fixture->client, FALSE));
+  r_assert_cmpint (r_tls_server_request_post_handshake_auth (fixture->server), ==, R_TLS_ERROR_OK);
+  r_test_dtls_pump_lossy (fixture, RUINT64_CONSTANT (1) << left, &count);
+  for (i = 0; i < 3; i++) {
+    if (server)
+      r_tls_server_key_update (fixture->server, FALSE);
+    else
+      r_tls_client_key_update (fixture->client, FALSE);
+    r_test_tls_loopback_pump (fixture);
+    r_test_tls_assert_works (fixture);
+  }
+
+  for (i = 0; i < 3; i++) {
+    r_test_tls_wait (fixture, 2 * R_SECOND);
+    r_test_tls_loopback_pump (fixture);
+  }
+  r_assert (fixture->srv_ph_auth_called && fixture->srv_ph_auth_ok);
+  r_assert (server ? r_tls_server_key_update (fixture->server, FALSE) :
+      r_tls_client_key_update (fixture->client, FALSE));
   r_test_dtls_assert_settles (fixture);
 }
 RTEST_END;
@@ -9172,6 +9381,27 @@ RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth, RTEST_FAST, 0, R_N_ELEMENTS
 }
 RTEST_END;
 
+/* It works too if the client is changing its key, of its own accord or as it is asked to. */
+RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_during_key_update, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+
+  r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, version);
+
+  r_assert (server ? r_tls_server_key_update (fixture->server, TRUE) :
+      r_tls_client_key_update (fixture->client, FALSE));
+  r_assert_cmpint (r_tls_server_request_post_handshake_auth (fixture->server), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->srv_ph_auth_called && fixture->srv_ph_auth_ok);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), !=, NULL);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
 RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_weak_rsa_refused, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions))
 {
   r_test_tls_set_weak_client_cert (fixture);
@@ -9290,6 +9520,26 @@ RTEST_F (rtlsclient, tls13_post_handshake_auth_not_offered, RTEST_FAST)
   r_assert_cmpint (r_tls_server_request_post_handshake_auth (fixture->server),
       ==, R_TLS_ERROR_WRONG_STATE);
   r_assert (!fixture->srv_ph_auth_called);
+}
+RTEST_END;
+
+/* A session ticket doesn't have to fit in a record. */
+RTEST_LOOP_F (rtlsclient, tls13_record_size_limit_ticket, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls_record_limits))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, keys), ==, R_TLS_ERROR_OK);
+  r_tls_session_ticket_keys_unref (keys);
+  r_assert_cmpint (r_tls_client_set_record_size_limit (fixture->client, r_test_tls_record_limits[left]),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, version);
+  r_assert_cmpptr ((session = r_tls_client_get_session (fixture->client)), !=, NULL);
+  r_tls_client_session_unref (session);
+  r_test_tls_assert_works (fixture);
 }
 RTEST_END;
 
