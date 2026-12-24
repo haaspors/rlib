@@ -3,6 +3,7 @@
 #include <rlib/rcrypto.h>
 
 #include "rtlstestcerts.h"
+#include "rsa1024cert.h"
 
 /* Servers here bind an ephemeral port (0) and read back the OS-assigned port
  * (see r_test_http_listen_ephemeral): a fixed port collides with a previous
@@ -2476,6 +2477,60 @@ RTEST_LOOP (rhttpclient, https_keepalive_policy, RTEST_FAST | RTEST_SYSTEM, 0, R
 }
 RTEST_END;
 
+/* What is set before each request to a server with a 1024-bit key, 0 for nothing. */
+static const struct { ruint bits, now; RHttpClientResult result; } r_test_https_min_rsa_bits[] = {
+  { 0, R_TLS_MIN_RSA_BITS_DEFAULT, R_HTTP_CLIENT_TLS_FAILED },
+  { R_TLS_MIN_RSA_BITS_LOWEST - 1, R_TLS_MIN_RSA_BITS_DEFAULT, R_HTTP_CLIENT_TLS_FAILED },
+  { 1024, 1024, R_HTTP_CLIENT_OK },
+  { 2048, 2048, R_HTTP_CLIENT_TLS_FAILED },     /* and not on the connection of the last one */
+};
+
+RTEST (rhttpclient, https_min_rsa_bits, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RClock * clock;
+  RHttpServer * srv;
+  RHttpClient * client;
+  RSocketAddress * addr;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  rsize i;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_clock_unref (clock);
+
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  r_assert (r_http_server_set_handler (srv, "/", -1,
+        r_test_http_client_handler, RUINT_TO_POINTER (R_HTTP_STATUS_OK), NULL));
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem_rsa1024, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem_rsa1024, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_http_server_add_tls_listen_addr (srv, addr, cert, pk));
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_http_server_get_local_address (srv)), !=, NULL);
+
+  r_assert (!r_http_client_set_min_rsa_bits (NULL, 2048));
+  r_assert_cmpuint (r_http_client_get_min_rsa_bits (NULL), ==, 0);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  for (i = 0; i < R_N_ELEMENTS (r_test_https_min_rsa_bits); i++) {
+    if (r_test_https_min_rsa_bits[i].bits != 0)
+      r_assert_cmpint (r_http_client_set_min_rsa_bits (client, r_test_https_min_rsa_bits[i].bits),
+          ==, r_test_https_min_rsa_bits[i].bits == r_test_https_min_rsa_bits[i].now);
+    r_assert_cmpuint (r_http_client_get_min_rsa_bits (client), ==, r_test_https_min_rsa_bits[i].now);
+    r_assert_cmpint (r_test_https_get (loop, client, "https://127.0.0.1/", addr),
+        ==, r_test_https_min_rsa_bits[i].result);
+  }
+
+  r_socket_address_unref (addr);
+  r_test_http_client_teardown (loop, client, srv);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 typedef struct {
   RHttpServer * srv;
   RSocketAddress * addr;
@@ -2649,6 +2704,51 @@ RTEST (rhttpclientsync, https_client_cert, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpstr (s.subject, ==, "CN=rlib Test Client");
 
   r_free (s.subject);
+  r_socket_address_unref (s.addr);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+/* The server's key has 2048 bits. */
+static const struct { ruint bits; RHttpClientResult result; } r_test_https_sync_min_rsa_bits[] = {
+  { 2049, R_HTTP_CLIENT_TLS_FAILED }, { 2048, R_HTTP_CLIENT_OK }
+};
+
+RTEST (rhttpclientsync, https_min_rsa_bits, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestHttpMtlsServer s;
+  REvLoop * loop;
+  RThread * thread;
+  RHttpClientSync * sync;
+  RHttpClientResult result;
+  RHttpRequest * req;
+  RHttpResponse * res;
+  rsize i;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_test_http_mtls_server_start (&s, loop, R_TLS_CLIENT_CERT_MODE_NONE);
+  r_assert_cmpptr ((thread = r_thread_new (NULL, r_test_http_mtls_server_run, &s)), !=, NULL);
+
+  r_assert (!r_http_client_sync_set_min_rsa_bits (NULL, 2048));
+  r_assert_cmpuint (r_http_client_sync_get_min_rsa_bits (NULL), ==, 0);
+  r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
+  r_http_client_sync_set_insecure (sync, TRUE);
+  for (i = 0; i < R_N_ELEMENTS (r_test_https_sync_min_rsa_bits); i++) {
+    r_assert (r_http_client_sync_set_min_rsa_bits (sync, r_test_https_sync_min_rsa_bits[i].bits));
+    r_assert (!r_http_client_sync_set_min_rsa_bits (sync, R_TLS_MIN_RSA_BITS_LOWEST - 1));
+    r_assert_cmpuint (r_http_client_sync_get_min_rsa_bits (sync), ==, r_test_https_sync_min_rsa_bits[i].bits);
+    r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "https://127.0.0.1/", NULL, NULL)), !=, NULL);
+    res = r_http_client_sync_request_to_addr (sync, req, s.addr, &result);
+    r_assert_cmpint (result, ==, r_test_https_sync_min_rsa_bits[i].result);
+    if (res != NULL)
+      r_http_response_unref (res);
+    r_http_request_unref (req);
+  }
+  r_http_client_sync_unref (sync);
+
+  r_atomic_uint_store (&s.done, TRUE);
+  r_thread_join (thread);
+  r_thread_unref (thread);
   r_socket_address_unref (s.addr);
   r_ev_loop_unref (loop);
 }
@@ -2854,6 +2954,36 @@ RTEST_LOOP (rhttpclient, https_close_notify, RTEST_FAST | RTEST_SYSTEM, 0, R_N_E
   r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
   r_ev_loop_unref (loop);
   r_clock_unref (clock);
+}
+RTEST_END;
+
+static const struct { ruint bits; ruint connections; } r_test_https_kept_bits[] = {
+  { R_TLS_MIN_RSA_BITS_DEFAULT, 1 }, { R_TLS_MIN_RSA_BITS_DEFAULT - 1, 2 }
+};
+
+/* Only a change of the limit is a reason to give up an idle connection. */
+RTEST_LOOP (rhttpclient, https_keepalive_min_rsa_bits, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_kept_bits))
+{
+  RTestHttpTLSServer s;
+  REvLoop * loop;
+  RHttpClient * client;
+  RSocketAddress * addr;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  addr = r_test_http_tls_server_start (&s, loop, R_TEST_HTTP_RESPONSE ("keep-alive"), FALSE);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_assert_cmpint (r_test_https_get (loop, client, "https://127.0.0.1/", addr),
+      ==, R_HTTP_CLIENT_OK);
+  r_assert (r_http_client_set_min_rsa_bits (client, r_test_https_kept_bits[__i].bits));
+  r_test_https_get (loop, client, "https://127.0.0.1/", addr);
+  r_assert_cmpuint (s.connections, ==, r_test_https_kept_bits[__i].connections);
+
+  r_socket_address_unref (addr);
+  r_http_client_unref (client);
+  r_test_http_tls_server_clear (&s);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
 }
 RTEST_END;
 

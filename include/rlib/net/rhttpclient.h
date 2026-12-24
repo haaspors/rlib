@@ -179,11 +179,32 @@ R_API void r_http_client_set_trust_store (RHttpClient * client, RTrustStore * st
  * When enabled the server certificate and host name are not checked: the
  * connection is encrypted but unauthenticated. Intended for tests and
  * self-signed peers, not untrusted networks. Requests made after a change do not
- * reuse a connection from before it.
+ * reuse a connection from before it. An RSA key still has to be long enough, see
+ * @ref r_http_client_set_min_rsa_bits.
  */
 R_API void r_http_client_set_insecure (RHttpClient * client, rboolean insecure);
 /** @brief Whether certificate verification is disabled (see @ref r_http_client_set_insecure). */
 R_API rboolean r_http_client_get_insecure (RHttpClient * client);
+/**
+ * @brief Set how long the RSA key in the certificate of an HTTPS server must be.
+ *
+ * A request to a server with a shorter one fails with @ref R_HTTP_CLIENT_TLS_FAILED,
+ * also with @ref r_http_client_set_insecure. The default is
+ * @ref R_TLS_MIN_RSA_BITS_DEFAULT. A change goes for connections opened after it, also
+ * for requests that were made before. Requests made after it do not reuse a connection
+ * from before.
+ *
+ * @warning It goes for every server that the client talks to. Set less only for old
+ * devices that can't get a longer key, on a client that is used for nothing else. See
+ * @ref r_tls_client_set_min_rsa_bits.
+ *
+ * @param client The client.
+ * @param bits   Bits in the modulus, at least @ref R_TLS_MIN_RSA_BITS_LOWEST.
+ * @return @c FALSE, with nothing changed, if @p bits is too low.
+ */
+R_API rboolean r_http_client_set_min_rsa_bits (RHttpClient * client, ruint bits);
+/** @brief How long the RSA key of a server must be (see @ref r_http_client_set_min_rsa_bits). */
+R_API ruint r_http_client_get_min_rsa_bits (RHttpClient * client);
 /**
  * @brief Set the certificate and private key that identify the client to HTTPS
  * servers (mutual TLS).
@@ -288,6 +309,10 @@ R_API RClockTimeDiff r_http_client_sync_get_request_timeout (RHttpClientSync * c
 R_API void r_http_client_sync_set_trust_store (RHttpClientSync * client, RTrustStore * store);
 /** @brief @ref r_http_client_set_insecure on the underlying client. */
 R_API void r_http_client_sync_set_insecure (RHttpClientSync * client, rboolean insecure);
+/** @brief @ref r_http_client_set_min_rsa_bits on the underlying client. */
+R_API rboolean r_http_client_sync_set_min_rsa_bits (RHttpClientSync * client, ruint bits);
+/** @brief @ref r_http_client_get_min_rsa_bits on the underlying client. */
+R_API ruint r_http_client_sync_get_min_rsa_bits (RHttpClientSync * client);
 /** @brief @ref r_http_client_set_cert on the underlying client. */
 R_API rboolean r_http_client_sync_set_cert (RHttpClientSync * client,
     RCryptoCert * cert, RCryptoKey * privkey);
