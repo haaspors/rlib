@@ -109,6 +109,7 @@ struct RTLSClient {
   REvLoop * loop;
   RPrng * prng;
   RCryptoCert * peer_cert;
+  ruint min_rsa_bits;          /* shortest RSA key taken in it */
 
   RCryptoCert * cert;          /* own certificate for mTLS, or NULL */
   RCryptoKey * privkey;        /* own private key for mTLS, or NULL */
@@ -388,6 +389,7 @@ r_tls_client_new (const RTLSCallbacks * cb, rpointer userdata, RDestroyNotify no
     ret->encrypt = r_tls_client_null_encrypt;
     ret->min_version = R_TLS_VERSION_TLS_1_2;
     ret->max_version = R_TLS_VERSION_TLS_1_3;
+    ret->min_rsa_bits = R_TLS_MIN_RSA_BITS_DEFAULT;
     ret->dtls_srtp_profile = R_SRTP_CS_NONE;
   }
 
@@ -501,6 +503,17 @@ r_tls_client_set_version_range (RTLSClient * client,
   client->min_version = min;
   client->max_version = max;
   client->version_range_set = TRUE;
+  return R_TLS_ERROR_OK;
+}
+
+RTLSError
+r_tls_client_set_min_rsa_bits (RTLSClient * client, ruint bits)
+{
+  if (R_UNLIKELY (client == NULL)) return R_TLS_ERROR_INVAL;
+  if (R_UNLIKELY (client->state != R_TLS_CLIENT_INITIAL)) return R_TLS_ERROR_WRONG_STATE;
+  if (R_UNLIKELY (bits < R_TLS_MIN_RSA_BITS_LOWEST)) return R_TLS_ERROR_INVAL;
+
+  client->min_rsa_bits = bits;
   return R_TLS_ERROR_OK;
 }
 
@@ -2392,7 +2405,7 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
       }
       if (n == 0)
         return R_TLS_ERROR_NO_CERTIFICATE;
-      if (r_tls_cert_has_weak_key (chain[0]) || (client->cb.verify_cert != NULL &&
+      if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) || (client->cb.verify_cert != NULL &&
             !client->cb.verify_cert (client->userdata, chain, n)))
         err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
       else {
@@ -3296,7 +3309,7 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
 
       if (n == 0) {
         err = R_TLS_ERROR_NO_CERTIFICATE;
-      } else if (r_tls_cert_has_weak_key (chain[0]) || (client->cb.verify_cert != NULL &&
+      } else if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) || (client->cb.verify_cert != NULL &&
             !client->cb.verify_cert (client->userdata, chain, n))) {
         err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
       } else {
