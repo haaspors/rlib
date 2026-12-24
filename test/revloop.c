@@ -388,6 +388,53 @@ RTEST (revloop, unref_with_timers, RTEST_FAST)
 }
 RTEST_END;
 
+typedef struct {
+  rsize first, second, timer;
+  rsize order;
+} RTestLoopNested;
+
+static void
+r_test_loop_nested_second (rpointer data, REvLoop * loop)
+{
+  RTestLoopNested * n = data;
+  (void) loop;
+  n->second = ++n->order;
+}
+
+static void
+r_test_loop_nested_first (rpointer data, REvLoop * loop)
+{
+  RTestLoopNested * n = data;
+  n->first = ++n->order;
+  r_assert (r_ev_loop_add_callback (loop, TRUE, r_test_loop_nested_second, n, NULL));
+}
+
+static void
+r_test_loop_nested_timer (rpointer data, REvLoop * loop)
+{
+  RTestLoopNested * n = data;
+  (void) loop;
+  n->timer = ++n->order;
+}
+
+/* A priority callback that another one adds is next, not after the wait for I/O. */
+RTEST (revloop, callback_from_callback, RTEST_FAST)
+{
+  REvLoop * loop;
+  RTestLoopNested n = { 0, 0, 0, 0 };
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert (r_ev_loop_add_callback_later (loop, NULL, 100 * R_MSECOND,
+        r_test_loop_nested_timer, &n, NULL));
+  r_assert (r_ev_loop_add_callback (loop, TRUE, r_test_loop_nested_first, &n, NULL));
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (n.first, ==, 1);
+  r_assert_cmpuint (n.second, ==, 2);
+  r_assert_cmpuint (n.timer, ==, 3);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 #define R_TEST_LOOP_THREADS     4
 #define R_TEST_LOOP_ROUNDS      50
 #define R_TEST_LOOP_TIMERS      8
