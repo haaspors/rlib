@@ -895,6 +895,63 @@ RTEST (rstr, asprintf, RTEST_FAST)
 }
 RTEST_END;
 
+static RMemVTable r_test_str_mem;
+static int r_test_str_blocks;
+static rboolean r_test_str_oom;
+
+static rpointer
+r_test_str_malloc (rsize size)
+{
+  if (r_test_str_oom)
+    return NULL;
+  r_test_str_blocks++;
+  return r_test_str_mem.malloc (size);
+}
+
+static void
+r_test_str_free (rpointer ptr)
+{
+  r_test_str_blocks -= ptr != NULL;
+  r_test_str_mem.free (ptr);
+}
+
+/* The result is released with r_free, so it has to come from the same allocator. */
+RTEST (rstr, asprintf_vtable, RTEST_FAST)
+{
+  RMemVTable vtable;
+  rchar * a = NULL, * b, * c, * d;
+  int blocks, left, len, oom;
+
+  r_mem_get_vtable (&r_test_str_mem);
+  vtable = r_test_str_mem;
+  vtable.malloc = r_test_str_malloc;
+  vtable.free = r_test_str_free;
+  r_test_str_blocks = 0;
+  r_test_str_oom = FALSE;
+
+  r_mem_set_vtable (&vtable);
+  len = r_asprintf (&a, "%s: %u", "foobar", 42);
+  b = r_strprintf ("%s", "");
+  blocks = r_test_str_blocks;
+  r_free (a);
+  r_free (b);
+  left = r_test_str_blocks;
+  c = (rchar *) &vtable;    /* anything but NULL */
+  r_test_str_oom = TRUE;
+  oom = r_asprintf (&c, "%s: %u", "foobar", 42);
+  d = r_strprintf ("%s: %u", "foobar", 42);
+  r_test_str_oom = FALSE;
+  r_mem_set_vtable (&r_test_str_mem);
+
+  r_assert_cmpint (len, ==, 10);
+  r_assert_cmpint (blocks, ==, 2);
+  r_assert_cmpint (left, ==, 0);
+  r_assert_cmpint (oom, <, 0);
+  r_assert_cmpptr (c, ==, NULL);
+  r_assert_cmpptr (d, ==, NULL);
+}
+RTEST_END;
+
 RTEST (rstr, printf, RTEST_FAST)
 {
   rchar * str = NULL;
