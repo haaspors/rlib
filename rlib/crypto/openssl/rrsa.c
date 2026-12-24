@@ -286,24 +286,51 @@ r_ossl_rsa_oaep_decrypt (rconstpointer state, const RRsaOaepParams * oaep,
 }
 
 static RCryptoResult
+r_ossl_rsa_verify (const ROsslRsa * s, int padding, RMsgDigestType mdtype,
+    const ruint8 * t, rsize tsize, const ruint8 * sig, rsize size)
+{
+  EVP_PKEY_CTX * ctx;
+  RCryptoResult ret = R_CRYPTO_VERIFY_FAILED;
+
+  if (!r_ossl_rsa_size_ok (s, size))
+    return R_CRYPTO_VERIFY_FAILED;
+
+  ERR_set_mark ();
+  if ((ctx = r_ossl_rsa_ctx_new (s, R_OSSL_RSA_VERIFY, padding, mdtype, NULL, &ret)) != NULL) {
+    if (EVP_PKEY_verify (ctx, sig, size, t, tsize) == 1)
+      ret = R_CRYPTO_OK;
+    EVP_PKEY_CTX_free (ctx);
+  }
+  r_ossl_err_discard ();
+  return ret;
+}
+
+/* OpenSSL signs with a private exponent that doesn't belong to the public one, so the
+ * signature only gets out if it is right. */
+static RCryptoResult
 r_ossl_rsa_sign (const ROsslRsa * s, int padding, RMsgDigestType mdtype,
     const ruint8 * t, rsize tsize, ruint8 * sig, rsize size)
 {
   EVP_PKEY_CTX * ctx;
   RCryptoResult ret = R_CRYPTO_SIGN_FAILED;
   rsize len;
+  ruint8 * buf;
 
   if (!r_ossl_rsa_size_ok (s, size))
     return R_CRYPTO_INVAL;
+  buf = r_alloca (size);
 
   ERR_set_mark ();
   if ((ctx = r_ossl_rsa_ctx_new (s, R_OSSL_RSA_SIGN, padding, mdtype, NULL, &ret)) != NULL) {
     len = size;
-    if (EVP_PKEY_sign (ctx, sig, &len, t, tsize) == 1 && len == size)
-      ret = R_CRYPTO_OK;
+    if (EVP_PKEY_sign (ctx, buf, &len, t, tsize) == 1 && len == size &&
+        (ret = r_ossl_rsa_verify (s, padding, mdtype, t, tsize, buf, size)) == R_CRYPTO_OK)
+      r_memcpy (sig, buf, size);
     EVP_PKEY_CTX_free (ctx);
   }
   r_ossl_err_discard ();
+
+  r_memclear_secure (buf, size);
   return ret;
 }
 
@@ -356,21 +383,7 @@ static RCryptoResult
 r_ossl_rsa_pss_verify (rconstpointer state, RMsgDigestType mdtype,
     const ruint8 * hash, rsize hlen, const ruint8 * sig, rsize size)
 {
-  EVP_PKEY_CTX * ctx;
-  RCryptoResult ret = R_CRYPTO_VERIFY_FAILED;
-
-  if (!r_ossl_rsa_size_ok (state, size))
-    return R_CRYPTO_VERIFY_FAILED;
-
-  ERR_set_mark ();
-  if ((ctx = r_ossl_rsa_ctx_new (state, R_OSSL_RSA_VERIFY, RSA_PKCS1_PSS_PADDING,
-          mdtype, NULL, &ret)) != NULL) {
-    if (EVP_PKEY_verify (ctx, sig, size, hash, hlen) == 1)
-      ret = R_CRYPTO_OK;
-    EVP_PKEY_CTX_free (ctx);
-  }
-  r_ossl_err_discard ();
-  return ret;
+  return r_ossl_rsa_verify (state, RSA_PKCS1_PSS_PADDING, mdtype, hash, hlen, sig, size);
 }
 
 static rboolean
