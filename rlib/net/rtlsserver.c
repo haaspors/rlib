@@ -356,11 +356,28 @@ r_tls_server_new (const RTLSCallbacks * cb, rpointer userdata, RDestroyNotify no
   return ret;
 }
 
+static void
+r_tls_server_drop_peer_cert (RTLSServer * server)
+{
+  server->client_cert_received = FALSE;
+  if (server->peer_cert != NULL) {
+    r_crypto_cert_unref (server->peer_cert);
+    server->peer_cert = NULL;
+  }
+  if (server->peer_pubkey != NULL) {
+    r_crypto_key_unref (server->peer_pubkey);
+    server->peer_pubkey = NULL;
+  }
+}
+
 static RTLSError
 r_tls_server_change_state (RTLSServer * server, RTLSServerState state)
 {
   if (state > server->state) {
     R_LOG_DEBUG ("%p - state change %u -> %u", server, server->state, state);
+    /* The client hasn't proven that the certificate is its own. */
+    if (state >= R_TLS_SERVER_CLOSED && server->state < R_TLS_SERVER_APPDATA)
+      r_tls_server_drop_peer_cert (server);
     server->state = state;
     if (state >= R_TLS_SERVER_CLOSED)
       r_dtls_rtx_cancel (&server->rtx, server->loop);
@@ -4307,20 +4324,6 @@ r_tls_server_send_certificate_request13 (RTLSServer * server, ruint8 ctxlen)
 
   server->auth13 = R_TLS_SERVER_AUTH13_CERTIFICATE;
   return R_TLS_ERROR_OK;
-}
-
-static void
-r_tls_server_drop_peer_cert (RTLSServer * server)
-{
-  server->client_cert_received = FALSE;
-  if (server->peer_cert != NULL) {
-    r_crypto_cert_unref (server->peer_cert);
-    server->peer_cert = NULL;
-  }
-  if (server->peer_pubkey != NULL) {
-    r_crypto_key_unref (server->peer_pubkey);
-    server->peer_pubkey = NULL;
-  }
 }
 
 RTLSError
