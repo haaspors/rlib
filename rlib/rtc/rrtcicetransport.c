@@ -184,7 +184,7 @@ static void r_rtc_ice_schedule_redial (RRtcIceTransport * ice);
 static void
 r_rtc_ice_drop_conn (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
 {
-  rsize i, c;
+  rsize i;
 
   if (ice->selected_conn == conn) {
     ice->selected_conn = NULL;
@@ -192,10 +192,17 @@ r_rtc_ice_drop_conn (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
     if (ice->state == R_RTC_ICE_STATE_CONNECTED)
       ice->state = R_RTC_ICE_STATE_DISCONNECTED;
   }
-  for (i = 0, c = r_ptr_array_size (ice->checks); i < c; i++) {
-    RRtcIceCheckPair * pair = r_ptr_array_get (ice->checks, i);
+  for (i = r_ptr_array_size (ice->checks); i > 0; i--) {
+    RRtcIceCheckPair * pair = r_ptr_array_get (ice->checks, i - 1);
     if (pair->conn != conn)
       continue;
+    if (conn->remotecand == NULL) {
+      /* The peer most likely dials from another port next time. In any case that
+       * makes a new pair. */
+      r_ptr_array_remove_first_fast (ice->remote, pair->remote);
+      r_ptr_array_remove_idx_fast (ice->checks, i - 1);
+      continue;
+    }
     if (pair->timer != NULL) {
       r_ev_loop_cancel_timer (ice->loop, pair->timer);
       pair->timer = NULL;
@@ -1952,8 +1959,6 @@ r_rtc_ice_handle_binding_request (RRtcIceTransport * ice, rconstpointer msg,
     if (pair == NULL)
       return;
     pair->alloc = src->alloc;   /* a relay-arrived request yields a relay pair */
-  } else if (pair->conn == NULL) {
-    pair->conn = src->conn;     /* the peer may be back on a new connection */
   }
 
   /* A request is also a triggered check (RFC 8445 7.3.1.4): (re)probe the

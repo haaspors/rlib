@@ -3473,6 +3473,75 @@ RTEST_LOOP (rrtcicetransport, tcp_peer_dials_again, RTEST_FAST | RTEST_SYSTEM, 0
 }
 RTEST_END;
 
+static RMemVTable test_ice_mem;
+static int test_ice_blocks;     /* allocated and not freed */
+
+static rpointer
+test_ice_malloc (rsize size)
+{
+  rpointer ret = test_ice_mem.malloc (size);
+  test_ice_blocks += ret != NULL;
+  return ret;
+}
+
+static rpointer
+test_ice_calloc (rsize count, rsize size)
+{
+  rpointer ret = test_ice_mem.calloc (count, size);
+  test_ice_blocks += ret != NULL;
+  return ret;
+}
+
+static rpointer
+test_ice_realloc (rpointer ptr, rsize size)
+{
+  rpointer ret = test_ice_mem.realloc (ptr, size);
+  test_ice_blocks += ptr == NULL && ret != NULL;
+  return ret;
+}
+
+static void
+test_ice_free (rpointer ptr)
+{
+  test_ice_blocks -= ptr != NULL;
+  test_ice_mem.free (ptr);
+}
+
+/* A peer that dials again and again, each time from another port, leaves nothing
+ * of its old connections behind. */
+RTEST (rrtcicetransport, tcp_peer_dials_many_times, RTEST_FAST | RTEST_SYSTEM)
+{
+  RMemVTable vtable = { test_ice_malloc, test_ice_calloc, test_ice_realloc, test_ice_free };
+  TestIceTcpCtx ctx;
+  int blocks = 0;
+  ruint i;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  r_socket_address_unref (ctx.from);
+  r_assert_cmpptr ((ctx.from = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+
+  r_mem_get_vtable (&test_ice_mem);
+  r_mem_set_vtable (&vtable);
+  test_ice_blocks = 0;
+  for (i = 0; i < 8; i++) {
+    test_ice_tcp_dial (&ctx);
+    ctx.answer = TRUE;
+    test_ice_tcp_send_check (&ctx);
+    test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED));
+    test_ice_tcp_exchange (&ctx);
+    test_ice_tcp_hangup (&ctx);
+    test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_DISCONNECTED));
+    test_ice_tcp_settle (&ctx);
+    if (i == 0)
+      blocks = test_ice_blocks;
+  }
+  r_assert_cmpint (test_ice_blocks, ==, blocks);
+  r_mem_set_vtable (&test_ice_mem);
+
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
 /* A connection the peer made before it nominated another one isn't used, not
  * even if a check over it is still waiting for a response. */
 RTEST (rrtcicetransport, tcp_peer_dials_twice, RTEST_FAST | RTEST_SYSTEM)
