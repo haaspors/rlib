@@ -143,27 +143,32 @@ r_http_create_empty_header_buffer (void)
   return r_buffer_new_wrapped (R_MEM_FLAG_NONE, "\r\n", 3, 2, 0, NULL, NULL);
 }
 
-static RStrMatchResult *
-r_http_parse_start_line (rconstpointer data, rsize size)
+/* The start line of a message, without what ends it. Returns the offset of what
+ * comes after it, or 0 if there is no end of a line in [data, data + size). */
+static rsize
+r_http_start_line (const rchar * data, rsize size, const rchar ** line, rsize * len)
 {
-  RStrMatchResult * ret;
+  const rchar * p = data, * end = data + size;
+  rssize idx;
 
-  if (r_str_match_pattern (data, size, "* * *\n*", &ret) == R_STR_MATCH_RESULT_OK) {
-    /* Old HTTP/1.0 implementations may inject CRLF */
-    if (ret->token[0].chunk.str[0] == '\r' && ret->token[0].chunk.str[1] == '\n') {
-      ret->token[0].chunk.str += 2;
-      ret->token[0].chunk.size -= 2;
-    }
-    /* Support start line with either CRLF or only LF */
-    while (ret->token[4].chunk.str[ret->token[4].chunk.size - 1] == '\r')
-      ret->token[4].chunk.size--;
-  } else {
-    ret = NULL;
-  }
+  *line = data;
+  *len = 0;
 
-  return ret;
+  /* Old HTTP/1.0 implementations may inject CRLF */
+  if (size > 2 && p[0] == '\r' && p[1] == '\n')
+    p += 2;
+
+  /* Support start line with either CRLF or only LF */
+  if (p == end || (idx = r_str_idx_of_c (p, (rssize) (end - p), '\n')) < 0)
+    return 0;
+
+  *line = p;
+  *len = (rsize) idx;
+  if (idx > 0 && p[idx - 1] == '\r')
+    (*len)--;
+
+  return (rsize) (p + idx + 1 - data);
 }
-
 
 static void
 r_http_msg_init (RHttpMsg * msg, RDestroyNotify notify,
@@ -279,10 +284,9 @@ r_http_header_next (const rchar ** pp, const rchar * end,
   return FALSE;
 }
 
-/* TRUE if the message start line is HTTP/1.1. The version is the field that
- * begins with "HTTP/": the first of a response status line ("HTTP/1.1 200 OK"),
- * the third of a request line ("GET / HTTP/1.1"). Anything else (1.0, 0.9,
- * malformed) is treated as not 1.1. */
+/* TRUE if the message is HTTP/1.1. That is how the status line of a response
+ * begins ("HTTP/1.1 200 OK"), and how the line of a request ends
+ * ("GET / HTTP/1.1"). */
 static rboolean
 r_http_msg_is_http_1_1 (RHttpMsg * msg)
 {
@@ -290,14 +294,14 @@ r_http_msg_is_http_1_1 (RHttpMsg * msg)
   rboolean ret = FALSE;
 
   if (r_buffer_map (msg->start, &info, R_MEM_MAP_READ)) {
-    RStrMatchResult * sres;
+    const rchar * line;
+    rsize len;
 
-    if ((sres = r_http_parse_start_line (info.data, info.size)) != NULL) {
-      ruint v = (sres->token[0].chunk.size >= 5 &&
-          r_strncmp (sres->token[0].chunk.str, "HTTP/", 5) == 0) ? 0 : 4;
-      ret = sres->token[v].chunk.size == 8 &&
-          r_strncmp (sres->token[v].chunk.str, "HTTP/1.1", 8) == 0;
-      r_free (sres);
+    if (r_http_start_line ((const rchar *) info.data, info.size, &line, &len) > 0 && len >= 9) {
+      if (r_strncmp (line, "HTTP/", 5) == 0)
+        ret = r_strncmp (line, "HTTP/1.1 ", 9) == 0;
+      else
+        ret = r_strncmp (line + len - 9, " HTTP/1.1", 9) == 0;
     }
 
     r_buffer_unmap (msg->start, &info);
@@ -882,29 +886,19 @@ r_http_request_parse (rconstpointer data, rsize size,
     RHttpMethod * method, RStrChunk * target,
     rsize * hdroff, rsize * hdrsize)
 {
-  const rchar * p = data, * end, * eol;
+  const rchar * p = data, * line;
+  rsize len;
   rssize idx;
   RHttpError ret;
 
   if ((idx = r_str_idx_of_str (p, size, "\r\n\r\n", 4)) < 0)
     return R_HTTP_BUF_TOO_SMALL;
-  end = p + idx + 4;
+  size = (rsize) idx + 4;
 
-  /* Old HTTP/1.0 implementations may inject CRLF */
-  if (idx > 0 && p[0] == '\r' && p[1] == '\n')
-    p += 2;
-
-  /* Support the request line with either CRLF or only LF */
-  if ((idx = r_str_idx_of_c (p, (rsize) (end - p), '\n')) < 0)
-    return R_HTTP_DECODE_ERROR;
-  eol = p + idx;
-  *hdroff = RPOINTER_TO_SIZE (eol + 1) - RPOINTER_TO_SIZE (data);
-  *hdrsize = (rsize) (end - (eol + 1));
-  if (eol > p && eol[-1] == '\r')
-    eol--;
-
-  if ((ret = r_http_request_line_parse (p, eol, method, target)) == R_HTTP_OK)
-    ret = r_http_request_fields_check ((const rchar *) data + *hdroff, end);
+  *hdroff = r_http_start_line (p, size, &line, &len);
+  *hdrsize = size - *hdroff;
+  if ((ret = r_http_request_line_parse (line, line + len, method, target)) == R_HTTP_OK)
+    ret = r_http_request_fields_check (p + *hdroff, p + size);
 
   return ret;
 }
@@ -1067,38 +1061,53 @@ r_http_response_new (RHttpRequest * req,
   return ret;
 }
 
+/* "HTTP-version SP status-code SP reason-phrase" (RFC 9112 4). Some leave out the
+ * last space together with the phrase. */
+static rboolean
+r_http_status_line_parse (const rchar * line, rsize len,
+    RHttpStatus * status, RStrChunk * phrase)
+{
+  rssize idx;
+  ruint64 code;
+
+  if ((idx = r_str_idx_of_c (line, (rssize) len, ' ')) <= 0)
+    return FALSE;
+  line += idx + 1;
+  len -= (rsize) idx + 1;
+
+  if (len < 3 || !r_http_parse_digits (line, 3, 10, &code) ||
+      (len > 3 && line[3] != ' '))
+    return FALSE;
+
+  *status = (RHttpStatus) code;
+  phrase->str = (rchar *) line + MIN (len, 4);
+  phrase->size = len - MIN (len, 4);
+  return TRUE;
+}
+
 static RHttpError
 r_http_response_parse (rconstpointer data, rsize size,
-    RStrChunk * ver, RHttpStatus * status, RStrChunk * phrase,
-    rsize * hdroff, rsize * hdrsize)
+    RHttpStatus * status, rsize * hdroff, rsize * hdrsize)
 {
-  RStrMatchResult * sres;
+  const rchar * p = data, * line;
+  rsize len;
   rssize idx;
-  int s;
+  RStrChunk phrase;
 
-  if ((idx = r_str_idx_of_str ((const rchar *)data, size, "\r\n\r\n", 4)) >= 0) {
-    *hdrsize = (rsize)idx + 4;
-  } else {
+  if ((idx = r_str_idx_of_str (p, size, "\r\n\r\n", 4)) < 0)
     return R_HTTP_BUF_TOO_SMALL;
-  }
+  size = (rsize) idx + 4;
 
-  /* Status line */
-  if ((sres = r_http_parse_start_line (data, size)) != NULL &&
-      (s = r_str_to_int (sres->token[2].chunk.str, NULL, 10, NULL)) > (int)R_HTTP_STATUS_MIN &&
-      (s <= (int)R_HTTP_STATUS_MAX)) {
-    *ver = sres->token[0].chunk;
-    *status = (RHttpStatus)s;
-    *phrase = sres->token[4].chunk;
-    *hdroff = RPOINTER_TO_SIZE (sres->token[6].chunk.str) - RPOINTER_TO_SIZE (data);
-    r_free (sres);
-  } else {
-    r_free (sres);
+  *hdroff = r_http_start_line (p, size, &line, &len);
+  *hdrsize = size - *hdroff;
+
+  /* The empty line comes first after a status line that ends in only LF, so the
+   * fields that were found aren't. */
+  if (*hdrsize > 2 && p[*hdroff] == '\r' && p[*hdroff + 1] == '\n')
     return R_HTTP_DECODE_ERROR;
-  }
 
-  *hdrsize -= *hdroff;
-
-  return R_HTTP_OK;
+  return r_http_status_line_parse (line, len, status, &phrase) &&
+    *status > R_HTTP_STATUS_MIN ? R_HTTP_OK : R_HTTP_DECODE_ERROR;
 }
 
 RHttpResponse *
@@ -1114,11 +1123,10 @@ r_http_response_new_from_buffer (RHttpRequest * req,
 
   if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
     rsize hdroff, hdrsize;
-    RStrChunk strphrase, strver;
     RHttpStatus status;
 
     if ((res = r_http_response_parse (info.data, info.size,
-            &strver, &status, &strphrase, &hdroff, &hdrsize)) == R_HTTP_OK) {
+            &status, &hdroff, &hdrsize)) == R_HTTP_OK) {
       if ((ret = r_mem_new (RHttpResponse)) != NULL) {
         r_http_msg_init ((RHttpMsg *)ret, (RDestroyNotify)r_http_response_free,
             r_buffer_view (buf, 0, hdroff),
@@ -1156,12 +1164,14 @@ r_http_response_get_phrase (const RHttpResponse * res)
   rchar * ret = NULL;
 
   if (r_buffer_map (res->msg.start, &info, R_MEM_MAP_READ)) {
-    RStrMatchResult * sres;
+    const rchar * line;
+    rsize len;
+    RHttpStatus status;
+    RStrChunk phrase;
 
-    if ((sres = r_http_parse_start_line (info.data, info.size)) != NULL) {
-      ret = r_strndup (sres->token[4].chunk.str, sres->token[4].chunk.size);
-      r_free (sres);
-    }
+    if (r_http_start_line ((const rchar *) info.data, info.size, &line, &len) > 0 &&
+        r_http_status_line_parse (line, len, &status, &phrase))
+      ret = r_strndup (phrase.str, phrase.size);
 
     r_buffer_unmap (res->msg.start, &info);
   }

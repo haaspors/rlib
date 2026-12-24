@@ -304,6 +304,61 @@ RTEST_LOOP (rhttp, request_framing, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_req
 RTEST_END;
 
 static const struct {
+  const rchar * line;
+  RHttpStatus status;     /* 0 if it is malformed */
+  const rchar * phrase;
+} r_test_http_status_lines[] = {
+  { "HTTP/1.1 200 OK\r\n", R_HTTP_STATUS_OK, "OK" },
+  { "HTTP/1.1 404 Not  Found \r\n", R_HTTP_STATUS_NOT_FOUND, "Not  Found " },
+  { "HTTP/1.1 200 \r\n", R_HTTP_STATUS_OK, "" },
+  { "HTTP/1.1 200\r\n", R_HTTP_STATUS_OK, "" },
+  { "\r\nHTTP/1.1 200 OK\r\n", R_HTTP_STATUS_OK, "OK" },
+  { "HTTP/1.1 200 OK\n", R_HTTP_STATUS_OK, "OK" },
+  { "HTTP/1.1 200 OK\n\r\n", 0, NULL },
+  { "HTTP/1.1 999 X\r\n", R_HTTP_STATUS_MAX, "X" },
+  { "HTTP/1.1 099 X\r\n", 0, NULL },
+  { "HTTP/1.1 1000 X\r\n", 0, NULL },
+  { "HTTP/1.1 20 X\r\n", 0, NULL },
+  { "HTTP/1.1 -20 X\r\n", 0, NULL },
+  { "HTTP/1.1 200OK\r\n", 0, NULL },
+  { "HTTP/1.1  200 OK\r\n", 0, NULL },
+  { "HTTP/1.1 OK\r\n", 0, NULL },
+  { "HTTP/1.1\r\n", 0, NULL },
+  { " 200 OK\r\n", 0, NULL },
+  { "\r\n\r\nHTTP/1.1 200 OK\r\n", 0, NULL },
+};
+
+/* The header fields begin on the next line, whatever is missing in this one. */
+RTEST_LOOP (rhttp, status_line, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_status_lines))
+{
+  RHttpResponse * res;
+  RHttpError err;
+  RBuffer * buf, * rest;
+  rchar * str;
+
+  r_assert_cmpptr ((str = r_strprintf ("%sContent-Length: 4\r\nX: a b\r\n\r\nrest",
+          r_test_http_status_lines[__i].line)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  res = r_http_response_new_from_buffer (NULL, buf, &err, &rest);
+  if (r_test_http_status_lines[__i].status != 0) {
+    r_assert_cmpptr (res, !=, NULL);
+    r_assert_cmpint (r_http_response_get_status (res), ==, r_test_http_status_lines[__i].status);
+    r_assert_cmpstr ((str = r_http_response_get_phrase (res)), ==, r_test_http_status_lines[__i].phrase);
+    r_free (str);
+    r_assert_cmpint (r_http_response_calc_body_size (res, NULL), ==, 4);
+    r_assert_cmpbufsstr (rest, 0, -1, ==, "rest");
+    r_buffer_unref (rest);
+    r_http_response_unref (res);
+  } else {
+    r_assert_cmpptr (res, ==, NULL);
+    r_assert_cmpptr (rest, ==, NULL);
+    r_assert_cmpint (err, ==, R_HTTP_DECODE_ERROR);
+  }
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+static const struct {
   RHttpMethod method;
   const rchar * response;
   RHttpBodyParseType type;
