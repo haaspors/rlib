@@ -1,4 +1,11 @@
 #include <rlib/rev.h>
+#ifdef R_OS_LINUX
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 
 typedef struct {
   RList * buffers;
@@ -399,3 +406,130 @@ RTEST (revudp, send_error_handler, RTEST_FAST | RTEST_SYSTEM)
   r_ev_loop_unref (loop);
 }
 RTEST_END;
+
+#ifdef R_OS_LINUX
+typedef struct {
+  REvLoop * loop;
+  REvUDP * evudp;
+  RSocketAddress * addr;
+  int peer;
+} RTestUDPBlocked;
+
+/* UDP on the loopback never fills up. A local datagram socket does until its peer
+ * reads, so put one in the place of the socket's descriptor. */
+static void
+r_test_udp_blocked_init (RTestUDPBlocked * b)
+{
+  struct sockaddr_un un;
+  socklen_t len = sizeof (un);
+  int fd, local, type = 0, size = 1;
+
+  r_assert_cmpptr ((b->loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpint ((b->peer = socket (AF_UNIX, SOCK_DGRAM, 0)), >=, 0);
+  r_assert_cmpint ((local = socket (AF_UNIX, SOCK_DGRAM, 0)), >=, 0);
+  r_assert_cmpint (fcntl (b->peer, F_SETFL, O_NONBLOCK), ==, 0);
+  r_assert_cmpint (fcntl (local, F_SETFL, O_NONBLOCK), ==, 0);
+  r_assert_cmpint (setsockopt (local, SOL_SOCKET, SO_SNDBUF, &size, sizeof (size)), ==, 0);
+  /* Without a name the kernel picks an abstract one. */
+  r_memclear (&un, sizeof (un));
+  un.sun_family = AF_UNIX;
+  r_assert_cmpint (bind (b->peer, (struct sockaddr *) &un, sizeof (sa_family_t)), ==, 0);
+  r_assert_cmpint (getsockname (b->peer, (struct sockaddr *) &un, &len), ==, 0);
+  r_assert_cmpptr ((b->addr = r_socket_address_new_from_native (&un, len)), !=, NULL);
+
+  /* A new descriptor gets the lowest free number. */
+  r_assert_cmpint ((fd = dup (STDERR_FILENO)), >=, 0);
+  close (fd);
+  r_assert_cmpptr ((b->evudp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, b->loop)), !=, NULL);
+  len = sizeof (type);
+  r_assert_cmpint (getsockopt (fd, SOL_SOCKET, SO_TYPE, &type, &len), ==, 0);
+  r_assert_cmpint (type, ==, SOCK_DGRAM);
+  r_assert_cmpint (dup2 (local, fd), ==, fd);
+  close (local);
+}
+
+static void
+r_test_udp_blocked_clear (RTestUDPBlocked * b)
+{
+  if (b->evudp != NULL)
+    r_ev_udp_unref (b->evudp);
+  r_assert_cmpuint (r_ev_loop_run (b->loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (b->loop);
+  r_socket_address_unref (b->addr);
+  close (b->peer);
+}
+
+static void
+datagram_sent (rpointer user, RBuffer * buf, RSocketAddress * addr, REvUDP * evudp)
+{
+  (void) buf;
+  (void) addr;
+  (void) evudp;
+  (*(rsize *) user)++;
+}
+
+/* Reads what has arrived, which has to be in the order of sending. */
+static rsize
+r_test_udp_blocked_read (RTestUDPBlocked * b, rsize from)
+{
+  ruint8 buf[1024];
+  rssize res;
+
+  while ((res = recv (b->peer, buf, sizeof (buf), 0)) >= 0) {
+    r_assert_cmpint (res, ==, sizeof (buf));
+    r_assert_cmpuint (buf[0], ==, from);
+    from++;
+  }
+  r_assert_cmpint (errno, ==, EAGAIN);
+  return from;
+}
+
+#define RTEST_UDP_DATAGRAMS     32
+#define RTEST_UDP_RELEASED      1000
+
+static void
+datagram_released (rpointer user)
+{
+  (*(rsize *) user) += RTEST_UDP_RELEASED;
+}
+
+static const rboolean r_test_udp_blocked_unref[] = { FALSE, TRUE };
+
+/* What doesn't fit has to go out once there is room, and then the loop has nothing
+ * left to wait for. If the caller lets go of the socket, that is dropped. */
+RTEST_LOOP (revudp, send_blocked, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_udp_blocked_unref))
+{
+  RTestUDPBlocked b;
+  rsize count = 0, sent, got = 0, i;
+  ruint8 * data;
+
+  r_test_udp_blocked_init (&b);
+  for (i = 0; i < RTEST_UDP_DATAGRAMS; i++) {
+    r_assert_cmpptr ((data = r_malloc0 (1024)), !=, NULL);
+    data[0] = (ruint8) i;
+    r_assert (r_ev_udp_send_take (b.evudp, data, 1024, b.addr, datagram_sent, &count, datagram_released));
+  }
+  r_assert_cmpuint (r_ev_loop_run (b.loop, R_EV_LOOP_RUN_NOWAIT), >, 0);
+  sent = count % RTEST_UDP_RELEASED;
+  r_assert_cmpuint (sent, >, 0);
+  r_assert_cmpuint (sent, <, RTEST_UDP_DATAGRAMS);
+  r_assert_cmpuint (count / RTEST_UDP_RELEASED, ==, sent);
+  if (r_test_udp_blocked_unref[__i]) {
+    /* A loop that has been stopped doesn't run again to let go of anything. */
+    r_ev_loop_stop (b.loop);
+    r_ev_udp_unref (b.evudp);
+    b.evudp = NULL;
+    r_assert_cmpuint (count % RTEST_UDP_RELEASED, ==, sent);
+  } else {
+    while (got < RTEST_UDP_DATAGRAMS) {
+      got = r_test_udp_blocked_read (&b, got);
+      r_assert_cmpuint (got, ==, count % RTEST_UDP_RELEASED);
+      r_ev_loop_run (b.loop, R_EV_LOOP_RUN_NOWAIT);
+    }
+    r_assert_cmpuint (count % RTEST_UDP_RELEASED, ==, RTEST_UDP_DATAGRAMS);
+  }
+  r_assert_cmpuint (count / RTEST_UDP_RELEASED, ==, RTEST_UDP_DATAGRAMS);
+  r_test_udp_blocked_clear (&b);
+}
+RTEST_END;
+#endif

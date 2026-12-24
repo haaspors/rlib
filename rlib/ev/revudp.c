@@ -66,6 +66,7 @@ struct REvUDP {
   rpointer error_data;
   RDestroyNotify error_datanotify;
   rpointer recv_iocb_ctx;
+  rpointer send_iocb_ctx;
 
   RQueue qsend;
 
@@ -85,13 +86,14 @@ struct REvUDP {
   REvIOCPOp iocp_send;
   RMemMapInfo iocp_send_map;
   rboolean iocp_send_active;
-  rboolean iocp_associated;    /* bound to the completion port (on recv_start) */
+  rboolean iocp_associated;    /* bound to the completion port */
 #endif
 };
 
 static void
 r_ev_udp_free (REvUDP * evudp)
 {
+  r_ev_io_stop (&evudp->evio, evudp->send_iocb_ctx);
   r_queue_clear (&evudp->qsend, r_ev_udp_send_ctx_free);
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
   /* No op can be in flight (each holds a ref); release leftovers. */
@@ -121,9 +123,10 @@ r_ev_udp_new (RSocketFamily family, REvLoop * loop)
       ret->socket = socket;
       r_queue_init (&ret->qsend);
       /* The socket is associated with the completion port lazily, on
-       * recv_start: a send-only socket stays unassociated so it can send
-       * synchronously (an overlapped send from a port-associated socket does
-       * not deliver a loopback datagram to a peer on the same port). */
+       * recv_start or when a send would block: a send-only socket stays
+       * unassociated so it can send synchronously (an overlapped send from a
+       * port-associated socket does not deliver a loopback datagram to a peer
+       * on the same port). */
     } else {
       r_socket_unref (socket);
     }
@@ -207,6 +210,32 @@ r_ev_udp_recv_iocb (REvUDP * evudp)
 }
 #endif
 
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
+static void r_ev_udp_send_ready (rpointer data, REvIOEvents events, REvIO * evio);
+
+static void
+r_ev_udp_send_wait (REvUDP * evudp)
+{
+  if (evudp->send_iocb_ctx == NULL)
+    evudp->send_iocb_ctx = r_ev_io_start (&evudp->evio, R_EV_IO_WRITABLE,
+        r_ev_udp_send_ready, NULL, NULL);
+}
+
+static void
+r_ev_udp_send_wait_done (REvUDP * evudp)
+{
+  rpointer ctx = evudp->send_iocb_ctx;
+
+  evudp->send_iocb_ctx = NULL;
+  r_ev_io_stop (&evudp->evio, ctx);
+}
+#endif
+
+#if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
+static rboolean r_ev_udp_iocp_associate (REvUDP * evudp);
+static rboolean r_ev_udp_iocp_post_send (REvUDP * evudp);
+#endif
+
 static void
 r_ev_udp_send_iocb (REvUDP * evudp)
 {
@@ -223,7 +252,14 @@ r_ev_udp_send_iocb (REvUDP * evudp)
       r_ev_udp_send_ctx_clear (ctx);
       r_free (ctx);
     } else if (res == R_SOCKET_WOULD_BLOCK) {
-      break;
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
+      r_ev_udp_send_wait (evudp);
+#else
+      /* Leave the waiting to the system. */
+      if (r_ev_udp_iocp_associate (evudp))
+        r_ev_udp_iocp_post_send (evudp);
+#endif
+      return;
     } else {
       /* This datagram cannot be sent: drop it, report, and keep
        * draining the rest -- the socket stays usable. */
@@ -236,6 +272,10 @@ r_ev_udp_send_iocb (REvUDP * evudp)
       r_free (ctx);
     }
   }
+
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
+  r_ev_udp_send_wait_done (evudp);
+#endif
 }
 
 #if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
@@ -263,11 +303,19 @@ r_ev_udp_send_iocb_ev (rpointer data, REvLoop * loop)
  * overlapped completions, not this readiness dispatch. */
 #if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
 static void
-r_ev_udp_iocb (rpointer data, REvIOEvents events, REvIO * evio)
+r_ev_udp_recv_ready (rpointer data, REvIOEvents events, REvIO * evio)
 {
   (void) data;
 
   if (events & R_EV_IO_READABLE) r_ev_udp_recv_iocb ((REvUDP *)evio);
+  if (events & R_EV_IO_ERROR) r_ev_udp_error_iocb ((REvUDP *)evio);
+}
+
+static void
+r_ev_udp_send_ready (rpointer data, REvIOEvents events, REvIO * evio)
+{
+  (void) data;
+
   if (events & R_EV_IO_WRITABLE) r_ev_udp_send_iocb ((REvUDP *)evio);
   if (events & R_EV_IO_ERROR) r_ev_udp_error_iocb ((REvUDP *)evio);
 }
@@ -281,7 +329,15 @@ r_ev_udp_iocb (rpointer data, REvIOEvents events, REvIO * evio)
 #define R_EV_UDP_IOCP_SOCKET(evudp)  R_IO_HANDLE_TO_SOCKET_HANDLE ((evudp)->socket->handle)
 
 static RSocketStatus r_ev_udp_iocp_post_recv (REvUDP * evudp);
-static rboolean r_ev_udp_iocp_post_send (REvUDP * evudp);
+
+static rboolean
+r_ev_udp_iocp_associate (REvUDP * evudp)
+{
+  if (!evudp->iocp_associated)
+    evudp->iocp_associated = r_ev_loop_iocp_associate (evudp->evio.loop,
+        (RIOHandle) evudp->socket->handle);
+  return evudp->iocp_associated;
+}
 
 static RSocketStatus
 r_ev_udp_iocp_status (DWORD err)
@@ -384,12 +440,8 @@ r_ev_udp_iocp_post_recv (REvUDP * evudp)
   RBuffer * buf;
   DWORD err;
 
-  if (!evudp->iocp_associated) {
-    if (!r_ev_loop_iocp_associate (evudp->evio.loop, (RIOHandle) evudp->socket->handle))
-      return R_SOCKET_ERROR;
-    evudp->iocp_associated = TRUE;
-  }
-
+  if (!r_ev_udp_iocp_associate (evudp))
+    return R_SOCKET_ERROR;
   if ((buf = evudp->alloc (evudp->recv_data, evudp)) == NULL)
     return R_SOCKET_OOM;
   /* The callback may have stopped, or stopped and already restarted. */
@@ -557,7 +609,7 @@ r_ev_udp_recv_start (REvUDP * evudp,
   return TRUE;
 #else
   if ((evudp->recv_iocb_ctx = r_ev_io_start (&evudp->evio, R_EV_IO_READABLE,
-      r_ev_udp_iocb, data, datanotify))) {
+      r_ev_udp_recv_ready, data, datanotify))) {
     if (alloc == NULL)
       alloc = r_ev_udp_buffer_alloc_default;
 

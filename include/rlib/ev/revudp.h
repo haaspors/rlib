@@ -65,7 +65,13 @@ typedef void (*REvUDPErrorFunc) (rpointer data, REvUDP * evudp, RSocketStatus er
 R_API REvUDP * r_ev_udp_new (RSocketFamily family, REvLoop * loop);
 /** @brief Take a reference (alias for @ref r_ref_ref). */
 #define r_ev_udp_ref r_ref_ref
-/** @brief Drop a reference (alias for @ref r_ref_unref). */
+/**
+ * @brief Drop a reference (alias for @ref r_ref_unref).
+ *
+ * Stop receiving before dropping the last one, as that alone doesn't on every
+ * platform. Datagrams that still wait for the socket to have room are dropped
+ * with it, except on Windows.
+ */
 #define r_ev_udp_unref r_ref_unref
 
 /** @brief Bind to @p address; @p reuse sets @c SO_REUSEADDR, unless the port
