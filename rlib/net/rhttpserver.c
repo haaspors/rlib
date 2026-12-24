@@ -73,10 +73,12 @@ typedef struct {
   RHttpVhost * vhost;   /* SNI-selected vhost for this connection, or NULL */
 
   RHttpRequest * req;
+  RHttpBodyParseType bodytype;
   rssize bodysize;
   RBuffer * inbuf;
 
   rboolean keepalive;
+  rboolean closing;     /* nothing that still comes is for a handler */
 } RHttpClientCtx;
 
 #define R_LOG_CAT_DEFAULT &httpsrvcat
@@ -227,11 +229,36 @@ r_http_client_ctx_process (RHttpClientCtx * ctx)
   return ret;
 }
 
+/* Answer with an error of the server itself, and close: what the connection
+ * carries from here on can't be trusted, or isn't wanted. */
+static void
+r_http_client_ctx_refuse (RHttpClientCtx * ctx, RHttpStatus status)
+{
+  RHttpResponse * res;
+
+  R_LOG_DEBUG ("%p: "R_EV_IO_FORMAT" refused with %d",
+      ctx->server, R_EV_IO_ARGS (ctx->evtcp), (int) status);
+
+  ctx->keepalive = FALSE;
+  ctx->closing = TRUE;
+  if ((res = r_http_response_new (ctx->req, status, NULL, NULL, NULL)) != NULL) {
+    r_http_response_add_header (res, "Connection", -1, "close", -1);
+    r_http_response_add_header (res, "Content-Length", -1, "0", -1);
+    r_http_client_ctx_tcp_response_ready (ctx, res, ctx->server);
+    r_http_response_unref (res);
+  } else {
+    r_http_client_ctx_close (ctx);
+  }
+}
+
 static void
 r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
   RHttpClientCtx * ctx = data;
   RHttpError err;
+
+  if (ctx->closing)
+    return;
 
   if (buf != NULL) {
     R_LOG_TRACE ("%p: Buffer %p on "R_EV_IO_FORMAT" (%"RSIZE_FMT")",
@@ -262,7 +289,7 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
     if (ctx->req == NULL) {
       buf = NULL;
       if ((ctx->req = r_http_request_new_from_buffer (ctx->inbuf, &err, &buf)) != NULL) {
-        ctx->bodysize = r_http_request_calc_body_size (ctx->req, NULL);
+        ctx->bodysize = r_http_request_calc_body_size (ctx->req, &ctx->bodytype);
         /* Persistent unless the request says otherwise: explicit close closes,
          * explicit keep-alive persists, and HTTP/1.1 persists by default. */
         ctx->keepalive = r_http_request_is_keepalive (ctx->req);
@@ -273,16 +300,7 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
         /* Cap the unparsed request-header bytes so a client that never
          * sends the terminating CRLFCRLF can't grow inbuf without bound. */
         if (r_buffer_get_size (ctx->inbuf) > (64 * 1024)) {
-          RHttpResponse * res;
-          ctx->keepalive = FALSE;
-          if ((res = r_http_response_new (NULL,
-                  R_HTTP_STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE,
-                  NULL, NULL, NULL)) != NULL) {
-            r_http_client_ctx_tcp_response_ready (ctx, res, ctx->server);
-            r_http_response_unref (res);
-          } else {
-            r_http_client_ctx_close (ctx);
-          }
+          r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE);
           /* On R_HTTP_BUF_TOO_SMALL the parser handed back a ref to the
            * pending data in buf; release it (the normal path below does
            * this via ctx->inbuf = buf). */
@@ -293,22 +311,9 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
         R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" waiting for more data (%"RSIZE_FMT")",
             ctx->server, R_EV_IO_ARGS (evtcp), r_buffer_get_size (ctx->inbuf));
       } else {
-        RHttpResponse * res;
-
         R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" request not parsed. err: %d",
             ctx->server, R_EV_IO_ARGS (evtcp), (int)err);
-
-        /* Send error and close! */
-        ctx->keepalive = FALSE;
-        if ((res = r_http_response_new (NULL, R_HTTP_STATUS_BAD_REQUEST,
-                NULL, NULL, NULL)) != NULL) {
-          r_http_client_ctx_tcp_response_ready (ctx, res, ctx->server);
-          r_http_response_unref (res);
-        } else {
-          R_LOG_WARNING ("%p: "R_EV_IO_FORMAT" closing, error and unable to respond",
-              ctx->server, R_EV_IO_ARGS (evtcp));
-          r_http_client_ctx_close (ctx);
-        }
+        r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_BAD_REQUEST);
       }
 
       if (buf != NULL) {
@@ -346,18 +351,11 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
 
         r_http_client_ctx_process (ctx);
       }
-    } else if (ctx->bodysize < 0) {
-      /* Chunked / unknown-length request bodies aren't implemented; tell
-       * the client rather than holding the connection open forever. */
-      RHttpResponse * res;
-      ctx->keepalive = FALSE;
-      if ((res = r_http_response_new (NULL, R_HTTP_STATUS_NOT_IMPLEMENTED,
-              NULL, NULL, NULL)) != NULL) {
-        r_http_client_ctx_tcp_response_ready (ctx, res, ctx->server);
-        r_http_response_unref (res);
-      } else {
-        r_http_client_ctx_close (ctx);
-      }
+    } else {
+      /* Reading a chunked body isn't implemented; with any other framing that
+       * has no size, the body would be taken for the next request. */
+      r_http_client_ctx_refuse (ctx, ctx->bodytype == R_HTTP_BODY_PARSE_CHUNKED ?
+          R_HTTP_STATUS_NOT_IMPLEMENTED : R_HTTP_STATUS_BAD_REQUEST);
       return;
     }
   } while (ctx->req == NULL && ctx->inbuf != NULL);

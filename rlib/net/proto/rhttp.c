@@ -279,6 +279,136 @@ r_http_header_next (const rchar ** pp, const rchar * end,
   return FALSE;
 }
 
+/* TRUE if the message start line is HTTP/1.1. The version is the field that
+ * begins with "HTTP/": the first of a response status line ("HTTP/1.1 200 OK"),
+ * the third of a request line ("GET / HTTP/1.1"). Anything else (1.0, 0.9,
+ * malformed) is treated as not 1.1. */
+static rboolean
+r_http_msg_is_http_1_1 (RHttpMsg * msg)
+{
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  rboolean ret = FALSE;
+
+  if (r_buffer_map (msg->start, &info, R_MEM_MAP_READ)) {
+    RStrMatchResult * sres;
+
+    if ((sres = r_http_parse_start_line (info.data, info.size)) != NULL) {
+      ruint v = (sres->token[0].chunk.size >= 5 &&
+          r_strncmp (sres->token[0].chunk.str, "HTTP/", 5) == 0) ? 0 : 4;
+      ret = sres->token[v].chunk.size == 8 &&
+          r_strncmp (sres->token[v].chunk.str, "HTTP/1.1", 8) == 0;
+      r_free (sres);
+    }
+
+    r_buffer_unmap (msg->start, &info);
+  }
+
+  return ret;
+}
+
+/* Take the next element off the comma list [*pp, end), OWS trimmed. An empty
+ * list is one empty element. */
+static rboolean
+r_http_list_next (const rchar ** pp, const rchar * end,
+    const rchar ** elem, rsize * size)
+{
+  const rchar * p = *pp, * e;
+
+  if (p == NULL)
+    return FALSE;
+
+  for (e = p; e < end && *e != ','; e++);
+  *pp = e < end ? e + 1 : NULL;
+
+  while (p < e && (*p == ' ' || *p == '\t')) p++;
+  while (e > p && (e[-1] == ' ' || e[-1] == '\t')) e--;
+  *elem = p;
+  *size = (rsize) (e - p);
+  return TRUE;
+}
+
+/* Digits only: the integer parsers of rlib also take whitespace, a sign and a
+ * prefix, which another recipient of the same message may not. */
+static rboolean
+r_http_parse_digits (const rchar * str, rsize size, ruint base, ruint64 * val)
+{
+  ruint64 v = 0;
+  rsize i;
+
+  for (i = 0; i < size; i++) {
+    ruint c;
+
+    if (r_ascii_isdigit (str[i]))       c = str[i] - '0';
+    else if (r_ascii_islower (str[i]))  c = 10 + str[i] - 'a';
+    else if (r_ascii_isupper (str[i]))  c = 10 + str[i] - 'A';
+    else return FALSE;
+
+    if (c >= base || v > (RUINT64_MAX - c) / base)
+      return FALSE;
+    v = v * base + c;
+  }
+
+  *val = v;
+  return size > 0;
+}
+
+/* What the header fields say about where the body ends (RFC 9112 6.3). */
+typedef struct {
+  rboolean te;        /* there is a Transfer-Encoding ... */
+  rboolean chunked;   /* ... and chunked is its last coding, and only that */
+  rboolean cl;        /* there is a Content-Length ... */
+  rssize size;        /* ... with this value, or -1 if it isn't a valid one */
+} RHttpFraming;
+
+static rboolean
+r_http_msg_get_framing (RHttpMsg * msg, RHttpFraming * framing)
+{
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  const rchar * p, * end, * name, * value, * elem;
+  rsize nsize, vsize, esize;
+  rboolean tebad = FALSE;
+
+  framing->te = framing->chunked = framing->cl = FALSE;
+  framing->size = -1;
+
+  if (!r_buffer_map (msg->hdr, &info, R_MEM_MAP_READ))
+    return FALSE;
+
+  /* Repeated fields are one list. */
+  p = (const rchar *) info.data;
+  end = p + info.size;
+  while (r_http_header_next (&p, end, &name, &nsize, &value, &vsize)) {
+    const rchar * vend = value + vsize;
+
+    if (nsize == 17 && r_strncasecmp (name, "Transfer-Encoding", 17) == 0) {
+      framing->te = TRUE;
+      while (r_http_list_next (&value, vend, &elem, &esize)) {
+        if (esize == 0)
+          continue;
+        if (framing->chunked)
+          tebad = TRUE;
+        framing->chunked = esize == 7 && r_strncasecmp (elem, "chunked", 7) == 0;
+      }
+    } else if (nsize == 14 && r_strncasecmp (name, "Content-Length", 14) == 0) {
+      while (r_http_list_next (&value, vend, &elem, &esize)) {
+        ruint64 v;
+
+        if (!r_http_parse_digits (elem, esize, 10, &v) || v > (ruint64) RSSIZE_MAX ||
+            (framing->cl && framing->size != (rssize) v))
+          framing->size = -1;
+        else if (!framing->cl)
+          framing->size = (rssize) v;
+        framing->cl = TRUE;
+      }
+    }
+  }
+  if (tebad)
+    framing->chunked = FALSE;
+
+  r_buffer_unmap (msg->hdr, &info);
+  return TRUE;
+}
+
 rboolean
 r_http_msg_has_header (RHttpMsg * msg, const rchar * field, rssize size)
 {
@@ -517,15 +647,14 @@ r_http_chunked_decode (RBuffer * buf, RBuffer ** out, rsize * consumed)
 
     for (;;) {
       ruint64 csize;
-      RStrParse parse;
-      rssize crlf;
+      rssize crlf, digits;
 
-      /* chunk-size line: hex size, optional ";ext", terminated by CRLF. The
-       * parse stops at the ';' or CR, so it never reads past the line. */
+      /* chunk-size line: hex size, optional ";ext", terminated by CRLF. */
       if ((crlf = r_str_idx_of_str (p, (rsize) (end - p), "\r\n", 2)) < 0)
         break;                                  /* size line incomplete */
-      csize = r_str_to_uint64 (p, NULL, 16, &parse);
-      if (parse != R_STR_PARSE_OK) {            /* no digits, or it overflowed */
+      for (digits = 0; digits < crlf && r_ascii_isxdigit (p[digits]); digits++);
+      if (!r_http_parse_digits (p, (rsize) digits, 16, &csize) ||
+          (digits < crlf && p[digits] != ';' && p[digits] != ' ' && p[digits] != '\t')) {
         err = R_HTTP_DECODE_ERROR;
         break;
       }
@@ -785,55 +914,33 @@ r_http_request_get_uri (RHttpRequest * req)
 RHttpBodyParseType
 r_http_request_get_body_parse_type (RHttpRequest * req)
 {
-  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-  RHttpBodyParseType ret = R_HTTP_BODY_PARSE_SIZED;
-
-  if (r_buffer_map (req->msg.hdr, &info, R_MEM_MAP_READ)) {
-    const rchar * val;
-    rsize size;
-
-    if ((val = r_http_get_header ((const rchar *)info.data, info.size,
-            R_STR_WITH_SIZE_ARGS ("Transfer-Encoding"), &size)) != NULL) {
-      if (r_str_idx_of_str (val, size, R_STR_WITH_SIZE_ARGS ("chunked")) >= 0)
-        ret = R_HTTP_BODY_PARSE_CHUNKED;
-    }
-
-    r_buffer_unmap (req->msg.hdr, &info);
-  }
-
+  RHttpBodyParseType ret;
+  r_http_request_calc_body_size (req, &ret);
   return ret;
 }
 
 rssize
 r_http_request_calc_body_size (RHttpRequest * req, RHttpBodyParseType * type)
 {
-  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-  rssize ret = 0;
+  RHttpFraming framing;
+  RHttpBodyParseType pt = R_HTTP_BODY_PARSE_INVALID;
+  rssize ret = -1;
+
+  if (r_http_msg_get_framing (&req->msg, &framing)) {
+    if (framing.te) {
+      if (framing.chunked && !framing.cl && r_http_msg_is_http_1_1 (&req->msg))
+        pt = R_HTTP_BODY_PARSE_CHUNKED;
+    } else if (!framing.cl) {
+      pt = R_HTTP_BODY_PARSE_SIZED;
+      ret = 0;
+    } else if (framing.size >= 0) {
+      pt = R_HTTP_BODY_PARSE_SIZED;
+      ret = framing.size;
+    }
+  }
 
   if (type != NULL)
-    *type = R_HTTP_BODY_PARSE_SIZED;
-
-  if (r_buffer_map (req->msg.hdr, &info, R_MEM_MAP_READ)) {
-    const rchar * val;
-    rsize size;
-
-    if ((val = r_http_get_header ((const rchar *)info.data, info.size,
-            R_STR_WITH_SIZE_ARGS ("Transfer-Encoding"), &size)) != NULL) {
-      if (r_str_idx_of_str (val, size, R_STR_WITH_SIZE_ARGS ("chunked")) >= 0) {
-        if (type != NULL)
-          *type = R_HTTP_BODY_PARSE_CHUNKED;
-        ret = -1;
-      }
-    } else if ((val = r_http_get_header ((const rchar *)info.data, info.size,
-            R_STR_WITH_SIZE_ARGS ("Content-Length"), &size)) != NULL) {
-      RStrParse p;
-      rint64 s = r_str_to_int64 (val, NULL, 10, &p);
-      if (p == R_STR_PARSE_OK && s >= 0)
-        ret = (rssize)s;
-    }
-
-    r_buffer_unmap (req->msg.hdr, &info);
-  }
+    *type = pt;
 
   return ret;
 }
@@ -1008,37 +1115,17 @@ r_http_response_get_request (RHttpResponse * res)
   return NULL;
 }
 
-/* TRUE if the message start line is HTTP/1.1. The version is the field that
- * begins with "HTTP/": the first of a response status line ("HTTP/1.1 200 OK"),
- * the third of a request line ("GET / HTTP/1.1"). Anything else (1.0, 0.9,
- * malformed) is treated as not 1.1. */
-static rboolean
-r_http_msg_is_http_1_1 (RHttpMsg * msg)
-{
-  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-  rboolean ret = FALSE;
-
-  if (r_buffer_map (msg->start, &info, R_MEM_MAP_READ)) {
-    RStrMatchResult * sres;
-
-    if ((sres = r_http_parse_start_line (info.data, info.size)) != NULL) {
-      ruint v = (sres->token[0].chunk.size >= 5 &&
-          r_strncmp (sres->token[0].chunk.str, "HTTP/", 5) == 0) ? 0 : 4;
-      ret = sres->token[v].chunk.size == 8 &&
-          r_strncmp (sres->token[v].chunk.str, "HTTP/1.1", 8) == 0;
-      r_free (sres);
-    }
-
-    r_buffer_unmap (msg->start, &info);
-  }
-
-  return ret;
-}
-
 rboolean
 r_http_msg_is_keepalive (RHttpMsg * msg)
 {
+  RHttpFraming framing;
+
   if (R_UNLIKELY (msg == NULL)) return FALSE;
+
+  /* Somebody on the way may have found another end of such a message. */
+  if (!r_http_msg_get_framing (msg, &framing) ||
+      (framing.te && (framing.cl || !r_http_msg_is_http_1_1 (msg))))
+    return FALSE;
 
   /* An explicit directive wins; absent that, only HTTP/1.1 persists by default.
    * Connection reuse needs both sides to agree (a response and its originating
@@ -1073,70 +1160,36 @@ r_http_response_set_body_buffer_full (RHttpResponse * res, RBuffer * buf,
 RHttpBodyParseType
 r_http_response_get_body_parse_type (RHttpResponse * res)
 {
-  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-  RHttpBodyParseType ret = R_HTTP_BODY_PARSE_CLOSE; /* Assume close */
-
-  if (r_buffer_map (res->msg.hdr, &info, R_MEM_MAP_READ)) {
-    const rchar * val;
-    rsize size;
-    RHttpMethod reqmethod = (res->request != NULL) ?
-      r_http_request_get_method (res->request) : R_HTTP_METHOD_UNKNOWN;
-    RHttpStatus resstatus = r_http_response_get_status (res);
-
-    if (reqmethod == R_HTTP_METHOD_HEAD || (resstatus >= 100 && resstatus < 200) ||
-        resstatus == R_HTTP_STATUS_NO_CONTENT || resstatus == R_HTTP_STATUS_NOT_MODIFIED) {
-      ret = R_HTTP_BODY_PARSE_SIZED;
-    } else if (reqmethod == R_HTTP_METHOD_CONNECT && resstatus >= 200 && resstatus < 300) {
-      ret = R_HTTP_BODY_PARSE_TUNNEL;
-    } else if ((val = r_http_get_header ((const rchar *)info.data, info.size,
-            R_STR_WITH_SIZE_ARGS ("Transfer-Encoding"), &size)) != NULL) {
-      if (r_str_idx_of_str (val, size, R_STR_WITH_SIZE_ARGS ("chunked")) >= 0)
-        ret = R_HTTP_BODY_PARSE_CHUNKED;
-    } else if ((val = r_http_get_header ((const rchar *)info.data, info.size,
-            R_STR_WITH_SIZE_ARGS ("Content-Length"), &size)) != NULL) {
-      ret = R_HTTP_BODY_PARSE_SIZED;
-    }
-
-    r_buffer_unmap (res->msg.hdr, &info);
-  }
-
+  RHttpBodyParseType ret;
+  r_http_response_calc_body_size (res, &ret);
   return ret;
 }
 
 rssize
 r_http_response_calc_body_size (RHttpResponse * res, RHttpBodyParseType * type)
 {
-  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-  RHttpBodyParseType pt = R_HTTP_BODY_PARSE_CLOSE; /* Assume close */
+  RHttpFraming framing;
+  RHttpBodyParseType pt = R_HTTP_BODY_PARSE_INVALID;
   rssize ret = -1;
+  RHttpMethod reqmethod = (res->request != NULL) ?
+    r_http_request_get_method (res->request) : R_HTTP_METHOD_UNKNOWN;
+  RHttpStatus resstatus = r_http_response_get_status (res);
 
-  if (r_buffer_map (res->msg.hdr, &info, R_MEM_MAP_READ)) {
-    const rchar * val;
-    rsize size;
-    RHttpMethod reqmethod = (res->request != NULL) ?
-      r_http_request_get_method (res->request) : R_HTTP_METHOD_UNKNOWN;
-    RHttpStatus resstatus = r_http_response_get_status (res);
-
-    if (reqmethod == R_HTTP_METHOD_HEAD || (resstatus >= 100 && resstatus < 200) ||
-        resstatus == R_HTTP_STATUS_NO_CONTENT || resstatus == R_HTTP_STATUS_NOT_MODIFIED) {
+  if (reqmethod == R_HTTP_METHOD_HEAD || (resstatus >= 100 && resstatus < 200) ||
+      resstatus == R_HTTP_STATUS_NO_CONTENT || resstatus == R_HTTP_STATUS_NOT_MODIFIED) {
+    pt = R_HTTP_BODY_PARSE_SIZED;
+    ret = 0;
+  } else if (reqmethod == R_HTTP_METHOD_CONNECT && resstatus >= 200 && resstatus < 300) {
+    pt = R_HTTP_BODY_PARSE_TUNNEL;
+  } else if (r_http_msg_get_framing (&res->msg, &framing)) {
+    if (framing.te) {
+      pt = framing.chunked ? R_HTTP_BODY_PARSE_CHUNKED : R_HTTP_BODY_PARSE_CLOSE;
+    } else if (!framing.cl) {
+      pt = R_HTTP_BODY_PARSE_CLOSE;
+    } else if (framing.size >= 0) {
       pt = R_HTTP_BODY_PARSE_SIZED;
-      ret = 0;
-    } else if (reqmethod == R_HTTP_METHOD_CONNECT && resstatus >= 200 && resstatus < 300) {
-      pt = R_HTTP_BODY_PARSE_TUNNEL;
-    } else if ((val = r_http_get_header ((const rchar *)info.data, info.size,
-            R_STR_WITH_SIZE_ARGS ("Transfer-Encoding"), &size)) != NULL) {
-      if (r_str_idx_of_str (val, size, R_STR_WITH_SIZE_ARGS ("chunked")) >= 0)
-        pt = R_HTTP_BODY_PARSE_CHUNKED;
-    } else if ((val = r_http_get_header ((const rchar *)info.data, info.size,
-            R_STR_WITH_SIZE_ARGS ("Content-Length"), &size)) != NULL) {
-      RStrParse p;
-      rint64 s = r_str_to_int64 (val, NULL, 10, &p);
-      if (p == R_STR_PARSE_OK && s >= 0)
-        ret = (rssize)s;
-      pt = R_HTTP_BODY_PARSE_SIZED;
+      ret = framing.size;
     }
-
-    r_buffer_unmap (res->msg.hdr, &info);
   }
 
   if (type != NULL)
@@ -1144,4 +1197,3 @@ r_http_response_calc_body_size (RHttpResponse * res, RHttpBodyParseType * type)
 
   return ret;
 }
-

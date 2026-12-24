@@ -78,6 +78,9 @@ typedef enum {
   R_HTTP_BODY_PARSE_SIZED,   /**< Fixed length from @c Content-Length. */
   R_HTTP_BODY_PARSE_CLOSE,   /**< Body runs until the connection closes. */
   R_HTTP_BODY_PARSE_TUNNEL,  /**< Tunnelled (e.g. after @c CONNECT). */
+  R_HTTP_BODY_PARSE_INVALID, /**< The header fields contradict each other or
+                                  make no sense, so there is no telling where
+                                  the message ends. */
 } RHttpBodyParseType;
 
 /** @brief HTTP request method. */
@@ -203,7 +206,9 @@ R_API rchar * r_http_msg_get_header (RHttpMsg * msg, const rchar * field, rssize
  * is the HTTP/1.1 default. Connection reuse needs both the response and its
  * originating request to agree, and ignores body framing (a @ref
  * R_HTTP_BODY_PARSE_CLOSE body still requires the connection to close) -- the
- * caller combines those.
+ * caller combines those. The exception is a message with a
+ * @c Transfer-Encoding that also has a @c Content-Length, or that isn't
+ * HTTP/1.1: this is @c FALSE for it, whatever it asks for (RFC 9112 6.1).
  */
 R_API rboolean r_http_msg_is_keepalive (RHttpMsg * msg);
 /**
@@ -286,9 +291,27 @@ R_API RUri * r_http_request_get_uri (RHttpRequest * req);
 #define r_http_request_get_body_buffer(req) r_http_msg_get_body_buffer ((RHttpMsg *)req)
 /** @brief @ref r_http_msg_set_body_buffer on a request. */
 #define r_http_request_set_body_buffer(req, buf) r_http_msg_set_body_buffer ((RHttpMsg *)req, buf)
-/** @brief How the request body length is determined (chunked / sized / ...). */
+/**
+ * @brief How the request body length is determined (chunked / sized / invalid),
+ * see @ref r_http_request_calc_body_size.
+ */
 R_API RHttpBodyParseType r_http_request_get_body_parse_type (RHttpRequest * req);
-/** @brief Compute the request body size; @p type receives the parse type. */
+/**
+ * @brief Compute the request body size by the rules of RFC 9112 6.3.
+ *
+ * The request is @ref R_HTTP_BODY_PARSE_INVALID if its @c Content-Length isn't
+ * a number, is too large for an @c rssize or is repeated with another value,
+ * if @c chunked isn't the last coding of its @c Transfer-Encoding, or if it has
+ * a @c Transfer-Encoding together with a @c Content-Length or in another
+ * version than HTTP/1.1. Such a request can't be told from what follows it:
+ * answer 400 (Bad Request) and close the connection.
+ *
+ * @param req  The request.
+ * @param type Optional out-pointer for the parse type.
+ * @return The size of the body, 0 if the request has none, or -1 if the size
+ *         isn't known (@ref R_HTTP_BODY_PARSE_CHUNKED,
+ *         @ref R_HTTP_BODY_PARSE_INVALID).
+ */
 R_API rssize r_http_request_calc_body_size (RHttpRequest * req, RHttpBodyParseType * type);
 
 
@@ -351,9 +374,25 @@ R_API RHttpRequest * r_http_response_get_request (RHttpResponse * res);
  */
 R_API RHttpError r_http_response_set_body_buffer_full (RHttpResponse * res,
     RBuffer * buf, const rchar * contenttype, rssize size, rboolean contentlen);
-/** @brief How the response body length is determined (chunked / sized / ...). */
+/**
+ * @brief How the response body length is determined (chunked / sized / ...),
+ * see @ref r_http_response_calc_body_size.
+ */
 R_API RHttpBodyParseType r_http_response_get_body_parse_type (RHttpResponse * res);
-/** @brief Compute the response body size; @p type receives the parse type. */
+/**
+ * @brief Compute the response body size by the rules of RFC 9112 6.3.
+ *
+ * The response is @ref R_HTTP_BODY_PARSE_INVALID if its @c Content-Length isn't
+ * a number, is too large for an @c rssize or is repeated with another value:
+ * drop it and close the connection. A @c Transfer-Encoding goes before a
+ * @c Content-Length.
+ *
+ * @param res  The response. The request it was made for says if it has a body
+ *             at all (@c HEAD, @c CONNECT).
+ * @param type Optional out-pointer for the parse type.
+ * @return The size of the body, 0 if the response has none, or -1 if the size
+ *         isn't known (every type but @ref R_HTTP_BODY_PARSE_SIZED).
+ */
 R_API rssize r_http_response_calc_body_size (RHttpResponse * res, RHttpBodyParseType * type);
 
 R_END_DECLS
