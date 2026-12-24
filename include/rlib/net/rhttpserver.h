@@ -241,6 +241,24 @@ R_API RTLSClientCertMode r_http_server_get_client_cert_mode (RHttpServer * serve
  */
 R_API void r_http_server_set_client_trust_store (RHttpServer * server,
     RTrustStore * store);
+/**
+ * @brief Set how long the RSA key in a client's certificate must be under mutual TLS.
+ *
+ * A certificate with a shorter one aborts the handshake, whatever the trust store says.
+ * The default is @ref R_TLS_MIN_RSA_BITS_DEFAULT. It goes for connections made after
+ * this, to every listener and virtual host.
+ *
+ * @warning Set less only for old devices that can't get a longer key, see
+ * @ref r_tls_server_set_min_rsa_bits.
+ *
+ * @param server The server.
+ * @param bits   Bits in the modulus, at least @ref R_TLS_MIN_RSA_BITS_LOWEST.
+ * @return @c FALSE, with nothing changed, if @p bits is too low.
+ */
+R_API rboolean r_http_server_set_client_min_rsa_bits (RHttpServer * server, ruint bits);
+/** @brief How long the RSA key of a client must be (see
+ *  @ref r_http_server_set_client_min_rsa_bits). */
+R_API ruint r_http_server_get_client_min_rsa_bits (RHttpServer * server);
 
 /**
  * @brief Add an SNI virtual host: serve @p cert / @p privkey to clients that

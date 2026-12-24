@@ -74,6 +74,7 @@ struct RHttpServer {
   /* Mutual TLS: request and verify a client certificate against client_trust. */
   RTrustStore * client_trust;
   RTLSClientCertMode client_cert_mode;
+  ruint client_min_rsa_bits;
   /* SNI virtual hosts (RHttpVhost*), matched against the ClientHello server_name
    * to pick a per-host cert + client-cert policy; NULL until the first is added.
    * A connection with no SNI or no match uses the listener cert + the
@@ -776,6 +777,7 @@ r_http_server_new (REvLoop * loop)
     ret->prng = NULL;
     ret->client_trust = NULL;
     ret->client_cert_mode = R_TLS_CLIENT_CERT_MODE_NONE;
+    ret->client_min_rsa_bits = R_TLS_MIN_RSA_BITS_DEFAULT;
     ret->vhosts = NULL;
     ret->cur = NULL;
 
@@ -1266,6 +1268,7 @@ r_http_server_tcp_connection_ready_tls (rpointer data,
       (ctx->tls = r_tls_server_new (&g__r_http_tls_callbacks, ctx, NULL)) != NULL &&
       r_tls_server_set_cert (ctx->tls, l->cert, l->privkey) == R_TLS_ERROR_OK &&
       r_tls_server_set_client_cert_mode (ctx->tls, server->client_cert_mode) == R_TLS_ERROR_OK &&
+      r_tls_server_set_min_rsa_bits (ctx->tls, server->client_min_rsa_bits) == R_TLS_ERROR_OK &&
       r_tls_server_set_half_close (ctx->tls, TRUE) == R_TLS_ERROR_OK &&
       (server->vhosts == NULL ||
           r_tls_server_set_server_name_cb (ctx->tls, r_http_client_ctx_tls_sni) == R_TLS_ERROR_OK) &&
@@ -1402,6 +1405,22 @@ r_http_server_set_client_trust_store (RHttpServer * server, RTrustStore * store)
   if (server->client_trust != NULL)
     r_trust_store_unref (server->client_trust);
   server->client_trust = store;
+}
+
+rboolean
+r_http_server_set_client_min_rsa_bits (RHttpServer * server, ruint bits)
+{
+  if (R_UNLIKELY (server == NULL)) return FALSE;
+  if (R_UNLIKELY (bits < R_TLS_MIN_RSA_BITS_LOWEST)) return FALSE;
+
+  server->client_min_rsa_bits = bits;
+  return TRUE;
+}
+
+ruint
+r_http_server_get_client_min_rsa_bits (RHttpServer * server)
+{
+  return server != NULL ? server->client_min_rsa_bits : 0;
 }
 
 rboolean
