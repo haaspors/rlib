@@ -111,6 +111,7 @@ typedef struct {
   rboolean head;        /* asks for the headers only */
   rboolean expect;      /* the client waits for a word before it sends the body */
   rboolean keepalive;
+  rboolean http_1_1;    /* or else the client expects a close */
 } RHttpClientCtx;
 
 #define R_LOG_CAT_DEFAULT &httpsrvcat
@@ -257,6 +258,21 @@ r_http_client_ctx_send_buffer (RHttpClientCtx * ctx, RBuffer * buf)
   return r_http_client_ctx_send (ctx, buf);
 }
 
+/* Put @field at the end of the header fields, in front of the body of @bodysize. The
+ * response itself stays as it is: a handler may have use for it again. */
+static RBuffer *
+r_http_client_ctx_add_field_take (RBuffer * buf, rsize bodysize, const rchar * field)
+{
+  RBuffer * ret = NULL, * line;
+
+  if ((line = r_buffer_new_dup (field, r_strlen (field))) != NULL) {
+    ret = r_buffer_replace_byte_range (buf, r_buffer_get_size (buf) - bodysize - 2, 0, line);
+    r_buffer_unref (line);
+  }
+  r_buffer_unref (buf);
+  return ret;
+}
+
 /* The response as it goes on the wire, framed for a connection that stays open. */
 static RBuffer *
 r_http_client_ctx_create_response_buffer (RHttpClientCtx * ctx, RHttpResponse * res)
@@ -285,7 +301,15 @@ r_http_client_ctx_create_response_buffer (RHttpClientCtx * ctx, RHttpResponse * 
     r_http_response_set_header (res, "Content-Length", -1, len, -1);
   }
 
-  if ((buf = r_http_response_get_buffer (res)) == NULL || size == 0 || !(nobody || ctx->head))
+  if ((buf = r_http_response_get_buffer (res)) == NULL)
+    return NULL;
+  /* Tell what the client wouldn't expect (RFC 9112 9.3, 9.6). */
+  if (!ctx->keepalive && !r_http_response_has_header_of_value (res, "Connection", -1, "close", -1))
+    buf = r_http_client_ctx_add_field_take (buf, size, "Connection: close\r\n");
+  else if (ctx->keepalive && !ctx->http_1_1 &&
+      !r_http_response_has_header_of_value (res, "Connection", -1, "keep-alive", -1))
+    buf = r_http_client_ctx_add_field_take (buf, size, "Connection: keep-alive\r\n");
+  if (buf == NULL || size == 0 || !(nobody || ctx->head))
     return buf;
 
   /* The client would take the body for the next response. */
@@ -368,10 +392,8 @@ r_http_client_ctx_refuse (RHttpClientCtx * ctx, RHttpStatus status)
       ctx->server, R_EV_IO_ARGS (ctx->evtcp), (int) status);
 
   ctx->keepalive = FALSE;
-  if ((res = r_http_response_new (ctx->req, status, NULL, NULL, NULL)) != NULL) {
-    r_http_response_add_header (res, "Connection", -1, "close", -1);
+  if ((res = r_http_response_new (ctx->req, status, NULL, NULL, NULL)) != NULL)
     r_http_response_add_header (res, "Content-Length", -1, "0", -1);
-  }
   sent = r_http_client_ctx_send_response (ctx, res);
   if (res != NULL)
     r_http_response_unref (res);
@@ -535,10 +557,11 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
     /* Persistent unless the request says otherwise: explicit close closes,
      * explicit keep-alive persists, and HTTP/1.1 persists by default. */
     ctx->keepalive = r_http_request_is_keepalive (ctx->req);
+    ctx->http_1_1 = r_http_msg_is_http_1_1 ((RHttpMsg *) ctx->req);
     ctx->head = r_http_request_get_method (ctx->req) == R_HTTP_METHOD_HEAD;
     /* It doesn't wait if some of the body is here already. */
     ctx->expect = (ctx->inbuf == NULL || r_buffer_get_size (ctx->inbuf) == 0) &&
-        r_http_msg_is_http_1_1 ((RHttpMsg *) ctx->req) &&
+        ctx->http_1_1 &&
         r_http_request_has_header_of_value (ctx->req, "Expect", -1, "100-continue", -1);
 
     R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" request created %p [%s] waiting for body size %"RSSIZE_FMT,

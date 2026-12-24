@@ -1604,9 +1604,9 @@ static const struct {
     "", "/a:xyz;", "200," },
   /* The client can spare itself the body */
   { "POST /a HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 99999999\r\n\r\n", "",
-    "HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", "", "413," },
+    "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "", "413," },
   { "POST /a HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", "",
-    "HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", "", "501," },
+    "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "", "501," },
 };
 
 RTEST_LOOP_F (rhttpserverconn, expect_continue, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_expect))
@@ -1753,6 +1753,67 @@ RTEST_LOOP_F (rhttpserverconn, response_without_body, RTEST_FAST | RTEST_SYSTEM,
 RTEST_END;
 
 static const struct {
+  const rchar * request;
+  const rchar * answer;
+} r_test_http_last_words[] = {
+  { "GET /200/a HTTP/1.1\r\nHost: x\r\n\r\n", "HTTP/1.1 200 X\r\nContent-Length: 2\r\n\r\n/a" },
+  { "GET /200/a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    "HTTP/1.1 200 X\r\nConnection: close\r\n\r\n/a" },
+  { "GET /204 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    "HTTP/1.1 204 X\r\nConnection: close\r\n\r\n" },
+  { "HEAD /200/a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    "HTTP/1.1 200 X\r\nConnection: close\r\n\r\n" },
+  { "GET /200/a HTTP/1.0\r\n\r\n", "HTTP/1.1 200 X\r\nConnection: close\r\n\r\n/a" },
+  { "GET /200/a HTTP/1.0\r\nConnection: keep-alive\r\n\r\n",
+    "HTTP/1.1 200 X\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n/a" },
+  { "GET /closing HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 8\r\n\r\n/closing" },
+};
+
+/* A client can tell if the connection stays open. */
+RTEST_LOOP_F (rhttpserverconn, connection_field, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_last_words))
+{
+  r_assert (r_http_server_set_handler (fixture->srv, "/", -1, r_test_http_status_handler, NULL, NULL));
+  r_assert (r_http_server_set_handler (fixture->srv, "/closing", -1, r_test_http_closing_handler, fixture, NULL));
+  r_test_http_conn_send (fixture, r_test_http_last_words[__i].request);
+  r_assert_cmpint (r_socket_shutdown (fixture->s, FALSE, TRUE), ==, R_SOCKET_OK);
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_assert_cmpstr (fixture->answer, ==, r_test_http_last_words[__i].answer);
+}
+RTEST_END;
+
+static RHttpResponse *
+r_test_http_same_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
+    RHttpServer * server)
+{
+  (void) req;
+  (void) addr;
+  (void) server;
+  return r_http_response_ref ((RHttpResponse *) data);
+}
+
+/* What the server says of one connection doesn't stay in the response. */
+RTEST_F (rhttpserverconn, response_used_again, RTEST_FAST | RTEST_SYSTEM)
+{
+  RHttpResponse * res;
+
+  r_assert_cmpptr ((res = r_http_response_new (NULL, R_HTTP_STATUS_NO_CONTENT, "X", NULL, NULL)), !=, NULL);
+  r_assert (r_http_server_set_handler (fixture->srv, "/", -1, r_test_http_same_handler, res, NULL));
+  r_test_http_conn_send (fixture, "GET /a HTTP/1.0\r\nConnection: keep-alive\r\n\r\n"
+      "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
+      "GET /a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_assert_cmpstr (fixture->answer, ==, "HTTP/1.1 204 X\r\nConnection: keep-alive\r\n\r\n"
+      "HTTP/1.1 204 X\r\n\r\nHTTP/1.1 204 X\r\nConnection: close\r\n\r\n");
+  r_http_response_unref (res);
+}
+RTEST_END;
+
+static const struct {
   const rchar * requests;
   const rchar * handled;
   const rchar * statuses;
@@ -1864,7 +1925,7 @@ static const struct {
   { "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
     "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: x\r\n\r\n"
     "GET /c HTTP/1.1\r\nHost: x\r\n\r\n",
-    "/a:;", "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n" },
+    "/a:;", "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" },
 };
 
 static RHttpServer *
