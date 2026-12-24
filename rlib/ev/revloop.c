@@ -516,10 +516,12 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
     }
   }
 
-  if (deadline != R_CLOCK_TIME_INFINITE)
+  if (deadline == R_CLOCK_TIME_INFINITE)
+    tms = -1;
+  else if (deadline > loop->ts)
     tms = R_TIME_AS_MSECONDS (deadline - loop->ts) + 1;
   else
-    tms = -1;
+    tms = 0;
 
   do {
     R_LOG_TRACE ("executing epoll_wait for loop %p with timeout %d", loop, tms);
@@ -717,10 +719,12 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
   DWORD timeout;
   int total = 0;
 
-  if (deadline != R_CLOCK_TIME_INFINITE)
+  if (deadline == R_CLOCK_TIME_INFINITE)
+    timeout = INFINITE;
+  else if (deadline > loop->ts)
     timeout = (DWORD) R_TIME_AS_MSECONDS (deadline - loop->ts) + 1;
   else
-    timeout = INFINITE;
+    timeout = 0;
 
   /* Block (up to the deadline) for the first batch, then drain every other
    * completion that is already ready with a non-blocking poll. This keeps one
