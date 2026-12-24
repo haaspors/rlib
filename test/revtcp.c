@@ -1325,6 +1325,63 @@ RTEST (revtcp, close_listener_with_connection_pending, RTEST_FAST | RTEST_SYSTEM
 }
 RTEST_END;
 
+typedef struct {
+  ruint count;
+  rboolean notified;
+} RTestListenOnce;
+
+static void
+connection_closes_listener (rpointer data, REvTCP * newtcp, REvTCP * listening)
+{
+  RTestListenOnce * l = data;
+
+  (void) newtcp;
+  r_assert (!l->notified);
+  l->count++;
+  r_assert (r_ev_tcp_close (listening, NULL, NULL, NULL));
+}
+
+static void
+listen_notified (rpointer data)
+{
+  ((RTestListenOnce *) data)->notified = TRUE;
+}
+
+/* The one connection that the listener was for, when more are waiting. */
+RTEST (revtcp, close_listener_in_callback, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  REvTCP * server;
+  RSocket * peers[3];
+  RTestListenOnce l = { 0, FALSE };
+  rsize i;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((server = r_ev_tcp_new_bind (addr, loop)), !=, NULL);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (server)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (server, R_N_ELEMENTS (peers),
+        connection_closes_listener, &l, listen_notified), ==, R_SOCKET_OK);
+  for (i = 0; i < R_N_ELEMENTS (peers); i++)
+    peers[i] = r_test_connect_socket (addr);
+  r_socket_address_unref (addr);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (l.count, ==, 1);
+  r_ev_tcp_unref (server);
+  r_assert (l.notified);
+
+  for (i = 0; i < R_N_ELEMENTS (peers); i++) {
+    r_socket_close (peers[i]);
+    r_socket_unref (peers[i]);
+  }
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* Connect, exchange, and tear down repeatedly on one loop. Each round releases
  * the client and accepted fds, which the OS recycles into the next round --
  * exercising synchronous pollset removal and the recycled-handle guard. */
