@@ -35,7 +35,13 @@
 #include <arpa/inet.h>
 #endif
 
+#include <rlib/net/rtlsclient.h>
+
 R_BEGIN_DECLS
+
+/* TRUE if something follows the record that is being processed, or came as a part of
+ * a record. */
+R_API_HIDDEN rboolean r_tls_client_has_input (const RTLSClient * client);
 
 R_END_DECLS
 

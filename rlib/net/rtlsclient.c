@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "../rlib-private.h"
+#include "rnet-private.h"
 #include <rlib/net/rtlsclient.h>
 #include "proto/rtls-private.h"
 #include <rlib/net/proto/rtls13.h>
@@ -192,6 +193,7 @@ struct RTLSClient {
   rboolean early13_accepted;            /* server echoed early_data in EncryptedExtensions */
 
   RBuffer * inbuf;
+  rboolean more;            /* there is input after the record that is processed */
   RTLSHsReassembler hsreasm;            /* a TLS handshake message in several records */
   RDtlsReassembler * reasm;             /* DTLS handshake messages in fragments or out of order */
   RQueue qsend;
@@ -3973,6 +3975,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
       err = r_tls_parser_init_next (&parser, &client->inbuf)) {
     r_buffer_unref (client->inbuf);
     client->inbuf = NULL;
+    client->more = r_buffer_get_size (parser.buf) > parser.recsize;
 
     /* A record that overtook the ServerHello, or one for a session that has no 1.3 keys
      * at all. */
@@ -4188,6 +4191,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
       client->inbuf = NULL;
     }
   }
+  client->more = client->inbuf != NULL;
   r_tls_client_send_out (client);
   r_tls_client_replay_deferred (client, oldstate);
 
@@ -4208,6 +4212,12 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
   r_tls_client_unref (client);
 
   return ret;
+}
+
+rboolean
+r_tls_client_has_input (const RTLSClient * client)
+{
+  return client->more;
 }
 
 static RTLSError
