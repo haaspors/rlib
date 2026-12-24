@@ -1555,6 +1555,47 @@ RTEST (revtcp, listen_out_of_descriptors, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 #endif
 
+static void
+connected_never (rpointer data, REvTCP * evtcp, int status)
+{
+  (void) data;
+  (void) evtcp;
+  (void) status;
+  r_assert_not_reached ();
+}
+
+/* If connecting fails at once, there is no callback and the data is still the caller's. */
+RTEST (revtcp, connect_fails_at_once, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  REvTCP * evtcp;
+  ruint released = 0;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((evtcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 1)), !=, NULL);
+
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
+  /* A loop that has been stopped doesn't watch anything. */
+  r_ev_loop_stop (loop);
+  r_assert_cmpint (r_ev_tcp_connect (evtcp, addr, connected_never, &released, count_released),
+      <, R_SOCKET_OK);
+  r_assert_cmpuint (released, ==, 0);
+#endif
+
+  r_assert (r_socket_close (r_ev_tcp_get_socket (evtcp)) == R_SOCKET_OK);
+  r_assert_cmpint (r_ev_tcp_connect (evtcp, addr, connected_never, &released, count_released),
+      <, R_SOCKET_OK);
+  r_assert_cmpuint (released, ==, 0);
+
+  r_socket_address_unref (addr);
+  r_ev_tcp_unref (evtcp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 typedef struct {
   REvTCP * evtcp;
   rboolean connected;

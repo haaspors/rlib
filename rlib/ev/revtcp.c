@@ -1010,8 +1010,6 @@ r_ev_tcp_connect (REvTCP * evtcp, const RSocketAddress * address,
     r_ev_loop_iocp_unsubmit (evtcp->evio.loop);
     evtcp->connected = NULL;
     evtcp->connect_datanotify = NULL;
-    if (datanotify != NULL)
-      datanotify (data);
     r_ev_tcp_unref (evtcp);
     return ret;
   }
@@ -1033,8 +1031,6 @@ r_ev_tcp_connect (REvTCP * evtcp, const RSocketAddress * address,
        * caller (connected will not fire) rather than crash. */
       R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT,
           evtcp->evio.loop, R_EV_IO_ARGS (evtcp));
-      if (datanotify != NULL)
-        datanotify (data);
       evtcp->connected = NULL;
       ret = R_SOCKET_OOM;
     }
@@ -1137,8 +1133,6 @@ r_ev_tcp_listen (REvTCP * evtcp, ruint8 backlog,
        * caller rather than crash. */
       R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT,
           evtcp->evio.loop, R_EV_IO_ARGS (evtcp));
-      if (datanotify != NULL)
-        datanotify (data);
       evtcp->connection = NULL;
       ret = R_SOCKET_OOM;
     }

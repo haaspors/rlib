@@ -157,7 +157,17 @@ R_API RSocketStatus r_ev_tcp_bind (REvTCP * evtcp,
     const RSocketAddress * address, rboolean reuse);
 /** @brief Synchronously accept one pending connection on a listening socket. */
 R_API REvTCP * r_ev_tcp_accept (REvTCP * evtcp, RSocketStatus * res);
-/** @brief Begin connecting to @p address; @p connected fires with the result. */
+/**
+ * @brief Begin connecting to @p address; @p connected fires with the result.
+ *
+ * @param evtcp       the socket to connect.
+ * @param address     where to connect it to.
+ * @param connected   called with the result.
+ * @param data        user data passed to @p connected.
+ * @param datanotify  invoked on @p data after @p connected; may be @c NULL.
+ * @return @ref R_SOCKET_WOULD_BLOCK if it is under way. Otherwise a failure, and
+ *         neither @p connected nor @p datanotify is called.
+ */
 R_API RSocketStatus r_ev_tcp_connect (REvTCP * evtcp, const RSocketAddress * address,
     REvTCPConnectedFunc connected, rpointer data, RDestroyNotify datanotify);
 /**
@@ -173,7 +183,7 @@ R_API RSocketStatus r_ev_tcp_connect (REvTCP * evtcp, const RSocketAddress * add
  * @param data        user data passed to @p connection.
  * @param datanotify  invoked on @p data once it is no longer used; may be
  *                    @c NULL.
- * @return A negative status on failure.
+ * @return A negative status on failure. @p datanotify isn't called then.
  */
 R_API RSocketStatus r_ev_tcp_listen (REvTCP * evtcp, ruint8 backlog,
     REvTCPConnectionReadyFunc connection, rpointer data, RDestroyNotify datanotify);

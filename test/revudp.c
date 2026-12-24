@@ -609,6 +609,46 @@ RTEST (revudp, recv_too_large, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static void
+r_test_udp_released (rpointer data)
+{
+  (*(rsize *) data)++;
+}
+
+static RBuffer *
+r_test_udp_alloc_fails (rpointer data, REvUDP * evudp)
+{
+  (void) data;
+  (void) evudp;
+  return NULL;
+}
+
+/* Without a buffer some platforms can't start. The data is still the caller's then. */
+RTEST (revudp, recv_start_without_buffer, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  REvUDP * evudp;
+  rsize released = 0;
+  rboolean started;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((evudp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_ev_udp_bind (evudp, addr, FALSE));
+  r_socket_address_unref (addr);
+
+  started = r_ev_udp_recv_start (evudp, r_test_udp_alloc_fails, buffer_recv,
+      &released, r_test_udp_released);
+  r_assert_cmpuint (released, ==, 0);
+  r_ev_udp_recv_stop (evudp);
+  r_ev_udp_unref (evudp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (released, ==, started ? 1 : 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 #ifdef R_OS_LINUX
 typedef struct {
   REvLoop * loop;

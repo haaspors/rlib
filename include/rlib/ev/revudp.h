@@ -91,6 +91,16 @@ R_API RSocketAddress * r_ev_udp_get_local_address (const REvUDP * evudp);
  *
  * What is left of a datagram that is larger than its buffer is lost. On Windows
  * it isn't delivered at all, but reported to the error handler.
+ *
+ * @param evudp       the socket to receive from.
+ * @param alloc       provides the buffers; @c NULL for a default.
+ * @param recv        called with each datagram.
+ * @param data        user data passed to @p alloc and @p recv.
+ * @param datanotify  invoked on @p data once it is no longer used; may be
+ *                    @c NULL.
+ * @return @c FALSE if nothing was started, because @p recv is @c NULL, the
+ *         socket is receiving already, it can't be watched or, on Windows, there
+ *         is no buffer. @p datanotify isn't called then.
  */
 R_API rboolean r_ev_udp_recv_start (REvUDP * evudp,
     REvUDPBufferAllocFunc alloc, REvUDPBufferFunc recv,
