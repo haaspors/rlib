@@ -1382,6 +1382,61 @@ RTEST (revtcp, close_listener_in_callback, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+typedef struct {
+  REvTCP * evtcp;
+  rboolean connected;
+  rboolean notified;
+} RTestConnectDrop;
+
+static void
+connected_drops (rpointer data, REvTCP * evtcp, int status)
+{
+  RTestConnectDrop * d = data;
+
+  (void) status;
+  r_assert_cmpptr (evtcp, ==, d->evtcp);
+  r_assert (!d->notified);
+  d->connected = TRUE;
+  r_ev_tcp_unref (d->evtcp);
+}
+
+static void
+connect_notified (rpointer data)
+{
+  ((RTestConnectDrop *) data)->notified = TRUE;
+}
+
+/* The connected callback may drop the last reference, as when it was refused. */
+RTEST (revtcp, unref_in_connected_callback, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  REvTCP * server;
+  RTestConnectDrop d = { NULL, FALSE, FALSE };
+  ruint count = 0;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((server = r_ev_tcp_new_bind (addr, loop)), !=, NULL);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (server)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (server, 1, connection_counted, &count, NULL), ==, R_SOCKET_OK);
+
+  r_assert_cmpptr ((d.evtcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (d.evtcp, addr, connected_drops, &d, connect_notified),
+      ==, R_SOCKET_WOULD_BLOCK);
+  r_socket_address_unref (addr);
+  while (!d.notified)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert (d.connected);
+
+  r_ev_tcp_abort (server, NULL, NULL, NULL);
+  r_ev_tcp_unref (server);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* Connect, exchange, and tear down repeatedly on one loop. Each round releases
  * the client and accepted fds, which the OS recycles into the next round --
  * exercising synchronous pollset removal and the recycled-handle guard. */

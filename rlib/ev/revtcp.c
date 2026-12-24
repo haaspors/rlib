@@ -871,7 +871,7 @@ r_ev_tcp_connected_cb (rpointer data, REvIOEvents events, REvIO * evio)
   if (events & (R_EV_IO_WRITABLE | R_EV_IO_ERROR)) {
     /* Make sure stop is called as part of after callbacks */
     r_ev_loop_add_cb_after (evio->loop, r_ev_tcp_io_stop_after,
-        evio, NULL, evtcp->connect_iocb_ctx, NULL);
+        r_ev_tcp_ref (evtcp), r_ev_tcp_unref, evtcp->connect_iocb_ctx, NULL);
     evtcp->connect_iocb_ctx = NULL;
 
     R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT, evio->loop, R_EV_IO_ARGS (evio));
