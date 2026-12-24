@@ -1306,6 +1306,25 @@ r_http_client_sync_catch_up (RHttpClientSync * sync)
     r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_NOWAIT);
 }
 
+/* Drive the private loop a round at a time until the exchange completes; the loop is
+ * not "stopped" (that is sticky), so it stays reusable for the next request. */
+static RHttpResponse *
+r_http_client_sync_finish (RHttpClientSync * sync, RHttpClientSyncState * state,
+    RHttpClientResult * result)
+{
+  while (!state->done)
+    r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_ONCE);
+
+  /* A connection that isn't kept is closed by the loop, which may not run again for
+   * long: a TLS session is ended in one round and its connection closed in the next. */
+  r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_NOWAIT);
+
+  if (result != NULL)
+    *result = state->result;
+  return state->res;
+}
+
 RHttpResponse *
 r_http_client_sync_request_to_addr (RHttpClientSync * sync, RHttpRequest * req,
     const RSocketAddress * addr, RHttpClientResult * result)
@@ -1321,15 +1340,7 @@ r_http_client_sync_request_to_addr (RHttpClientSync * sync, RHttpRequest * req,
     return NULL;
   }
 
-  /* Drive the private loop a round at a time until the exchange completes; the
-   * loop is not "stopped" (that is sticky), so it stays reusable for the next
-   * request on this client. */
-  while (!state.done)
-    r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_ONCE);
-
-  if (result != NULL)
-    *result = state.result;
-  return state.res;
+  return r_http_client_sync_finish (sync, &state, result);
 }
 
 RHttpResponse *
@@ -1347,10 +1358,5 @@ r_http_client_sync_request (RHttpClientSync * sync, RHttpRequest * req,
     return NULL;
   }
 
-  while (!state.done)
-    r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_ONCE);
-
-  if (result != NULL)
-    *result = state.result;
-  return state.res;
+  return r_http_client_sync_finish (sync, &state, result);
 }
