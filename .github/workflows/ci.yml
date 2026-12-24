@@ -201,10 +201,6 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ubuntu:26.04
-      # Docker opens every port to unprivileged binds, and the job runs as root;
-      # restore the host default and drop the bind capability so the
-      # privileged-port bind tests see the failure they expect.
-      options: --sysctl net.ipv4.ip_unprivileged_port_start=1024 --cap-drop NET_BIND_SERVICE
     strategy:
       fail-fast: false
       matrix:
