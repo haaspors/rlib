@@ -4110,10 +4110,10 @@ r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer)
             client->state < R_TLS_CLIENT_CLOSED) {
           /* Respond with our own close_notify (RFC 5246 7.2.1) and surface
            * the orderly close to the application. */
-          if (r_tls_client_emit_alert (client, R_TLS_ALERT_LEVEL_WARNING,
-                R_TLS_ALERT_TYPE_CLOSE_NOTIFY) == R_TLS_ERROR_OK)
-            r_tls_client_send_out (client);
+          r_tls_client_emit_alert (client, R_TLS_ALERT_LEVEL_WARNING,
+              R_TLS_ALERT_TYPE_CLOSE_NOTIFY);
           r_tls_client_change_state (client, R_TLS_CLIENT_CLOSED);
+          r_tls_client_send_out (client);
           if (client->cb.closed != NULL)
             client->cb.closed (client->userdata, client);
         }
@@ -4263,8 +4263,8 @@ r_tls_client_close (RTLSClient * client)
         R_TLS_ALERT_TYPE_CLOSE_NOTIFY) != R_TLS_ERROR_OK)
     return FALSE;
 
-  r_tls_client_send_out (client);
   r_tls_client_change_state (client, R_TLS_CLIENT_CLOSED);
+  r_tls_client_send_out (client);
   return TRUE;
 }
 
