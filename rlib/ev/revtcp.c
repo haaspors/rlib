@@ -457,9 +457,9 @@ r_ev_tcp_iocp_send_next (REvTCP * evtcp)
 {
   RSocketStatus res = r_ev_tcp_iocp_post_send (evtcp);
 
-  if (res != R_SOCKET_OK && evtcp->error != NULL)
-    evtcp->error (evtcp->error_data, evtcp, res);
   evtcp->send_failed = res != R_SOCKET_OK;
+  if (evtcp->send_failed && evtcp->error != NULL)
+    evtcp->error (evtcp->error_data, evtcp, res);
 }
 
 /* A send that failed at once, unless a completion has dealt with it since. */
@@ -508,9 +508,9 @@ r_ev_tcp_iocp_send_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   } else if (err != 0 && err != ERROR_OPERATION_ABORTED) {
     R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" send err %lu",
         evtcp->evio.loop, R_EV_IO_ARGS (evtcp), (unsigned long) err);
+    evtcp->send_failed = TRUE;
     if (evtcp->error != NULL && !(evtcp->evio.flags & R_EV_IO_CLOSED))
       evtcp->error (evtcp->error_data, evtcp, r_ev_tcp_iocp_status (err));
-    evtcp->send_failed = TRUE;
   }
 
   /* Graceful close waiting on this queue (r_ev_tcp_close): finish once it has
@@ -1209,9 +1209,9 @@ r_ev_tcp_send_iocb (REvTCP * evtcp)
             r_ev_tcp_ref (evtcp), r_ev_tcp_unref, evtcp->send_iocb_ctx, NULL);
         evtcp->send_iocb_ctx = NULL;
       }
+      evtcp->send_failed = TRUE;
       if (evtcp->error != NULL)
         evtcp->error (evtcp->error_data, evtcp, res);
-      evtcp->send_failed = TRUE;
       break;
     }
   }
@@ -1251,8 +1251,12 @@ r_ev_tcp_error_iocb (REvTCP * evtcp)
 static void
 r_ev_tcp_send_iocb_ev (rpointer data, REvLoop * loop)
 {
+  REvTCP * evtcp = data;
   (void) loop;
-  r_ev_tcp_send_iocb (data);
+
+  /* The send that this is for may have been taken care of since. */
+  if (!(evtcp->evio.flags & R_EV_IO_CLOSED) && !evtcp->send_failed)
+    r_ev_tcp_send_iocb (evtcp);
 }
 #endif
 
@@ -1350,8 +1354,10 @@ r_ev_tcp_send (REvTCP * evtcp, RBuffer * buf,
    * is draining toward its half-close and an abort has already shut down, so a
    * late send (e.g. a response produced after the connection was torn down)
    * has nowhere to go -- and writing the half-closed/reset socket would raise
-   * EPIPE. Drop it rather than queue something that can never be sent. */
-  if ((evtcp->evio.flags & R_EV_IO_CLOSED) || evtcp->closing || evtcp->finishing)
+   * EPIPE. Drop it rather than queue something that can never be sent, as it
+   * also would be behind one that failed. */
+  if ((evtcp->evio.flags & R_EV_IO_CLOSED) || evtcp->closing || evtcp->finishing ||
+      evtcp->send_failed)
     return FALSE;
 
   if ((ret = (ctx = r_mem_new (REvTCPSendCtx)) != NULL)) {
