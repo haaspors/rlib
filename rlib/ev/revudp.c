@@ -642,8 +642,6 @@ r_ev_udp_recv_start (REvUDP * evudp,
       evudp->iocp_recv_active = FALSE;
       evudp->recv = NULL;
       evudp->recv_datanotify = NULL;
-      if (datanotify != NULL)
-        datanotify (data);
       return FALSE;
     }
     evudp->iocp_recv_bounced = res;
