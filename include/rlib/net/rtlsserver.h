@@ -107,7 +107,9 @@ typedef void (*RTLSErrorCb) (rpointer ctx, RTLSAlertType alert, rpointer session
  * @ref r_tls_server_set_client_cert_mode). This callback is the trust
  * decision: the library only checks proof-of-possession (the
  * CertificateVerify signature), so a @c NULL callback authenticates any
- * well-formed certificate.
+ * well-formed certificate. The exception is one with a short RSA key, which is
+ * refused without asking: see @ref r_tls_client_set_min_rsa_bits and
+ * @ref r_tls_server_set_min_rsa_bits.
  */
 typedef rboolean (*RTLSCertVerifyCb) (rpointer ctx, RCryptoCert * const * chain, ruint count);
 /**
@@ -129,8 +131,9 @@ typedef void (*RTLSClosedCb) (rpointer ctx, rpointer session);
  * Fired during the handshake once the ClientHello has been parsed, with the
  * @c server_name (SNI) host the client requested (@c NULL if it sent none).
  * @p session is the @ref RTLSServer; the callback may call
- * @ref r_tls_server_set_cert and @ref r_tls_server_set_client_cert_mode on it to
- * configure this connection for the named host. Return @ref R_TLS_ERROR_OK to
+ * @ref r_tls_server_set_cert, @ref r_tls_server_set_client_cert_mode and
+ * @ref r_tls_server_set_min_rsa_bits on it to configure this connection for the
+ * named host. Return @ref R_TLS_ERROR_OK to
  * proceed, or an error to abort the handshake. May be @c NULL.
  *
  * Runs before cipher negotiation, so the selected certificate (its key type) and
@@ -225,11 +228,31 @@ R_API RTLSError r_tls_server_set_version_range (RTLSServer * server,
  * @ref r_tls_server_request_post_handshake_auth. At any other time this returns
  * @ref R_TLS_ERROR_WRONG_STATE.
  *
- * A client certificate with an RSA key shorter than 2048 bits is always refused
- * (RFC 9325, section 4.5), before @c verify_cert is called.
+ * A client certificate with a short RSA key is refused before @c verify_cert is
+ * called, see @ref r_tls_server_set_min_rsa_bits.
  */
 R_API RTLSError r_tls_server_set_client_cert_mode (RTLSServer * server,
     RTLSClientCertMode mode);
+/**
+ * @brief Set how long the RSA key in a client's certificate must be.
+ *
+ * A certificate with a shorter one is refused with a @c bad_certificate alert, before
+ * @c verify_cert is called. The default is @ref R_TLS_MIN_RSA_BITS_DEFAULT, what RFC 9325,
+ * section 4.5 requires of a server's certificate. Certificates of the issuers aren't
+ * checked for this, and other types of keys aren't affected. Neither is the server's own
+ * key.
+ *
+ * @warning Set less only for old devices that can't get a longer key. Whoever breaks
+ * the key can pose as that client.
+ *
+ * @param server The server. It must be called before the handshake starts, or in an
+ *               @ref RTLSServerNameCb, and also goes for
+ *               @ref r_tls_server_request_post_handshake_auth.
+ * @param bits   Bits in the modulus, at least @ref R_TLS_MIN_RSA_BITS_LOWEST.
+ * @return @c R_TLS_ERROR_OK, @c R_TLS_ERROR_INVAL, or @c R_TLS_ERROR_WRONG_STATE.
+ */
+R_API RTLSError r_tls_server_set_min_rsa_bits (RTLSServer * server,
+    ruint bits);
 /**
  * @brief Whether the server can go on sending after the client's @c close_notify.
  *

@@ -76,6 +76,13 @@ R_BEGIN_DECLS
 #define R_TLS13_MAX_CIPHERTEXT            (R_TLS_MAX_PLAINTEXT + 256) /**< @brief As @ref R_TLS_MAX_CIPHERTEXT, but for TLS 1.3 (RFC 8446, section 5.2). */
 /** @} */
 
+/** @name RSA key size of a peer
+ *  See @ref r_tls_client_set_min_rsa_bits and @ref r_tls_server_set_min_rsa_bits.
+ *  @{ */
+#define R_TLS_MIN_RSA_BITS_DEFAULT        2048 /**< @brief Shortest RSA key accepted from a peer unless set otherwise (RFC 9325, section 4.5). */
+#define R_TLS_MIN_RSA_BITS_LOWEST         1024 /**< @brief The lowest that it can be set to. Shorter keys have been factored in public. */
+/** @} */
+
 /** @brief TLS / DTLS protocol version (the 16-bit version field; DTLS uses 0xfe**). */
 typedef enum {
   R_TLS_VERSION_UNKNOWN                                 = 0x0000,

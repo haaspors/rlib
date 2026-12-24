@@ -4070,14 +4070,14 @@ r_dtls_write_alert (rpointer data, rsize size, rsize * out,
 }
 
 rboolean
-r_tls_cert_has_weak_key (const RCryptoCert * cert)
+r_tls_cert_has_weak_key (const RCryptoCert * cert, ruint min_rsa_bits)
 {
   RCryptoKey * pub;
   rboolean ret = FALSE;
 
   if ((pub = r_crypto_cert_get_public_key (cert)) != NULL) {
     ret = r_crypto_key_get_algo (pub) == R_CRYPTO_ALGO_RSA &&
-        r_crypto_key_get_bitsize (pub) < R_TLS_MIN_RSA_BITS;
+        r_crypto_key_get_bitsize (pub) < min_rsa_bits;
     r_crypto_key_unref (pub);
   }
 

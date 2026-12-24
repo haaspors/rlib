@@ -895,8 +895,7 @@ RTEST_F (rtlsclient, tls_loopback, RTEST_FAST)
 RTEST_END;
 
 static void
-r_test_tls_weak_rsa_refused (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
-    RTLSVersion version, RTLSCipherSuite suite)
+r_test_tls_use_weak_server_cert (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
 {
   RCryptoCert * cert;
   RCryptoKey * pk;
@@ -906,6 +905,13 @@ r_test_tls_weak_rsa_refused (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_assert_cmpint (r_tls_server_set_cert (fixture->server, cert, pk), ==, R_TLS_ERROR_OK);
   r_crypto_key_unref (pk);
   r_crypto_cert_unref (cert);
+}
+
+static void
+r_test_tls_weak_rsa_refused (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTLSVersion version, RTLSCipherSuite suite)
+{
+  r_test_tls_use_weak_server_cert (fixture);
   fixture->force_suite = suite;
 
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
@@ -945,6 +951,29 @@ RTEST_END;
 RTEST_F (rtlsclient, tls13_weak_rsa_refused, RTEST_FAST)
 {
   r_test_tls_weak_rsa_refused (fixture, R_TLS_VERSION_TLS_1_3, R_TLS_CS_NONE);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, min_rsa_bits_args, RTEST_FAST)
+{
+  static const struct { ruint bits; RTLSError err; } cases[] = {
+    { 0, R_TLS_ERROR_INVAL },
+    { R_TLS_MIN_RSA_BITS_LOWEST - 1, R_TLS_ERROR_INVAL },
+    { R_TLS_MIN_RSA_BITS_LOWEST, R_TLS_ERROR_OK },
+    { R_TLS_MIN_RSA_BITS_DEFAULT, R_TLS_ERROR_OK },
+  };
+  rsize i;
+
+  r_assert_cmpint (r_tls_client_set_min_rsa_bits (NULL, 2048), ==, R_TLS_ERROR_INVAL);
+  r_assert_cmpint (r_tls_server_set_min_rsa_bits (NULL, 2048), ==, R_TLS_ERROR_INVAL);
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    r_assert_cmpint (r_tls_client_set_min_rsa_bits (fixture->client, cases[i].bits), ==, cases[i].err);
+    r_assert_cmpint (r_tls_server_set_min_rsa_bits (fixture->server, cases[i].bits), ==, cases[i].err);
+  }
+
+  r_test_tls_loopback (fixture, R_TLS_VERSION_TLS_1_2);
+  r_assert_cmpint (r_tls_client_set_min_rsa_bits (fixture->client, 2048), ==, R_TLS_ERROR_WRONG_STATE);
+  r_assert_cmpint (r_tls_server_set_min_rsa_bits (fixture->server, 2048), ==, R_TLS_ERROR_WRONG_STATE);
 }
 RTEST_END;
 
@@ -3610,6 +3639,46 @@ r_test_tls_connect (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion ver
   r_assert (fixture->cli_hs_done);
   r_assert (fixture->srv_hs_done);
 }
+
+static const struct { RTLSVersion version; RTLSCipherSuite suite; } r_test_tls_rsa_auth[] = {
+  { R_TLS_VERSION_TLS_1_2, R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256 },
+  { R_TLS_VERSION_TLS_1_2, R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_CS_NONE },
+  { R_TLS_VERSION_TLS_1_3, R_TLS_CS_NONE },
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_CS_NONE },
+};
+
+/* A server with a short RSA key is taken once the client allows for it. */
+RTEST_LOOP_F (rtlsclient, weak_rsa_allowed, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_rsa_auth))
+{
+  r_test_tls_use_weak_server_cert (fixture);
+  fixture->force_suite = r_test_tls_rsa_auth[__i].suite;
+
+  r_assert_cmpint (r_tls_client_set_min_rsa_bits (fixture->client, 1024), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, r_test_tls_rsa_auth[__i].version);
+  r_assert_cmpuint (fixture->verify_calls, ==, 1);
+  r_assert_cmpptr (r_tls_client_get_peer_cert (fixture->client), !=, NULL);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* It is still up to verify_cert whether the certificate is good. */
+RTEST_LOOP_F (rtlsclient, weak_rsa_allowed_verify_fails, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions))
+{
+  r_test_tls_use_weak_server_cert (fixture);
+  fixture->verify_result = FALSE;
+
+  r_assert_cmpint (r_tls_client_set_min_rsa_bits (fixture->client, 1024), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_tls_versions[__i]), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
+  r_assert (!fixture->cli_hs_done);
+  r_assert_cmpuint (fixture->verify_calls, ==, 1);
+}
+RTEST_END;
 
 /* Bring over what one end has sent. */
 static void
@@ -8202,6 +8271,61 @@ RTEST_F (rtlsclient, dtls_mtls_weak_rsa_refused, RTEST_FAST)
 }
 RTEST_END;
 
+static RTLSError
+r_test_tls_sni_min_rsa_bits (rpointer ctx, const rchar * name, rpointer session)
+{
+  (void) ctx;
+  (void) name;
+  return r_tls_server_set_min_rsa_bits (session, 1024);
+}
+
+/* A client with a short RSA key is taken once the server allows for it, which it can
+ * also do when it knows the name that the client asks for. */
+RTEST_LOOP_F (rtlsclient, mtls_weak_rsa_allowed, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_on_off))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean sni = R_TEST_PICK (&left, r_test_on_off);
+
+  r_test_tls_set_weak_client_cert (fixture);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  if (sni)
+    r_assert_cmpint (r_tls_server_set_server_name_cb (fixture->server, r_test_tls_sni_min_rsa_bits), ==, R_TLS_ERROR_OK);
+  else
+    r_assert_cmpint (r_tls_server_set_min_rsa_bits (fixture->server, 1024), ==, R_TLS_ERROR_OK);
+
+  r_test_tls_connect (fixture, version);
+  r_assert_cmpuint (fixture->verify_calls, ==, 2);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), !=, NULL);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* Either end can also ask for more than the 2048 bits that the other has. */
+RTEST_LOOP_F (rtlsclient, min_rsa_bits_raised, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+
+  r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (server ? r_tls_server_set_min_rsa_bits (fixture->server, 2049) :
+      r_tls_client_set_min_rsa_bits (fixture->client, 2049), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        version), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+
+  r_assert (!fixture->srv_hs_done);
+  r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
+  r_assert_cmpuint (fixture->verify_calls, ==, server ? 1 : 0);
+}
+RTEST_END;
+
 /* None, one with a weak key, and one that the server's application doesn't want. */
 static const struct {
   rboolean weak, good;
@@ -9538,6 +9662,20 @@ RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_weak_rsa_refused, RTEST_FAST
   r_assert (!fixture->srv_ph_auth_called);
   r_assert_cmpuint (fixture->verify_calls, ==, 1);
   r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), ==, NULL);
+}
+RTEST_END;
+
+RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_weak_rsa_allowed, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions))
+{
+  r_test_tls_set_weak_client_cert (fixture);
+  r_assert_cmpint (r_tls_server_set_min_rsa_bits (fixture->server, 1024), ==, R_TLS_ERROR_OK);
+
+  r_test_tls13_post_handshake_auth (fixture, r_test_tls13_versions[__i],
+      R_TLS_CLIENT_CERT_MODE_REQUIRE);
+
+  r_assert (fixture->srv_ph_auth_called && fixture->srv_ph_auth_ok);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), !=, NULL);
+  r_test_tls_assert_works (fixture);
 }
 RTEST_END;
 

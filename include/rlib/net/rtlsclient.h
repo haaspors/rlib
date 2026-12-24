@@ -52,9 +52,8 @@
  * @ref RTLSCallbacks deliver outgoing records (@c out) and decrypted
  * application data (@c appdata). The server certificate is checked with the
  * @c verify_cert callback (or inspected afterwards via
- * @ref r_tls_client_get_peer_cert). A server certificate with an RSA key
- * shorter than 2048 bits is always refused (RFC 9325, section 4.5), before
- * @c verify_cert is called.
+ * @ref r_tls_client_get_peer_cert). A server certificate with a short RSA key is
+ * refused before @c verify_cert is called, see @ref r_tls_client_set_min_rsa_bits.
  *
  * Mirrors @ref r_tls_server with the roles reversed, for TLS and DTLS 1.2 and 1.3.
  *
@@ -247,6 +246,26 @@ R_API const ruint8 * r_tls_client_get_sct_list (const RTLSClient * client,
  */
 R_API RTLSError r_tls_client_set_version_range (RTLSClient * client,
     RTLSVersion min, RTLSVersion max);
+/**
+ * @brief Set how long the RSA key in the server's certificate must be.
+ *
+ * A certificate with a shorter one is refused with a @c bad_certificate alert, before
+ * @c verify_cert is called. The default is @ref R_TLS_MIN_RSA_BITS_DEFAULT, as RFC 9325,
+ * section 4.5 requires. Certificates of the issuers aren't checked for this, and other
+ * types of keys aren't affected. Nor is a session from @ref r_tls_client_set_session
+ * that the server resumes, since it sends no certificate then: drop those from before
+ * when raising this.
+ *
+ * @warning Set less only for old devices that can't get a longer key, and only on the
+ * sessions with them. Whoever breaks the key can pose as the server, and without ECDHE
+ * also read what was recorded before.
+ *
+ * @param client The client. Must be called before @ref r_tls_client_start.
+ * @param bits   Bits in the modulus, at least @ref R_TLS_MIN_RSA_BITS_LOWEST.
+ * @return @c R_TLS_ERROR_OK, @c R_TLS_ERROR_INVAL, or @c R_TLS_ERROR_WRONG_STATE.
+ */
+R_API RTLSError r_tls_client_set_min_rsa_bits (RTLSClient * client,
+    ruint bits);
 /** @brief Override the client-random (testing / determinism). */
 R_API RTLSError r_tls_client_set_random (RTLSClient * client,
     const ruint8 clirandom[R_TLS_HELLO_RANDOM_BYTES]);
@@ -256,7 +275,7 @@ R_API RTLSError r_tls_client_set_random (RTLSClient * client,
  * The ClientHello will carry the session's ticket in a @c pre_shared_key
  * extension (with @c psk_dhe_ke); if the server accepts, the handshake is
  * abbreviated and no server certificate is exchanged, so @c verify_cert isn't
- * called. Offer it only to the host whose certificate was checked when
+ * called and @ref r_tls_client_set_min_rsa_bits doesn't count. Offer it only to the host whose certificate was checked when
  * @p session came about: the client can't tell. Must be called before
  * @ref r_tls_client_start and only applies when that offers the protocol which
  * @p session came from: @c R_TLS_VERSION_TLS_1_3 or @c R_TLS_VERSION_DTLS_1_3.

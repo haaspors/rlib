@@ -136,6 +136,7 @@ struct RTLSServer {
   rboolean peer_closed;                 /* and that has come, but ours is yet to be sent */
 
   RTLSClientCertMode client_cert_mode;  /* mTLS policy; default NONE */
+  ruint min_rsa_bits;                   /* shortest RSA key taken in a client certificate */
   rboolean client_cert_received;        /* a non-empty client cert was parsed */
   RCryptoCert * peer_cert;              /* client leaf cert, ref'd; NULL if none */
   RCryptoKey * peer_pubkey;             /* client leaf public key, for CertificateVerify */
@@ -353,6 +354,7 @@ r_tls_server_new (const RTLSCallbacks * cb, rpointer userdata, RDestroyNotify no
     ret->encrypt = r_tls_server_null_encrypt;
     ret->min_version = R_TLS_VERSION_TLS_1_2;
     ret->max_version = R_TLS_VERSION_TLS_1_3;
+    ret->min_rsa_bits = R_TLS_MIN_RSA_BITS_DEFAULT;
     ret->dtls_srtp_profile = R_SRTP_CS_NONE;
   }
 
@@ -437,6 +439,17 @@ r_tls_server_set_client_cert_mode (RTLSServer * server, RTLSClientCertMode mode)
     return R_TLS_ERROR_WRONG_STATE;
 
   server->client_cert_mode = mode;
+  return R_TLS_ERROR_OK;
+}
+
+RTLSError
+r_tls_server_set_min_rsa_bits (RTLSServer * server, ruint bits)
+{
+  if (R_UNLIKELY (server == NULL)) return R_TLS_ERROR_INVAL;
+  if (R_UNLIKELY (server->state > R_TLS_SERVER_HELLO)) return R_TLS_ERROR_WRONG_STATE;
+  if (R_UNLIKELY (bits < R_TLS_MIN_RSA_BITS_LOWEST)) return R_TLS_ERROR_INVAL;
+
+  server->min_rsa_bits = bits;
   return R_TLS_ERROR_OK;
 }
 
@@ -3062,7 +3075,7 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
    * key and any per-host cipher preference (the preferred_cipher_suites callback,
    * which sees the SNI from here on) drive suite selection. state is still
    * R_TLS_SERVER_HELLO, so the callback may call r_tls_server_set_cert /
-   * _set_client_cert_mode. A callback error aborts the handshake. */
+   * _set_client_cert_mode / _set_min_rsa_bits. A callback error aborts the handshake. */
   r_tls_server_parse_sni (server);
   if (server->server_name_cb != NULL) {
     RTLSError snierr = server->server_name_cb (server->userdata, server->sni, server);
@@ -3304,7 +3317,7 @@ r_tls_server_parse_client_certificate (RTLSServer * server,
 
   /* Trust/chain validation is delegated to the caller's verify_cert callback
    * (as on the client side); keep the leaf for the CertificateVerify check. */
-  if (r_tls_cert_has_weak_key (chain[0]) || (server->cb.verify_cert != NULL &&
+  if (r_tls_cert_has_weak_key (chain[0], server->min_rsa_bits) || (server->cb.verify_cert != NULL &&
       !server->cb.verify_cert (server->userdata, chain, n))) {
     err = R_TLS_ERROR_CORRUPT_CERTIFICATE;         /* -> bad_certificate */
   } else if ((server->peer_pubkey = r_crypto_cert_get_public_key (chain[0])) == NULL) {
@@ -4397,7 +4410,7 @@ r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser *
     return R_TLS_ERROR_OK;
   }
 
-  if (r_tls_cert_has_weak_key (chain[0]) || (server->cb.verify_cert != NULL &&
+  if (r_tls_cert_has_weak_key (chain[0], server->min_rsa_bits) || (server->cb.verify_cert != NULL &&
       !server->cb.verify_cert (server->userdata, chain, n))) {
     err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
   } else if ((server->peer_pubkey = r_crypto_cert_get_public_key (chain[0])) == NULL) {
