@@ -78,7 +78,8 @@ typedef struct RRtcIceTransport RRtcIceTransport;
 
 /** @brief Take a reference (alias for @ref r_ref_ref). */
 #define r_rtc_ice_transport_ref       r_ref_ref
-/** @brief Drop a reference (alias for @ref r_ref_unref). */
+/** @brief Drop a reference (alias for @ref r_ref_unref); dropping the last
+ * one closes the transport if @ref r_rtc_ice_transport_close hasn't. */
 #define r_rtc_ice_transport_unref     r_ref_unref
 
 /** @brief Start the ICE transport on event loop @p loop. */

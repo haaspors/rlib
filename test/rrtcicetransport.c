@@ -2124,7 +2124,8 @@ test_ice_id_step (TestIceIdCtx * ctx)
 }
 
 static void
-test_ice_id_setup (TestIceIdCtx * ctx, REvUDPBufferFunc recv, rpointer data)
+test_ice_id_setup_full (TestIceIdCtx * ctx, REvUDPBufferFunc recv, rpointer data,
+    rboolean raw)
 {
   RSocketAddress * lo;
 
@@ -2135,7 +2136,8 @@ test_ice_id_setup (TestIceIdCtx * ctx, REvUDPBufferFunc recv, rpointer data)
   r_assert_cmpptr ((ctx->s = r_rtc_session_new_full ("test", -1, ctx->prng)), !=, NULL);
   r_assert_cmpptr ((ctx->ice = r_rtc_session_create_ice_transport (ctx->s,
           R_STR_WITH_SIZE_ARGS ("uf"), R_STR_WITH_SIZE_ARGS ("password01234567"))), !=, NULL);
-  r_assert_cmpptr ((ctx->raw = r_rtc_session_create_raw_transport (ctx->s, ctx->ice)), !=, NULL);
+  if (raw)
+    r_assert_cmpptr ((ctx->raw = r_rtc_session_create_raw_transport (ctx->s, ctx->ice)), !=, NULL);
 
   r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
   r_assert_cmpptr ((ctx->udp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, ctx->loop)), !=, NULL);
@@ -2150,8 +2152,30 @@ test_ice_id_setup (TestIceIdCtx * ctx, REvUDPBufferFunc recv, rpointer data)
           R_STR_WITH_SIZE_ARGS ("peer"), R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD)), ==, R_RTC_OK);
   r_assert_cmpint (r_rtc_ice_transport_gather_host_candidates (ctx->ice,
           test_ice_only_loopback, NULL), ==, R_RTC_OK);
-  r_assert_cmpint (r_rtc_crypto_transport_start (ctx->raw, ctx->loop), ==, R_RTC_OK);
+  r_assert_cmpint (raw ? r_rtc_crypto_transport_start (ctx->raw, ctx->loop) :
+      r_rtc_ice_transport_start (ctx->ice, ctx->loop), ==, R_RTC_OK);
   r_assert_cmpptr ((ctx->addr = r_rtc_ice_transport_get_local_address (ctx->ice)), !=, NULL);
+}
+
+static void
+test_ice_id_setup (TestIceIdCtx * ctx, REvUDPBufferFunc recv, rpointer data)
+{
+  test_ice_id_setup_full (ctx, recv, data, TRUE);
+}
+
+/* Lets go of the transport without closing it, as far as the raw one doesn't. */
+static void
+test_ice_id_drop (TestIceIdCtx * ctx)
+{
+  if (ctx->raw != NULL)
+    r_rtc_crypto_transport_unref (ctx->raw);
+  if (ctx->ice != NULL)
+    r_rtc_ice_transport_unref (ctx->ice);
+  if (ctx->s != NULL)
+    r_rtc_session_unref (ctx->s);
+  ctx->raw = NULL;
+  ctx->ice = NULL;
+  ctx->s = NULL;
 }
 
 static void
@@ -2169,7 +2193,8 @@ test_ice_id_teardown (TestIceIdCtx * ctx)
 {
   ruint i;
 
-  r_rtc_ice_transport_close (ctx->ice);
+  if (ctx->ice != NULL)
+    r_rtc_ice_transport_close (ctx->ice);
   r_ev_udp_recv_stop (ctx->udp);
   for (i = 0; i < 8; i++)
     r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
@@ -2179,9 +2204,7 @@ test_ice_id_teardown (TestIceIdCtx * ctx)
   r_socket_address_unref (ctx->addr);
   r_socket_address_unref (ctx->udpaddr);
   r_ev_udp_unref (ctx->udp);
-  r_rtc_crypto_transport_unref (ctx->raw);
-  r_rtc_ice_transport_unref (ctx->ice);
-  r_rtc_session_unref (ctx->s);
+  test_ice_id_drop (ctx);
   r_ev_loop_unref (ctx->loop);
   r_clock_unref (ctx->clock);
   r_prng_unref (ctx->prng);
@@ -2463,11 +2486,17 @@ test_turn_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
 }
 
 static void
-test_turn_id_setup (TestTurnIdState * st)
+test_turn_id_setup_full (TestTurnIdState * st, rboolean raw)
 {
-  test_ice_id_setup (&st->ctx, test_turn_id_responder, st);
+  test_ice_id_setup_full (&st->ctx, test_turn_id_responder, st, raw);
   r_assert_cmpptr ((st->chan.relayed =
         r_socket_address_ipv4_new_from_string ("203.0.113.1", 50000)), !=, NULL);
+}
+
+static void
+test_turn_id_setup (TestTurnIdState * st)
+{
+  test_turn_id_setup_full (st, TRUE);
 }
 
 static void
@@ -2760,6 +2789,72 @@ RTEST (rrtcicetransport, close_before_start, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static const struct {
+  RRtcIceProtocol proto;
+  RSocketType type;
+  RSocketProtocol sockproto;
+} test_ice_protos[] = {
+  { R_RTC_ICE_PROTO_UDP, R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP },
+#if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))
+  { R_RTC_ICE_PROTO_TCP, R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP },
+#endif
+};
+
+/* Dropped without a close, with a datagram or a connection that it hasn't seen. */
+RTEST_LOOP (rrtcicetransport, unref_without_close, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_protos))
+{
+  RPrng * prng;
+  REvLoop * loop;
+  RRtcSession * s;
+  RRtcIceTransport * ice;
+  RRtcIceCandidate * cand;
+  RSocketAddress * lo, * addr;
+  RSocket * peer;
+  rsize sent;
+  ruint i, outstanding;
+
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((s = r_rtc_session_new (prng)), !=, NULL);
+  r_assert_cmpptr ((ice = r_rtc_session_create_ice_transport (s,
+          R_STR_WITH_SIZE_ARGS ("uf"), R_STR_WITH_SIZE_ARGS ("password01234567"))), !=, NULL);
+  r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((cand = r_rtc_ice_candidate_new_full ("1", -1, TEST_ICE_HOST_PRI,
+          R_RTC_ICE_COMPONENT_RTP, test_ice_protos[__i].proto, lo,
+          R_RTC_ICE_CANDIDATE_HOST)), !=, NULL);
+  if (test_ice_protos[__i].proto == R_RTC_ICE_PROTO_TCP)
+    r_rtc_ice_candidate_add_ext (cand, R_STR_WITH_SIZE_ARGS ("tcptype"),
+        R_STR_WITH_SIZE_ARGS ("passive"));
+  r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (ice, cand), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_ice_transport_start (ice, loop), ==, R_RTC_OK);
+  r_assert_cmpptr ((addr = r_rtc_ice_transport_get_local_address (ice)), !=, NULL);
+  for (i = 0; i < 4; i++)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+
+  r_assert_cmpptr ((peer = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          test_ice_protos[__i].type, test_ice_protos[__i].sockproto)), !=, NULL);
+  r_assert (r_socket_set_blocking (peer, TRUE));
+  if (test_ice_protos[__i].proto == R_RTC_ICE_PROTO_TCP)
+    r_assert_cmpint (r_socket_connect (peer, addr), ==, R_SOCKET_OK);
+  else
+    r_assert_cmpint (r_socket_send_to (peer, addr, (const ruint8 *) "media", 5, &sent), ==, R_SOCKET_OK);
+
+  r_rtc_ice_transport_unref (ice);
+  r_rtc_session_unref (s);
+  for (i = 0, outstanding = 1; i < 1000 && outstanding > 0; i++)
+    outstanding = r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (outstanding, ==, 0);
+
+  r_socket_close (peer);
+  r_socket_unref (peer);
+  r_socket_address_unref (addr);
+  r_socket_address_unref (lo);
+  r_rtc_ice_candidate_unref (cand);
+  r_ev_loop_unref (loop);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 static void
 test_ice_relay_connect (TestTurnIdState * st)
 {
@@ -2799,6 +2894,22 @@ RTEST (rrtcicetransport, close_relayed, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpint (r_rtc_ice_transport_close (ctx->ice), ==, R_RTC_OK);
   test_ice_id_run (ctx);
   r_assert_cmpuint (st.requests, ==, requests);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
+/* Nobody closes the transport, but the allocation isn't left on the server. */
+RTEST (rrtcicetransport, unref_relayed_without_close, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestTurnIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+
+  test_turn_id_setup_full (&st, FALSE);
+  test_ice_relay_connect (&st);
+  test_ice_id_drop (ctx);
+  test_ice_id_run (ctx);
+  r_assert (st.released);
 
   test_turn_id_teardown (&st);
 }

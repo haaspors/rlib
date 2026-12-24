@@ -210,11 +210,11 @@ r_rtc_ice_drop_conn (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
 static void
 r_rtc_ice_transport_free (RRtcIceTransport * ice)
 {
-  /* Drop the checks / srflx first: cancelling their timers needs ice->loop. */
-  if (ice->ta_timer != NULL && ice->loop != NULL)
-    r_ev_loop_cancel_timer (ice->loop, ice->ta_timer);
-  if (ice->redial_timer != NULL && ice->loop != NULL)
-    r_ev_loop_cancel_timer (ice->loop, ice->redial_timer);
+  /* A socket can outlive its last reference here, and would call back with a
+   * freed transport if it were still receiving. */
+  if (ice->state != R_RTC_ICE_STATE_CLOSED)
+    r_rtc_ice_transport_close (ice);
+
   r_ptr_array_unref (ice->checks);
   r_ptr_array_unref (ice->srflx);
   r_ptr_array_unref (ice->turn);
