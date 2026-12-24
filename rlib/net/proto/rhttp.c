@@ -28,7 +28,7 @@ static const rchar * r_http_method_supported[] = {
   "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE",
 };
 
-static const rchar * r_http_status_phrase[][99] = {
+static const rchar * r_http_status_phrase[][100] = {
   { "" },
   { /* 1xx */
     "Continue",

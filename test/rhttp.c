@@ -358,6 +358,26 @@ RTEST_LOOP (rhttp, status_line, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_status_
 }
 RTEST_END;
 
+static const struct { int status; const rchar * phrase; } r_test_http_phrases[] = {
+  { 100, "Continue" }, { 200, "OK" }, { 404, "Not Found" }, { 505, "HTTP Version Not Supported" },
+  /* Without one, up to the last of each class. */
+  { 199, "" }, { 299, "" }, { 399, "" }, { 499, "" }, { 599, "" }, { 600, "" }, { 999, "" },
+};
+
+RTEST_LOOP (rhttp, default_phrase, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_phrases))
+{
+  RHttpResponse * res;
+  rchar * str;
+
+  r_assert_cmpptr ((res = r_http_response_new (NULL, (RHttpStatus) r_test_http_phrases[__i].status,
+          NULL, NULL, NULL)), !=, NULL);
+  r_assert_cmpint (r_http_response_get_status (res), ==, r_test_http_phrases[__i].status);
+  r_assert_cmpstr ((str = r_http_response_get_phrase (res)), ==, r_test_http_phrases[__i].phrase);
+  r_free (str);
+  r_http_response_unref (res);
+}
+RTEST_END;
+
 static const struct {
   RHttpMethod method;
   const rchar * response;
