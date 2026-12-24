@@ -3951,7 +3951,8 @@ r_tls_server_state_certificate (RTLSServer * server, const RTLSParser * parser)
 
   RTLSHandshakeType type;
   if ((err = r_tls_parser_parse_handshake_peek_type (parser, &type)) == R_TLS_ERROR_OK) {
-    if (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE) {
+    if (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE &&
+        server->client_cert_mode != R_TLS_CLIENT_CERT_MODE_NONE) {
       if ((err = r_tls_server_parse_client_certificate (server, parser)) == R_TLS_ERROR_OK)
         err = r_tls_server_change_state (server, R_TLS_SERVER_KEY_EXCHANGE);
     } else if (type == R_TLS_HANDSHAKE_TYPE_CLIENT_KEY_EXCHANGE) {
