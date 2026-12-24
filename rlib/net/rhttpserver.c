@@ -790,7 +790,7 @@ r_http_server_process_request_full (RHttpServer * server,
       (uri = r_http_request_get_uri (req)) != NULL) {
     const rchar * path;
     rsize size = 0;
-    RDirTreeNode * node;
+    RHttpServerHandlerEntry * entry = NULL;
     RHttpServerHandlerCtx * ctx = r_mem_new0 (RHttpServerHandlerCtx);
 
     if (R_UNLIKELY (ctx == NULL)) {
@@ -806,17 +806,17 @@ r_http_server_process_request_full (RHttpServer * server,
     ctx->data = data;
     ctx->notify = notify;
 
-    if ((path = r_uri_get_path_ptr (uri, &size)) != NULL &&
-        (node = r_dir_tree_get_or_any_parent (server->dt, path, (rssize)size)) != NULL) {
-      RHttpServerHandlerEntry * entry = r_dir_tree_node_get (node);
-      if (entry != NULL) {
-        R_LOG_TRACE ("%p: Request %p for '%.*s'", server, req, (int)size, path);
-        ctx->handler = entry->handler;
-        ctx->handlerdata = entry->data;
-      } else {
-        R_LOG_DEBUG ("%p: Request %p for '%.*s' node without entry -> not found",
-            server, req, (int)size, path);
-      }
+    if ((path = r_uri_get_path_ptr (uri, &size)) != NULL) {
+      RDirTreeNode * node = r_dir_tree_get_or_any_parent (server->dt, path, (rssize)size);
+
+      /* A path that only leads to one with a handler has none itself. */
+      while (node != NULL && (entry = r_dir_tree_node_get (node)) == NULL)
+        node = r_dir_tree_node_parent (node);
+    }
+    if (entry != NULL) {
+      R_LOG_TRACE ("%p: Request %p for '%.*s'", server, req, (int)size, path);
+      ctx->handler = entry->handler;
+      ctx->handlerdata = entry->data;
     } else {
       R_LOG_DEBUG ("%p: Request %p for '%.*s' no handler -> not found",
           server, req, (int)size, path);
