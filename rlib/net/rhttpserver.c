@@ -34,6 +34,9 @@
 #include <rlib/rstr.h>
 #include <rlib/rtime.h>
 
+/* Default maximum size of a request body. */
+#define R_HTTP_SERVER_MAX_BODY_SIZE   (16 * 1024 * 1024)
+
 typedef struct RHttpServerHandlerCtx RHttpServerHandlerCtx;
 typedef struct RHttpVhost RHttpVhost;
 
@@ -45,6 +48,8 @@ struct RHttpServer {
 
   RPtrArray * clients;
   RPtrArray * listen;
+
+  rsize max_body_size;      /* 0: no limit */
 
   /* Per-listener TLS config (cert/key) for HTTPS listeners, plus the shared
    * PRNG every per-connection RTLSServer draws from. */
@@ -367,6 +372,11 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
     return;
   }
 
+  if (ctx->server->max_body_size > 0 && (rsize) ctx->bodysize > ctx->server->max_body_size) {
+    r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_PAYLOAD_TOO_LARGE);
+    return;
+  }
+
   if (ctx->bodysize > 0) {
     rsize cur = ctx->inbuf != NULL ? r_buffer_get_size (ctx->inbuf) : 0;
     RBuffer * body, * rest;
@@ -474,6 +484,8 @@ r_http_server_new (REvLoop * loop)
     ret->clients = r_ptr_array_new_sized (1024);
     ret->listen = r_ptr_array_new ();
 
+    ret->max_body_size = R_HTTP_SERVER_MAX_BODY_SIZE;
+
     ret->tls_listeners = r_ptr_array_new ();
     ret->prng = NULL;
     ret->client_trust = NULL;
@@ -530,6 +542,19 @@ r_http_server_set_handler (RHttpServer * server,
   }
 
   return TRUE;
+}
+
+void
+r_http_server_set_max_body_size (RHttpServer * server, rsize size)
+{
+  if (R_UNLIKELY (server == NULL)) return;
+  server->max_body_size = size;
+}
+
+rsize
+r_http_server_get_max_body_size (RHttpServer * server)
+{
+  return server != NULL ? server->max_body_size : 0;
 }
 
 struct RHttpServerHandlerCtx {

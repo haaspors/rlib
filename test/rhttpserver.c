@@ -1736,3 +1736,34 @@ RTEST_LOOP_F (rhttpserverconn, https_sequence, RTEST_FAST | RTEST_SYSTEM, 0,
   r_socket_address_unref (addr);
 }
 RTEST_END;
+
+static const struct {
+  rsize limit;
+  const rchar * request;
+  const rchar * handled;
+  const rchar * statuses;
+} r_test_http_body_limits[] = {
+  { 3, "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nxyz", "/a:xyz;", "200," },
+  { 3, "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nwxyz", "", "413," },
+  /* The body isn't waited for. */
+  { 3, "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n", "", "413," },
+  { 16 << 20, "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 16777217\r\n\r\n", "", "413," },
+  { 0, "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nwxyz", "/a:wxyz;", "200," },
+};
+
+RTEST_LOOP_F (rhttpserverconn, body_limit, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_body_limits))
+{
+  r_assert_cmpuint (r_http_server_get_max_body_size (fixture->srv), ==, 16 << 20);
+  r_http_server_set_max_body_size (fixture->srv, r_test_http_body_limits[__i].limit);
+  r_assert_cmpuint (r_http_server_get_max_body_size (fixture->srv), ==, r_test_http_body_limits[__i].limit);
+
+  r_test_http_conn_send (fixture, r_test_http_body_limits[__i].request);
+  while (fixture->size == 0)
+    r_test_http_conn_step (fixture);
+  r_socket_shutdown (fixture->s, FALSE, TRUE);
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_test_http_conn_assert (fixture, r_test_http_body_limits[__i].handled, r_test_http_body_limits[__i].statuses);
+}
+RTEST_END;
