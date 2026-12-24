@@ -260,6 +260,30 @@ RTEST (revloop, timers, RTEST_FAST)
 }
 RTEST_END;
 
+/* The delay is from now, even if the loop last looked at the clock a while ago. */
+RTEST (revloop, callback_later_after_a_while, RTEST_FAST)
+{
+  REvLoop * loop;
+  RClock * clock;
+  rsize size = 0;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+
+  r_assert (r_test_clock_update_time (clock, 3 * R_SECOND));
+  r_assert (r_ev_loop_add_callback_later (loop, NULL, R_SECOND,
+        increment_rsize, &size, NULL));
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (size, ==, 0);
+  r_assert (r_test_clock_update_time (clock, 4 * R_SECOND));
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (size, ==, 1);
+
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
 RTEST (revloop, callback_later_cancel, RTEST_FAST)
 {
   REvLoop * loop;
