@@ -97,7 +97,8 @@ r_tls_cipher_suite_is_supported (RTLSCipherSuite suite)
 {
   const RTLSCipherSuiteInfo * info = r_tls_cipher_suite_get_info (suite);
 
-  return info != NULL && r_crypto_cipher_is_available (info->cipher) &&
+  return info != NULL && info->cipher != &g__r_crypto_null_cipher &&
+    r_crypto_cipher_is_available (info->cipher) &&
     (info->mac == R_MSG_DIGEST_TYPE_NONE || r_msg_digest_type_is_available (info->mac)) &&
     r_msg_digest_type_is_available (info->prf);
 }

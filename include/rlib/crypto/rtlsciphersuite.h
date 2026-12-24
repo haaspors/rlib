@@ -450,6 +450,8 @@ typedef struct {
  * digests from the crypto backend. OpenSSL may be configured without some of
  * those: its FIPS provider has no ChaCha20-Poly1305, for example. The answer
  * follows OpenSSL's configuration if that changes while running.
+ *
+ * The suites that don't encrypt aren't supported.
  */
 R_API rboolean r_tls_cipher_suite_is_supported (RTLSCipherSuite suite);
 /**
