@@ -3002,6 +3002,84 @@ RTEST (rrtcicetransport, close_on_relayed_packet, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static void
+test_ice_id_drop_on_candidate (rpointer data, RRtcIceTransport * ice,
+    RRtcIceCandidate * candidate)
+{
+  TestIceIdCtx * ctx = data;
+
+  test_srflx_on_candidate (&ctx->obs, ice, candidate);
+  test_ice_id_drop (ctx);
+}
+
+static void
+test_ice_id_drop_on_packet (rpointer data, RBuffer * buf, rpointer crypto)
+{
+  TestIceIdCtx * ctx = data;
+  (void) buf;
+  (void) crypto;
+
+  r_assert_cmpptr (ctx->ice, !=, NULL);
+  test_ice_id_drop (ctx);
+}
+
+/* A callback may also drop the last reference. */
+RTEST (rrtcicetransport, unref_on_srflx_candidate, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestSrflxIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+
+  test_ice_id_setup (ctx, test_srflx_id_responder, &st);
+  r_rtc_ice_transport_set_on_local_candidate (ctx->ice, test_ice_id_drop_on_candidate, ctx);
+  r_assert_cmpint (r_rtc_ice_transport_gather_srflx_candidates (ctx->ice,
+        ctx->udpaddr), ==, R_RTC_OK);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (ctx->obs.count, ==, 1);
+  r_assert_cmpptr (ctx->ice, ==, NULL);
+
+  test_ice_id_teardown (ctx);
+}
+RTEST_END;
+
+RTEST (rrtcicetransport, unref_on_relay_candidate, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestTurnIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+
+  test_turn_id_setup (&st);
+  r_rtc_ice_transport_set_on_local_candidate (ctx->ice, test_ice_id_drop_on_candidate, ctx);
+  r_assert_cmpint (r_rtc_ice_transport_gather_relay_candidates (ctx->ice,
+        ctx->udpaddr, "user", "pass"), ==, R_RTC_OK);
+  test_ice_id_run (ctx);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (ctx->obs.count, ==, 1);
+  r_assert_cmpptr (ctx->ice, ==, NULL);
+  r_assert (st.released);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
+RTEST (rrtcicetransport, unref_on_relayed_packet, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestTurnIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+  ruint i;
+
+  test_turn_id_setup (&st);
+  test_ice_relay_connect (&st);
+  r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (ctx->raw,
+        test_ice_id_drop_on_packet, ctx, NULL), ==, R_RTC_OK);
+  for (i = 0; i < 2; i++)
+    test_send_channel_data (ctx->udp, ctx->addr, st.chan.channel, (const ruint8 *) "media", 5);
+  test_ice_id_run (ctx);
+  r_assert_cmpptr (ctx->ice, ==, NULL);
+  r_assert (st.released);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
 #if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))
 /* A transport that uses TCP, and a peer that is driven by the test. */
 typedef struct {
@@ -3353,7 +3431,8 @@ test_ice_tcp_teardown (TestIceTcpCtx * ctx)
   r_socket_address_unref (ctx->addr);
   if (ctx->raw != NULL)
     r_rtc_crypto_transport_unref (ctx->raw);
-  r_rtc_session_unref (ctx->s);
+  if (ctx->s != NULL)
+    r_rtc_session_unref (ctx->s);
   r_assert_cmpuint (r_clock_timeout_count (ctx->clock), ==, 0);
   r_ev_loop_unref (ctx->loop);
   r_clock_unref (ctx->clock);
@@ -3386,6 +3465,42 @@ RTEST (rrtcicetransport, close_on_tcp_packet, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpuint (closer.count, ==, 1);
   r_assert_cmpint (r_rtc_ice_transport_get_state (ctx.ice), ==, R_RTC_ICE_STATE_CLOSED);
 
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+static void
+test_ice_tcp_drop_on_packet (rpointer data, RBuffer * buf, rpointer crypto)
+{
+  TestIceTcpCtx * ctx = data;
+  (void) buf;
+  (void) crypto;
+
+  r_assert_cmpptr (ctx->ice, !=, NULL);
+  r_rtc_crypto_transport_unref (ctx->raw);
+  r_rtc_ice_transport_unref (ctx->ice);
+  r_rtc_session_unref (ctx->s);
+  ctx->raw = NULL;
+  ctx->ice = NULL;
+  ctx->s = NULL;
+}
+
+RTEST (rrtcicetransport, unref_on_tcp_packet, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+  ruint8 out[64];
+  rsize size;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (ctx.raw,
+        test_ice_tcp_drop_on_packet, &ctx, NULL), ==, R_RTC_OK);
+  test_ice_tcp_dial (&ctx);
+  size = test_ice_tcp_frame (out, (const ruint8 *) "first", 5);
+  size += test_ice_tcp_frame (out + size, (const ruint8 *) "second", 6);
+  r_assert (r_ev_tcp_send_dup (ctx.tcp, out, size, NULL, NULL, NULL));
+
+  test_ice_tcp_run_until (&ctx, ctx.closed);
+  r_assert_cmpptr (ctx.ice, ==, NULL);
   test_ice_tcp_teardown (&ctx);
 }
 RTEST_END;

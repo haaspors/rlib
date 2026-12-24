@@ -2199,6 +2199,7 @@ r_rtc_ice_transport_udp_packet_cb (rpointer data,
 
   R_LOG_TRACE ("RtcIceTransport %p packet", ice);
 
+  r_rtc_ice_transport_ref (ice);    /* a callback may drop the last one */
   r_buffer_map (buf, &info, R_MEM_MAP_READ);
   /* A datagram from a TURN server is relay traffic, not a peer's. (Before an
    * allocation exists, the Allocate responses fall through to the STUN path.) */
@@ -2213,6 +2214,7 @@ r_rtc_ice_transport_udp_packet_cb (rpointer data,
     r_buffer_unmap (buf, &info);
     ice->packet (ice->data, buf, ice);
   }
+  r_rtc_ice_transport_unref (ice);
 }
 
 /* Feed a reassembled RFC 4571 frame from a TCP connection through the same
@@ -2279,6 +2281,7 @@ r_rtc_ice_tcp_recv_cb (rpointer data, RBuffer * buf, REvTCP * evtcp)
   conn->rxlen += info.size;
   r_buffer_unmap (buf, &info);
 
+  r_rtc_ice_transport_ref (ice);    /* a callback may drop the last one */
   off = 0;
   while (conn->rxlen - off >= R_RTC_ICE_TCP_FRAME_HDR) {
     rsize framelen = r_load_be16 (conn->rx + off);
@@ -2288,7 +2291,7 @@ r_rtc_ice_tcp_recv_cb (rpointer data, RBuffer * buf, REvTCP * evtcp)
     off += R_RTC_ICE_TCP_FRAME_HDR + framelen;
     /* Dispatch reaches the app callback, which may have dropped this conn. */
     if (r_ptr_array_find (ice->tcpconns, conn) == R_PTR_ARRAY_INVALID_IDX)
-      return;
+      goto done;
   }
 
   /* Slide any partial frame down to the front. */
@@ -2297,6 +2300,9 @@ r_rtc_ice_tcp_recv_cb (rpointer data, RBuffer * buf, REvTCP * evtcp)
     if (conn->rxlen > 0)
       r_memmove (conn->rx, conn->rx + off, conn->rxlen);
   }
+
+done:
+  r_rtc_ice_transport_unref (ice);
 }
 
 /* Pair each remote candidate with @local (its socket @udp) and, once the

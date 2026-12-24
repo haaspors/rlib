@@ -89,7 +89,8 @@ R_API RRtcError r_rtc_ice_transport_start (RRtcIceTransport * ice, REvLoop * loo
  *
  * Connectivity checks and gathering stop, TURN allocations are released, and
  * TCP connections are dropped together with anything still queued on them.
- * May be called from the transport's own callbacks.
+ * May be called from the transport's own callbacks, which may also drop the
+ * last reference.
  *
  * A closed transport can't be used again: starting it, adding candidates to
  * it and gathering with it all return @c R_RTC_WRONG_STATE.
