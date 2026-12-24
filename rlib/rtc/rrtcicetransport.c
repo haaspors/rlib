@@ -2089,6 +2089,14 @@ r_rtc_ice_alloc_for_server (RRtcIceTransport * ice, const RSocketAddress * addr)
   return NULL;
 }
 
+/* Without a crypto transport on top there is nobody to take it. */
+static void
+r_rtc_ice_deliver (RRtcIceTransport * ice, RBuffer * buf)
+{
+  if (ice->packet != NULL)
+    ice->packet (ice->data, buf, ice);
+}
+
 /* Dispatch a relayed payload (@plen bytes, apparently from @peer) as if it
  * had arrived directly from the peer over the relay: a STUN message goes
  * through the STUN path, anything else to the application. */
@@ -2113,7 +2121,7 @@ r_rtc_ice_turn_dispatch_payload (RRtcIceTransport * ice, RRtcIceTurnAlloc * allo
         r_buffer_unmap (inner, &info);
       } else {
         r_buffer_unmap (inner, &info);
-        ice->packet (ice->data, inner, ice);
+        r_rtc_ice_deliver (ice, inner);
       }
     }
     r_buffer_unref (inner);
@@ -2212,7 +2220,7 @@ r_rtc_ice_transport_udp_packet_cb (rpointer data,
     r_buffer_unmap (buf, &info);
   } else {
     r_buffer_unmap (buf, &info);
-    ice->packet (ice->data, buf, ice);
+    r_rtc_ice_deliver (ice, buf);
   }
   r_rtc_ice_transport_unref (ice);
 }
@@ -2238,7 +2246,7 @@ r_rtc_ice_tcp_dispatch (RRtcIceTcpConn * conn, const ruint8 * data, rsize size)
       r_buffer_unmap (buf, &info);
     } else {
       r_buffer_unmap (buf, &info);
-      ice->packet (ice->data, buf, ice);
+      r_rtc_ice_deliver (ice, buf);
     }
   }
   r_buffer_unref (buf);
@@ -2643,7 +2651,7 @@ r_rtc_ice_transport_send_fake (rpointer rtc, RBuffer * buf)
   RRtcIceTransport * ice = rtc;
 
   if (ice->related != NULL) {
-    ice->related->packet (ice->related->data, buf, ice->related);
+    r_rtc_ice_deliver (ice->related, buf);
     return R_RTC_OK;
   }
   return R_RTC_WRONG_STATE;
