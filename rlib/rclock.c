@@ -166,6 +166,29 @@ r_system_clock_get (void)
   return r_clock_ref (&g__r_sysclock);
 }
 
+static void
+r_system_clock_free (RClock * clock)
+{
+  r_clock_clear (clock);
+  r_free (clock);
+}
+
+RClock *
+r_system_clock_new (void)
+{
+  RClock * ret;
+
+  if ((ret = r_mem_new (RClock)) != NULL) {
+    r_ref_init (ret, r_system_clock_free);
+    ret->get_time = r_system_clock_get_time;
+    ret->wait = r_system_clock_wait;
+    ret->is_synthetic = FALSE;
+    r_timeout_cblist_init (&ret->timers);
+  }
+
+  return ret;
+}
+
 
 
 /* Test clock */
