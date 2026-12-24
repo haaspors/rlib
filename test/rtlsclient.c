@@ -7582,6 +7582,33 @@ RTEST_LOOP_F (rtlsclient, tls12_bad_certificate_verify, RTEST_FAST, 0, R_N_ELEME
 }
 RTEST_END;
 
+/* Nor does it take one that it hasn't asked for (RFC 5246 7.4.6). */
+RTEST_LOOP_F (rtlsclient, tls12_unsolicited_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+{
+  static const ruint8 none[] = { 0, 0, 0 };
+  RTLSVersion version = r_test_tls12_versions[__i];
+  ruint8 msg[64];
+  rsize size;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_test_tls_relay (fixture, TRUE);
+  r_assert (!fixture->srv_error);
+
+  if (r_tls_version_is_dtls (version)) {
+    r_assert_cmpint (r_dtls_write_handshake (msg, sizeof (msg), &size, version,
+          R_TLS_HANDSHAKE_TYPE_CERTIFICATE, sizeof (none), 0, 1, 1, 0, sizeof (none)), ==, R_TLS_ERROR_OK);
+  } else {
+    r_assert_cmpint (r_tls_write_handshake (msg, sizeof (msg), &size, version,
+          R_TLS_HANDSHAKE_TYPE_CERTIFICATE, sizeof (none)), ==, R_TLS_ERROR_OK);
+  }
+  r_memcpy (msg + size, none, sizeof (none));
+  r_test_tls_deliver (fixture, TRUE, msg, size + sizeof (none));
+  r_assert (fixture->srv_error);
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+}
+RTEST_END;
+
 /* A server asks for a certificate once (RFC 5246 7.4.4). */
 RTEST_F (rtlsclient, tls12_repeated_certificate_request, RTEST_FAST)
 {
