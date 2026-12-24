@@ -87,8 +87,10 @@ struct REvTCP {
 
   /* Graceful close (r_ev_tcp_close): set while the send queue is draining
    * before the half-close. Once qsend empties (or a send fails) the write
-   * side is shut down and these fire the deferred close. */
+   * side is shut down and these fire the deferred close; finishing is set
+   * until that is done. */
   rboolean closing;
+  rboolean finishing;
   REvIOFunc close_cb;
   rpointer close_data;
   RDestroyNotify close_datanotify;
@@ -694,6 +696,10 @@ r_ev_tcp_finalize_teardown (rpointer data, REvLoop * loop)
   RDestroyNotify cnotify = evtcp->close_datanotify;
   (void) loop;
 
+  /* Aborted meanwhile. */
+  if (evtcp->evio.flags & R_EV_IO_CLOSED)
+    return;
+
   evtcp->close_cb = NULL;
   evtcp->close_data = NULL;
   evtcp->close_datanotify = NULL;
@@ -709,6 +715,7 @@ r_ev_tcp_finalize_close (REvTCP * evtcp)
   if (!evtcp->closing)
     return;
   evtcp->closing = FALSE;
+  evtcp->finishing = TRUE;
 
   r_io_socket_shutdown (evtcp->evio.handle, FALSE, TRUE);
   /* Defer the watch teardown: we are called from within the send path, where
@@ -726,8 +733,8 @@ r_ev_tcp_close (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
   R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT,
       evtcp->evio.loop, R_EV_IO_ARGS (evtcp));
 
-  /* Already closed, or a graceful close is already draining: nothing to add. */
-  if ((evtcp->evio.flags & R_EV_IO_CLOSED) || evtcp->closing) {
+  /* Already closed, or a graceful close is under way: nothing to add. */
+  if ((evtcp->evio.flags & R_EV_IO_CLOSED) || evtcp->closing || evtcp->finishing) {
     if (datanotify != NULL)
       datanotify (data);
     return FALSE;
@@ -1325,7 +1332,7 @@ r_ev_tcp_send (REvTCP * evtcp, RBuffer * buf,
    * late send (e.g. a response produced after the connection was torn down)
    * has nowhere to go -- and writing the half-closed/reset socket would raise
    * EPIPE. Drop it rather than queue something that can never be sent. */
-  if ((evtcp->evio.flags & R_EV_IO_CLOSED) || evtcp->closing)
+  if ((evtcp->evio.flags & R_EV_IO_CLOSED) || evtcp->closing || evtcp->finishing)
     return FALSE;
 
   if ((ret = (ctx = r_mem_new (REvTCPSendCtx)) != NULL)) {
