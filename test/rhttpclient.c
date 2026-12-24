@@ -2743,8 +2743,17 @@ r_test_http_tls_server_run (rpointer data)
   return NULL;
 }
 
-/* A blocking client has a loop of its own, that nobody else can run. */
-RTEST (rhttpclientsync, https_close_notify, RTEST_FAST | RTEST_SYSTEM)
+static const struct {
+  const rchar * response;
+  rboolean keep;
+} r_test_https_sync_endings[] = {
+  { R_TEST_HTTP_RESPONSE ("keep-alive"), TRUE },
+  { R_TEST_HTTP_RESPONSE ("close"), FALSE },
+};
+
+/* A blocking client has a loop of its own, that nobody else can run. It ends the session
+ * before it returns, unless it keeps the connection, which goes when the client does. */
+RTEST_LOOP (rhttpclientsync, https_close_notify, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_sync_endings))
 {
   RTestHttpTLSServer s;
   REvLoop * loop;
@@ -2756,7 +2765,7 @@ RTEST (rhttpclientsync, https_close_notify, RTEST_FAST | RTEST_SYSTEM)
   RSocketAddress * addr;
 
   r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
-  addr = r_test_http_tls_server_start (&s, loop, R_TEST_HTTP_RESPONSE ("keep-alive"), FALSE);
+  addr = r_test_http_tls_server_start (&s, loop, r_test_https_sync_endings[__i].response, FALSE);
   r_assert_cmpptr ((thread = r_thread_new (NULL, r_test_http_tls_server_run, &s)), !=, NULL);
 
   r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
@@ -2767,11 +2776,14 @@ RTEST (rhttpclientsync, https_close_notify, RTEST_FAST | RTEST_SYSTEM)
   r_http_response_unref (res);
   r_http_request_unref (req);
   r_socket_address_unref (addr);
-  r_http_client_sync_unref (sync);
+  if (r_test_https_sync_endings[__i].keep)
+    r_http_client_sync_unref (sync);
 
   r_thread_join (thread);
   r_thread_unref (thread);
   r_assert (s.closed);
+  if (!r_test_https_sync_endings[__i].keep)
+    r_http_client_sync_unref (sync);
 
   r_ev_loop_unref (loop);
 }
