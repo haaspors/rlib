@@ -41,6 +41,8 @@
  * the client that closes, and not the server while the next request comes in. */
 #define R_HTTP_SERVER_IDLE_TIMEOUT    (75 * R_SECOND)
 #define R_HTTP_SERVER_REQUEST_TIMEOUT (300 * R_SECOND)
+/* Time for a client to notice that its request is refused. */
+#define R_HTTP_SERVER_LINGER_TIMEOUT  (10 * R_SECOND)
 
 typedef struct RHttpServerHandlerCtx RHttpServerHandlerCtx;
 typedef struct RHttpVhost RHttpVhost;
@@ -83,6 +85,7 @@ typedef enum {
   R_HTTP_CLIENT_CTX_RECEIVING,  /* a request, or the rest of it, has to come */
   R_HTTP_CLIENT_CTX_HANDLING,   /* the request is with its handler */
   R_HTTP_CLIENT_CTX_SENDING,    /* the response is on its way */
+  R_HTTP_CLIENT_CTX_LINGERING,  /* the last response is on its way; what still comes is dropped */
   R_HTTP_CLIENT_CTX_CLOSING,    /* nothing that still comes is for a handler */
 } RHttpClientCtxState;
 
@@ -208,16 +211,24 @@ r_http_client_ctx_error (rpointer data, REvTCP * evtcp, RSocketStatus error)
 }
 
 static void r_http_client_ctx_next (RHttpClientCtx * ctx);
+static void r_http_client_ctx_timeout (rpointer data, REvLoop * loop);
+static rboolean r_http_client_ctx_recv_start (RHttpClientCtx * ctx);
 
 static void
 r_http_client_ctx_sent (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
   RHttpClientCtx * ctx = data;
   (void) buf;
-  (void) evtcp;
 
-  if (--ctx->unsent == 0 && ctx->state == R_HTTP_CLIENT_CTX_SENDING)
+  if (--ctx->unsent > 0)
+    return;
+  if (ctx->state == R_HTTP_CLIENT_CTX_SENDING) {
     r_http_client_ctx_next (ctx);
+  } else if (ctx->state == R_HTTP_CLIENT_CTX_LINGERING) {
+    r_socket_shutdown (r_ev_tcp_get_socket (evtcp), FALSE, TRUE);
+    r_ev_loop_add_callback_later (ctx->server->loop, &ctx->timer, R_HTTP_SERVER_LINGER_TIMEOUT,
+        r_http_client_ctx_timeout, ctx, NULL);
+  }
 }
 
 static rboolean
@@ -269,13 +280,56 @@ r_http_client_ctx_create_response_buffer (RHttpClientCtx * ctx, RHttpResponse * 
   return ret;
 }
 
+static rboolean
+r_http_client_ctx_send_response (RHttpClientCtx * ctx, RHttpResponse * res)
+{
+  RBuffer * buf;
+  rboolean ret;
+
+  if (res == NULL || (buf = r_http_client_ctx_create_response_buffer (ctx, res)) == NULL) {
+    R_LOG_WARNING ("%p: "R_EV_IO_FORMAT" unable to respond",
+        ctx->server, R_EV_IO_ARGS (ctx->evtcp));
+    return FALSE;
+  }
+
+  R_LOG_TRACE ("%p: Buffer %p on "R_EV_IO_FORMAT" [%s]",
+      ctx->server, buf, R_EV_IO_ARGS (ctx->evtcp), ctx->keepalive ? "keepalive" : "close");
+  R_LOG_BUF_DUMP (R_LOG_LEVEL_TRACE, buf);
+
+  /* With TLS the records go out through r_http_client_ctx_tls_out. */
+  if (ctx->tls != NULL)
+    ret = r_tls_server_send_appdata (ctx->tls, buf) && ctx->unsent > 0;
+  else
+    ret = r_http_client_ctx_send (ctx, buf);
+  r_buffer_unref (buf);
+
+  return ret;
+}
+
+/* The last response is on its way. The client may still be sending, though. To close
+ * with that unread resets the connection, which can take the response away from the
+ * client before it is read (RFC 9112 9.6). So take what comes and drop it, until the
+ * client closes or for a while. */
+static void
+r_http_client_ctx_linger (RHttpClientCtx * ctx)
+{
+  ctx->state = R_HTTP_CLIENT_CTX_LINGERING;
+  r_http_client_ctx_stop_timer (ctx);
+  if (ctx->inbuf != NULL) {
+    r_buffer_unref (ctx->inbuf);
+    ctx->inbuf = NULL;
+  }
+  if (ctx->tls != NULL)
+    r_tls_server_close (ctx->tls);
+  r_http_client_ctx_recv_start (ctx);   /* if it isn't on already */
+}
+
 static void
 r_http_client_ctx_response_ready (rpointer data, RHttpResponse * res,
     RHttpServer * server)
 {
   RHttpClientCtx * ctx = data;
-  RBuffer * buf;
-  rboolean sent;
+  (void) server;
 
   if (ctx->state == R_HTTP_CLIENT_CTX_CLOSING)
     return;
@@ -283,28 +337,12 @@ r_http_client_ctx_response_ready (rpointer data, RHttpResponse * res,
   if (res != NULL && r_http_response_has_header_of_value (res, "Connection", -1, "close", -1))
     ctx->keepalive = FALSE;
 
-  if (res == NULL || (buf = r_http_client_ctx_create_response_buffer (ctx, res)) == NULL) {
-    R_LOG_WARNING ("%p: "R_EV_IO_FORMAT" closing, unable to respond",
-        server, R_EV_IO_ARGS (ctx->evtcp));
+  if (!r_http_client_ctx_send_response (ctx, res))
     r_http_client_ctx_close (ctx);
-    return;
-  }
-
-  R_LOG_TRACE ("%p: Buffer %p on "R_EV_IO_FORMAT" [%s]",
-      server, buf, R_EV_IO_ARGS (ctx->evtcp), ctx->keepalive ? "keepalive" : "close");
-  R_LOG_BUF_DUMP (R_LOG_LEVEL_TRACE, buf);
-
-  /* With TLS the records go out through r_http_client_ctx_tls_out. */
-  if (ctx->tls != NULL)
-    sent = r_tls_server_send_appdata (ctx->tls, buf) && ctx->unsent > 0;
-  else
-    sent = r_http_client_ctx_send (ctx, buf);
-  r_buffer_unref (buf);
-
-  if (sent && ctx->keepalive)
+  else if (ctx->keepalive)
     ctx->state = R_HTTP_CLIENT_CTX_SENDING;
   else
-    r_http_client_ctx_close (ctx);      /* sends what is queued first */
+    r_http_client_ctx_linger (ctx);
 }
 
 /* Answer with an error of the server itself, and close: what the connection
@@ -313,17 +351,23 @@ static void
 r_http_client_ctx_refuse (RHttpClientCtx * ctx, RHttpStatus status)
 {
   RHttpResponse * res;
+  rboolean sent;
 
   R_LOG_DEBUG ("%p: "R_EV_IO_FORMAT" refused with %d",
       ctx->server, R_EV_IO_ARGS (ctx->evtcp), (int) status);
 
+  ctx->keepalive = FALSE;
   if ((res = r_http_response_new (ctx->req, status, NULL, NULL, NULL)) != NULL) {
     r_http_response_add_header (res, "Connection", -1, "close", -1);
     r_http_response_add_header (res, "Content-Length", -1, "0", -1);
   }
-  r_http_client_ctx_response_ready (ctx, res, ctx->server);
+  sent = r_http_client_ctx_send_response (ctx, res);
   if (res != NULL)
     r_http_response_unref (res);
+  if (sent)
+    r_http_client_ctx_linger (ctx);
+  else
+    r_http_client_ctx_close (ctx);
 }
 
 static void
@@ -333,7 +377,7 @@ r_http_client_ctx_timeout (rpointer data, REvLoop * loop)
   (void) loop;
 
   ctx->timer = NULL;
-  if (ctx->begun)
+  if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING && ctx->begun)
     r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_REQUEST_TIMEOUT);
   else
     r_http_client_ctx_close (ctx);
@@ -489,6 +533,9 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
     return;
   }
 
+  if (ctx->state == R_HTTP_CLIENT_CTX_LINGERING)
+    return;
+
   R_LOG_TRACE ("%p: Buffer %p on "R_EV_IO_FORMAT" (%"RSIZE_FMT")",
       ctx->server, buf, R_EV_IO_ARGS (evtcp), r_buffer_get_size (buf));
   R_LOG_BUF_DUMP (R_LOG_LEVEL_TRACE, buf);
@@ -507,6 +554,13 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
 
 static void r_http_client_ctx_tls_recv (rpointer data, RBuffer * buf, REvTCP * evtcp);
 
+static rboolean
+r_http_client_ctx_recv_start (RHttpClientCtx * ctx)
+{
+  return r_ev_tcp_recv_start (ctx->evtcp, NULL, ctx->tls != NULL ?
+      r_http_client_ctx_tls_recv : r_http_client_ctx_tcp_recv, ctx, NULL);
+}
+
 /* The response is sent: go on with what the client sent in the meantime, or wait for
  * more. That may be the end of the stream, as a client can close its side when it
  * has nothing more to send, and still wait for the response. */
@@ -518,8 +572,7 @@ r_http_client_ctx_next (RHttpClientCtx * ctx)
     r_http_client_ctx_parse (ctx);
 
   if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING) {
-    if (r_ev_tcp_recv_start (ctx->evtcp, NULL, ctx->tls != NULL ?
-          r_http_client_ctx_tls_recv : r_http_client_ctx_tcp_recv, ctx, NULL))
+    if (r_http_client_ctx_recv_start (ctx))
       r_http_client_ctx_wait (ctx);
     else
       r_http_client_ctx_close (ctx);
@@ -920,7 +973,8 @@ r_http_client_ctx_tls_error (rpointer data, RTLSAlertType alert, rpointer sessio
   (void) alert;
   (void) session;
 
-  r_http_client_ctx_close (ctx);
+  if (ctx->state != R_HTTP_CLIENT_CTX_LINGERING)
+    r_http_client_ctx_close (ctx);
 }
 
 static void
@@ -929,7 +983,8 @@ r_http_client_ctx_tls_closed (rpointer data, rpointer session)
   RHttpClientCtx * ctx = data;
   (void) session;
 
-  r_http_client_ctx_close (ctx);
+  if (ctx->state != R_HTTP_CLIENT_CTX_LINGERING)
+    r_http_client_ctx_close (ctx);
 }
 
 /* Mutual TLS: only fires when the client presents a certificate. Validate the
@@ -1020,6 +1075,9 @@ r_http_client_ctx_tls_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
     return;
   }
 
+  if (ctx->state == R_HTTP_CLIENT_CTX_LINGERING)
+    return;
+
   /* incoming_data synchronously fires out (handshake records) and appdata
    * (decrypted bytes -> parser), and may tear the connection down via the
    * error/closed callbacks; hold a reference so the ctx survives the chain. */
@@ -1043,7 +1101,7 @@ r_http_server_tcp_connection_ready_tls (rpointer data,
       (server->vhosts == NULL ||
           r_tls_server_set_server_name_cb (ctx->tls, r_http_client_ctx_tls_sni) == R_TLS_ERROR_OK) &&
       r_tls_server_start (ctx->tls, server->loop, server->prng) == R_TLS_ERROR_OK &&
-      r_ev_tcp_recv_start (newtcp, NULL, r_http_client_ctx_tls_recv, ctx, NULL)) {
+      r_http_client_ctx_recv_start (ctx)) {
     R_LOG_TRACE ("%p: New TLS connection "R_EV_IO_FORMAT" on "R_EV_IO_FORMAT,
         server, R_EV_IO_ARGS (newtcp), R_EV_IO_ARGS (listening));
     r_ptr_array_add (server->clients, ctx, r_ref_unref);
@@ -1069,7 +1127,7 @@ r_http_server_tcp_connection_ready (rpointer data,
     R_LOG_TRACE ("%p: New connection "R_EV_IO_FORMAT" on "R_EV_IO_FORMAT,
         server, R_EV_IO_ARGS (newtcp), R_EV_IO_ARGS (listening));
 
-    if (r_ev_tcp_recv_start (newtcp, NULL, r_http_client_ctx_tcp_recv, ctx, NULL)) {
+    if (r_http_client_ctx_recv_start (ctx)) {
       /* Transfer the context's reference to the clients array; the recv
        * callback borrows it. Keeping a second ref here would leak the ctx
        * (and thus never close the accepted socket) once it leaves the array. */
