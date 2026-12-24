@@ -64,6 +64,16 @@ struct RHttpServer {
   RHttpServerHandlerCtx * cur;
 };
 
+/* One request at a time: what comes after it is parsed, and read from the socket,
+ * when its response is sent. That keeps the responses in the order of the requests,
+ * and what a connection holds small. */
+typedef enum {
+  R_HTTP_CLIENT_CTX_RECEIVING,  /* a request, or the rest of it, has to come */
+  R_HTTP_CLIENT_CTX_HANDLING,   /* the request is with its handler */
+  R_HTTP_CLIENT_CTX_SENDING,    /* the response is on its way */
+  R_HTTP_CLIENT_CTX_CLOSING,    /* nothing that still comes is for a handler */
+} RHttpClientCtxState;
+
 typedef struct {
   RRef ref;
   RHttpServer * server;
@@ -72,13 +82,14 @@ typedef struct {
   RTLSServer * tls;     /* per-connection TLS engine; NULL for plaintext */
   RHttpVhost * vhost;   /* SNI-selected vhost for this connection, or NULL */
 
-  RHttpRequest * req;
+  RHttpClientCtxState state;
+  RHttpRequest * req;   /* waits for its body */
   RHttpBodyParseType bodytype;
   rssize bodysize;
   RBuffer * inbuf;
+  ruint unsent;         /* buffers on their way to the socket */
 
   rboolean keepalive;
-  rboolean closing;     /* nothing that still comes is for a handler */
 } RHttpClientCtx;
 
 #define R_LOG_CAT_DEFAULT &httpsrvcat
@@ -146,8 +157,14 @@ r_http_client_ctx_closed (rpointer data, REvIO * evio)
 static void
 r_http_client_ctx_close (RHttpClientCtx * ctx)
 {
+  if (ctx->state == R_HTTP_CLIENT_CTX_CLOSING)
+    return;
+  ctx->state = R_HTTP_CLIENT_CTX_CLOSING;
+
   R_LOG_INFO ("%p: "R_EV_IO_FORMAT, ctx->server, R_EV_IO_ARGS (ctx->evtcp));
 
+  if (ctx->tls != NULL)
+    r_tls_server_close (ctx->tls);
   r_ev_tcp_close (ctx->evtcp, r_http_client_ctx_closed, r_ref_ref (ctx), r_ref_unref);
 }
 
@@ -164,29 +181,50 @@ r_http_client_ctx_error (rpointer data, REvTCP * evtcp, RSocketStatus error)
   r_http_client_ctx_close (ctx);
 }
 
+static void r_http_client_ctx_next (RHttpClientCtx * ctx);
+
 static void
-r_http_client_ctx_response_sent (rpointer data, RBuffer * buf, REvTCP * evtcp)
+r_http_client_ctx_sent (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
   RHttpClientCtx * ctx = data;
   (void) buf;
+  (void) evtcp;
 
-  R_LOG_TRACE ("%p: response sent "R_EV_IO_FORMAT" closing",
-      ctx->server, R_EV_IO_ARGS (evtcp));
-  r_http_client_ctx_close (ctx);
+  if (--ctx->unsent == 0 && ctx->state == R_HTTP_CLIENT_CTX_SENDING)
+    r_http_client_ctx_next (ctx);
+}
+
+static rboolean
+r_http_client_ctx_send (RHttpClientCtx * ctx, RBuffer * buf)
+{
+  if (!r_ev_tcp_send (ctx->evtcp, buf, r_http_client_ctx_sent, r_ref_ref (ctx), r_ref_unref)) {
+    r_ref_unref (ctx);
+    return FALSE;
+  }
+
+  ctx->unsent++;
+  return TRUE;
 }
 
 static void
-r_http_client_ctx_tcp_response_ready (rpointer data, RHttpResponse * res,
+r_http_client_ctx_response_ready (rpointer data, RHttpResponse * res,
     RHttpServer * server)
 {
   RHttpClientCtx * ctx = data;
   RBuffer * buf;
+  rboolean sent;
+
+  if (ctx->state == R_HTTP_CLIENT_CTX_CLOSING)
+    return;
+
+  if (res != NULL && r_http_response_has_header_of_value (res, "Connection", -1, "close", -1))
+    ctx->keepalive = FALSE;
 
   /* A response on a kept-alive connection must be self-delimiting or the client
    * cannot tell where it ends (it would wait for a close that never comes).
    * Frame any response that is neither chunked nor already length-delimited --
-   * notably the bodyless auto-error responses built above. */
-  if (ctx->keepalive &&
+   * notably the bodyless 404 and 500 of the server itself. */
+  if (res != NULL && ctx->keepalive &&
       !r_http_response_has_header (res, "Content-Length", -1) &&
       !r_http_response_has_header (res, "Transfer-Encoding", -1)) {
     RBuffer * body = r_http_response_get_body_buffer (res);
@@ -198,52 +236,28 @@ r_http_client_ctx_tcp_response_ready (rpointer data, RHttpResponse * res,
       r_buffer_unref (body);
   }
 
-  if ((buf = r_http_response_get_buffer (res)) != NULL) {
-    R_LOG_TRACE ("%p: Buffer %p on "R_EV_IO_FORMAT" [%s]",
-        server, buf, R_EV_IO_ARGS (ctx->evtcp), ctx->keepalive ? "keepalive" : "close");
-    R_LOG_BUF_DUMP (R_LOG_LEVEL_TRACE, buf);
-
-    if (ctx->tls != NULL) {
-      /* send_appdata flushes encrypted records via the out callback. On close,
-       * the queued response + close_notify drain through r_ev_tcp_close's
-       * graceful flush before the FIN. This runs from the deferred handler
-       * callback, not the recv chain, so closing here is safe. */
-      r_tls_server_send_appdata (ctx->tls, buf);
-      if (!ctx->keepalive) {
-        r_tls_server_close (ctx->tls);
-        r_http_client_ctx_close (ctx);
-      }
-    } else if (!ctx->keepalive) {
-      if (!r_ev_tcp_send (ctx->evtcp, buf, r_http_client_ctx_response_sent,
-            r_ref_ref (ctx), r_ref_unref)) {
-        /* The client has left already. */
-        r_http_client_ctx_close (ctx);
-        r_ref_unref (ctx);
-      }
-    } else if (!r_ev_tcp_send_and_forget (ctx->evtcp, buf)) {
-      r_http_client_ctx_close (ctx);
-    }
-    r_buffer_unref (buf);
-  }
-}
-
-static rboolean
-r_http_client_ctx_process (RHttpClientCtx * ctx)
-{
-  RSocketAddress * addr = r_ev_tcp_get_remote_address (ctx->evtcp);
-  RCryptoCert * peer = ctx->tls != NULL ? r_tls_server_get_peer_cert (ctx->tls) : NULL;
-  rboolean ret;
-
-  if ((ret = r_http_server_process_request_full (ctx->server, ctx->req, addr,
-      peer, r_http_client_ctx_tcp_response_ready, r_ref_ref (ctx), r_ref_unref))) {
-    r_http_request_unref (ctx->req);
-    ctx->req = NULL;
+  if (res == NULL || (buf = r_http_response_get_buffer (res)) == NULL) {
+    R_LOG_WARNING ("%p: "R_EV_IO_FORMAT" closing, unable to respond",
+        server, R_EV_IO_ARGS (ctx->evtcp));
+    r_http_client_ctx_close (ctx);
+    return;
   }
 
-  if (addr != NULL)
-    r_socket_address_unref (addr);
+  R_LOG_TRACE ("%p: Buffer %p on "R_EV_IO_FORMAT" [%s]",
+      server, buf, R_EV_IO_ARGS (ctx->evtcp), ctx->keepalive ? "keepalive" : "close");
+  R_LOG_BUF_DUMP (R_LOG_LEVEL_TRACE, buf);
 
-  return ret;
+  /* With TLS the records go out through r_http_client_ctx_tls_out. */
+  if (ctx->tls != NULL)
+    sent = r_tls_server_send_appdata (ctx->tls, buf) && ctx->unsent > 0;
+  else
+    sent = r_http_client_ctx_send (ctx, buf);
+  r_buffer_unref (buf);
+
+  if (sent && ctx->keepalive)
+    ctx->state = R_HTTP_CLIENT_CTX_SENDING;
+  else
+    r_http_client_ctx_close (ctx);      /* sends what is queued first */
 }
 
 /* Answer with an error of the server itself, and close: what the connection
@@ -256,126 +270,149 @@ r_http_client_ctx_refuse (RHttpClientCtx * ctx, RHttpStatus status)
   R_LOG_DEBUG ("%p: "R_EV_IO_FORMAT" refused with %d",
       ctx->server, R_EV_IO_ARGS (ctx->evtcp), (int) status);
 
-  ctx->keepalive = FALSE;
-  ctx->closing = TRUE;
   if ((res = r_http_response_new (ctx->req, status, NULL, NULL, NULL)) != NULL) {
     r_http_response_add_header (res, "Connection", -1, "close", -1);
     r_http_response_add_header (res, "Content-Length", -1, "0", -1);
-    r_http_client_ctx_tcp_response_ready (ctx, res, ctx->server);
-    r_http_response_unref (res);
-  } else {
-    r_http_client_ctx_close (ctx);
   }
+  r_http_client_ctx_response_ready (ctx, res, ctx->server);
+  if (res != NULL)
+    r_http_response_unref (res);
+}
+
+/* Hand the request to its handler. */
+static void
+r_http_client_ctx_process (RHttpClientCtx * ctx)
+{
+  RSocketAddress * addr = r_ev_tcp_get_remote_address (ctx->evtcp);
+  RCryptoCert * peer = ctx->tls != NULL ? r_tls_server_get_peer_cert (ctx->tls) : NULL;
+
+  ctx->state = R_HTTP_CLIENT_CTX_HANDLING;
+  r_ev_tcp_recv_stop (ctx->evtcp);
+
+  if (!r_http_server_process_request_full (ctx->server, ctx->req, addr,
+      peer, r_http_client_ctx_response_ready, r_ref_ref (ctx), r_ref_unref)) {
+    r_ref_unref (ctx);
+    r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+  }
+  r_http_request_unref (ctx->req);
+  ctx->req = NULL;
+
+  if (addr != NULL)
+    r_socket_address_unref (addr);
+}
+
+/* Take a request off what was received, and hand it over if all of it is there. */
+static void
+r_http_client_ctx_parse (RHttpClientCtx * ctx)
+{
+  if (ctx->req == NULL) {
+    RBuffer * rest = NULL;
+    RHttpError err;
+
+    if ((ctx->req = r_http_request_new_from_buffer (ctx->inbuf, &err, &rest)) == NULL) {
+      if (rest != NULL)         /* another reference to inbuf */
+        r_buffer_unref (rest);
+
+      if (err != R_HTTP_BUF_TOO_SMALL) {
+        R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" request not parsed. err: %d",
+            ctx->server, R_EV_IO_ARGS (ctx->evtcp), (int)err);
+        r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_BAD_REQUEST);
+      } else if (r_buffer_get_size (ctx->inbuf) > (64 * 1024)) {
+        /* Cap the unparsed request-header bytes so a client that never
+         * sends the terminating CRLFCRLF can't grow inbuf without bound. */
+        r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE);
+      }
+      return;
+    }
+
+    r_buffer_unref (ctx->inbuf);
+    ctx->inbuf = rest;
+    ctx->bodysize = r_http_request_calc_body_size (ctx->req, &ctx->bodytype);
+    /* Persistent unless the request says otherwise: explicit close closes,
+     * explicit keep-alive persists, and HTTP/1.1 persists by default. */
+    ctx->keepalive = r_http_request_is_keepalive (ctx->req);
+
+    R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" request created %p [%s] waiting for body size %"RSSIZE_FMT,
+        ctx->server, R_EV_IO_ARGS (ctx->evtcp), ctx->req, ctx->keepalive ? "keepalive" : "close", ctx->bodysize);
+  }
+
+  if (ctx->bodysize < 0) {
+    /* Reading a chunked body isn't implemented; with any other framing that
+     * has no size, the body would be taken for the next request. */
+    r_http_client_ctx_refuse (ctx, ctx->bodytype == R_HTTP_BODY_PARSE_CHUNKED ?
+        R_HTTP_STATUS_NOT_IMPLEMENTED : R_HTTP_STATUS_BAD_REQUEST);
+    return;
+  }
+
+  if (ctx->bodysize > 0) {
+    rsize cur = ctx->inbuf != NULL ? r_buffer_get_size (ctx->inbuf) : 0;
+    RBuffer * body, * rest;
+
+    if (cur < (rsize) ctx->bodysize)
+      return;
+    if (cur == (rsize) ctx->bodysize) {
+      body = ctx->inbuf;
+      rest = NULL;
+    } else {
+      body = r_buffer_view (ctx->inbuf, 0, ctx->bodysize);
+      rest = r_buffer_view (ctx->inbuf, (rsize) ctx->bodysize, -1);
+      r_buffer_unref (ctx->inbuf);
+    }
+    ctx->inbuf = rest;
+    r_http_request_set_body_buffer (ctx->req, body);
+    r_buffer_unref (body);
+  }
+
+  r_http_client_ctx_process (ctx);
 }
 
 static void
 r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
   RHttpClientCtx * ctx = data;
-  RHttpError err;
 
-  if (ctx->closing)
+  if (ctx->state == R_HTTP_CLIENT_CTX_CLOSING)
     return;
 
-  if (buf != NULL) {
-    R_LOG_TRACE ("%p: Buffer %p on "R_EV_IO_FORMAT" (%"RSIZE_FMT")",
-        ctx->server, buf, R_EV_IO_ARGS (evtcp), r_buffer_get_size (buf));
-    R_LOG_BUF_DUMP (R_LOG_LEVEL_TRACE, buf);
-
-    if (ctx->inbuf == NULL)
-      ctx->inbuf = r_buffer_ref (buf);
-    else
-      r_buffer_append_mem_from_buffer (ctx->inbuf, buf);
-  } else {
-    /* FIXME */
-    ctx->keepalive = FALSE;
-
-    if (ctx->req != NULL) {
-      r_http_client_ctx_process (ctx);
-    } else {
-      R_LOG_INFO ("%p: "R_EV_IO_FORMAT" closing, but nothing parsed",
-          ctx->server, R_EV_IO_ARGS (evtcp));
-      r_http_client_ctx_close (ctx);
-    }
-
+  if (buf == NULL) {
+    /* What there is of a request isn't one: a handler can't tell that the body
+     * was cut off. */
+    R_LOG_INFO ("%p: "R_EV_IO_FORMAT" closed by the client%s", ctx->server,
+        R_EV_IO_ARGS (evtcp), ctx->req != NULL || ctx->inbuf != NULL ? " within a request" : "");
+    r_http_client_ctx_close (ctx);
     return;
   }
 
-  do {
-    /* Process request-line and headers */
-    if (ctx->req == NULL) {
-      buf = NULL;
-      if ((ctx->req = r_http_request_new_from_buffer (ctx->inbuf, &err, &buf)) != NULL) {
-        ctx->bodysize = r_http_request_calc_body_size (ctx->req, &ctx->bodytype);
-        /* Persistent unless the request says otherwise: explicit close closes,
-         * explicit keep-alive persists, and HTTP/1.1 persists by default. */
-        ctx->keepalive = r_http_request_is_keepalive (ctx->req);
+  R_LOG_TRACE ("%p: Buffer %p on "R_EV_IO_FORMAT" (%"RSIZE_FMT")",
+      ctx->server, buf, R_EV_IO_ARGS (evtcp), r_buffer_get_size (buf));
+  R_LOG_BUF_DUMP (R_LOG_LEVEL_TRACE, buf);
 
-        R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" request created %p [%s] waiting for body size %"RSSIZE_FMT,
-            ctx->server, R_EV_IO_ARGS (evtcp), ctx->req, ctx->keepalive ? "keepalive" : "close", ctx->bodysize);
-      } else if (err == R_HTTP_BUF_TOO_SMALL) {
-        /* Cap the unparsed request-header bytes so a client that never
-         * sends the terminating CRLFCRLF can't grow inbuf without bound. */
-        if (r_buffer_get_size (ctx->inbuf) > (64 * 1024)) {
-          r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE);
-          /* On R_HTTP_BUF_TOO_SMALL the parser handed back a ref to the
-           * pending data in buf; release it (the normal path below does
-           * this via ctx->inbuf = buf). */
-          if (buf != NULL)
-            r_buffer_unref (buf);
-          return;
-        }
-        R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" waiting for more data (%"RSIZE_FMT")",
-            ctx->server, R_EV_IO_ARGS (evtcp), r_buffer_get_size (ctx->inbuf));
-      } else {
-        R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" request not parsed. err: %d",
-            ctx->server, R_EV_IO_ARGS (evtcp), (int)err);
-        r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_BAD_REQUEST);
-      }
+  if (ctx->inbuf == NULL)
+    ctx->inbuf = r_buffer_ref (buf);
+  else
+    r_buffer_append_mem_from_buffer (ctx->inbuf, buf);
 
-      if (buf != NULL) {
-        R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" data buffered: %"RSIZE_FMT,
-            ctx->server, R_EV_IO_ARGS (evtcp), r_buffer_get_size (buf));
-      }
-      r_buffer_unref (ctx->inbuf);
-      ctx->inbuf = buf;
+  /* One buffer from the socket can hold several TLS records. */
+  if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING)
+    r_http_client_ctx_parse (ctx);
+}
 
-      if (ctx->req == NULL)
-        break;
-    }
+static void r_http_client_ctx_tls_recv (rpointer data, RBuffer * buf, REvTCP * evtcp);
 
-    /* Process body */
-    if (ctx->bodysize == 0) {
-      r_http_client_ctx_process (ctx);
-    } else if (ctx->bodysize > 0) {
-      if (ctx->inbuf != NULL) {
-        rsize cur = r_buffer_get_size (ctx->inbuf);
+/* The response is sent: go on with what the client sent in the meantime, or wait for
+ * more. That may be the end of the stream, as a client can close its side when it
+ * has nothing more to send, and still wait for the response. */
+static void
+r_http_client_ctx_next (RHttpClientCtx * ctx)
+{
+  ctx->state = R_HTTP_CLIENT_CTX_RECEIVING;
+  if (ctx->inbuf != NULL)
+    r_http_client_ctx_parse (ctx);
 
-        if (cur < (rsize)ctx->bodysize) {
-          return;
-        } else if (cur == (rsize)ctx->bodysize) {
-          r_http_request_set_body_buffer (ctx->req, ctx->inbuf);
-          r_buffer_unref (ctx->inbuf);
-          ctx->inbuf = NULL;
-        } else if (cur > (rsize)ctx->bodysize) {
-          RBuffer * body = r_buffer_view (ctx->inbuf, 0, (rsize)ctx->bodysize);
-          RBuffer * rest = r_buffer_view (ctx->inbuf, (rsize)ctx->bodysize, -1);
-          r_http_request_set_body_buffer (ctx->req, body);
-          r_buffer_unref (body);
-          r_buffer_unref (ctx->inbuf);
-          ctx->inbuf = rest;
-        }
-
-        r_http_client_ctx_process (ctx);
-      }
-    } else {
-      /* Reading a chunked body isn't implemented; with any other framing that
-       * has no size, the body would be taken for the next request. */
-      r_http_client_ctx_refuse (ctx, ctx->bodytype == R_HTTP_BODY_PARSE_CHUNKED ?
-          R_HTTP_STATUS_NOT_IMPLEMENTED : R_HTTP_STATUS_BAD_REQUEST);
-      return;
-    }
-  } while (ctx->req == NULL && ctx->inbuf != NULL);
+  if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING &&
+      !r_ev_tcp_recv_start (ctx->evtcp, NULL, ctx->tls != NULL ?
+          r_http_client_ctx_tls_recv : r_http_client_ctx_tcp_recv, ctx, NULL))
+    r_http_client_ctx_close (ctx);
 }
 
 
@@ -707,7 +744,7 @@ r_http_client_ctx_tls_out (rpointer data, RBuffer * buf, rpointer session)
   (void) session;
 
   /* Borrowed buffer: the send path queues its own reference. */
-  r_ev_tcp_send_and_forget (ctx->evtcp, buf);
+  r_http_client_ctx_send (ctx, buf);
   return TRUE;
 }
 
@@ -1119,6 +1156,7 @@ r_http_server_close_client_ctx (rpointer data, rpointer user)
   RHttpServerStopCtx * ctx = user;
   R_LOG_DEBUG ("%p: Force close client socket "R_EV_IO_FORMAT,
       ctx->server, R_EV_IO_ARGS (cli->evtcp));
+  cli->state = R_HTTP_CLIENT_CTX_CLOSING;
   /* Close only; the array removal (and the context's last unref) is done by
    * the r_ptr_array_remove_all_full walk that invoked this. Calling
    * r_http_client_ctx_close here would remove the entry mid-walk and drop the

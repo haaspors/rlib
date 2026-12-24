@@ -355,6 +355,7 @@ typedef struct {
   rboolean got_response;
   rboolean eos;
   RTLSVersion start;         /* what it offers, 1.2 if not set */
+  const rchar * req;         /* what it sends, a GET if not set */
 } RTestTLSClient;
 
 static const RTLSVersion r_test_https_versions[] = {
@@ -374,18 +375,16 @@ r_test_tls_client_out (rpointer data, RBuffer * buf, rpointer session)
 static void
 r_test_tls_client_hs_done (rpointer data, rpointer session)
 {
-  static const rchar req[] =
-      "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
   RTestTLSClient * c = data;
+  const rchar * req = c->req != NULL ? c->req :
+      "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
   RBuffer * buf;
   (void) session;
 
   c->version = r_tls_client_get_version (c->tls);
   c->cipher = r_tls_client_get_cipher_suite (c->tls);
 
-  r_assert_cmpptr ((buf = r_buffer_new_wrapped (R_MEM_FLAG_NONE,
-          (rpointer) req, sizeof (req) - 1, sizeof (req) - 1, 0, NULL, NULL)),
-      !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (req, r_strlen (req))), !=, NULL);
   r_tls_client_send_appdata (c->tls, buf);
   r_buffer_unref (buf);
 }
@@ -443,7 +442,7 @@ RTEST (rhttpserver, https_get, RTEST_FAST | RTEST_SYSTEM)
   RCryptoCert * cert;
   RCryptoKey * pk;
   RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
-      FALSE, FALSE, R_TLS_VERSION_UNKNOWN };
+      FALSE, FALSE, R_TLS_VERSION_UNKNOWN, NULL };
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
@@ -625,7 +624,7 @@ r_test_mtls_run (RTLSVersion version, RTLSClientCertMode mode, rboolean configur
   RSocketAddress * addr;
   RTestMtls m = { NULL, FALSE };
   RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
-      FALSE, FALSE, R_TLS_VERSION_UNKNOWN };
+      FALSE, FALSE, R_TLS_VERSION_UNKNOWN, NULL };
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
@@ -820,7 +819,7 @@ r_test_vhost_run (RTLSVersion version, RTLSClientCertMode server_mode, const rch
   RSocketAddress * addr;
   RTestMtls m = { NULL, FALSE };
   RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
-      FALSE, FALSE, R_TLS_VERSION_UNKNOWN };
+      FALSE, FALSE, R_TLS_VERSION_UNKNOWN, NULL };
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
@@ -1031,7 +1030,7 @@ RTEST (rhttpserver, vhost_cipher_suites, RTEST_FAST | RTEST_SYSTEM)
   RCryptoCert * cert;
   RCryptoKey * pk;
   RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
-      FALSE, FALSE, R_TLS_VERSION_UNKNOWN };
+      FALSE, FALSE, R_TLS_VERSION_UNKNOWN, NULL };
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
@@ -1231,11 +1230,21 @@ r_test_http_large_handler (rpointer data, RHttpRequest * req, RSocketAddress * a
   return res;
 }
 
-/* The connection is being closed, but the client doesn't read what comes before that.
- * Several responses, as a system may take a single one whatever its size. */
-RTEST (rhttpserver, stop_with_stalled_client, RTEST_FAST | RTEST_SYSTEM)
+static const struct {
+  const rchar * request;
+  ruint count;
+  rsize open;       /* connections that are certainly there at the end */
+} r_test_http_stalled[] = {
+  /* Several responses, as a system may take a single one whatever its size. */
+  { "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", 8, 1 },
+  /* The connection is being closed after what the client doesn't read. */
+  { "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", 1, 0 },
+};
+
+/* A client that doesn't read its response can't hold up a stop. */
+RTEST_LOOP (rhttpserver, stop_with_stalled_client, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_stalled))
 {
-  static const rchar req[] = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+  const rchar * req = r_test_http_stalled[__i].request;
   REvLoop * loop;
   RHttpServer * srv;
   RSocketAddress * addr;
@@ -1256,21 +1265,18 @@ RTEST (rhttpserver, stop_with_stalled_client, RTEST_FAST | RTEST_SYSTEM)
           R_SOCKET_PROTOCOL_TCP)), !=, NULL);
   r_socket_set_blocking (s, TRUE);
   r_assert_cmpint (r_socket_connect (s, addr), ==, R_SOCKET_OK);
-  for (i = 0; i < 8; i++)
-    r_assert_cmpint (r_socket_send (s, (const ruint8 *) req, sizeof (req) - 1, &n), ==, R_SOCKET_OK);
+  for (i = 0; i < r_test_http_stalled[__i].count; i++)
+    r_assert_cmpint (r_socket_send (s, (const ruint8 *) req, r_strlen (req), &n), ==, R_SOCKET_OK);
   r_socket_set_blocking (s, FALSE);
   do
     r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
   while (r_socket_receive (s, &b, 1, &n) == R_SOCKET_WOULD_BLOCK);
-
-  /* The server closes when it sees that nothing more comes. */
-  r_assert (r_socket_shutdown (s, FALSE, TRUE) == R_SOCKET_OK);
   for (i = 0; i < 20; i++) {
     r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
     r_thread_usleep (R_USEC_PER_SEC / 1000);
   }
 
-  r_assert_cmpuint (r_http_server_stop (srv, NULL, NULL, NULL), ==, 1);
+  r_assert_cmpuint (r_http_server_stop (srv, NULL, NULL, NULL), >=, r_test_http_stalled[__i].open);
   r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
 
   r_socket_close (s);
@@ -1493,5 +1499,177 @@ RTEST_F (rhttpserverconn, reset_during_response, RTEST_FAST | RTEST_SYSTEM)
   /* The connection has a reference to the server. */
   while (r_ref_refcount (fixture->srv) > 1)
     r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+}
+RTEST_END;
+
+static RHttpResponse *
+r_test_http_closing_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
+    RHttpServer * server)
+{
+  RHttpResponse * res = r_test_http_conn_handler (data, req, addr, server);
+
+  r_http_response_add_header (res, "Connection", -1, "close", -1);
+  r_http_response_add_header (res, "Content-Length", -1, "8", -1);
+  return res;
+}
+
+static const struct {
+  const rchar * requests;
+  const rchar * handled;
+  const rchar * statuses;
+  const rchar * bodies;     /* the answers without their headers */
+} r_test_http_sequences[] = {
+  { "GET /a HTTP/1.1\r\nHost: x\r\n\r\n", "/a:;", "200,", "/a" },
+  /* In the order that they came in */
+  { "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
+    "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nxyz"
+    "GET /c HTTP/1.1\r\nHost: x\r\n\r\n",
+    "/a:;/b:xyz;/c:;", "200,200,200,", "/a/b/c" },
+  /* The last word of the client, and of the handler */
+  { "GET /a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+    "GET /b HTTP/1.1\r\nHost: x\r\n\r\n",
+    "/a:;", "200,", "/a" },
+  { "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
+    "GET /b HTTP/1.0\r\nHost: x\r\n\r\n"
+    "GET /c HTTP/1.1\r\nHost: x\r\n\r\n",
+    "/a:;/b:;", "200,200,", "/a/b" },
+  { "GET /closing HTTP/1.1\r\nHost: x\r\n\r\n"
+    "GET /b HTTP/1.1\r\nHost: x\r\n\r\n",
+    "/closing:;", "200,", "/closing" },
+  /* Wrong after what isn't */
+  { "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
+    "GET /b\r\n\r\n"
+    "GET /c HTTP/1.1\r\nHost: x\r\n\r\n",
+    "/a:;", "200,400,", "/a" },
+  /* Cut off */
+  { "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
+    "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nxyz",
+    "/a:;", "200,", "/a" },
+  { "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n", "", "", "" },
+  { "GET /a HTTP/1.1\r\nHost: x\r\n", "", "", "" },
+  { "", "", "", "" },
+};
+
+/* The client closes its side after the requests, and still gets the answers. */
+RTEST_LOOP_F (rhttpserverconn, sequence, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_sequences))
+{
+  rchar bodies[64];
+  const rchar * p = fixture->answer;
+  rssize idx;
+  rsize len = 0;
+
+  r_assert (r_http_server_set_handler (fixture->srv, "/closing", -1, r_test_http_closing_handler, fixture, NULL));
+  if (r_test_http_sequences[__i].requests[0] != 0)
+    r_test_http_conn_send (fixture, r_test_http_sequences[__i].requests);
+  r_assert_cmpint (r_socket_shutdown (fixture->s, FALSE, TRUE), ==, R_SOCKET_OK);
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_test_http_conn_assert (fixture, r_test_http_sequences[__i].handled, r_test_http_sequences[__i].statuses);
+  bodies[0] = 0;
+  while ((idx = r_str_idx_of_str (p, -1, "\r\n\r\n", -1)) >= 0) {
+    p += idx + 4;
+    if ((idx = r_str_idx_of_str (p, -1, "HTTP/", -1)) < 0)
+      idx = r_strlen (p);
+    len += r_snprintf (bodies + len, sizeof (bodies) - len, "%.*s", (int) idx, p);
+  }
+  r_assert_cmpstr (bodies, ==, r_test_http_sequences[__i].bodies);
+}
+RTEST_END;
+
+/* The connection stays, and it doesn't matter how the bytes are split up. */
+RTEST_F (rhttpserverconn, in_pieces, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const rchar req[] =
+    "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nxyz"
+    "GET /b HTTP/1.1\r\nHost: x\r\n\r\n";
+  rchar piece[2] = { 0, 0 };
+  rsize i;
+
+  for (i = 0; i < sizeof (req) - 1; i++) {
+    piece[0] = req[i];
+    r_test_http_conn_send (fixture, piece);
+    r_test_http_conn_step (fixture);
+  }
+  while (r_strcmp (fixture->handled, "/a:xyz;/b:;") != 0 ||
+      r_str_idx_of_str (fixture->answer, -1, "\r\n\r\n/b", -1) < 0)
+    r_test_http_conn_step (fixture);
+
+  r_test_http_conn_assert (fixture, "/a:xyz;/b:;", "200,200,");
+  r_assert (!fixture->eos);
+}
+RTEST_END;
+
+static const struct {
+  const rchar * requests;
+  const rchar * handled;
+  const rchar * end;        /* of what comes back */
+} r_test_https_sequences[] = {
+  { "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
+    "POST /b HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 3\r\n\r\nxyz"
+    "GET /c HTTP/1.1\r\nHost: x\r\n\r\n",
+    "/a:;/b:xyz;", "/b" },
+  { "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
+    "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: x\r\n\r\n"
+    "GET /c HTTP/1.1\r\nHost: x\r\n\r\n",
+    "/a:;", "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n" },
+};
+
+static RHttpServer *
+r_test_https_server_new (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f, RSocketAddress ** addr)
+{
+  RHttpServer * ret;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((ret = r_http_server_new (f->loop)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_assert (r_http_server_set_handler (ret, "/", -1, r_test_http_conn_handler, f, NULL));
+  r_assert_cmpptr ((*addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_http_server_add_tls_listen_addr (ret, *addr, cert, pk));
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_socket_address_unref (*addr);
+  r_assert_cmpptr ((*addr = r_http_server_get_local_address (ret)), !=, NULL);
+  return ret;
+}
+
+RTEST_LOOP_F (rhttpserverconn, https_sequence, RTEST_FAST | RTEST_SYSTEM, 0,
+    R_N_ELEMENTS (r_test_https_sequences) * R_N_ELEMENTS (r_test_https_versions))
+{
+  rsize i = __i / R_N_ELEMENTS (r_test_https_versions);
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
+      FALSE, FALSE, r_test_https_versions[__i % R_N_ELEMENTS (r_test_https_versions)], NULL };
+  rsize size, end = r_strlen (r_test_https_sequences[i].end);
+
+  r_assert_cmpptr ((srv = r_test_https_server_new (fixture, &addr)), !=, NULL);
+
+  c.loop = fixture->loop;
+  c.req = r_test_https_sequences[i].requests;
+  r_assert_cmpptr ((c.prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((c.resp = r_buffer_new ()), !=, NULL);
+  r_assert_cmpptr ((c.tls = r_tls_client_new (&g_test_tls_client_cbs, &c, NULL)), !=, NULL);
+  r_assert_cmpptr ((c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, fixture->loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (c.tcp, addr, r_test_tls_client_connected, &c, NULL), >=, R_SOCKET_OK);
+  while (!c.eos)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+
+  r_assert_cmpstr (fixture->handled, ==, r_test_https_sequences[i].handled);
+  r_assert (c.got_response);
+  r_assert_cmpuint ((size = r_buffer_get_size (c.resp)), >, end);
+  r_assert_cmpint (r_buffer_memcmp (c.resp, size - end, r_test_https_sequences[i].end, end), ==, 0);
+
+  r_ev_tcp_close (c.tcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (c.tcp);
+  r_tls_client_unref (c.tls);
+  r_buffer_unref (c.resp);
+  r_prng_unref (c.prng);
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_http_server_unref (srv);
+  r_socket_address_unref (addr);
 }
 RTEST_END;

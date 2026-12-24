@@ -58,6 +58,22 @@
  * require a client certificate (mutual TLS) via
  * @ref r_http_server_set_client_cert_mode.
  *
+ * A connection handles one request at a time: the next one is taken up when the
+ * response is sent, so that responses keep the order of the requests. After a
+ * request or a response with @c Connection: @c close nothing more is handled. A
+ * client may close its side once it has sent its requests, and still gets the
+ * responses. With HTTPS that goes for the TCP connection, not for the TLS session:
+ * a @c close_notify ends that in both directions.
+ *
+ * A handler sees only complete requests. The server answers these itself, and
+ * closes the connection as it can't tell where the next request begins:
+ *
+ * | Status | Request |
+ * | ------ | ------- |
+ * | 400    | Malformed, or without a clear end (RFC 9112 6.3) |
+ * | 431    | Header fields of more than 64 KiB |
+ * | 501    | @c Transfer-Encoding: @c chunked, which isn't implemented |
+ *
  * Built on the @ref r_http_proto wire codec.
  *
  * @{
