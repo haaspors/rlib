@@ -68,7 +68,7 @@ typedef enum {
   R_HTTP_ENCODE_ERROR,    /**< Not used. */
   R_HTTP_MISSING_HOST,    /**< A request of HTTP/1.1 without a host. */
   R_HTTP_BAD_DATA,        /**< Not used. */
-  R_HTTP_NOT_SUPPORTED,   /**< Not used. */
+  R_HTTP_NOT_SUPPORTED,   /**< The message is of another major version than HTTP/1. */
   R_HTTP_COMPLETE,        /**< Not used. */
 } RHttpError;
 
@@ -273,7 +273,9 @@ R_API RHttpRequest * r_http_request_new_with_uri (RHttpMethod method,
  * @param err       Optional out-pointer for the reason of a failure:
  *                  @ref R_HTTP_BUF_TOO_SMALL when more bytes are needed,
  *                  @ref R_HTTP_MISSING_HOST without a @c Host or with an empty
- *                  one, @ref R_HTTP_INVALID_URI for a target that isn't one.
+ *                  one, @ref R_HTTP_INVALID_URI for a target that isn't one,
+ *                  @ref R_HTTP_NOT_SUPPORTED for another major version than
+ *                  HTTP/1 (RFC 9110 2.5).
  * @param remainder Out-pointer receiving any bytes past the header fields, or
  *                  another reference to @p buf with @ref R_HTTP_BUF_TOO_SMALL.
  */
@@ -347,7 +349,13 @@ typedef struct RHttpResponse RHttpResponse;
 R_API RHttpResponse * r_http_response_new (RHttpRequest * req,
     RHttpStatus status, const rchar * phrase, const rchar * ver,
     RHttpError * err) R_ATTR_MALLOC;
-/** @brief Decode a response from @p buf; @p remainder receives trailing bytes. */
+/**
+ * @brief Decode a response from @p buf; @p remainder receives trailing bytes.
+ *
+ * With @p err it says why it fails: @ref R_HTTP_BUF_TOO_SMALL when more bytes are
+ * needed, @ref R_HTTP_NOT_SUPPORTED for another major version than HTTP/1, or
+ * @ref R_HTTP_DECODE_ERROR.
+ */
 R_API RHttpResponse * r_http_response_new_from_buffer (RHttpRequest * req,
     RBuffer * buf, RHttpError * err, RBuffer ** remainder) R_ATTR_MALLOC;
 /** @brief Return the response status code. */

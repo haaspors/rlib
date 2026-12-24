@@ -173,6 +173,18 @@ r_http_start_line (const rchar * data, rsize size, const rchar ** line, rsize * 
   return (rsize) (p + idx + 1 - data);
 }
 
+/* "HTTP/" DIGIT "." DIGIT (RFC 9112 2.3). What another major version means isn't known
+ * here (RFC 9110 2.5). */
+static RHttpError
+r_http_version_check (const rchar * p, rsize size)
+{
+  if (size != 8 || r_strncmp (p, "HTTP/", 5) != 0 ||
+      !r_ascii_isdigit (p[5]) || p[6] != '.' || !r_ascii_isdigit (p[7]))
+    return R_HTTP_DECODE_ERROR;
+
+  return p[5] == '1' ? R_HTTP_OK : R_HTTP_NOT_SUPPORTED;
+}
+
 static void
 r_http_msg_init (RHttpMsg * msg, RDestroyNotify notify,
     RBuffer * start, RBuffer * hdr, RBuffer * body)
@@ -962,14 +974,11 @@ r_http_request_line_parse (const rchar * p, const rchar * eol,
 
   target->str = (rchar *) ++p;
   while (p < eol && *p != ' ' && !r_ascii_iscntrl (*p)) p++;
-  if ((target->size = (rsize) (p - target->str)) == 0)
+  if ((target->size = (rsize) (p - target->str)) == 0 || p == eol || *p != ' ')
     return R_HTTP_DECODE_ERROR;
 
-  if (eol - p != 9 || r_strncmp (p, " HTTP/", 6) != 0 ||
-      !r_ascii_isdigit (p[6]) || p[7] != '.' || !r_ascii_isdigit (p[8]))
-    return R_HTTP_DECODE_ERROR;
-
-  return R_HTTP_OK;
+  p++;
+  return r_http_version_check (p, (rsize) (eol - p));
 }
 
 /* Field lines up to and with the empty line at @end. */
@@ -1256,26 +1265,29 @@ r_http_response_new (RHttpRequest * req,
 
 /* "HTTP-version SP status-code SP reason-phrase" (RFC 9112 4). Some leave out the
  * last space together with the phrase. */
-static rboolean
+static RHttpError
 r_http_status_line_parse (const rchar * line, rsize len,
     RHttpStatus * status, RStrChunk * phrase)
 {
+  RHttpError ret;
   rssize idx;
   ruint64 code;
 
-  if ((idx = r_str_idx_of_c (line, (rssize) len, ' ')) <= 0)
-    return FALSE;
+  if ((idx = r_str_idx_of_c (line, (rssize) len, ' ')) < 0)
+    return R_HTTP_DECODE_ERROR;
+  if ((ret = r_http_version_check (line, (rsize) idx)) != R_HTTP_OK)
+    return ret;
   line += idx + 1;
   len -= (rsize) idx + 1;
 
   if (len < 3 || !r_http_parse_digits (line, 3, 10, &code) ||
       (len > 3 && line[3] != ' '))
-    return FALSE;
+    return R_HTTP_DECODE_ERROR;
 
   *status = (RHttpStatus) code;
   phrase->str = (rchar *) line + MIN (len, 4);
   phrase->size = len - MIN (len, 4);
-  return TRUE;
+  return R_HTTP_OK;
 }
 
 static RHttpError
@@ -1286,6 +1298,7 @@ r_http_response_parse (rconstpointer data, rsize size,
   rsize len;
   rssize idx;
   RStrChunk phrase;
+  RHttpError ret;
 
   if ((idx = r_str_idx_of_str (p, size, "\r\n\r\n", 4)) < 0)
     return R_HTTP_BUF_TOO_SMALL;
@@ -1299,8 +1312,10 @@ r_http_response_parse (rconstpointer data, rsize size,
   if (*hdrsize > 2 && p[*hdroff] == '\r' && p[*hdroff + 1] == '\n')
     return R_HTTP_DECODE_ERROR;
 
-  return r_http_status_line_parse (line, len, status, &phrase) &&
-    *status >= R_HTTP_STATUS_MIN ? R_HTTP_OK : R_HTTP_DECODE_ERROR;
+  if ((ret = r_http_status_line_parse (line, len, status, &phrase)) == R_HTTP_OK &&
+      *status < R_HTTP_STATUS_MIN)
+    ret = R_HTTP_DECODE_ERROR;
+  return ret;
 }
 
 RHttpResponse *
@@ -1363,7 +1378,7 @@ r_http_response_get_phrase (const RHttpResponse * res)
     RStrChunk phrase;
 
     if (r_http_start_line ((const rchar *) info.data, info.size, &line, &len) > 0 &&
-        r_http_status_line_parse (line, len, &status, &phrase))
+        r_http_status_line_parse (line, len, &status, &phrase) == R_HTTP_OK)
       ret = r_strndup (phrase.str, phrase.size);
 
     r_buffer_unmap (res->msg.start, &info);

@@ -185,6 +185,11 @@ static const struct {
   { "GET http://x/ HTTP/1.1\r\n\r\n", R_HTTP_MISSING_HOST },
   { "GET / HTTP/1.1\r\nHost:\r\n\r\n", R_HTTP_MISSING_HOST },
   { "GET / HTTP/1.1\r\nHost: \t\r\n\r\n", R_HTTP_MISSING_HOST },
+  /* Another major version */
+  { "GET / HTTP/2.0\r\nHost: x\r\n\r\n", R_HTTP_NOT_SUPPORTED },
+  { "GET / HTTP/0.9\r\nHost: x\r\n\r\n", R_HTTP_NOT_SUPPORTED },
+  { "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", R_HTTP_NOT_SUPPORTED },
+  { "GET / HTTP/2\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
 };
 
 RTEST_LOOP (rhttp, malformed_request, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_malformed_requests))
@@ -373,28 +378,34 @@ RTEST_END;
 
 static const struct {
   const rchar * line;
-  RHttpStatus status;     /* 0 if it is malformed */
+  RHttpStatus status;
   const rchar * phrase;
+  RHttpError err;
 } r_test_http_status_lines[] = {
-  { "HTTP/1.1 200 OK\r\n", R_HTTP_STATUS_OK, "OK" },
-  { "HTTP/1.1 404 Not  Found \r\n", R_HTTP_STATUS_NOT_FOUND, "Not  Found " },
-  { "HTTP/1.1 200 \r\n", R_HTTP_STATUS_OK, "" },
-  { "HTTP/1.1 200\r\n", R_HTTP_STATUS_OK, "" },
-  { "\r\nHTTP/1.1 200 OK\r\n", R_HTTP_STATUS_OK, "OK" },
-  { "HTTP/1.1 200 OK\n", R_HTTP_STATUS_OK, "OK" },
-  { "HTTP/1.1 100 Continue\r\n", R_HTTP_STATUS_CONTINUE, "Continue" },
-  { "HTTP/1.1 200 OK\n\r\n", 0, NULL },
-  { "HTTP/1.1 999 X\r\n", R_HTTP_STATUS_MAX, "X" },
-  { "HTTP/1.1 099 X\r\n", 0, NULL },
-  { "HTTP/1.1 1000 X\r\n", 0, NULL },
-  { "HTTP/1.1 20 X\r\n", 0, NULL },
-  { "HTTP/1.1 -20 X\r\n", 0, NULL },
-  { "HTTP/1.1 200OK\r\n", 0, NULL },
-  { "HTTP/1.1  200 OK\r\n", 0, NULL },
-  { "HTTP/1.1 OK\r\n", 0, NULL },
-  { "HTTP/1.1\r\n", 0, NULL },
-  { " 200 OK\r\n", 0, NULL },
-  { "\r\n\r\nHTTP/1.1 200 OK\r\n", 0, NULL },
+  { "HTTP/1.1 200 OK\r\n", R_HTTP_STATUS_OK, "OK", R_HTTP_OK },
+  { "HTTP/1.1 404 Not  Found \r\n", R_HTTP_STATUS_NOT_FOUND, "Not  Found ", R_HTTP_OK },
+  { "HTTP/1.1 200 \r\n", R_HTTP_STATUS_OK, "", R_HTTP_OK },
+  { "HTTP/1.1 200\r\n", R_HTTP_STATUS_OK, "", R_HTTP_OK },
+  { "\r\nHTTP/1.1 200 OK\r\n", R_HTTP_STATUS_OK, "OK", R_HTTP_OK },
+  { "HTTP/1.1 200 OK\n", R_HTTP_STATUS_OK, "OK", R_HTTP_OK },
+  { "HTTP/1.1 100 Continue\r\n", R_HTTP_STATUS_CONTINUE, "Continue", R_HTTP_OK },
+  { "HTTP/1.1 200 OK\n\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "HTTP/1.1 999 X\r\n", R_HTTP_STATUS_MAX, "X", R_HTTP_OK },
+  { "HTTP/1.1 099 X\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "HTTP/1.1 1000 X\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "HTTP/1.1 20 X\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "HTTP/1.1 -20 X\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "HTTP/1.1 200OK\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "HTTP/1.1  200 OK\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "HTTP/1.1 OK\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "HTTP/1.1\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { " 200 OK\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "\r\n\r\nHTTP/1.1 200 OK\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "HTTP/2.0 200 OK\r\n", 0, NULL, R_HTTP_NOT_SUPPORTED },
+  { "HTTP/2 200 OK\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "HTTP 200 OK\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "http/1.1 200 OK\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
+  { "SMTP/1.1 200 OK\r\n", 0, NULL, R_HTTP_DECODE_ERROR },
 };
 
 /* The header fields begin on the next line, whatever is missing in this one. */
@@ -409,7 +420,8 @@ RTEST_LOOP (rhttp, status_line, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_status_
           r_test_http_status_lines[__i].line)), !=, NULL);
   r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
   res = r_http_response_new_from_buffer (NULL, buf, &err, &rest);
-  if (r_test_http_status_lines[__i].status != 0) {
+  r_assert_cmpint (err, ==, r_test_http_status_lines[__i].err);
+  if (err == R_HTTP_OK) {
     r_assert_cmpptr (res, !=, NULL);
     r_assert_cmpint (r_http_response_get_status (res), ==, r_test_http_status_lines[__i].status);
     r_assert_cmpstr ((str = r_http_response_get_phrase (res)), ==, r_test_http_status_lines[__i].phrase);
@@ -422,7 +434,6 @@ RTEST_LOOP (rhttp, status_line, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_status_
   } else {
     r_assert_cmpptr (res, ==, NULL);
     r_assert_cmpptr (rest, ==, NULL);
-    r_assert_cmpint (err, ==, R_HTTP_DECODE_ERROR);
   }
   r_buffer_unref (buf);
 }
