@@ -544,6 +544,71 @@ RTEST (revudp, recv_start_after_bounce, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+typedef struct {
+  rsize first, last;
+  ruint count;
+} RTestUDPSizes;
+
+static void
+r_test_udp_size_recv (rpointer data, RBuffer * buf, RSocketAddress * addr, REvUDP * evudp)
+{
+  RTestUDPSizes * s = data;
+  (void) addr;
+  (void) evudp;
+  s->last = r_buffer_get_size (buf);
+  if (s->count++ == 0)
+    s->first = s->last;
+}
+
+static RBuffer *
+r_test_udp_alloc_small (rpointer data, REvUDP * evudp)
+{
+  (void) data;
+  (void) evudp;
+  return r_buffer_new_alloc (NULL, 64, NULL);
+}
+
+/* Datagrams larger than the buffer, which are there before anybody receives them. They
+ * arrive cut off or not at all depending on the platform, and don't end receiving. */
+RTEST (revudp, recv_too_large, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const rsize sizes[] = { 10, 3000, 3000, 20 };
+  static const ruint8 data[3000];
+  REvLoop * loop;
+  RSocketAddress * addr;
+  REvUDP * evudp;
+  RTestUDPSizes got = { 0, 0, 0 };
+  RSocket * sock;
+  rsize sent, i;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((evudp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_ev_udp_bind (evudp, addr, FALSE));
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_udp_get_local_address (evudp)), !=, NULL);
+  r_assert_cmpptr ((sock = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (sizes); i++)
+    r_assert_cmpint (r_socket_send_to (sock, addr, data, sizes[i], &sent), ==, R_SOCKET_OK);
+
+  r_assert (r_ev_udp_recv_start (evudp, r_test_udp_alloc_small,
+        r_test_udp_size_recv, &got, NULL));
+  while (got.last != sizes[R_N_ELEMENTS (sizes) - 1])
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (got.first, ==, sizes[0]);
+  r_assert_cmpuint (got.count, <=, R_N_ELEMENTS (sizes));
+
+  r_assert (r_ev_udp_recv_stop (evudp));
+  r_socket_close (sock);
+  r_socket_unref (sock);
+  r_socket_address_unref (addr);
+  r_ev_udp_unref (evudp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 #ifdef R_OS_LINUX
 typedef struct {
   REvLoop * loop;

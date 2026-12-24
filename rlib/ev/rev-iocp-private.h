@@ -73,6 +73,16 @@ r_ev_iocp_op_init (REvIOCPOp * op, REvIOCPOpFunc cb, rpointer data)
   op->data = data;
 }
 
+/* Whether a completion follows although the call that posted @op failed with @err. That
+ * isn't only so when it is pending: a datagram larger than its buffer is a warning to
+ * the system, which completes the op, and a failure to the caller. */
+static inline rboolean
+r_ev_iocp_op_completes (const REvIOCPOp * op, DWORD err)
+{
+  const DWORD buffer_overflow = 0x80000005;   /* STATUS_BUFFER_OVERFLOW */
+  return err == WSA_IO_PENDING || (DWORD) op->overlapped.Internal == buffer_overflow;
+}
+
 /* Cap a buffer length to what one WSABUF (32-bit ULONG) can describe. */
 static inline ULONG
 r_ev_iocp_wsabuf_len (rsize size)
