@@ -1186,6 +1186,31 @@ RTEST (revtcp, abort_releases_blocked_sends, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* A Windows rpoll build may not see the abortive close, as above. */
+#if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))
+/* So does a close when they can't be sent. They can hold the last references. */
+RTEST (revtcp, close_releases_failed_sends, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  ruint i, released = 0;
+
+  r_test_conn_init (&c);
+  for (i = 0; i < 8; i++)
+    r_assert (r_ev_tcp_send_take (c.conn, r_malloc0 (RTEST_BLOCKING_SEND_SIZE),
+          RTEST_BLOCKING_SEND_SIZE, NULL, &released, count_released));
+  r_test_conn_run (&c, 4);
+  r_assert_cmpuint (released, <, 8);
+
+  r_assert (r_ev_tcp_close (c.conn, NULL, NULL, NULL));
+  r_socket_close (c.peer);
+  r_assert_cmpuint (r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (released, ==, 8);
+
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+#endif
+
 RTEST (revtcp, recv_start_after_close, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestConn c;
