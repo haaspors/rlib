@@ -224,6 +224,24 @@ r_test_http_client_teardown (REvLoop * loop, RHttpClient * client,
   }
 }
 
+/* Without a loop of its own the client uses the default one, which outlives it. */
+RTEST (rhttpclient, default_loop, RTEST_FAST)
+{
+  REvLoop * loop, * def;
+  RHttpClient * client;
+
+  /* Another test in the same process may have left one. */
+  if (r_ev_loop_default () == NULL)
+    r_assert_cmpptr (r_http_client_new (NULL), ==, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((def = r_ev_loop_default ()), !=, NULL);
+  r_assert_cmpptr ((client = r_http_client_new (NULL)), !=, NULL);
+  r_http_client_unref (client);
+  r_assert_cmpptr (r_ev_loop_default (), ==, def);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 RTEST (rhttpclient, request_get, RTEST_FAST | RTEST_SYSTEM)
 {
   REvLoop * loop;

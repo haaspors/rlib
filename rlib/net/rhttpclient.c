@@ -1011,13 +1011,14 @@ r_http_client_new (REvLoop * loop)
 {
   RHttpClient * ret;
 
-  loop = (loop != NULL) ? r_ev_loop_ref (loop) : r_ev_loop_default ();
+  if (loop == NULL)
+    loop = r_ev_loop_default ();
   if (R_UNLIKELY (loop == NULL)) return NULL;
 
   if ((ret = r_mem_new (RHttpClient)) != NULL) {
     r_ref_init (ret, r_http_client_free);
 
-    ret->loop = loop;
+    ret->loop = r_ev_loop_ref (loop);
     ret->reqs = r_ptr_array_new ();
     ret->idle = r_ptr_array_new ();
     ret->keepalive = TRUE;
@@ -1028,8 +1029,6 @@ r_http_client_new (REvLoop * loop)
     ret->policy = 0;
 
     R_LOG_INFO ("New HTTP client %p", ret);
-  } else {
-    r_ev_loop_unref (loop);
   }
 
   return ret;
