@@ -20,6 +20,7 @@
 #include "../rlib-private.h"
 #include "../ev/rev-private.h"
 #include "proto/rhttp-private.h"
+#include "rnet-private.h"
 #include <rlib/net/rhttpclient.h>
 
 #include <rlib/ev/revtcp.h>
@@ -543,7 +544,7 @@ r_http_client_pool_acquire (RHttpClient * client, const RSocketAddress * addr,
     }
     /* What the server sent meanwhile, such as a 408 for the silence, would be
      * taken for the response to the next request (RFC 9112 9.2). */
-    if ((tls && conn->policy != client->policy) ||
+    if ((tls && (conn->policy != client->policy || r_tls_client_has_input (conn->tls))) ||
         !r_socket_is_alive (r_ev_tcp_get_socket (conn->evtcp)) ||
         r_ev_tcp_has_input (conn->evtcp)) {
       r_http_client_conn_evict (conn);   /* dead or checked by other rules; re-check this slot */

@@ -2400,11 +2400,16 @@ typedef struct {
   const rchar * response;
   rboolean close;       /* in one go with the response */
   rboolean fin;         /* end the TCP stream after the response */
+  rboolean twice;       /* one more response in one go with the first */
+  rboolean stray;       /* and then the beginning of a record */
   rboolean answered;
+  ruint connections;    /* only the first one is served */
   RBuffer * out;
   rboolean closed, eos;
   REvLoop * loop;
 } RTestHttpTLSServer;
+
+static const ruint8 r_test_http_stray[] = { 0x17, 0x03, 0x03, 0x00, 0x40, 0x55 };
 
 static rboolean
 r_test_http_tls_server_out (rpointer data, RBuffer * buf, rpointer session)
@@ -2412,7 +2417,7 @@ r_test_http_tls_server_out (rpointer data, RBuffer * buf, rpointer session)
   RTestHttpTLSServer * s = data;
   (void) session;
 
-  if (!s->close)
+  if (!s->close && !s->twice && !s->stray)
     return r_ev_tcp_send_and_forget (s->conn, buf);
   if (s->out == NULL)
     r_assert_cmpptr ((s->out = r_buffer_new ()), !=, NULL);
@@ -2429,7 +2434,14 @@ r_test_http_tls_server_appdata (rpointer data, RBuffer * buf, rpointer session)
 
   r_assert_cmpptr ((res = r_buffer_new_dup (s->response, r_strlen (s->response))), !=, NULL);
   r_assert (r_tls_server_send_appdata (session, res));
+  if (s->twice)
+    r_assert (r_tls_server_send_appdata (session, res));
   r_buffer_unref (res);
+  if (s->stray) {
+    r_assert_cmpptr ((res = r_buffer_new_dup (r_test_http_stray, sizeof (r_test_http_stray))), !=, NULL);
+    r_assert (r_buffer_append_mem_from_buffer (s->out, res));
+    r_buffer_unref (res);
+  }
   if (s->close)
     r_assert (r_tls_server_close (session));
   s->answered = TRUE;
@@ -2469,6 +2481,10 @@ r_test_http_tls_server_ready (rpointer data, REvTCP * newtcp, REvTCP * listening
   RTestHttpTLSServer * s = data;
   (void) listening;
 
+  if (s->connections++ > 0) {
+    r_ev_tcp_abort (newtcp, NULL, NULL, NULL);
+    return;
+  }
   s->conn = r_ev_tcp_ref (newtcp);
   r_assert (r_ev_tcp_recv_start (newtcp, NULL, r_test_http_tls_server_recv, s, NULL));
 }
@@ -2575,6 +2591,77 @@ RTEST_LOOP (rhttpclient, https_close_notify, RTEST_FAST | RTEST_SYSTEM, 0, R_N_E
   r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
   r_ev_loop_unref (loop);
   r_clock_unref (clock);
+}
+RTEST_END;
+
+typedef struct {
+  RTestHttpSyncState first, second;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RSocketAddress * addr;
+} RTestHttpNext;
+
+static void
+r_test_http_next (rpointer data)
+{
+  RTestHttpNext * next = data;
+
+  r_assert (r_http_client_request_to_addr (next->client, next->req, next->addr,
+        r_test_http_send_cb, &next->second, NULL));
+}
+
+static const struct {
+  rboolean twice, stray;
+  rboolean later;       /* the stray bytes come when the connection is idle */
+} r_test_https_leftovers[] = {
+  { TRUE, FALSE, FALSE },
+  { FALSE, TRUE, FALSE },
+  { FALSE, FALSE, TRUE },
+};
+
+/* What the server sent after a response, or began to, isn't for the next request,
+ * which can begin as soon as the first one is over. */
+RTEST_LOOP (rhttpclient, https_leftover, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_leftovers))
+{
+  RTestHttpTLSServer s;
+  RTestHttpNext next = { { NULL, R_HTTP_CLIENT_OK, FALSE }, { NULL, R_HTTP_CLIENT_OK, FALSE }, NULL, NULL, NULL };
+  REvLoop * loop;
+  ruint i;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  next.addr = r_test_http_tls_server_start (&s, loop, R_TEST_HTTP_RESPONSE ("keep-alive"), FALSE);
+  s.twice = r_test_https_leftovers[__i].twice;
+  s.stray = r_test_https_leftovers[__i].stray;
+  r_assert_cmpptr ((next.client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (next.client, TRUE);
+  /* This isn't repeated by itself. */
+  r_assert_cmpptr ((next.req = r_http_request_new (R_HTTP_METHOD_POST, "https://127.0.0.1/", NULL, NULL)), !=, NULL);
+  r_assert (r_http_client_request_to_addr (next.client, next.req, next.addr, r_test_http_send_cb, &next.first,
+        r_test_https_leftovers[__i].later ? NULL : r_test_http_next));
+  while (!next.first.done)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (next.first.result, ==, R_HTTP_CLIENT_OK);
+
+  if (r_test_https_leftovers[__i].later) {
+    r_assert (r_ev_tcp_send_dup (s.conn, r_test_http_stray, sizeof (r_test_http_stray), NULL, NULL, NULL));
+    for (i = 0; i < 10; i++) {
+      r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+      r_thread_usleep (5 * 1000);
+    }
+    r_test_http_next (&next);
+  }
+  while (!next.second.done)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (next.second.result, !=, R_HTTP_CLIENT_OK);
+  r_assert_cmpuint (s.connections, ==, 2);
+
+  r_http_response_unref (next.first.res);
+  r_http_request_unref (next.req);
+  r_socket_address_unref (next.addr);
+  r_http_client_unref (next.client);
+  r_test_http_tls_server_clear (&s);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
 }
 RTEST_END;
 
