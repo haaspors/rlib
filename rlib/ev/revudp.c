@@ -83,6 +83,7 @@ struct REvUDP {
   rboolean iocp_recv_active;
   RBuffer * iocp_recv_held;    /* datagram that arrived while stopping, for the next start */
   RSocketAddress * iocp_recv_held_addr;
+  RSocketStatus iocp_recv_bounced;     /* likewise for the news of an earlier one that bounced */
   RDestroyNotify recv_datanotify;
 
   REvIOCPOp iocp_send;
@@ -358,6 +359,7 @@ r_ev_udp_iocp_status (DWORD err)
   switch (err) {
     case 0:                       return R_SOCKET_OK;
     case ERROR_OPERATION_ABORTED: return R_SOCKET_CANCELED;
+    case WSAENETRESET:            /* its time to live ran out */
     case WSAECONNRESET:           return R_SOCKET_CONN_RESET;
     case WSAECONNREFUSED:         return R_SOCKET_CONN_REFUSED;
     case WSAEMSGSIZE:             return R_SOCKET_MSG_SIZE;
@@ -381,8 +383,14 @@ r_ev_udp_iocp_result (REvUDP * evudp, REvIOCPOp * op, rsize * bytes)
   return (DWORD) WSAGetLastError ();
 }
 
-/* Nothing else would tell that receiving has stopped. An earlier datagram which
- * bounced doesn't stop it. */
+/* A receive also fails to tell that an earlier datagram bounced. */
+static rboolean
+r_ev_udp_iocp_is_bounce (RSocketStatus res)
+{
+  return res == R_SOCKET_CONN_RESET || res == R_SOCKET_CONN_REFUSED;
+}
+
+/* A failure ends receiving, which nothing else would tell, unless it is a bounce. */
 static void
 r_ev_udp_iocp_recv_next (REvUDP * evudp)
 {
@@ -390,8 +398,7 @@ r_ev_udp_iocp_recv_next (REvUDP * evudp)
 
   while (evudp->iocp_recv_active && evudp->iocp_recv_buf == NULL &&
       (res = r_ev_udp_iocp_post_recv (evudp)) != R_SOCKET_OK) {
-    if (res != R_SOCKET_CONN_RESET && res != R_SOCKET_CONN_REFUSED)
-      evudp->iocp_recv_active = FALSE;
+    evudp->iocp_recv_active = r_ev_udp_iocp_is_bounce (res);
     if (evudp->error != NULL)
       evudp->error (evudp->error_data, evudp, res);
   }
@@ -411,11 +418,19 @@ r_ev_udp_iocp_recv_resume (rpointer data, REvLoop * loop)
 {
   REvUDP * evudp = data;
   RBuffer * buf;
+  RSocketStatus res;
   (void) loop;
 
-  if (evudp->iocp_recv_active && (buf = evudp->iocp_recv_held) != NULL) {
+  if (!evudp->iocp_recv_active)
+    return;
+  if ((buf = evudp->iocp_recv_held) != NULL) {
     evudp->iocp_recv_held = NULL;
     r_ev_udp_iocp_recv_deliver (evudp, buf, evudp->iocp_recv_held_addr);
+  } else if ((res = evudp->iocp_recv_bounced) != R_SOCKET_OK) {
+    evudp->iocp_recv_bounced = R_SOCKET_OK;
+    if (evudp->error != NULL)
+      evudp->error (evudp->error_data, evudp, res);
+    r_ev_udp_iocp_recv_next (evudp);
   }
 }
 
@@ -618,18 +633,23 @@ r_ev_udp_recv_start (REvUDP * evudp,
   /* A cancelled receive is still in flight: its completion carries on for us. */
   if (evudp->iocp_recv_buf != NULL)
     return TRUE;
-  if (evudp->iocp_recv_held != NULL)
-    return r_ev_loop_add_callback (evudp->evio.loop, FALSE,
-        r_ev_udp_iocp_recv_resume, r_ev_udp_ref (evudp), r_ev_udp_unref);
-  if (R_UNLIKELY (r_ev_udp_iocp_post_recv (evudp) != R_SOCKET_OK)) {
-    evudp->iocp_recv_active = FALSE;
-    evudp->recv = NULL;
-    evudp->recv_datanotify = NULL;
-    if (datanotify != NULL)
-      datanotify (data);
-    return FALSE;
+  if (evudp->iocp_recv_held == NULL) {
+    RSocketStatus res;
+
+    if ((res = r_ev_udp_iocp_post_recv (evudp)) == R_SOCKET_OK)
+      return TRUE;
+    if (!r_ev_udp_iocp_is_bounce (res)) {
+      evudp->iocp_recv_active = FALSE;
+      evudp->recv = NULL;
+      evudp->recv_datanotify = NULL;
+      if (datanotify != NULL)
+        datanotify (data);
+      return FALSE;
+    }
+    evudp->iocp_recv_bounced = res;
   }
-  return TRUE;
+  return r_ev_loop_add_callback (evudp->evio.loop, FALSE,
+      r_ev_udp_iocp_recv_resume, r_ev_udp_ref (evudp), r_ev_udp_unref);
 #else
   if ((evudp->recv_iocb_ctx = r_ev_io_start (&evudp->evio, R_EV_IO_READABLE,
       r_ev_udp_recv_ready, data, datanotify))) {

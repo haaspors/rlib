@@ -482,6 +482,68 @@ RTEST (revudp, send_from_notify_of_failed_send, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static void
+bounce_received (rpointer data, REvUDP * evudp, RSocketStatus error)
+{
+  (void) evudp;
+  (void) error;
+  r_assert (*(rboolean *) data);
+}
+
+/* Windows tells about a datagram that nobody took in the next receive. The error
+ * handler may hear of it, but not before the start has returned. */
+RTEST (revudp, recv_start_after_bounce, RTEST_FAST | RTEST_SYSTEM)
+{
+  rboolean started = FALSE;
+  REvLoop * loop;
+  RSocketAddress * addr, * closed;
+  REvUDP * evudp;
+  REvUDPTestRecvCtx ctx;
+  RSocket * sock;
+  rsize sent;
+
+  r_memclear (&ctx, sizeof (ctx));
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((evudp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_ev_udp_bind (evudp, addr, TRUE));
+
+  r_assert_cmpptr ((sock = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (sock, addr, FALSE), ==, R_SOCKET_OK);
+  r_assert_cmpptr ((closed = r_socket_get_local_address (sock)), !=, NULL);
+  r_socket_close (sock);
+  r_socket_unref (sock);
+  r_socket_address_unref (addr);
+
+  r_assert (r_ev_udp_send_take (evudp, r_strdup ("foo"), 3, closed, NULL, NULL, NULL));
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_thread_usleep (50 * 1000);
+  r_ev_udp_set_error_handler (evudp, bounce_received, &started, NULL);
+  r_assert (r_ev_udp_recv_start (evudp, NULL, buffer_recv, &ctx, NULL));
+  started = TRUE;
+
+  r_assert_cmpptr ((addr = r_ev_udp_get_local_address (evudp)), !=, NULL);
+  r_assert_cmpptr ((sock = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
+  r_assert_cmpint (r_socket_send_to (sock, addr, (const ruint8 *)"quux", 4, &sent), ==, R_SOCKET_OK);
+  while (ctx.buffers == NULL)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpbufmem (ctx.buffers->data, 0, -1, ==, "quux", 4);
+
+  r_assert (r_ev_udp_recv_stop (evudp));
+  r_list_destroy_full (ctx.buffers, r_buffer_unref);
+  r_list_destroy_full (ctx.addrs, r_socket_address_unref);
+  r_socket_close (sock);
+  r_socket_unref (sock);
+  r_socket_address_unref (closed);
+  r_socket_address_unref (addr);
+  r_ev_udp_unref (evudp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 #ifdef R_OS_LINUX
 typedef struct {
   REvLoop * loop;
