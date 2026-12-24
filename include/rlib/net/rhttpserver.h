@@ -108,9 +108,15 @@ R_API RHttpServer * r_http_server_new (REvLoop * loop);
 #define r_http_server_unref  r_ref_unref
 
 /**
- * @brief Route requests whose path matches @p pattern to @p handler.
+ * @brief Route requests for @p pattern, and for what is below it, to @p handler.
+ *
+ * Whole parts of a path are matched: with a handler for @c /a and one for
+ * @c /a/b, the second gets requests for @c /a/b and @c /a/b/c, and the first those
+ * for @c /a, @c /a/c and @c /a/bc. Without a handler for @c / any other path is a
+ * 404 (Not Found).
+ *
  * @param server  Target server.
- * @param pattern Path pattern to match.
+ * @param pattern Path to match, there are no wildcards.
  * @param size    Length of @p pattern, or @c -1 for @c strlen.
  * @param handler Handler invoked for matching requests.
  * @param data    User pointer passed to @p handler.

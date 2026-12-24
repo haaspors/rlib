@@ -256,6 +256,63 @@ RTEST (rhttpserver, handle_GET, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  const rchar * first;
+  const rchar * second;
+  const rchar * path;
+  RHttpStatus status;     /* 201 from the first handler, 202 from the second */
+} r_test_http_routes[] = {
+  { "/a", "/a/b", "/a", R_HTTP_STATUS_CREATED },
+  { "/a", "/a/b", "/a/", R_HTTP_STATUS_CREATED },
+  { "/a", "/a/b", "/a/b", R_HTTP_STATUS_ACCEPTED },
+  { "/a/b", "/a", "/a/b", R_HTTP_STATUS_CREATED },
+  { "/a", "/a/b", "/a/b/c", R_HTTP_STATUS_ACCEPTED },
+  { "/a", "/a/b", "/a/c", R_HTTP_STATUS_CREATED },
+  { "/a", "/a/b", "/a/bc", R_HTTP_STATUS_CREATED },
+  { "/a", "/a/b", "/ab", R_HTTP_STATUS_NOT_FOUND },
+  { "/a", "/a/b", "/", R_HTTP_STATUS_NOT_FOUND },
+  { "/admin", "/api2", "/adm", R_HTTP_STATUS_NOT_FOUND },
+  { "/api2", "/api", "/api", R_HTTP_STATUS_ACCEPTED },
+  /* The one above a path without a handler of its own */
+  { "/", "/a/b", "/a", R_HTTP_STATUS_CREATED },
+  { "/", "/a/b", "/a/c", R_HTTP_STATUS_CREATED },
+  { "/", "/a/b", "/c", R_HTTP_STATUS_CREATED },
+  { "/a", "/a/b/c/d", "/a/b/c", R_HTTP_STATUS_CREATED },
+};
+
+RTEST_LOOP (rhttpserver, route, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_routes))
+{
+  REvLoop * loop;
+  RHttpServer * srv;
+  RHttpRequest * req;
+  RHttpResponse * res = NULL;
+  RSocketAddress * addr;
+  rchar * uri;
+
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (10, 0, 0, 1, 34567)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  r_assert (r_http_server_set_handler (srv, r_test_http_routes[__i].first, -1,
+        r_test_http_simple_status_handler, RUINT_TO_POINTER (R_HTTP_STATUS_CREATED), NULL));
+  r_assert (r_http_server_set_handler (srv, r_test_http_routes[__i].second, -1,
+        r_test_http_simple_status_handler, RUINT_TO_POINTER (R_HTTP_STATUS_ACCEPTED), NULL));
+
+  r_assert_cmpptr ((uri = r_strprintf ("http://x%s", r_test_http_routes[__i].path)), !=, NULL);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, uri, NULL, NULL)), !=, NULL);
+  r_free (uri);
+  r_assert (r_http_server_process_request (srv, req, addr, r_test_http_response_ready, &res, NULL));
+  r_http_request_unref (req);
+  r_socket_address_unref (addr);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_assert_cmpptr (res, !=, NULL);
+  r_assert_cmpint (r_http_response_get_status (res), ==, r_test_http_routes[__i].status);
+
+  r_http_response_unref (res);
+  r_http_server_unref (srv);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 
 /* A raw client that sends @p two bare HTTP/1.1 requests (no Connection header)
  * on one socket, counting responses; the second only arrives if the server
