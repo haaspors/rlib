@@ -876,6 +876,10 @@ RTEST (rcryptocert, x509_verify_host_dns, RTEST_FAST)
 
   r_assert (r_crypto_x509_cert_verify_host (leaf, "localhost"));
   r_assert (r_crypto_x509_cert_verify_host (leaf, "LOCALHOST"));   /* case-insensitive */
+  r_assert (r_crypto_x509_cert_verify_host (leaf, "localhost."));  /* fully qualified */
+  r_assert (!r_crypto_x509_cert_verify_host (leaf, "localhost.."));
+  r_assert (!r_crypto_x509_cert_verify_host (leaf, ".localhost"));
+  r_assert (!r_crypto_x509_cert_verify_host (leaf, "."));
   r_assert (!r_crypto_x509_cert_verify_host (leaf, "example.com"));
   r_assert (!r_crypto_x509_cert_verify_host (leaf, ""));
   r_assert (!r_crypto_x509_cert_verify_host (leaf, NULL));
@@ -904,6 +908,11 @@ RTEST (rcryptocert, x509_verify_host_wildcard, RTEST_FAST)
 
   r_assert (r_crypto_x509_cert_verify_host (wild, "a.example.com"));
   r_assert (r_crypto_x509_cert_verify_host (wild, "A.EXAMPLE.COM"));
+  r_assert (r_crypto_x509_cert_verify_host (wild, "a.example.com."));
+  r_assert (!r_crypto_x509_cert_verify_host (wild, "a.example.com.."));
+  r_assert (!r_crypto_x509_cert_verify_host (wild, "example.com."));
+  r_assert (!r_crypto_x509_cert_verify_host (wild, ".example.com."));
+  r_assert (!r_crypto_x509_cert_verify_host (wild, "a."));
   r_assert (!r_crypto_x509_cert_verify_host (wild, "example.com"));    /* no label */
   r_assert (!r_crypto_x509_cert_verify_host (wild, "a.b.example.com")); /* spans a dot */
   r_assert (!r_crypto_x509_cert_verify_host (wild, "a.example.org"));
