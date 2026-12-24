@@ -217,11 +217,11 @@ r_test_http_client_teardown (REvLoop * loop, RHttpClient * client,
   /* Stop the server and drain the loop so every socket close completes. */
   if (client != NULL)
     r_http_client_unref (client);
-  if (srv != NULL) {
+  if (srv != NULL)
     r_http_server_stop (srv, NULL, NULL, NULL);
-    r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  if (srv != NULL)
     r_http_server_unref (srv);
-  }
 }
 
 /* Without a loop of its own the client uses the default one, which outlives it. */
@@ -599,6 +599,7 @@ RTEST (rhttpclient, server_stop_during_request, RTEST_FAST | RTEST_SYSTEM)
   r_socket_address_unref (addr);
   r_http_client_unref (client);
   r_http_server_unref (srv);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
   r_ev_loop_unref (loop);
 }
 RTEST_END;
@@ -1239,6 +1240,7 @@ RTEST (rhttpclient, keepalive_idle_timeout, RTEST_FAST | RTEST_SYSTEM)
 
   r_clock_unref (clock);
   r_http_client_unref (client);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
   r_ev_loop_unref (loop);
   r_socket_address_unref (addr);
 }
