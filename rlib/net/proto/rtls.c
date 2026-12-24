@@ -3243,6 +3243,14 @@ r_tls_certificate_get_cert (const RTLSCertificate * cert)
   return r_crypto_x509_cert_new (cert->cert, cert->len);
 }
 
+rboolean
+r_tls_certificate_append_to_chain (const RTLSCertificate * tlscert, RCryptoCert ** chain, ruint * n)
+{
+  if ((chain[*n] = r_tls_certificate_get_cert (tlscert)) != NULL)
+    (*n)++;
+  return *n > 0;
+}
+
 RTLSError
 r_dtls13_parse_unified_hdr (const ruint8 * data, rsize size, ruint8 cidlen,
     RDtls13RecordHdr * hdr)

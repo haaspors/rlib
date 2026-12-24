@@ -3302,8 +3302,8 @@ r_tls_server_parse_client_certificate (RTLSServer * server,
 
   while (n < R_N_ELEMENTS (chain) &&
       r_tls_parser_parse_certificate_next (parser, &tlscert) == R_TLS_ERROR_OK) {
-    if ((chain[n] = r_tls_certificate_get_cert (&tlscert)) != NULL)
-      n++;
+    if (!r_tls_certificate_append_to_chain (&tlscert, chain, &n))
+      return R_TLS_ERROR_CORRUPT_CERTIFICATE;
   }
 
   if (n == 0) {
@@ -4397,8 +4397,8 @@ r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser *
 
   if (r_tls_parser_parse_certificate13_first (parser, &tlscert) == R_TLS_ERROR_OK) {
     do {
-      if ((chain[n] = r_tls_certificate_get_cert (&tlscert)) != NULL)
-        n++;
+      if (!r_tls_certificate_append_to_chain (&tlscert, chain, &n))
+        return R_TLS_ERROR_CORRUPT_CERTIFICATE;
     } while (n < R_N_ELEMENTS (chain) &&
         r_tls_parser_parse_certificate13_next (parser, &tlscert) == R_TLS_ERROR_OK);
   }
