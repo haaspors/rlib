@@ -1560,6 +1560,46 @@ RTEST (rrsa, crt_values_of_another_key, RTEST_FAST)
 }
 RTEST_END;
 
+/* The exponents don't belong together: one is off, or both are, with and without the
+ * primes. There is no signature then, rather than one that doesn't verify. */
+RTEST (rrsa, sign_with_exponents_apart, RTEST_FAST)
+{
+  static const struct { rint32 add_d, add_e; rboolean primes; } cases[] = {
+    { 2, 0, FALSE }, { 0, 2, FALSE }, { 0, 2, TRUE },
+  };
+  static const RRsaPadding paddings[] = { R_RSA_PADDING_PKCS1_V15, R_RSA_PADDING_PKCS1_V21 };
+  static const ruint8 hash[32] = { 1 };
+  rmpint v[R_N_ELEMENTS (r_test_rsa_uneven)];
+  RCryptoKey * key;
+  RPrng * prng;
+  ruint8 sig[128];
+  rsize i, j, size;
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    for (j = 0; j < R_N_ELEMENTS (r_test_rsa_uneven); j++)
+      r_mpint_init_str (&v[j], r_test_rsa_uneven[j], NULL, 16);
+    r_mpint_add_i32 (&v[D], &v[D], cases[i].add_d);
+    r_mpint_add_i32 (&v[E], &v[E], cases[i].add_e);
+    if (cases[i].primes)
+      key = r_rsa_priv_key_new_full (0, &v[N], &v[E], &v[D], &v[P], &v[Q], &v[DP], &v[DQ], &v[QP]);
+    else
+      key = r_rsa_priv_key_new (&v[N], &v[E], &v[D]);
+    r_assert_cmpptr (key, !=, NULL);
+    for (j = 0; j < R_N_ELEMENTS (paddings); j++) {
+      r_assert (r_rsa_priv_key_set_padding (key, paddings[j]));
+      size = sizeof (sig);
+      r_assert_cmpint (r_crypto_key_sign (key, prng, R_MSG_DIGEST_TYPE_SHA256, hash, sizeof (hash),
+            sig, &size), ==, R_CRYPTO_SIGN_FAILED);
+    }
+    r_crypto_key_unref (key);
+    for (j = 0; j < R_N_ELEMENTS (r_test_rsa_uneven); j++)
+      r_mpint_clear (&v[j]);
+  }
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 #ifndef R_CRYPTO_BACKEND_OPENSSL
 RTEST (rrsa, private_exponent_of_another_key, RTEST_FAST)
 {
