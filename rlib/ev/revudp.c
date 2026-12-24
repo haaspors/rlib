@@ -511,7 +511,7 @@ r_ev_udp_iocp_post_recv (REvUDP * evudp)
   if (WSARecvFrom (R_EV_UDP_IOCP_SOCKET (evudp), &evudp->iocp_recv.wbuf, 1, NULL,
         &evudp->iocp_recv_flags, (struct sockaddr *) &evudp->iocp_recv_addr,
         &evudp->iocp_recv_addrlen, &evudp->iocp_recv.overlapped, NULL) == 0 ||
-      (err = (DWORD) WSAGetLastError ()) == WSA_IO_PENDING)
+      r_ev_iocp_op_completes (&evudp->iocp_recv, err = (DWORD) WSAGetLastError ()))
     return R_SOCKET_OK;
 
   R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" WSARecvFrom failed %lu",
@@ -595,7 +595,7 @@ r_ev_udp_iocp_post_send (REvUDP * evudp)
     if (WSASendTo (R_EV_UDP_IOCP_SOCKET (evudp), &evudp->iocp_send.wbuf, 1, NULL, 0,
           (const struct sockaddr *) &ctx->addr->addr, (int) ctx->addr->addrlen,
           &evudp->iocp_send.overlapped, NULL) == 0 ||
-        (err = (DWORD) WSAGetLastError ()) == WSA_IO_PENDING)
+        r_ev_iocp_op_completes (&evudp->iocp_send, err = (DWORD) WSAGetLastError ()))
       break;
 
     R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" WSASendTo failed %lu",

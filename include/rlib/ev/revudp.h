@@ -85,7 +85,13 @@ R_API rboolean r_ev_udp_bind (REvUDP * evudp,
  * port. @return A new @ref RSocketAddress the caller must unref, or @c NULL.
  */
 R_API RSocketAddress * r_ev_udp_get_local_address (const REvUDP * evudp);
-/** @brief Start receiving datagrams; @p alloc supplies buffers, @p recv delivers them. */
+/**
+ * @brief Start receiving datagrams; @p alloc supplies buffers, @p recv delivers
+ * them.
+ *
+ * What is left of a datagram that is larger than its buffer is lost. On Windows
+ * it isn't delivered at all, but reported to the error handler.
+ */
 R_API rboolean r_ev_udp_recv_start (REvUDP * evudp,
     REvUDPBufferAllocFunc alloc, REvUDPBufferFunc recv,
     rpointer data, RDestroyNotify datanotify);
