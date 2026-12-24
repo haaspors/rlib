@@ -71,6 +71,7 @@
  * | Status | Request |
  * | ------ | ------- |
  * | 400    | Malformed, or without a clear end (RFC 9112 6.3) |
+ * | 413    | Body larger than @ref r_http_server_set_max_body_size |
  * | 431    | Header fields of more than 64 KiB |
  * | 501    | @c Transfer-Encoding: @c chunked, which isn't implemented |
  *
@@ -117,6 +118,21 @@ R_API RHttpServer * r_http_server_new (REvLoop * loop);
 R_API rboolean r_http_server_set_handler (RHttpServer * server,
   const rchar * pattern, rssize size, RHttpRequestHandler handler,
   rpointer data, RDestroyNotify notify);
+
+/**
+ * @brief Set the largest request body that is accepted.
+ *
+ * The server keeps the body in memory until all of it has arrived. A request
+ * whose @c Content-Length is larger is answered with 413 (Content Too Large)
+ * before its body is read.
+ *
+ * @param server The server.
+ * @param size   Largest body in bytes, 0 for no limit. The default is 16 MiB.
+ */
+R_API void r_http_server_set_max_body_size (RHttpServer * server, rsize size);
+/** @brief The largest request body that is accepted, 0 for no limit (see
+ *  @ref r_http_server_set_max_body_size). */
+R_API rsize r_http_server_get_max_body_size (RHttpServer * server);
 
 /** @brief Add a plaintext (HTTP) listening address; may be called repeatedly. */
 R_API rboolean r_http_server_add_listen_addr (RHttpServer * server,
