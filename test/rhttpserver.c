@@ -89,6 +89,24 @@ RTEST (rhttpserver, listen, RTEST_FAST)
 }
 RTEST_END;
 
+/* Without a loop of its own the server uses the default one, which outlives it. */
+RTEST (rhttpserver, default_loop, RTEST_FAST)
+{
+  REvLoop * loop, * def;
+  RHttpServer * srv;
+
+  /* Another test in the same process may have left one. */
+  if (r_ev_loop_default () == NULL)
+    r_assert_cmpptr (r_http_server_new (NULL), ==, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((def = r_ev_loop_default ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_http_server_new (NULL)), !=, NULL);
+  r_http_server_unref (srv);
+  r_assert_cmpptr (r_ev_loop_default (), ==, def);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* The server says so if it can't listen where it is asked to. */
 RTEST (rhttpserver, listen_fails, RTEST_FAST | RTEST_SYSTEM)
 {
