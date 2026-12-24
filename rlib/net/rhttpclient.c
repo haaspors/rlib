@@ -19,6 +19,7 @@
 #include "config.h"
 #include "../rlib-private.h"
 #include "../ev/rev-private.h"
+#include "proto/rhttp-private.h"
 #include <rlib/net/rhttpclient.h>
 
 #include <rlib/ev/revtcp.h>
@@ -73,7 +74,7 @@ struct RHttpClientReqCtx {
 
   RHttpResponse * res;
   rssize bodysize;
-  rsize bodyconsumed;       /* inbuf bytes the chunked decoder used (CHUNKED) */
+  RHttpChunkDecoder chunks;
   RHttpBodyParseType bodytype;
 
   RHttpClientResponseFunc cb;
@@ -144,6 +145,7 @@ r_http_client_req_ctx_free (RHttpClientReqCtx * ctx)
     r_http_response_unref (ctx->res);
   if (ctx->inbuf != NULL)
     r_buffer_unref (ctx->inbuf);
+  r_http_chunk_decoder_clear (&ctx->chunks);
   if (ctx->req != NULL)
     r_http_request_unref (ctx->req);
   /* Normally cleared at completion; only set here on an abnormal teardown
@@ -582,12 +584,10 @@ r_http_client_req_reusable (RHttpClientReqCtx * ctx, RHttpClientConn * conn)
   if (!r_http_response_is_keepalive (ctx->res) ||
       !r_http_request_is_keepalive (ctx->req))
     return FALSE;
-  /* Unconsumed bytes past the body would corrupt the next response. The body
-   * consumed inbuf's leading bodysize bytes (SIZED) or bodyconsumed bytes as
-   * reported by the chunked decoder (CHUNKED). */
+  /* Unconsumed bytes past the body would corrupt the next response. The body is
+   * the leading bodysize bytes of inbuf (SIZED), or already taken off it (CHUNKED). */
   leftover = (ctx->inbuf != NULL ? r_buffer_get_size (ctx->inbuf) : 0) -
-      (ctx->bodytype == R_HTTP_BODY_PARSE_CHUNKED ? ctx->bodyconsumed :
-          (ctx->bodysize > 0 ? (rsize) ctx->bodysize : 0));
+      (ctx->bodysize > 0 ? (rsize) ctx->bodysize : 0);
   return leftover == 0;
 }
 
@@ -778,9 +778,9 @@ r_http_client_req_recv_data (RHttpClientReqCtx * ctx, RBuffer * buf)
       break;
     case R_HTTP_BODY_PARSE_CHUNKED: {
       RBuffer * body = NULL;
-      RHttpError err = (ctx->inbuf != NULL) ?
-          r_http_chunked_decode (ctx->inbuf, &body, &ctx->bodyconsumed) :
-          R_HTTP_BUF_TOO_SMALL;
+      RHttpError err = r_http_chunk_decoder_feed (&ctx->chunks, &ctx->inbuf);
+      if (err == R_HTTP_OK && (body = r_http_chunk_decoder_finish (&ctx->chunks)) == NULL)
+        err = R_HTTP_OOM;
       if (err == R_HTTP_OK) {
         r_http_response_set_body_buffer (ctx->res, body);
         r_buffer_unref (body);

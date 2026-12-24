@@ -895,6 +895,33 @@ RTEST_LOOP (rhttpclient, response_in_pieces, RTEST_FAST | RTEST_SYSTEM, 0, R_N_E
 }
 RTEST_END;
 
+/* It comes in many pieces, which end anywhere in a chunk or in the line with its size. */
+RTEST (rhttpclient, response_chunked_large, RTEST_FAST | RTEST_SYSTEM)
+{
+  RString * blob, * body;
+  rchar * blobstr, * bodystr;
+  ruint size, i;
+
+  r_assert_cmpptr ((blob = r_string_new ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")), !=, NULL);
+  r_assert_cmpptr ((body = r_string_new_sized (256 * 1024)), !=, NULL);
+  for (size = 1; size < 600; size++) {
+    r_string_append_printf (blob, "%x\r\n", size);
+    for (i = 0; i < size; i++) {
+      r_string_append_c (blob, 'a' + (size + i) % 26);
+      r_string_append_c (body, 'a' + (size + i) % 26);
+    }
+    r_string_append (blob, "\r\n");
+  }
+  r_string_append (blob, "0\r\n\r\n");
+
+  r_assert_cmpptr ((blobstr = r_string_free_keep (blob)), !=, NULL);
+  r_assert_cmpptr ((bodystr = r_string_free_keep (body)), !=, NULL);
+  r_assert_cmpint (r_test_http_client_raw_body (blobstr, bodystr), ==, R_HTTP_CLIENT_OK);
+  r_free (blobstr);
+  r_free (bodystr);
+}
+RTEST_END;
+
 /* A response that is not valid HTTP is a parse failure. */
 RTEST (rhttpclient, response_malformed, RTEST_FAST | RTEST_SYSTEM)
 {

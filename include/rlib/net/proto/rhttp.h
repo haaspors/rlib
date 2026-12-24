@@ -180,8 +180,8 @@ R_API RHttpError r_http_msg_set_body_buffer (RHttpMsg * msg, RBuffer * buf);
  * @brief Decode a chunked (Transfer-Encoding: chunked) body from @p buf.
  * @param buf The accumulated chunked bytes (the body, starting at the first
  *            chunk-size line).
- * @param out On @c R_HTTP_OK receives the decoded body (zero-copy views into
- *            @p buf; caller @ref r_buffer_unref's it). @c NULL otherwise.
+ * @param out On @c R_HTTP_OK receives a copy of the decoded body (caller
+ *            @ref r_buffer_unref's it). @c NULL otherwise.
  * @param consumed If non-@c NULL, on @c R_HTTP_OK receives the number of bytes
  *            consumed from @p buf (through the terminating chunk and trailers);
  *            any remainder belongs to the next message.

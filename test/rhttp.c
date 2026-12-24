@@ -893,6 +893,9 @@ RTEST (rhttp, chunked_decode_malformed, RTEST_FAST)
     "zz\r\n", "\r\n", "-0\r\n\r\n", "+0\r\n\r\n", " 0\r\n\r\n", "0x0\r\n\r\n",
     "\r\n1\r\n\r\n0\r\n\r\n", "3g\r\nabc\r\n0\r\n\r\n", "3\rabc\r\n0\r\n\r\n",
     ";x\r\n\r\n", "10000000000000000\r\n\r\n",
+    /* Where the line ends isn't the same for all */
+    "0;\n\r\n\r\n", "0;\r\r\n\r\n", "0\r\nX: y\n\r\n\r\n", "0\r\nX: y\r\r\n\r\n",
+    "0\r\nX\r\n\r\n", "0\r\n: y\r\n\r\n",
   };
   rsize i;
 

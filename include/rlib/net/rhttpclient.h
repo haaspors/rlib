@@ -95,7 +95,7 @@ typedef enum {
   R_HTTP_CLIENT_CONNECT_FAILED, /**< Could not connect to the peer. */
   R_HTTP_CLIENT_SEND_FAILED,    /**< Could not send the request. */
   R_HTTP_CLIENT_RECV_FAILED,    /**< Transport error, or closed before the body completed. */
-  R_HTTP_CLIENT_PARSE_FAILED,   /**< Malformed response, or unsupported framing (chunked / tunnel). */
+  R_HTTP_CLIENT_PARSE_FAILED,   /**< Malformed response, or one that begins a tunnel. */
   R_HTTP_CLIENT_TLS_FAILED,     /**< TLS handshake failed or the session was aborted by an alert. */
 } RHttpClientResult;
 
