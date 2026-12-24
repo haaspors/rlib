@@ -311,7 +311,7 @@ r_ev_tcp_iocp_result (REvTCP * evtcp, REvIOCPOp * op, rsize * bytes)
 }
 
 static RSocketStatus r_ev_tcp_iocp_post_recv (REvTCP * evtcp);
-static rboolean r_ev_tcp_iocp_post_send (REvTCP * evtcp);
+static RSocketStatus r_ev_tcp_iocp_post_send (REvTCP * evtcp);
 static rboolean r_ev_tcp_iocp_post_accept (REvTCP * ltcp, REvTCPAccept * a);
 
 static void
@@ -450,6 +450,32 @@ r_ev_tcp_iocp_post_recv (REvTCP * evtcp)
   return r_ev_tcp_iocp_status (err);
 }
 
+/* Post the rest of the buffer, or the next one; if it cannot be posted, report
+ * rather than silently stalling the queue. */
+static void
+r_ev_tcp_iocp_send_next (REvTCP * evtcp)
+{
+  RSocketStatus res = r_ev_tcp_iocp_post_send (evtcp);
+
+  if (res != R_SOCKET_OK && evtcp->error != NULL)
+    evtcp->error (evtcp->error_data, evtcp, res);
+  evtcp->send_failed = res != R_SOCKET_OK;
+}
+
+/* A send that failed at once, unless a completion has dealt with it since. */
+static void
+r_ev_tcp_iocp_send_retry (rpointer data, REvLoop * loop)
+{
+  REvTCP * evtcp = data;
+  (void) loop;
+
+  if ((evtcp->evio.flags & R_EV_IO_CLOSED) || evtcp->send_failed)
+    return;
+  r_ev_tcp_iocp_send_next (evtcp);
+  if (evtcp->closing && evtcp->send_failed)
+    r_ev_tcp_finalize_close (evtcp);
+}
+
 static void
 r_ev_tcp_iocp_send_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
 {
@@ -477,15 +503,8 @@ r_ev_tcp_iocp_send_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
       r_ev_tcp_send_ctx_clear (ctx);
       r_free (ctx);
     }
-    /* Post the rest of the buffer, or the next one; if it cannot be posted (e.g.
-     * it cannot be mapped), report rather than silently stalling the queue. */
-    if (!(evtcp->evio.flags & R_EV_IO_CLOSED)) {
-      rboolean ok = r_ev_tcp_iocp_post_send (evtcp);
-
-      if (!ok && evtcp->error != NULL)
-        evtcp->error (evtcp->error_data, evtcp, R_SOCKET_ERROR);
-      evtcp->send_failed = !ok;     /* one that the done callback couldn't post may go out now */
-    }
+    if (!(evtcp->evio.flags & R_EV_IO_CLOSED))
+      r_ev_tcp_iocp_send_next (evtcp);
   } else if (err != 0 && err != ERROR_OPERATION_ABORTED) {
     R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" send err %lu",
         evtcp->evio.loop, R_EV_IO_ARGS (evtcp), (unsigned long) err);
@@ -503,19 +522,19 @@ r_ev_tcp_iocp_send_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   r_ev_tcp_unref (evtcp);
 }
 
-static rboolean
+static RSocketStatus
 r_ev_tcp_iocp_post_send (REvTCP * evtcp)
 {
   REvTCPSendCtx * ctx;
-  int res;
+  DWORD err;
 
   /* A send from the done callback has already posted the head. */
   if (evtcp->iocp_send_ctx != NULL)
-    return TRUE;
+    return R_SOCKET_OK;
   if ((ctx = r_queue_peek (&evtcp->qsend)) == NULL)
-    return TRUE;
+    return R_SOCKET_OK;
   if (!r_buffer_map (ctx->buf, &evtcp->iocp_send_map, R_MEM_MAP_READ))
-    return FALSE;
+    return R_SOCKET_OOM;
 
   r_ev_iocp_op_init (&evtcp->iocp_send, r_ev_tcp_iocp_send_complete, evtcp);
   evtcp->iocp_send.wbuf.buf = (CHAR *) evtcp->iocp_send_map.data + ctx->sent;
@@ -523,18 +542,18 @@ r_ev_tcp_iocp_post_send (REvTCP * evtcp)
   evtcp->iocp_send_ctx = ctx;
   r_ev_tcp_ref (evtcp);
   r_ev_loop_iocp_submit (evtcp->evio.loop);
-  res = WSASend (R_EV_TCP_IOCP_SOCKET (evtcp), &evtcp->iocp_send.wbuf, 1, NULL, 0,
-      &evtcp->iocp_send.overlapped, NULL);
-  if (res == 0 || WSAGetLastError () == WSA_IO_PENDING)
-    return TRUE;
+  if (WSASend (R_EV_TCP_IOCP_SOCKET (evtcp), &evtcp->iocp_send.wbuf, 1, NULL, 0,
+        &evtcp->iocp_send.overlapped, NULL) == 0 ||
+      (err = (DWORD) WSAGetLastError ()) == WSA_IO_PENDING)
+    return R_SOCKET_OK;
 
-  R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" WSASend failed %d",
-      evtcp->evio.loop, R_EV_IO_ARGS (evtcp), WSAGetLastError ());
+  R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" WSASend failed %lu",
+      evtcp->evio.loop, R_EV_IO_ARGS (evtcp), (unsigned long) err);
   r_ev_loop_iocp_unsubmit (evtcp->evio.loop);
   r_buffer_unmap (ctx->buf, &evtcp->iocp_send_map);
   evtcp->iocp_send_ctx = NULL;
   r_ev_tcp_unref (evtcp);
-  return FALSE;
+  return r_ev_tcp_iocp_status (err);
 }
 
 static void
@@ -1347,9 +1366,11 @@ r_ev_tcp_send (REvTCP * evtcp, RBuffer * buf,
         evtcp->evio.loop, R_EV_IO_ARGS (evtcp), buf);
     if (r_queue_size (&evtcp->qsend) == 1) {
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
-      /* Post the head; subsequent sends drain in order as each completes. */
-      ret = r_ev_tcp_iocp_post_send (evtcp);
-      evtcp->send_failed = !ret;
+      /* Post the head; subsequent sends drain in order as each completes. The
+       * error handler hears of a failure from the loop, as on other platforms. */
+      if (r_ev_tcp_iocp_post_send (evtcp) != R_SOCKET_OK)
+        ret = r_ev_loop_add_callback (evtcp->evio.loop, TRUE,
+            r_ev_tcp_iocp_send_retry, r_ev_tcp_ref (evtcp), r_ev_tcp_unref);
 #else
       ret = r_ev_loop_add_callback (evtcp->evio.loop, TRUE,
           r_ev_tcp_send_iocb_ev, r_ev_tcp_ref (evtcp), r_ev_tcp_unref);
