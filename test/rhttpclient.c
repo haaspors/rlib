@@ -700,6 +700,9 @@ typedef struct {
   const rchar * blob;
   rsize blen;
   rboolean pieces;      /* a byte in each round of the loop */
+  rboolean stay;        /* it leaves it to the client to close */
+  rboolean left;        /* ... which it has done */
+  ruint connections;
 } RTestRawServer;
 
 static void
@@ -725,12 +728,26 @@ r_test_raw_send_piece (rpointer data, REvLoop * loop)
 }
 
 static void
+r_test_raw_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  RTestRawServer * s = data;
+  (void) evtcp;
+  if (buf == NULL)
+    s->left = TRUE;
+}
+
+static void
 r_test_raw_conn_ready (rpointer data, REvTCP * newtcp, REvTCP * listening)
 {
   RTestRawServer * s = data;
   (void) listening;
   s->conn = r_ev_tcp_ref (newtcp);
-  if (s->pieces)
+  s->connections++;
+  if (s->stay) {
+    r_assert (r_ev_tcp_recv_start (newtcp, NULL, r_test_raw_recv, s, NULL));
+    if (s->blen > 0)
+      r_ev_tcp_send_dup (newtcp, s->blob, s->blen, NULL, NULL, NULL);
+  } else if (s->pieces)
     r_ev_loop_add_callback (s->loop, FALSE, r_test_raw_send_piece, s, NULL);
   else
     r_ev_tcp_send_dup (newtcp, s->blob, s->blen, r_test_raw_sent, NULL, NULL);
@@ -1597,6 +1614,236 @@ RTEST (rhttpclient, keepalive_idle_timeout, RTEST_FAST | RTEST_SYSTEM)
   r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
   r_ev_loop_unref (loop);
   r_socket_address_unref (addr);
+}
+RTEST_END;
+
+typedef struct {
+  RHttpClientResult result;
+  ruint delivered;
+  ruint notified;
+} RTestHttpOutcome;
+
+static void
+r_test_http_outcome_cb (rpointer data, RHttpResponse * res, RHttpClientResult result, RHttpClient * client)
+{
+  RTestHttpOutcome * o = data;
+  (void) client;
+
+  r_assert_cmpuint (o->notified, ==, 0);
+  r_assert_cmpint (res != NULL, ==, result == R_HTTP_CLIENT_OK);
+  o->result = result;
+  o->delivered++;
+}
+
+static void
+r_test_http_outcome_notify (rpointer data)
+{
+  ((RTestHttpOutcome *) data)->notified++;
+}
+
+/* Request @uri with 10 seconds for it. It is under way for 9 of them. */
+static void
+r_test_http_client_start (REvLoop * loop, RClock * clock, RHttpClient * client,
+    const rchar * uri, const RSocketAddress * addr, RTestHttpOutcome * o)
+{
+  RHttpRequest * req;
+  ruint i;
+
+  r_memclear (o, sizeof (*o));
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, uri, NULL, NULL)), !=, NULL);
+  r_assert (r_http_client_request_to_addr (client, req, addr,
+        r_test_http_outcome_cb, o, r_test_http_outcome_notify));
+  r_http_request_unref (req);
+  for (i = 0; i < 20; i++) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_thread_usleep (1000);
+  }
+  r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 9 * R_SECOND));
+  for (i = 0; i < 3; i++)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+}
+
+static const struct {
+  const rchar * uri;
+  const rchar * answer;
+} r_test_http_unfinished[] = {
+  { "http://127.0.0.1/", "" },
+  { "http://127.0.0.1/", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nX: " },
+  { "http://127.0.0.1/", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n12345678" },
+  { "http://127.0.0.1/", "HTTP/1.1 200 OK\r\n\r\nup to a close" },
+  /* The handshake */
+  { "https://127.0.0.1/", "" },
+};
+
+/* A request ends when its time is up, however far it has come, and takes the connection
+ * with it. */
+RTEST_LOOP (rhttpclient, request_timeout, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_unfinished))
+{
+  const rchar * answer = r_test_http_unfinished[__i].answer;
+  REvLoop * loop;
+  RClock * clock;
+  RTestRawServer * raw;
+  RHttpClient * client;
+  RSocketAddress * addr;
+  RTestHttpOutcome o;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  raw = r_test_raw_server_new (loop, answer, r_strlen (answer), &addr);
+  raw->stay = TRUE;
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_assert_cmpint (r_http_client_get_request_timeout (client), ==, 300 * R_SECOND);
+  r_http_client_set_request_timeout (client, 10 * R_SECOND);
+  r_assert_cmpint (r_http_client_get_request_timeout (client), ==, 10 * R_SECOND);
+
+  r_test_http_client_start (loop, clock, client, r_test_http_unfinished[__i].uri, addr, &o);
+  r_assert_cmpuint (o.delivered, ==, 0);
+  r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 1 * R_SECOND));
+  while (o.notified == 0 || !raw->left)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (o.delivered, ==, 1);
+  r_assert_cmpuint (o.notified, ==, 1);
+  r_assert_cmpint (o.result, ==, R_HTTP_CLIENT_TIMEOUT);
+
+  r_socket_address_unref (addr);
+  r_http_client_unref (client);
+  r_test_raw_server_free (raw);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
+/* The time ends with the response. For the next request on the same connection it begins
+ * again, and that isn't sent once more when it is up. */
+RTEST (rhttpclient, request_timeout_reused, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const rchar answer[] = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx";
+  REvLoop * loop;
+  RClock * clock;
+  RTestRawServer * raw;
+  RHttpClient * client;
+  RSocketAddress * addr;
+  RTestHttpOutcome o;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  raw = r_test_raw_server_new (loop, answer, sizeof (answer) - 1, &addr);
+  raw->stay = TRUE;
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_request_timeout (client, 10 * R_SECOND);
+
+  r_test_http_client_start (loop, clock, client, "http://127.0.0.1/", addr, &o);
+  while (o.notified == 0)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (o.result, ==, R_HTTP_CLIENT_OK);
+
+  r_test_http_client_start (loop, clock, client, "http://127.0.0.1/", addr, &o);
+  r_assert_cmpuint (o.delivered, ==, 0);
+  r_assert (!raw->left);
+  r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 1 * R_SECOND));
+  while (o.notified == 0 || !raw->left)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (o.result, ==, R_HTTP_CLIENT_TIMEOUT);
+  r_assert_cmpuint (raw->connections, ==, 1);
+
+  r_socket_address_unref (addr);
+  r_http_client_unref (client);
+  r_test_raw_server_free (raw);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
+/* The resolver may be done long after that, and finds no request then. */
+RTEST (rhttpclient, request_timeout_resolving, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RClock * clock;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RTestHttpOutcome o = { R_HTTP_CLIENT_OK, 0, 0 };
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_request_timeout (client, 10 * R_SECOND);
+
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "http://localhost:1/", NULL, NULL)), !=, NULL);
+  r_assert (r_http_client_request (client, req, r_test_http_outcome_cb, &o, r_test_http_outcome_notify));
+  r_http_request_unref (req);
+  r_http_client_unref (client);
+  /* The loop looks at its timers first. */
+  r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 10 * R_SECOND));
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (o.delivered, ==, 1);
+  r_assert_cmpuint (o.notified, ==, 1);
+  r_assert_cmpint (o.result, ==, R_HTTP_CLIENT_TIMEOUT);
+
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (o.delivered, ==, 1);
+  r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
+/* The connection is there, as the system accepts it, but nobody answers. The client has
+ * closed it when it returns. */
+RTEST (rhttpclientsync, request_timeout, RTEST_FAST | RTEST_SYSTEM)
+{
+  RHttpClientSync * sync;
+  RHttpRequest * req;
+  RHttpClientResult result = R_HTTP_CLIENT_OK;
+  RSocketAddress * addr;
+  RSocket * s, * conn;
+  ruint8 buf[512];
+  rsize n;
+  ruint i;
+
+  s = r_test_http_listen_blocking (&addr);
+  r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
+  r_assert_cmpint (r_http_client_sync_get_request_timeout (sync), ==, 300 * R_SECOND);
+  r_http_client_sync_set_request_timeout (sync, 20 * R_MSECOND);
+  r_assert_cmpint (r_http_client_sync_get_request_timeout (sync), ==, 20 * R_MSECOND);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "http://127.0.0.1/", NULL, NULL)), !=, NULL);
+  for (i = 0; i < 2; i++) {
+    r_assert_cmpptr (r_http_client_sync_request_to_addr (sync, req, addr, &result), ==, NULL);
+    r_assert_cmpint (result, ==, R_HTTP_CLIENT_TIMEOUT);
+    r_assert_cmpptr ((conn = r_socket_accept (s, NULL)), !=, NULL);
+    r_assert (r_socket_set_blocking (conn, TRUE));
+    do {
+      n = 0;
+    } while (r_socket_receive (conn, buf, sizeof (buf), &n) == R_SOCKET_OK && n > 0);
+    r_socket_close (conn);
+    r_socket_unref (conn);
+  }
+
+  r_http_request_unref (req);
+  r_http_client_sync_unref (sync);
+  r_socket_close (s);
+  r_socket_unref (s);
+  r_socket_address_unref (addr);
+}
+RTEST_END;
+
+/* The resolver has the request until it is done, and the client waits for that. */
+RTEST (rhttpclientsync, request_timeout_resolving, RTEST_FAST | RTEST_SYSTEM)
+{
+  RHttpClientSync * sync;
+  RHttpRequest * req;
+  RHttpClientResult result = R_HTTP_CLIENT_OK;
+
+  r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
+  r_http_client_sync_set_request_timeout (sync, 1);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "http://localhost:1/", NULL, NULL)), !=, NULL);
+  r_assert_cmpptr (r_http_client_sync_request (sync, req, &result), ==, NULL);
+  r_assert_cmpint (result, ==, R_HTTP_CLIENT_TIMEOUT);
+  r_http_client_sync_unref (sync);
+  r_assert_cmpuint (r_ref_refcount (req), ==, 1);
+  r_http_request_unref (req);
 }
 RTEST_END;
 
