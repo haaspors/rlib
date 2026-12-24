@@ -59,17 +59,17 @@ R_BEGIN_DECLS
 
 /** @brief Result code from the HTTP encode / decode and accessor APIs. */
 typedef enum {
-  R_HTTP_OK = 0,
-  R_HTTP_INVAL,
-  R_HTTP_OOM,
-  R_HTTP_BUF_TOO_SMALL,
-  R_HTTP_INVALID_URI,
-  R_HTTP_DECODE_ERROR,
-  R_HTTP_ENCODE_ERROR,
-  R_HTTP_MISSING_HOST,
-  R_HTTP_BAD_DATA,
-  R_HTTP_NOT_SUPPORTED,
-  R_HTTP_COMPLETE,
+  R_HTTP_OK = 0,          /**< Success. */
+  R_HTTP_INVAL,           /**< Invalid argument. */
+  R_HTTP_OOM,             /**< Out of memory. */
+  R_HTTP_BUF_TOO_SMALL,   /**< The message goes on after what there is. */
+  R_HTTP_INVALID_URI,     /**< The URI can't be parsed. */
+  R_HTTP_DECODE_ERROR,    /**< Not a valid message. */
+  R_HTTP_ENCODE_ERROR,    /**< Not used. */
+  R_HTTP_MISSING_HOST,    /**< A request without a host. */
+  R_HTTP_BAD_DATA,        /**< Not used. */
+  R_HTTP_NOT_SUPPORTED,   /**< Not used. */
+  R_HTTP_COMPLETE,        /**< Not used. */
 } RHttpError;
 
 /** @brief How a message body's length is determined when parsing. */
@@ -254,10 +254,23 @@ R_API RHttpRequest * r_http_request_new (RHttpMethod method,
 R_API RHttpRequest * r_http_request_new_with_uri (RHttpMethod method,
     RUri * uri, const rchar * ver, RHttpError * err) R_ATTR_MALLOC;
 /**
- * @brief Decode a request from @p buf.
+ * @brief Decode a request from @p buf: the request line and the header fields.
+ * The body is left in @p remainder, see @ref r_http_request_calc_body_size.
+ *
+ * What others may read in another way is a @ref R_HTTP_DECODE_ERROR, namely a request
+ * line that isn't a method, a target and a version (RFC 9112 3), a line without
+ * the name of a field, whitespace before its colon, a field that continues on the
+ * next line, a @c CR, @c LF or @c NUL in a value. Other characters that a target
+ * or a value shouldn't have are left to the caller. One empty line in front of the
+ * request is skipped, and the request line may end in only @c LF.
+ *
  * @param buf       Input bytes to parse.
- * @param err       Optional out-pointer for the @ref RHttpError.
- * @param remainder Out-pointer receiving any bytes past this message.
+ * @param err       Optional out-pointer for the reason of a failure:
+ *                  @ref R_HTTP_BUF_TOO_SMALL when more bytes are needed,
+ *                  @ref R_HTTP_MISSING_HOST without a @c Host or with an empty
+ *                  one.
+ * @param remainder Out-pointer receiving any bytes past the header fields, or
+ *                  another reference to @p buf with @ref R_HTTP_BUF_TOO_SMALL.
  */
 R_API RHttpRequest * r_http_request_new_from_buffer (RBuffer * buf,
     RHttpError * err, RBuffer ** remainder) R_ATTR_MALLOC;

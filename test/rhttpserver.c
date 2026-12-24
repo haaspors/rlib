@@ -1441,6 +1441,30 @@ RTEST_LOOP_F (rhttpserverconn, bad_framing, RTEST_FAST | RTEST_SYSTEM, 0, R_N_EL
 }
 RTEST_END;
 
+static const rchar * const r_test_http_malformed[] = {
+  "GET /a HTTP/1.1\r\nHost:\r\n\r\n",
+  "GET /a HTTP/1.1\r\n\r\n",
+  "GET /a\r\nHost: x\r\n\r\n",
+  "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length : 38\r\n\r\n",
+  "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length:\r\n 38\r\n\r\n",
+  "POST /a HTTP/1.1\r\nHost: x\r\nX: y\nContent-Length: 38\r\n\r\n",
+};
+
+RTEST_LOOP_F (rhttpserverconn, malformed, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_malformed))
+{
+  rchar * req;
+
+  r_assert_cmpptr ((req = r_strprintf ("%sGET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n",
+          r_test_http_malformed[__i])), !=, NULL);
+  r_test_http_conn_send (fixture, req);
+  r_free (req);
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_test_http_conn_assert (fixture, "", "400,");
+}
+RTEST_END;
+
 /* Not supported, which is something else than wrong. */
 RTEST_F (rhttpserverconn, chunked_request, RTEST_FAST | RTEST_SYSTEM)
 {
