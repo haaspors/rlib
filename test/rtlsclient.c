@@ -9094,3 +9094,85 @@ RTEST_F (rtlsclient, tls13_post_handshake_auth_not_offered, RTEST_FAST)
   r_assert (!fixture->srv_ph_auth_called);
 }
 RTEST_END;
+
+/* Two sessions, each of which hands what it sends straight to the other. */
+typedef struct RTestTlsDirect {
+  struct RTestTlsDirect * peer;
+  rpointer session;
+  rboolean server, direct;
+  ruint closed;
+  RQueue out;
+} RTestTlsDirect;
+
+static void
+r_test_tls_direct_deliver (RTestTlsDirect * end, RBuffer * buf)
+{
+  if (end->server)
+    r_tls_server_incoming_data (end->session, buf);
+  else
+    r_tls_client_incoming_data (end->session, buf);
+}
+
+static rboolean
+r_test_tls_direct_out (rpointer ctx, RBuffer * buf, rpointer session)
+{
+  RTestTlsDirect * end = ctx;
+  (void) session;
+
+  if (end->direct)
+    r_test_tls_direct_deliver (end->peer, buf);
+  else
+    r_queue_push (&end->out, r_buffer_ref (buf));
+  return TRUE;
+}
+
+static void
+r_test_tls_direct_closed (rpointer ctx, rpointer session)
+{
+  RTestTlsDirect * end = ctx;
+  (void) session;
+
+  r_assert_cmpuint (++end->closed, ==, 1);
+}
+
+RTEST_LOOP_F (rtlsclient, close_over_direct_transport, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const RTLSCallbacks cbs = {
+    NULL, NULL, r_test_tls_direct_out, NULL, NULL, NULL, r_test_tls_direct_closed, NULL,
+  };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  RTestTlsDirect srv = { NULL, NULL, TRUE, FALSE, 0, R_QUEUE_INIT };
+  RTestTlsDirect cli = { &srv, NULL, FALSE, FALSE, 0, R_QUEUE_INIT };
+  RTestTlsDirect * end;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RBuffer * buf;
+
+  srv.peer = &cli;
+  r_assert_cmpptr ((srv.session = r_tls_server_new (&cbs, &srv, NULL)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_cert (srv.session, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_assert_cmpptr ((cli.session = r_tls_client_new (&cbs, &cli, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_server_start (srv.session, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (cli.session, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  while (!r_queue_is_empty (&cli.out) || !r_queue_is_empty (&srv.out)) {
+    end = r_queue_is_empty (&cli.out) ? &srv : &cli;
+    buf = r_queue_pop (&end->out);
+    r_test_tls_direct_deliver (end->peer, buf);
+    r_buffer_unref (buf);
+  }
+
+  srv.direct = cli.direct = TRUE;
+  r_assert (server ? r_tls_server_close (srv.session) : r_tls_client_close (cli.session));
+  r_assert_cmpuint (srv.closed, ==, !server);
+  r_assert_cmpuint (cli.closed, ==, server);
+
+  r_tls_client_unref (cli.session);
+  r_tls_server_unref (srv.session);
+}
+RTEST_END;
