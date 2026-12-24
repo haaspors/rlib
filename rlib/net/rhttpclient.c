@@ -213,7 +213,9 @@ r_http_client_conn_do_close (rpointer data, REvLoop * loop)
 {
   RHttpClientConn * conn = data;
 
-  if (r_tls_client_close (conn->tls))
+  /* A session that failed can't be closed, but its alert is still to be sent. */
+  r_tls_client_close (conn->tls);
+  if (conn->tls != NULL)
     r_ev_loop_add_callback (loop, FALSE, r_http_client_conn_do_abort,
         r_http_client_conn_ref (conn), r_http_client_conn_unref);
   else

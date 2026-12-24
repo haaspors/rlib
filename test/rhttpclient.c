@@ -2769,6 +2769,8 @@ typedef struct {
   ruint connections;    /* only the first one is served */
   RBuffer * out;
   rboolean closed, eos;
+  rboolean failed;
+  RTLSAlertType alert;  /* that it failed with */
   REvLoop * loop;
 } RTestHttpTLSServer;
 
@@ -2820,6 +2822,15 @@ r_test_http_tls_server_closed (rpointer data, rpointer session)
 }
 
 static void
+r_test_http_tls_server_error (rpointer data, RTLSAlertType alert, rpointer session)
+{
+  RTestHttpTLSServer * s = data;
+  (void) session;
+  s->failed = TRUE;
+  s->alert = alert;
+}
+
+static void
 r_test_http_tls_server_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
   RTestHttpTLSServer * s = data;
@@ -2858,7 +2869,7 @@ r_test_http_tls_server_start (RTestHttpTLSServer * s, REvLoop * loop,
 {
   static const RTLSCallbacks cbs = {
     NULL, NULL, r_test_http_tls_server_out, r_test_http_tls_server_appdata,
-    NULL, NULL, r_test_http_tls_server_closed, NULL
+    r_test_http_tls_server_error, NULL, r_test_http_tls_server_closed, NULL
   };
   RSocketAddress * addr;
   RCryptoCert * cert;
@@ -2978,6 +2989,46 @@ RTEST_LOOP (rhttpclient, https_keepalive_min_rsa_bits, RTEST_FAST | RTEST_SYSTEM
   r_assert (r_http_client_set_min_rsa_bits (client, r_test_https_kept_bits[__i].bits));
   r_test_https_get (loop, client, "https://127.0.0.1/", addr);
   r_assert_cmpuint (s.connections, ==, r_test_https_kept_bits[__i].connections);
+
+  r_socket_address_unref (addr);
+  r_http_client_unref (client);
+  r_test_http_tls_server_clear (&s);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+/* The highest version that the server has, and what the client asks of a certificate. */
+static const struct {
+  RTLSVersion version;
+  rboolean insecure;
+  ruint bits;
+} r_test_https_refusals[] = {
+  { R_TLS_VERSION_TLS_1_2, TRUE, 2049 }, { R_TLS_VERSION_TLS_1_2, FALSE, 2048 },
+  { R_TLS_VERSION_TLS_1_3, TRUE, 2049 }, { R_TLS_VERSION_TLS_1_3, FALSE, 2048 },
+};
+
+/* A server gets to know why the client leaves when it is refused. */
+RTEST_LOOP (rhttpclient, https_refused_alert, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_refusals))
+{
+  RTestHttpTLSServer s;
+  REvLoop * loop;
+  RHttpClient * client;
+  RSocketAddress * addr;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  addr = r_test_http_tls_server_start (&s, loop, R_TEST_HTTP_RESPONSE ("close"), FALSE);
+  r_assert_cmpint (r_tls_server_set_version_range (s.tls, R_TLS_VERSION_TLS_1_2,
+        r_test_https_refusals[__i].version), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, r_test_https_refusals[__i].insecure);
+  r_assert (r_http_client_set_min_rsa_bits (client, r_test_https_refusals[__i].bits));
+  r_assert_cmpint (r_test_https_get (loop, client, "https://127.0.0.1/", addr),
+      ==, R_HTTP_CLIENT_TLS_FAILED);
+  while (!s.failed && !s.eos)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert (s.failed);
+  r_assert_cmpint (s.alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
 
   r_socket_address_unref (addr);
   r_http_client_unref (client);
