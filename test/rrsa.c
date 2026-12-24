@@ -448,6 +448,51 @@ RTEST_LOOP (rrsa, key_new_checks_public_values, RTEST_FAST,
 }
 RTEST_END;
 
+/* RFC 8017, section 3.2: d is less than n, and odd since e * d is 1 modulo an even number. */
+static const struct {
+  const rchar * d;
+  rboolean valid;
+} r_test_rsa_priv_exponents[] = {
+  { "3",                   TRUE  },
+  { "0xc000000000000009",  TRUE  },
+  { "0xc00000000000000b",  FALSE },
+  { "0xc00000000000000d",  FALSE },
+  { "0",                   FALSE },
+  { "1",                   FALSE },
+  { "2",                   FALSE },
+  { "0xc000000000000008",  FALSE },
+};
+
+RTEST_LOOP (rrsa, key_new_checks_private_exponent, RTEST_FAST,
+    0, R_N_ELEMENTS (r_test_rsa_priv_exponents))
+{
+  static const ruint8 nbuf[] = { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b }, ebuf[] = { 3 };
+  ruint8 dbuf[16];
+  RCryptoKey * keys[3];
+  rmpint n, e, d;
+  rsize i;
+
+  r_mpint_init_binary (&n, nbuf, sizeof (nbuf));
+  r_mpint_init_binary (&e, ebuf, sizeof (ebuf));
+  r_mpint_init_str (&d, r_test_rsa_priv_exponents[__i].d, NULL, 0);
+  r_assert (r_mpint_to_binary_with_size (&d, dbuf, sizeof (dbuf)));
+
+  keys[0] = r_rsa_priv_key_new (&n, &e, &d);
+  keys[1] = r_rsa_priv_key_new_full (0, &n, &e, &d, NULL, NULL, NULL, NULL, NULL);
+  keys[2] = r_rsa_priv_key_new_binary (nbuf, sizeof (nbuf), ebuf, sizeof (ebuf),
+      dbuf, sizeof (dbuf));
+  for (i = 0; i < R_N_ELEMENTS (keys); i++) {
+    r_assert_cmpint (keys[i] != NULL, ==, r_test_rsa_priv_exponents[__i].valid);
+    if (keys[i] != NULL)
+      r_crypto_key_unref (keys[i]);
+  }
+
+  r_mpint_clear (&n);
+  r_mpint_clear (&e);
+  r_mpint_clear (&d);
+}
+RTEST_END;
+
 RTEST (rrsa, asn1_pub_checks_public_values, RTEST_FAST)
 {
   /* SubjectPublicKeyInfo with a modulus of 8 bytes, which starts at 25, and an
@@ -478,6 +523,43 @@ RTEST (rrsa, asn1_pub_checks_public_values, RTEST_FAST)
     r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, buf, sizeof (buf))), !=, NULL);
     r_assert_cmpuint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
     key = r_crypto_key_from_asn1_public_key (dec, &tlv);
+    r_assert_cmpint (key != NULL, ==, cases[i].valid);
+    if (key != NULL)
+      r_crypto_key_unref (key);
+    r_asn1_bin_decoder_unref (dec);
+  }
+}
+RTEST_END;
+
+RTEST (rrsa, asn1_priv_checks_values, RTEST_FAST)
+{
+  /* RSAPrivateKey with e at 18 and d at 21, and 0 for all the CRT values. */
+  static const ruint8 der[] = {
+    0x30, 0x23, 0x02, 0x01, 0x00, 0x02, 0x09, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
+    0x02, 0x01, 0x03, 0x02, 0x01, 0x07,
+    0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00
+  };
+  static const struct { rsize pos; ruint8 value; rboolean valid; } cases[] = {
+    { 21, 0x07, TRUE  }, /* unchanged */
+    { 21, 0x00, FALSE }, /* d = 0 */
+    { 21, 0x06, FALSE }, /* d is even */
+    { 21, 0xf9, FALSE }, /* d is negative */
+    { 18, 0x01, FALSE }, /* e = 1 */
+    { 15, 0x0a, FALSE }, /* n is even */
+  };
+  ruint8 buf[sizeof (der)];
+  RAsn1BinDecoder * dec;
+  RCryptoKey * key;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+    r_memcpy (buf, der, sizeof (buf));
+    buf[cases[i].pos] = cases[i].value;
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, buf, sizeof (buf))), !=, NULL);
+    r_assert_cmpuint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    key = r_rsa_priv_key_new_from_asn1 (dec, &tlv);
     r_assert_cmpint (key != NULL, ==, cases[i].valid);
     if (key != NULL)
       r_crypto_key_unref (key);
@@ -706,7 +788,7 @@ RTEST_END;
 
 RTEST (rrsa, verify_FIPS_186_3_SHA1, RTEST_SLOW)
 {
-  rmpint n, e, d;
+  rmpint n, e;
   RCryptoKey * key;
   ruint8 * msg, * expected;
   rsize msgsize, expectedsize;
@@ -716,7 +798,6 @@ RTEST (rrsa, verify_FIPS_186_3_SHA1, RTEST_SLOW)
       "0e84a755088872fde21d3d3192f9a78d726ef3d0daa9d6bc19daf6822eb834fbf837ed"
       "03d0f84a7fc7709be382e880e77ba3ce3d91ca1cbf567fc2e62169843489188a128ec8"
       "53079e7942e6590508ea2faab1cf87b860b21b9546442455", NULL, 16);
-  r_mpint_init_str (&d, "0x00", NULL, 16);
   r_mpint_init_str (&e, "0xfe3fa1", NULL, 16);
   r_assert_cmpptr ((msg = r_str_hex_mem (
           "0x73ef115a1dec6d91e1aa51c5e11708ead45b2419fb0313d9565ff39e1928a78f"
@@ -731,7 +812,7 @@ RTEST (rrsa, verify_FIPS_186_3_SHA1, RTEST_SLOW)
           "6e5a9bd4fef62e20e43095faee7f5f1e6ce87705c27aa5cdb08d50bd2cf0",
           &expectedsize)), !=, NULL);
 
-  r_assert_cmpptr ((key = r_rsa_priv_key_new (&n, &e, &d)), !=, NULL);
+  r_assert_cmpptr ((key = r_rsa_pub_key_new (&n, &e)), !=, NULL);
 
   r_assert_cmpuint (r_rsa_pkcs1v1_5_verify_msg (key, msg, msgsize,
         expected, expectedsize), ==, R_CRYPTO_OK);
@@ -747,7 +828,6 @@ RTEST (rrsa, verify_FIPS_186_3_SHA1, RTEST_SLOW)
   }
 
   r_mpint_clear (&n);
-  r_mpint_clear (&d);
   r_mpint_clear (&e);
 
   r_crypto_key_unref (key);
