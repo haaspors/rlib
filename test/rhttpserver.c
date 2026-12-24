@@ -1547,6 +1547,29 @@ RTEST_LOOP_F (rhttpserverconn, malformed, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEM
 RTEST_END;
 
 static const struct {
+  const rchar * request;
+  const rchar * handled;
+  const rchar * statuses;
+} r_test_http_versions[] = {
+  { "GET /a HTTP/2.0\r\nHost: x\r\n\r\n", "", "505," },
+  { "GET /a HTTP/0.9\r\nHost: x\r\n\r\n", "", "505," },
+  /* How a client of HTTP/2 begins (RFC 9113 3.4) */
+  { "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "", "505," },
+};
+
+RTEST_LOOP_F (rhttpserverconn, version, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_versions))
+{
+  r_test_http_conn_send (fixture, r_test_http_versions[__i].request);
+  r_test_http_conn_send (fixture, "GET /b HTTP/1.1\r\nHost: x\r\n\r\n");
+  r_assert_cmpint (r_socket_shutdown (fixture->s, FALSE, TRUE), ==, R_SOCKET_OK);
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_test_http_conn_assert (fixture, r_test_http_versions[__i].handled, r_test_http_versions[__i].statuses);
+}
+RTEST_END;
+
+static const struct {
   const rchar * coding;
   const rchar * body;
   const rchar * handled;

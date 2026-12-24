@@ -76,6 +76,7 @@
  * | 413    | Body larger than @ref r_http_server_set_max_body_size |
  * | 431    | Header fields of more than 64 KiB |
  * | 501    | A @c Transfer-Encoding with more than @c chunked |
+ * | 505    | Of another major version than HTTP/1 |
  *
  * A chunked body (RFC 9112 7.1) is complete and decoded when the handler gets the
  * request, which then has a @c Content-Length and no @c Transfer-Encoding. What

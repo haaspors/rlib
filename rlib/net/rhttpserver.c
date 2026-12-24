@@ -542,7 +542,8 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
       if (err != R_HTTP_BUF_TOO_SMALL) {
         R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" request not parsed. err: %d",
             ctx->server, R_EV_IO_ARGS (ctx->evtcp), (int)err);
-        r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_BAD_REQUEST);
+        r_http_client_ctx_refuse (ctx, err == R_HTTP_NOT_SUPPORTED ?
+            R_HTTP_STATUS_VERSION_NOT_SUPPORTED : R_HTTP_STATUS_BAD_REQUEST);
       } else if (r_buffer_get_size (ctx->inbuf) > (64 * 1024)) {
         /* Cap the unparsed request-header bytes so a client that never
          * sends the terminating CRLFCRLF can't grow inbuf without bound. */
