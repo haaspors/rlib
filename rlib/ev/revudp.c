@@ -233,7 +233,7 @@ r_ev_udp_send_wait_done (REvUDP * evudp)
 
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
 static rboolean r_ev_udp_iocp_associate (REvUDP * evudp);
-static rboolean r_ev_udp_iocp_post_send (REvUDP * evudp);
+static void r_ev_udp_iocp_post_send (REvUDP * evudp);
 #endif
 
 static void
@@ -244,6 +244,13 @@ r_ev_udp_send_iocb (REvUDP * evudp)
   rsize sent;
 
   while ((ctx = r_queue_peek (&evudp->qsend)) != NULL) {
+#if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
+    /* It has started to receive since, so a callback may have posted the head. */
+    if (evudp->iocp_associated) {
+      r_ev_udp_iocp_post_send (evudp);
+      return;
+    }
+#endif
     res = r_socket_send_message (evudp->socket, ctx->addr, ctx->buf, &sent);
     if (res == R_SOCKET_OK) {
       r_queue_pop (&evudp->qsend);
@@ -510,36 +517,33 @@ r_ev_udp_iocp_send_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   r_ev_udp_unref (evudp);
 }
 
-static rboolean
+/* A datagram that can't be sent doesn't hold up the others. */
+static void
+r_ev_udp_iocp_send_failed (REvUDP * evudp, RSocketStatus res)
+{
+  REvUDPSendCtx * ctx = r_queue_pop (&evudp->qsend);
+
+  if (evudp->error != NULL)
+    evudp->error (evudp->error_data, evudp, res);
+  r_ev_udp_send_ctx_free (ctx);
+}
+
+static void
 r_ev_udp_iocp_post_send (REvUDP * evudp)
 {
   REvUDPSendCtx * ctx;
-  int res;
   DWORD err;
 
-  /* A send from the done callback has already posted the head. */
-  if (evudp->iocp_send_active)
-    return TRUE;
-
-  /* Drive the send queue. A datagram that cannot be sent is dropped (after
-   * reporting) rather than left to stall the queue -- datagrams are
-   * independent, unlike a TCP stream. */
-  while ((ctx = r_queue_peek (&evudp->qsend)) != NULL) {
+  r_ev_udp_ref (evudp);
+  /* A callback which sends has already posted the head. */
+  while (!evudp->iocp_send_active && (ctx = r_queue_peek (&evudp->qsend)) != NULL) {
     if (!r_buffer_map (ctx->buf, &evudp->iocp_send_map, R_MEM_MAP_READ)) {
-      if (evudp->error != NULL)
-        evudp->error (evudp->error_data, evudp, R_SOCKET_OOM);
-      r_queue_pop (&evudp->qsend);
-      r_ev_udp_send_ctx_clear (ctx);
-      r_free (ctx);
+      r_ev_udp_iocp_send_failed (evudp, R_SOCKET_OOM);
       continue;
     }
     if (evudp->iocp_send_map.size > (rsize) 0xFFFFFFFFu) {
       r_buffer_unmap (ctx->buf, &evudp->iocp_send_map);
-      if (evudp->error != NULL)
-        evudp->error (evudp->error_data, evudp, R_SOCKET_MSG_SIZE);
-      r_queue_pop (&evudp->qsend);
-      r_ev_udp_send_ctx_clear (ctx);
-      r_free (ctx);
+      r_ev_udp_iocp_send_failed (evudp, R_SOCKET_MSG_SIZE);
       continue;
     }
 
@@ -549,29 +553,21 @@ r_ev_udp_iocp_post_send (REvUDP * evudp)
     evudp->iocp_send_active = TRUE;
     r_ev_udp_ref (evudp);
     r_ev_loop_iocp_submit (evudp->evio.loop);
-    res = WSASendTo (R_EV_UDP_IOCP_SOCKET (evudp), &evudp->iocp_send.wbuf, 1, NULL, 0,
-        (const struct sockaddr *) &ctx->addr->addr, (int) ctx->addr->addrlen,
-        &evudp->iocp_send.overlapped, NULL);
-    if (res == 0 || WSAGetLastError () == WSA_IO_PENDING)
-      return TRUE;
+    if (WSASendTo (R_EV_UDP_IOCP_SOCKET (evudp), &evudp->iocp_send.wbuf, 1, NULL, 0,
+          (const struct sockaddr *) &ctx->addr->addr, (int) ctx->addr->addrlen,
+          &evudp->iocp_send.overlapped, NULL) == 0 ||
+        (err = (DWORD) WSAGetLastError ()) == WSA_IO_PENDING)
+      break;
 
-    /* Synchronous failure: capture the error before logging (a log call can
-     * clobber the thread last-error), report, drop, and keep draining. */
-    err = (DWORD) WSAGetLastError ();
     R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" WSASendTo failed %lu",
         evudp->evio.loop, R_EV_IO_ARGS (evudp), (unsigned long) err);
     r_ev_loop_iocp_unsubmit (evudp->evio.loop);
     r_buffer_unmap (ctx->buf, &evudp->iocp_send_map);
     evudp->iocp_send_active = FALSE;
-    if (evudp->error != NULL)
-      evudp->error (evudp->error_data, evudp, r_ev_udp_iocp_status (err));
-    r_queue_pop (&evudp->qsend);
-    r_ev_udp_send_ctx_clear (ctx);
-    r_free (ctx);
     r_ev_udp_unref (evudp);
+    r_ev_udp_iocp_send_failed (evudp, r_ev_udp_iocp_status (err));
   }
-
-  return TRUE;
+  r_ev_udp_unref (evudp);
 }
 
 #endif /* R_OS_WIN32 && !R_EV_USE_RPOLL */
@@ -678,7 +674,7 @@ r_ev_udp_send (REvUDP * evudp, RBuffer * buf,
        * with the port, where a synchronous send is not usable, so it sends with
        * an overlapped op. */
       if (evudp->iocp_associated)
-        ret = r_ev_udp_iocp_post_send (evudp);
+        r_ev_udp_iocp_post_send (evudp);
       else
         ret = r_ev_loop_add_callback (evudp->evio.loop, TRUE,
             r_ev_udp_send_iocb_ev, r_ev_udp_ref (evudp), r_ev_udp_unref);

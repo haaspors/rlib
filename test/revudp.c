@@ -277,8 +277,11 @@ send_next (rpointer user, RBuffer * buf, RSocketAddress * addr, REvUDP * evudp)
   r_buffer_unref (out);
 }
 
-/* Sending the next datagram when the last one is done must send each once. */
-RTEST (revudp, send_from_done_callback, RTEST_FAST | RTEST_SYSTEM)
+static const rboolean r_test_udp_send_first[] = { FALSE, TRUE };
+
+/* Sending the next datagram when the last one is done must send each once, also
+ * when the first is still queued as receiving starts. */
+RTEST_LOOP (revudp, send_from_done_callback, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_udp_send_first))
 {
   REvLoop * loop;
   RSocketAddress * addr;
@@ -296,8 +299,11 @@ RTEST (revudp, send_from_done_callback, RTEST_FAST | RTEST_SYSTEM)
   r_socket_address_unref (addr);
   r_assert_cmpptr ((sctx.addr = r_ev_udp_get_local_address (evudp)), !=, NULL);
 
+  if (r_test_udp_send_first[__i])
+    send_next (&sctx, NULL, NULL, evudp);
   r_assert (r_ev_udp_recv_start (evudp, NULL, buffer_recv, &rctx, NULL));
-  send_next (&sctx, NULL, NULL, evudp);
+  if (!r_test_udp_send_first[__i])
+    send_next (&sctx, NULL, NULL, evudp);
   while (r_list_len (rctx.buffers) < 8)
     r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
   for (i = 0; i < 4; i++)
@@ -403,6 +409,65 @@ RTEST (revudp, send_error_handler, RTEST_FAST | RTEST_SYSTEM)
 
   r_socket_address_unref (addr);
   r_ev_udp_unref (evudp);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+typedef struct {
+  REvUDP * evudp;
+  RSocketAddress * addr;
+  RSocketStatus err;
+} RTestUDPSendInNotify;
+
+static void
+send_in_notify (rpointer data)
+{
+  RTestUDPSendInNotify * n = data;
+  RBuffer * out;
+
+  r_assert_cmpptr ((out = r_buffer_new_dup ("foo", 3)), !=, NULL);
+  r_assert (r_ev_udp_send (n->evudp, out, n->addr, NULL, NULL, NULL));
+  r_buffer_unref (out);
+}
+
+/* A datagram that can't go out, here because broadcasts aren't enabled, is dropped.
+ * Its notify sends another one. */
+RTEST (revudp, send_from_notify_of_failed_send, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr, * broadcast;
+  REvUDPTestRecvCtx ctx;
+  RTestUDPSendInNotify n = { NULL, NULL, R_SOCKET_OK };
+  rsize i;
+
+  r_memclear (&ctx, sizeof (ctx));
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((n.evudp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_ev_udp_bind (n.evudp, addr, TRUE));
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((n.addr = r_ev_udp_get_local_address (n.evudp)), !=, NULL);
+  r_ev_udp_set_error_handler (n.evudp, udp_error_received, &n.err, NULL);
+  r_assert (r_ev_udp_recv_start (n.evudp, NULL, buffer_recv, &ctx, NULL));
+
+  r_assert_cmpptr ((broadcast = r_socket_address_ipv4_new_uint8 (255, 255, 255, 255, 9)), !=, NULL);
+  r_assert (r_ev_udp_send_take (n.evudp, r_strdup ("bar"), 3, broadcast,
+        NULL, &n, send_in_notify));
+  r_socket_address_unref (broadcast);
+  while (ctx.buffers == NULL)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  for (i = 0; i < 4; i++)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpint (n.err, !=, R_SOCKET_OK);
+  r_assert_cmpuint (r_list_len (ctx.buffers), ==, 1);
+  r_assert_cmpbufmem (ctx.buffers->data, 0, -1, ==, "foo", 3);
+
+  r_assert (r_ev_udp_recv_stop (n.evudp));
+  r_list_destroy_full (ctx.buffers, r_buffer_unref);
+  r_list_destroy_full (ctx.addrs, r_socket_address_unref);
+  r_socket_address_unref (n.addr);
+  r_ev_udp_unref (n.evudp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
   r_ev_loop_unref (loop);
 }
 RTEST_END;
