@@ -1555,6 +1555,10 @@ static const struct {
   { "GET /a HTTP/0.9\r\nHost: x\r\n\r\n", "", "505," },
   /* How a client of HTTP/2 begins (RFC 9113 3.4) */
   { "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "", "505," },
+  { "GET /a HTTP/1.0\r\n\r\n", "/a:;", "200," },
+  { "GET /a HTTP/1.2\r\nHost: x\r\n\r\n", "/a:;/b:;", "200,200," },
+  { "POST /a HTTP/1.9\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n",
+    "/a:x;/b:;", "200,200," },
 };
 
 RTEST_LOOP_F (rhttpserverconn, version, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_versions))
