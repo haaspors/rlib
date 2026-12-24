@@ -160,7 +160,21 @@ R_API REvTCP * r_ev_tcp_accept (REvTCP * evtcp, RSocketStatus * res);
 /** @brief Begin connecting to @p address; @p connected fires with the result. */
 R_API RSocketStatus r_ev_tcp_connect (REvTCP * evtcp, const RSocketAddress * address,
     REvTCPConnectedFunc connected, rpointer data, RDestroyNotify datanotify);
-/** @brief Listen with @p backlog; @p connection fires per incoming connection. */
+/**
+ * @brief Listen with @p backlog; @p connection fires per incoming connection.
+ *
+ * If a connection can't be accepted, e.g. because the process is out of
+ * descriptors, it is tried again a little later. On macOS that connection is
+ * lost, and the ones after it are accepted.
+ *
+ * @param evtcp       the socket to listen on.
+ * @param backlog     how many connections can wait to be accepted.
+ * @param connection  called with each connection.
+ * @param data        user data passed to @p connection.
+ * @param datanotify  invoked on @p data once it is no longer used; may be
+ *                    @c NULL.
+ * @return A negative status on failure.
+ */
 R_API RSocketStatus r_ev_tcp_listen (REvTCP * evtcp, ruint8 backlog,
     REvTCPConnectionReadyFunc connection, rpointer data, RDestroyNotify datanotify);
 

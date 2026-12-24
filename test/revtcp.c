@@ -1,4 +1,8 @@
 #include <rlib/rev.h>
+#ifdef R_OS_UNIX
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 static void
 new_connection_ready (rpointer data, REvTCP * newtcp, REvTCP * listening)
@@ -1484,6 +1488,72 @@ RTEST (revtcp, close_listener_in_callback, RTEST_FAST | RTEST_SYSTEM)
   r_ev_loop_unref (loop);
 }
 RTEST_END;
+
+#ifdef R_OS_UNIX
+/* While the process is out of descriptors, connections wait. They have to be accepted
+ * when it no longer is, without another one coming, and without busy waiting. Darwin
+ * drops them instead, but the next one has to be accepted. */
+RTEST (revtcp, listen_out_of_descriptors, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  REvTCP * server;
+  RSocket * peers[2];
+  struct rlimit old, lim;
+  rboolean fired = FALSE;
+  ruint count = 0;
+  rsize i, iterations;
+  int fd;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((server = r_ev_tcp_new_bind (addr, loop)), !=, NULL);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (server)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (server, R_N_ELEMENTS (peers),
+        connection_counted, &count, NULL), ==, R_SOCKET_OK);
+  for (i = 0; i < R_N_ELEMENTS (peers); i++)
+    peers[i] = r_test_connect_socket (addr);
+
+  /* A new descriptor gets the lowest free number, so none is left below this one. */
+  r_assert_cmpint ((fd = dup (STDERR_FILENO)), >=, 0);
+  close (fd);
+  r_assert_cmpint (getrlimit (RLIMIT_NOFILE, &old), ==, 0);
+  lim = old;
+  lim.rlim_cur = (rlim_t) fd;
+  r_assert_cmpint (setrlimit (RLIMIT_NOFILE, &lim), ==, 0);
+  r_assert (r_ev_loop_add_callback_later (loop, NULL, 250 * R_MSECOND, timer_fired, &fired, NULL));
+  iterations = r_ev_loop_get_iterations (loop);
+  while (!fired)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  iterations = r_ev_loop_get_iterations (loop) - iterations;
+  r_assert_cmpint (setrlimit (RLIMIT_NOFILE, &old), ==, 0);
+  r_assert_cmpuint (count, ==, 0);
+  r_assert_cmpuint (iterations, <, 50);
+
+#ifdef R_OS_DARWIN
+  r_socket_close (peers[0]);
+  r_socket_unref (peers[0]);
+  peers[0] = r_test_connect_socket (addr);
+  while (count == 0)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+#else
+  while (count < R_N_ELEMENTS (peers))
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+#endif
+  r_socket_address_unref (addr);
+
+  for (i = 0; i < R_N_ELEMENTS (peers); i++) {
+    r_socket_close (peers[i]);
+    r_socket_unref (peers[i]);
+  }
+  r_assert (r_ev_tcp_close (server, NULL, NULL, NULL));
+  r_ev_tcp_unref (server);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+#endif
 
 typedef struct {
   REvTCP * evtcp;
