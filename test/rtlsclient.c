@@ -7550,6 +7550,38 @@ RTEST_F (rtlsclient, dtls_mtls_loopback, RTEST_FAST)
 }
 RTEST_END;
 
+/* The certificate of a client that can't prove that it has the key isn't left to be taken
+ * for one that has been checked. */
+RTEST_LOOP_F (rtlsclient, tls12_bad_certificate_verify, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+{
+  RTLSVersion version = r_test_tls12_versions[__i];
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RBuffer * buf;
+
+  r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUEST), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
+
+  while (!fixture->srv_error) {
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+    r_assert (r_buffer_map (buf, &info, R_MEM_MAP_WRITE));
+    if (info.data[R_TEST_TLS_HS (version)] == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_VERIFY) {
+      r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), !=, NULL);
+      info.data[info.size - 1] ^= 1;
+    }
+    r_assert (r_buffer_unmap (buf, &info));
+    r_test_tls_deliver_buffer (fixture, TRUE, buf);
+    r_buffer_unref (buf);
+  }
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_DECRYPT_ERROR);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), ==, NULL);
+}
+RTEST_END;
+
 /* A server asks for a certificate once (RFC 5246 7.4.4). */
 RTEST_F (rtlsclient, tls12_repeated_certificate_request, RTEST_FAST)
 {
