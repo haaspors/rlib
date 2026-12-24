@@ -287,6 +287,10 @@ r_http_client_conn_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
   RHttpClientConn * conn = data;
   (void) evtcp;
 
+  /* Nobody waits for it, and the client may be gone. */
+  if (conn->closing)
+    return;
+
   if (conn->tls != NULL) {
     if (buf == NULL) {
       /* Anybody on the way can end the TCP stream. Only a close_notify is the end of
