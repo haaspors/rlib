@@ -2113,6 +2113,34 @@ RTEST (rhttpclientsync, https_close_notify, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static const struct { const rchar * uri, * name; } r_test_https_hosts[] = {
+  { "https://localhost/", "localhost" }, { "https://localhost./", "localhost" },
+  { "https://127.0.0.1/", NULL }, { "https://[::1]/", NULL }, { "https://[fe80::1%25lo]/", NULL },
+};
+
+/* Only a DNS name may be told to the server (RFC 6066 3). */
+RTEST_LOOP (rhttpclient, https_server_name_address, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_hosts))
+{
+  RTestHttpTLSServer s;
+  REvLoop * loop;
+  RHttpClient * client;
+  RSocketAddress * addr;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  addr = r_test_http_tls_server_start (&s, loop, R_TEST_HTTP_RESPONSE ("close"), FALSE);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_assert_cmpint (r_test_https_get (loop, client, r_test_https_hosts[__i].uri, addr), ==, R_HTTP_CLIENT_OK);
+  r_assert_cmpstr (r_tls_server_get_server_name (s.tls), ==, r_test_https_hosts[__i].name);
+
+  r_socket_address_unref (addr);
+  r_http_client_unref (client);
+  r_test_http_tls_server_clear (&s);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 typedef struct {
   RHttpClient * client;
   rboolean done;
