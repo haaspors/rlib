@@ -21,13 +21,6 @@
 
 #include <rlib/rmem.h>
 
-#define r_to_cb_internal_free(tocb)                                           \
-  R_STMT_START {                                                              \
-    (tocb)->next = (tocb)->prev = NULL;                                       \
-    (tocb)->lst = NULL;                                                       \
-    r_to_cb_unref (tocb);                                                     \
-  } R_STMT_END
-
 static void
 r_to_cb_free (RToCB * cb)
 {
@@ -47,17 +40,33 @@ r_to_cb_alloc (RClockTime ts, RFunc cb,
   return ret;
 }
 
+/* Callbacks and notifies may change the list, so an entry always leaves it first.
+ * The reference of the list goes to the caller. */
+static void
+r_timeout_cblist_unlink (RTimeoutCBList * lst, RToCB * cb)
+{
+  if (cb->prev != NULL)
+    cb->prev->next = cb->next;
+  else
+    lst->head = cb->next;
+  if (cb->next != NULL)
+    cb->next->prev = cb->prev;
+  else
+    lst->tail = cb->prev;
+
+  cb->next = cb->prev = NULL;
+  cb->lst = NULL;
+  lst->size--;
+}
+
 void
 r_timeout_cblist_clear (RTimeoutCBList * lst)
 {
-  RToCB * it = lst->head;
+  RToCB * cur;
 
-  r_timeout_cblist_init (lst);
-
-  while (it != NULL) {
-    RToCB * cur = it;
-    it = it->next;
-    r_to_cb_internal_free (cur);
+  while ((cur = lst->head) != NULL) {
+    r_timeout_cblist_unlink (lst, cur);
+    r_to_cb_unref (cur);
   }
 }
 
@@ -83,25 +92,11 @@ r_timeout_cblist_insert (RTimeoutCBList * lst,
 rboolean
 r_timeout_cblist_cancel (RTimeoutCBList * lst, RToCB * cb)
 {
-  RToCB * next, * prev;
-
   if (R_UNLIKELY (cb == NULL)) return FALSE;
   if (R_UNLIKELY (cb->lst != lst)) return FALSE;
 
-  if (cb == lst->head)
-    lst->head = cb->next;
-  if (cb == lst->tail)
-    lst->tail = cb->prev;
-
-  prev = cb->prev;
-  next = cb->next;
-  if (prev != NULL)
-    prev->next = cb->next;
-  if (next != NULL)
-    next->prev = cb->prev;
-
-  r_to_cb_internal_free (cb);
-  lst->size--;
+  r_timeout_cblist_unlink (lst, cb);
+  r_to_cb_unref (cb);
   return TRUE;
 }
 
@@ -114,28 +109,17 @@ r_timeout_cblist_first_timeout (RTimeoutCBList * lst)
 rsize
 r_timeout_cblist_update (RTimeoutCBList * lst, RClockTime ts)
 {
+  RToCB * cur;
   rsize ret = 0;
 
-  while (lst->head != NULL) {
-    RToCB * cur = lst->head;
-
-    if (ts < cur->ts)
-      break;
-
+  while ((cur = lst->head) != NULL && cur->ts <= ts) {
+    r_timeout_cblist_unlink (lst, cur);
     if (R_LIKELY (cur->cb != NULL))
       cur->cb (cur->data, cur->user);
-
-    lst->head = lst->head->next;
-    r_to_cb_internal_free (cur);
+    r_to_cb_unref (cur);
     ret++;
   }
 
-  if (lst->head != NULL)
-    lst->head->prev = NULL;
-  else
-    lst->tail = NULL;
-
-  lst->size -= ret;
   return ret;
 }
 

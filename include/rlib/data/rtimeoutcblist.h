@@ -36,6 +36,9 @@
  * is O(1) and the update walk only inspects entries whose deadline
  * has actually passed.
  *
+ * Callbacks and destroy notifiers may insert, cancel and clear. An entry has
+ * left the list by the time they run, so it can't be cancelled any more.
+ *
  * @{
  */
 
@@ -77,7 +80,8 @@ typedef struct {
 /**
  * @brief Cancel every pending entry and drop the list to empty.
  *
- * Each entry's destroy notifiers run before its memory is freed.
+ * Each entry's destroy notifiers run before its memory is freed. Entries which
+ * they insert are cancelled as well.
  */
 R_API void r_timeout_cblist_clear (RTimeoutCBList * lst);
 /** @brief Number of pending callbacks. */
@@ -106,7 +110,7 @@ R_API rboolean r_timeout_cblist_insert (RTimeoutCBList * lst,
 /**
  * @brief Cancel the entry identified by @p cb.
  *
- * The entry's destroy notifiers run before it's removed.
+ * The entry's destroy notifiers run once nobody else holds a reference to it.
  * @return @c FALSE if @p cb is no longer in the list (already
  *         fired, already cancelled).
  */
