@@ -219,13 +219,13 @@ r_rsa_key_costs_too_much (const RRsaPubKey * pub)
     (bits > R_RSA_MAX_BITS_ANY_EXPONENT && r_mpint_bits_used (&pub->e) > 64);
 }
 
-/* RFC 8017, section 3.1. With e = 1 a signature is the padded message itself, so
- * anyone can make one. */
+/* RFC 8017, sections 3.1 and 3.2, for both e and d: their product is 1 modulo an even
+ * number, so neither is even. With an exponent of 1 a signature is the padded message
+ * itself, so anyone can make one. */
 static rboolean
-r_rsa_pub_key_is_valid (const RRsaPubKey * pub)
+r_rsa_exponent_is_valid (const rmpint * x, const rmpint * n)
 {
-  return r_mpint_isodd (&pub->n) && r_mpint_isodd (&pub->e) &&
-    r_mpint_cmp_i32 (&pub->e, 3) >= 0 && r_mpint_cmp (&pub->e, &pub->n) < 0;
+  return r_mpint_isodd (x) && r_mpint_cmp_i32 (x, 3) >= 0 && r_mpint_cmp (x, n) < 0;
 }
 
 /* Attach the backend once the key's fields are final; priv is NULL for a
@@ -236,9 +236,11 @@ r_rsa_key_setup (RRsaPubKey * pub, const RRsaPrivKey * priv)
   const RRsaOps * ops = r_rsa_ops ();
   RRsaKeyParams params = { &pub->n, &pub->e, NULL, NULL, NULL, NULL, NULL, NULL };
 
-  if (!r_rsa_pub_key_is_valid (pub))
+  if (!r_mpint_isodd (&pub->n) || !r_rsa_exponent_is_valid (&pub->e, &pub->n))
     return FALSE;
   if (priv != NULL) {
+    if (!r_rsa_exponent_is_valid (&priv->d, &pub->n))
+      return FALSE;
     params.d = &priv->d;
     params.p = &priv->p;
     params.q = &priv->q;

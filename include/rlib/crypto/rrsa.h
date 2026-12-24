@@ -51,7 +51,7 @@
  *     framing (e.g. building TLS internals).
  *
  * A key that RFC 8017 doesn't allow isn't constructed: the modulus must be odd, and
- * the public exponent odd, at least 3 and less than the modulus. With an exponent
+ * both exponents odd, at least 3 and less than the modulus. With a public exponent
  * of 1 anyone could make a signature that verifies.
  *
  * A key that takes too long to use, as one that a peer sends could, loads but
@@ -120,7 +120,10 @@ R_API RCryptoKey * r_rsa_pub_key_new_binary (rconstpointer n, rsize nsize,
  * unset; private operations will use the slower @c (n, d) path.
  * For CRT-accelerated keys use @ref r_rsa_priv_key_new_full.
  *
- * Gives @c NULL for the same @p n and @p e as @ref r_rsa_pub_key_new.
+ * @param n  Modulus, odd.
+ * @param e  Public exponent, odd, at least 3 and less than @p n.
+ * @param d  Private exponent, odd, at least 3 and less than @p n.
+ * @return New @ref RCryptoKey, or @c NULL if a value is @c NULL or not allowed.
  */
 R_API RCryptoKey * r_rsa_priv_key_new (const rmpint * n, const rmpint * e,
     const rmpint * d) R_ATTR_MALLOC;
@@ -131,7 +134,7 @@ R_API RCryptoKey * r_rsa_priv_key_new (const rmpint * n, const rmpint * e,
  * @param ver  PKCS#1 version tag (typically 0).
  * @param n    Modulus.
  * @param e    Public exponent.
- * @param d    Private exponent.
+ * @param d    Private exponent, needed even with the CRT values.
  * @param p,q  Prime factors of @p n.
  * @param dp   @c d mod (p-1).
  * @param dq   @c d mod (q-1).
