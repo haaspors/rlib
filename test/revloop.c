@@ -1,5 +1,8 @@
 #include <rlib/rev.h>
 #include <rlib/ros.h>
+#ifdef R_OS_UNIX
+#include <unistd.h>
+#endif
 
 RTEST (revloop, default, RTEST_FAST)
 {
@@ -15,6 +18,24 @@ RTEST (revloop, default, RTEST_FAST)
   r_assert_cmpptr (r_ev_loop_default (), ==, NULL);
 }
 RTEST_END;
+
+#ifdef R_OS_UNIX
+/* A new descriptor gets the lowest free number. */
+RTEST (revloop, closes_descriptors, RTEST_FAST)
+{
+  REvLoop * loop;
+  int before, after;
+
+  r_assert_cmpint ((before = dup (STDERR_FILENO)), >=, 0);
+  close (before);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_ev_loop_unref (loop);
+  r_assert_cmpint ((after = dup (STDERR_FILENO)), >=, 0);
+  close (after);
+  r_assert_cmpint (after, ==, before);
+}
+RTEST_END;
+#endif
 
 static rboolean
 prepare_cb (rpointer data, REvLoop * loop)
