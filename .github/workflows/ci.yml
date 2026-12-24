@@ -424,11 +424,10 @@ jobs:
         run: meson compile -C build
       - name: Test
         # The 'rlib test' target runs every unit test inside a single
-        # meson test entry, so meson's per-test cap (default 30s)
-        # applies to the whole suite. TSan / ASan slowdown plus a slow
-        # CI runner brushes that limit even though each unit test fits
-        # its own RTEST budget; bump the multiplier to keep us under
-        # the 120s mark.
+        # meson test entry, so the timeout in test/meson.build applies
+        # to the whole suite. TSan / ASan slowdown plus a slow CI
+        # runner exceeds that even though each unit test fits its own
+        # RTEST budget, hence the multiplier.
         run: meson test -C build --print-errorlogs --timeout-multiplier 4
       - name: Upload test logs on failure
         if: failure()
