@@ -108,3 +108,48 @@ RTEST (rdirtree, get_or_any_parent, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  const rchar * path;
+  const rchar * found;    /* the node or the nearest one above */
+} r_test_dir_tree_paths[] = {
+  { "/foo/bar", "/foo/bar" },
+  { "/foo/bar/", "/foo/bar" },
+  { "//foo//bar", "/foo/bar" },
+  { "/foo/bar/yo", "/foo/bar" },
+  { "/foo/b", "/foo" },
+  { "/foo/ba", "/foo" },
+  { "/foo/bars", "/foo" },
+  { "/fo", "/" },
+  { "/f/bar", "/" },
+  { "/food", "/food" },
+  { "/foo", "/foo" },
+  { "bar", "/" },
+  { "/", "/" },
+  { "", "/" },
+};
+
+/* A name is one that is in the tree or it isn't, and what begins it isn't it. */
+RTEST_LOOP (rdirtree, names, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dir_tree_paths))
+{
+  RDirTree * tree;
+  RDirTreeNode * node;
+  rchar * path, * tmp;
+  rsize size = r_strlen (r_test_dir_tree_paths[__i].path);
+
+  r_assert_cmpptr ((tree = r_dir_tree_new ()), !=, NULL);
+  r_assert_cmpptr (r_dir_tree_create (tree, "/food", -1), !=, NULL);
+  r_assert_cmpptr (r_dir_tree_create (tree, "/foo", -1), !=, NULL);
+  r_assert_cmpptr (r_dir_tree_create (tree, "/foo/bar", -1), !=, NULL);
+  r_assert_cmpuint (r_dir_tree_node_count (tree), ==, 1 + 3);
+
+  /* Nothing past the size is read. */
+  r_assert_cmpptr ((path = r_memdup (r_test_dir_tree_paths[__i].path, size + 1)), !=, NULL);
+  path[size] = 'x';
+  r_assert_cmpptr ((node = r_dir_tree_get_or_any_parent (tree, path, (rssize) size)), !=, NULL);
+  r_assert_cmpstr ((tmp = r_dir_tree_node_path (node)), ==, r_test_dir_tree_paths[__i].found);
+  r_free (tmp);
+  r_free (path);
+
+  r_dir_tree_unref (tree);
+}
+RTEST_END;
