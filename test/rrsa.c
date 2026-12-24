@@ -1584,6 +1584,49 @@ RTEST (rrsa, private_exponent_of_another_key, RTEST_FAST)
 RTEST_END;
 #endif
 
+RTEST (rrsa, checks_hash_size, RTEST_FAST)
+{
+  static const struct { RMsgDigestType md; rsize size; RCryptoResult expected; } cases[] = {
+    { R_MSG_DIGEST_TYPE_SHA256, 32, R_CRYPTO_OK },
+    { R_MSG_DIGEST_TYPE_SHA256, 31, R_CRYPTO_INVAL },
+    { R_MSG_DIGEST_TYPE_SHA256, 33, R_CRYPTO_INVAL },
+    { R_MSG_DIGEST_TYPE_SHA256, 20, R_CRYPTO_INVAL },
+    { R_MSG_DIGEST_TYPE_SHA1,   20, R_CRYPTO_OK },
+    { R_MSG_DIGEST_TYPE_SHA1,   32, R_CRYPTO_INVAL },
+  };
+  static const RRsaPadding paddings[] = { R_RSA_PADDING_PKCS1_V15, R_RSA_PADDING_PKCS1_V21 };
+  static const ruint8 cut[] = {
+    0x30, 0x15, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00,
+    0x04, 0x04, 0x01, 0x02, 0x03, 0x04
+  };
+  ruint8 hash[33] = { 1 }, sig[1024 / 8];
+  RCryptoKey * key;
+  RPrng * prng;
+  rsize i, j, size;
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (paddings); i++) {
+    r_assert (r_rsa_priv_key_set_padding (key, paddings[i]));
+    for (j = 0; j < R_N_ELEMENTS (cases); j++) {
+      size = sizeof (sig);
+      r_assert_cmpint (r_crypto_key_sign (key, prng, cases[j].md, hash, cases[j].size,
+            sig, &size), ==, cases[j].expected);
+      r_assert_cmpint (r_crypto_key_verify (key, cases[j].md, hash, cases[j].size,
+            sig, sizeof (sig)), ==, cases[j].expected);
+    }
+  }
+
+  /* A signature of a hash that is cut short. */
+  size = sizeof (sig);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_sign_hash (key, prng, cut, sizeof (cut), sig, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg_with_hash (key, R_MSG_DIGEST_TYPE_SHA256,
+        cut + sizeof (cut) - 4, 4, sig, size), ==, R_CRYPTO_INVAL);
+  r_crypto_key_unref (key);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 RTEST (rrsa, raw_output_buffer_too_small, RTEST_FAST)
 {
   ruint8 in[sizeof (rsa_encrypted)] = { 0 }, * out;

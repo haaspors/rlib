@@ -456,6 +456,16 @@ R_API RCryptoResult r_rsa_pkcs1v1_5_sign_msg (const RCryptoKey * key, RPrng * pr
  * Same as @ref r_rsa_pkcs1v1_5_sign_msg but the caller supplies the
  * already-hashed value; @p mdtype is still required so the PKCS#1
  * v1.5 DigestInfo prefix can be selected.
+ *
+ * @param key Private RSA key.
+ * @param prng Cryptographically secure PRNG for the blinding, as for
+ * @ref r_rsa_pkcs1v1_5_sign_msg.
+ * @param mdtype Digest that produced @p hash.
+ * @param hash The digest.
+ * @param hashsize Length of @p hash; any other than that of @p mdtype is
+ * refused with @c R_CRYPTO_INVAL.
+ * @param sig Destination for the signature (modulus length).
+ * @param sigsize In: capacity of @p sig; out: bytes written.
  */
 R_API RCryptoResult r_rsa_pkcs1v1_5_sign_msg_hash (const RCryptoKey * key, RPrng * prng,
     RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
@@ -488,6 +498,14 @@ R_API RCryptoResult r_rsa_pkcs1v1_5_verify_msg (const RCryptoKey * key,
  *
  * Used when the caller already hashed the message and knows which
  * @ref RMsgDigestType produced @p hash.
+ *
+ * @param key Public or private RSA key.
+ * @param mdtype Digest that produced @p hash.
+ * @param hash The digest.
+ * @param hashsize Length of @p hash; any other than that of @p mdtype is
+ * refused with @c R_CRYPTO_INVAL.
+ * @param sig The signature to verify.
+ * @param sigsize Length of @p sig.
  */
 R_API RCryptoResult r_rsa_pkcs1v1_5_verify_msg_with_hash (const RCryptoKey * key,
     RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
