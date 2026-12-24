@@ -74,7 +74,7 @@ r_poll (RPoll * handles, ruint count, RClockTime timeout)
   if (timeout == R_CLOCK_TIME_INFINITE) {
     t = -1;
   } else if (timeout != 0) {
-    t = R_TIME_AS_MSECONDS (timeout) + 1;
+    t = (int) MIN (R_TIME_AS_MSECONDS (timeout), RINT_MAX - 1) + 1;
   } else {
     t = 0;
   }
@@ -125,7 +125,7 @@ r_poll (RPoll * handles, ruint count, RClockTime timeout)
   /* select() rejects a call with no descriptors; just honour the timeout. */
   if (R_UNLIKELY (count == 0)) {
     if (timeout != 0 && timeout != R_CLOCK_TIME_INFINITE)
-      Sleep ((DWORD) R_TIME_AS_MSECONDS (timeout));
+      Sleep ((DWORD) MIN (R_TIME_AS_MSECONDS (timeout), INFINITE - 1));
     return 0;
   }
 
