@@ -59,6 +59,11 @@
  * TLS only for the same host. Built on the @ref r_http_proto wire codec and
  * @ref r_evtcp.
  *
+ * A response over TLS that is framed by connection close is only complete with a
+ * @c close_notify from the server. If the connection ends without one, the response
+ * may have been cut off, and the request fails with @ref R_HTTP_CLIENT_RECV_FAILED
+ * (RFC 9112 9.8).
+ *
  * Interim responses (1xx) are passed over, only the final one is delivered. A 101
  * (Switching Protocols) is final, but there is no way to take the connection over:
  * it is closed.

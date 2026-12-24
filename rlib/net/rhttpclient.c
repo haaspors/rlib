@@ -286,7 +286,13 @@ r_http_client_conn_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
 
   if (conn->tls != NULL) {
     if (buf == NULL) {
-      r_http_client_conn_deliver (conn, NULL);   /* transport end-of-stream */
+      /* Anybody on the way can end the TCP stream. Only a close_notify is the end of
+       * what the server sent, and a body that runs up to there may have been cut off
+       * without it (RFC 9112 9.8). */
+      if (conn->req != NULL)
+        r_http_client_req_fail (conn->req, R_HTTP_CLIENT_RECV_FAILED, TRUE);
+      else
+        r_http_client_conn_evict (conn);
       return;
     }
     /* Ciphertext: incoming_data synchronously fires appdata (-> parser) and may

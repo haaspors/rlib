@@ -2372,6 +2372,8 @@ typedef struct {
   RPrng * prng;
   const rchar * response;
   rboolean close;       /* in one go with the response */
+  rboolean fin;         /* end the TCP stream after the response */
+  rboolean answered;
   RBuffer * out;
   rboolean closed, eos;
   REvLoop * loop;
@@ -2403,6 +2405,7 @@ r_test_http_tls_server_appdata (rpointer data, RBuffer * buf, rpointer session)
   r_buffer_unref (res);
   if (s->close)
     r_assert (r_tls_server_close (session));
+  s->answered = TRUE;
   return TRUE;
 }
 
@@ -2429,6 +2432,8 @@ r_test_http_tls_server_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
     r_buffer_unref (s->out);
     s->out = NULL;
   }
+  if (s->fin && s->answered)
+    r_ev_tcp_close (s->conn, NULL, NULL, NULL);
 }
 
 static void
@@ -2651,6 +2656,61 @@ RTEST_LOOP (rhttpclient, https_server_name_address, RTEST_FAST | RTEST_SYSTEM, 0
   r_http_client_set_insecure (client, TRUE);
   r_assert_cmpint (r_test_https_get (loop, client, r_test_https_hosts[__i].uri, addr), ==, R_HTTP_CLIENT_OK);
   r_assert_cmpstr (r_tls_server_get_server_name (s.tls), ==, r_test_https_hosts[__i].name);
+
+  r_socket_address_unref (addr);
+  r_http_client_unref (client);
+  r_test_http_tls_server_clear (&s);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+static const struct {
+  const rchar * response;
+  rboolean notify;
+  RHttpClientResult result;
+  const rchar * body;
+} r_test_https_bodies[] = {
+  /* Only the end of the session tells that this is all, */
+  { "HTTP/1.1 200 OK\r\n\r\nok", TRUE, R_HTTP_CLIENT_OK, "ok" },
+  { "HTTP/1.1 200 OK\r\n\r\nok", FALSE, R_HTTP_CLIENT_RECV_FAILED, NULL },
+  { "HTTP/1.1 200 OK\r\n\r\n", FALSE, R_HTTP_CLIENT_RECV_FAILED, NULL },
+  /* ... while these say so themselves. */
+  { "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", FALSE, R_HTTP_CLIENT_OK, "ok" },
+  { "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n", FALSE, R_HTTP_CLIENT_OK, "ok" },
+  { "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nok", TRUE, R_HTTP_CLIENT_RECV_FAILED, NULL },
+  { "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n", TRUE, R_HTTP_CLIENT_RECV_FAILED, NULL },
+};
+
+/* The server ends the connection after the response, with a close_notify or without. */
+RTEST_LOOP (rhttpclient, https_cut_off, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_bodies))
+{
+  RTestHttpTLSServer s;
+  REvLoop * loop;
+  RHttpClient * client;
+  RHttpClientResult result;
+  RHttpRequest * req;
+  RHttpResponse * res;
+  RSocketAddress * addr;
+  rchar * body;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  addr = r_test_http_tls_server_start (&s, loop, r_test_https_bodies[__i].response, r_test_https_bodies[__i].notify);
+  s.fin = TRUE;
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "https://127.0.0.1/", NULL, NULL)), !=, NULL);
+  res = r_test_http_send (loop, client, req, addr, &result);
+  r_http_request_unref (req);
+  r_assert_cmpint (result, ==, r_test_https_bodies[__i].result);
+  if (r_test_https_bodies[__i].body != NULL) {
+    r_assert_cmpstr ((body = r_http_response_get_body (res, NULL)), ==, r_test_https_bodies[__i].body);
+    r_free (body);
+    r_http_response_unref (res);
+  } else {
+    r_assert_cmpptr (res, ==, NULL);
+  }
 
   r_socket_address_unref (addr);
   r_http_client_unref (client);
