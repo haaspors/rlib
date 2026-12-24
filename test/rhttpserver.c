@@ -1269,17 +1269,18 @@ RTEST (rhttpserver, client_leaves_before_response, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* As many MiB as @data says, or 4. */
 static RHttpResponse *
 r_test_http_large_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
     RHttpServer * server)
 {
   RHttpResponse * res;
   RBuffer * body;
-  (void) data;
+  rsize size = (data != NULL ? RPOINTER_TO_SIZE (data) : 4) << 20;
   (void) addr;
   (void) server;
 
-  if ((body = r_buffer_new_take (r_malloc0 (4 << 20), 4 << 20)) == NULL)
+  if ((body = r_buffer_new_take (r_malloc0 (size), size)) == NULL)
     return NULL;
   if ((res = r_http_response_new (req, R_HTTP_STATUS_OK, NULL, NULL, NULL)) != NULL)
     r_http_response_set_body_buffer (res, body);
@@ -2143,6 +2144,122 @@ RTEST_F (rhttpserverconn, handshake_timeout, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* Let @time pass, and the server go on with what there is to do until then. */
+static void
+r_test_http_conn_pass (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f, RClockTime time)
+{
+  ruint i;
+
+  for (i = 0; i < 10; i++) {
+    r_ev_loop_run (f->loop, R_EV_LOOP_RUN_NOWAIT);
+    r_thread_usleep (1000);
+  }
+  r_assert (r_test_clock_update_time (f->clock, r_clock_get_time (f->clock) + time));
+  r_ev_loop_run (f->loop, R_EV_LOOP_RUN_NOWAIT);
+}
+
+static const struct {
+  const rchar * request;
+  ruint count;
+  rboolean shutdown;        /* the client has closed its side */
+} r_test_http_unread[] = {
+  { "GET /large HTTP/1.1\r\nHost: x\r\n\r\n", 8, FALSE },
+  { "GET /huge HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", 1, FALSE },
+  { "GET /huge HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", 1, TRUE },
+};
+
+/* A client that takes nothing more of a response is let go of, and can tell that it
+ * hasn't got all of it. */
+RTEST_LOOP_F (rhttpserverconn, send_timeout, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_unread))
+{
+  ruint8 * data;
+  rsize total = 0, n = 0;
+  RSocketStatus res;
+  ruint i;
+
+  r_assert_cmpint (r_http_server_get_send_timeout (fixture->srv), ==, 60 * R_SECOND);
+  r_http_server_set_send_timeout (fixture->srv, 20 * R_SECOND);
+  r_assert_cmpint (r_http_server_get_send_timeout (fixture->srv), ==, 20 * R_SECOND);
+  r_assert (r_http_server_set_handler (fixture->srv, "/large", -1, r_test_http_large_handler, NULL, NULL));
+  r_assert (r_http_server_set_handler (fixture->srv, "/huge", -1, r_test_http_large_handler,
+        RSIZE_TO_POINTER (32), NULL));
+  for (i = 0; i < r_test_http_unread[__i].count; i++)
+    r_test_http_conn_send (fixture, r_test_http_unread[__i].request);
+  if (r_test_http_unread[__i].shutdown)
+    r_assert_cmpint (r_socket_shutdown (fixture->s, FALSE, TRUE), ==, R_SOCKET_OK);
+
+  /* The connection has a reference to the server. */
+  while (r_ref_refcount (fixture->srv) == 1)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  for (i = 0; r_ref_refcount (fixture->srv) > 1; i++)
+    r_test_http_conn_pass (fixture, 5 * R_SECOND);
+  r_assert_cmpuint (i, >=, 4);
+
+  r_assert_cmpptr ((data = r_malloc (64 * 1024)), !=, NULL);
+  while ((res = r_socket_receive (fixture->s, data, 64 * 1024, &n)) == R_SOCKET_WOULD_BLOCK ||
+      (res == R_SOCKET_OK && n > 0)) {
+    if (res == R_SOCKET_OK)
+      total += n;
+  }
+  r_free (data);
+  r_assert_cmpint (res, !=, R_SOCKET_OK);
+  r_assert_cmpuint (total, <, 32 << 20);
+}
+RTEST_END;
+
+RTEST_F (rhttpserverconn, no_send_timeout, RTEST_FAST | RTEST_SYSTEM)
+{
+  ruint i;
+
+  r_http_server_set_send_timeout (fixture->srv, 0);
+  r_assert (r_http_server_set_handler (fixture->srv, "/huge", -1, r_test_http_large_handler,
+        RSIZE_TO_POINTER (32), NULL));
+  r_test_http_conn_send (fixture, r_test_http_unread[1].request);
+  while (r_ref_refcount (fixture->srv) == 1)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  for (i = 0; i < 10; i++)
+    r_test_http_conn_pass (fixture, 1000 * R_SECOND);
+  r_assert_cmpuint (r_ref_refcount (fixture->srv), >, 1);
+}
+RTEST_END;
+
+/* What a client reads in 45 seconds. For the server it goes on with less where the
+ * system tells how much has arrived. */
+#ifdef R_OS_LINUX
+#define R_TEST_HTTP_SLOW_READ   (512 * 1024)
+#else
+#define R_TEST_HTTP_SLOW_READ   (2048 * 1024)
+#endif
+
+/* One that goes on with it can take its time. */
+RTEST_F (rhttpserverconn, slow_client, RTEST_FAST | RTEST_SYSTEM)
+{
+  ruint8 * data;
+  rsize total = 0, next = 0, n = 0;
+  RSocketStatus res;
+  ruint i;
+
+  r_assert (r_http_server_set_handler (fixture->srv, "/huge", -1, r_test_http_large_handler,
+        RSIZE_TO_POINTER (16), NULL));
+  r_assert_cmpptr ((data = r_malloc (64 * 1024)), !=, NULL);
+  r_test_http_conn_send (fixture, r_test_http_unread[1].request);
+  while ((res = r_socket_receive (fixture->s, data, 64 * 1024, &n)) != R_SOCKET_OK || n > 0) {
+    if (res == R_SOCKET_OK)
+      total += n;
+    else
+      r_assert_cmpint (res, ==, R_SOCKET_WOULD_BLOCK);
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+    if (total >= next) {
+      next += R_TEST_HTTP_SLOW_READ;
+      for (i = 0; i < 3; i++)
+        r_test_http_conn_pass (fixture, 15 * R_SECOND);
+    }
+  }
+  r_free (data);
+  r_assert_cmpuint (total, >, 16 << 20);
+}
+RTEST_END;
+
 /* The time that a handler takes is its own. */
 static RHttpResponse *
 r_test_http_slow_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
@@ -2248,6 +2365,62 @@ RTEST_F (rhttpserverconn, last_response_is_complete, RTEST_FAST | RTEST_SYSTEM)
   }
   r_free (data);
   r_assert_cmpuint (total, >, 4 << 20);
+}
+RTEST_END;
+
+/* It reads no more once the response begins. */
+static rboolean
+r_test_tls_client_appdata_once (rpointer data, RBuffer * buf, rpointer session)
+{
+  RTestTLSClient * c = data;
+
+  r_ev_tcp_recv_stop (c->tcp);
+  return r_test_tls_client_appdata (data, buf, session);
+}
+
+static const RTLSCallbacks g_test_tls_client_once_cbs = {
+  NULL, r_test_tls_client_hs_done, r_test_tls_client_out,
+  r_test_tls_client_appdata_once, NULL, NULL, NULL, NULL,
+};
+
+/* With TLS the client gets no close_notify either. */
+RTEST_LOOP_F (rhttpserverconn, https_send_timeout, RTEST_FAST | RTEST_SYSTEM, 0,
+    R_N_ELEMENTS (r_test_https_versions))
+{
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
+      FALSE, FALSE, r_test_https_versions[__i],
+      "GET /large HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" };
+  ruint i;
+
+  r_assert_cmpptr ((srv = r_test_https_server_new (fixture, &addr)), !=, NULL);
+  r_assert (r_http_server_set_handler (srv, "/large", -1, r_test_http_large_handler,
+        RSIZE_TO_POINTER (16), NULL));
+  c.loop = fixture->loop;
+  r_assert_cmpptr ((c.prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((c.resp = r_buffer_new ()), !=, NULL);
+  r_assert_cmpptr ((c.tls = r_tls_client_new (&g_test_tls_client_once_cbs, &c, NULL)), !=, NULL);
+  r_assert_cmpptr ((c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, fixture->loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (c.tcp, addr, r_test_tls_client_connected, &c, NULL), >=, R_SOCKET_OK);
+  while (!c.got_response)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+
+  /* The connection has a reference to the server. */
+  for (i = 0; r_ref_refcount (srv) > 1; i++)
+    r_test_http_conn_pass (fixture, 15 * R_SECOND);
+  r_assert_cmpuint (i, >=, 4);
+  r_assert (!c.eos);
+
+  r_ev_tcp_abort (c.tcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (c.tcp);
+  r_tls_client_unref (c.tls);
+  r_buffer_unref (c.resp);
+  r_prng_unref (c.prng);
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_http_server_unref (srv);
+  r_socket_address_unref (addr);
 }
 RTEST_END;
 

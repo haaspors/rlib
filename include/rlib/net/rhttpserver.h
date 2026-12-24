@@ -182,6 +182,26 @@ R_API RClockTimeDiff r_http_server_get_idle_timeout (RHttpServer * server);
 R_API void r_http_server_set_request_timeout (RHttpServer * server, RClockTimeDiff timeout);
 /** @brief The request timeout (see @ref r_http_server_set_request_timeout). */
 R_API RClockTimeDiff r_http_server_get_request_timeout (RHttpServer * server);
+/**
+ * @brief Set how long a client may go without taking anything of a response that is
+ * being sent.
+ *
+ * The connection is reset then, and what is left of the response is dropped. This is no
+ * limit for how long a response takes: a client on a slow link has the whole time again
+ * with everything that arrives.
+ *
+ * What counts is what the system of the client has taken. If its program reads slowly,
+ * the system may only take more when there is room for some hundred KiB, so allow for
+ * the time it takes to read that much. Where the system of the server doesn't tell how
+ * much has arrived (Windows), a client counts as going on for each 256 KiB. It can take
+ * up to a quarter longer than @p timeout until such a client is noticed.
+ *
+ * @param server  The server. The new value goes for what is sent after this.
+ * @param timeout Time to wait, 0 for no limit. The default is 60 seconds.
+ */
+R_API void r_http_server_set_send_timeout (RHttpServer * server, RClockTimeDiff timeout);
+/** @brief The send timeout (see @ref r_http_server_set_send_timeout). */
+R_API RClockTimeDiff r_http_server_get_send_timeout (RHttpServer * server);
 
 /** @brief Add a plaintext (HTTP) listening address; may be called repeatedly. */
 R_API rboolean r_http_server_add_listen_addr (RHttpServer * server,
