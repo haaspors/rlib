@@ -1111,6 +1111,8 @@ r_http_client_set_keepalive (RHttpClient * client, rboolean enabled)
 {
   if (R_UNLIKELY (client == NULL)) return;
   client->keepalive = enabled;
+  while (!enabled && r_ptr_array_size (client->idle) > 0)
+    r_http_client_conn_evict (r_ptr_array_get (client->idle, 0));
 }
 
 rboolean

@@ -1276,6 +1276,32 @@ RTEST (rhttpclientsync, keepalive_disabled, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* That goes for a connection from before it was, too. */
+RTEST (rhttpclientsync, keepalive_disabled_later, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestKaServer s = { NULL, 2, FALSE, 0, 0, FALSE };
+  RThread * thread;
+  RSocketAddress * addr;
+  RHttpClientSync * sync;
+
+  thread = r_test_ka_start (&s, &addr);
+  r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
+  r_test_ka_request (sync, addr);
+  r_http_client_sync_set_keepalive (sync, FALSE);
+  r_test_ka_request (sync, addr);
+
+  r_thread_join (thread);
+  r_thread_unref (thread);
+  r_assert_cmpint (s.requests, ==, 2);
+  r_assert_cmpint (s.connections, ==, 2);
+
+  r_http_client_sync_unref (sync);
+  r_socket_close (s.listen);
+  r_socket_unref (s.listen);
+  r_socket_address_unref (addr);
+}
+RTEST_END;
+
 /* When a pooled connection has been closed by the peer, the next request
  * transparently reconnects and still succeeds. */
 RTEST (rhttpclientsync, keepalive_retry_stale, RTEST_FAST | RTEST_SYSTEM)
