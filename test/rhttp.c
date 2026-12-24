@@ -120,22 +120,130 @@ RTEST (rhttp, new_request_from_buffer, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST (rhttp, negative_content_length, RTEST_FAST)
+typedef struct {
+  const rchar * version;
+  const rchar * fields;
+  RHttpBodyParseType type;
+  rssize size;
+} RTestHttpFraming;
+
+static const RTestHttpFraming r_test_http_request_framing[] = {
+  { "1.1", "", R_HTTP_BODY_PARSE_SIZED, 0 },
+  { "1.0", "", R_HTTP_BODY_PARSE_SIZED, 0 },
+  { "1.1", "Content-Length: 0\r\n", R_HTTP_BODY_PARSE_SIZED, 0 },
+  { "1.1", "content-length:44 \t\r\n", R_HTTP_BODY_PARSE_SIZED, 44 },
+  { "1.1", "Content-Length: 0044\r\n", R_HTTP_BODY_PARSE_SIZED, 44 },
+  { "1.1", "Content-Length: 44\r\nContent-Length: 44\r\n", R_HTTP_BODY_PARSE_SIZED, 44 },
+  { "1.1", "Content-Length: 44, 44 ,44\r\n", R_HTTP_BODY_PARSE_SIZED, 44 },
+  { "1.1", "Content-Length: 44\r\nContent-Length: 0\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: 0\r\nContent-Length: 44\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: x\r\nContent-Length: 44\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: 44, 45\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: 44, 45, 44\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: 44,\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length:\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: -1\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: +44\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: 0x2c\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: 2c\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: 44 0\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: 44.0\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  /* The largest rint64, plus one, and what a ruint64 takes for 44. */
+  { "1.1", "Content-Length: 9223372036854775808\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: 18446744073709551660\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Transfer-Encoding: chunked\r\n", R_HTTP_BODY_PARSE_CHUNKED, -1 },
+  { "1.1", "transfer-encoding:\tCHUNKED\r\n", R_HTTP_BODY_PARSE_CHUNKED, -1 },
+  { "1.1", "Transfer-Encoding: , chunked ,\r\n", R_HTTP_BODY_PARSE_CHUNKED, -1 },
+  { "1.1", "Transfer-Encoding: gzip, chunked\r\n", R_HTTP_BODY_PARSE_CHUNKED, -1 },
+  { "1.1", "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n", R_HTTP_BODY_PARSE_CHUNKED, -1 },
+  { "1.1", "Transfer-Encoding: gzip\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Transfer-Encoding: identity\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Transfer-Encoding: xchunked\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Transfer-Encoding: chunkedx\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Transfer-Encoding: \"chunked\"\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Transfer-Encoding: chunked;q=1\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Transfer-Encoding: chunked, gzip\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Transfer-Encoding: chunked, chunked\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Transfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Transfer-Encoding:\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Transfer-Encoding: chunked\r\nContent-Length: 44\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.1", "Content-Length: 44\r\nTransfer-Encoding: chunked\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { "1.0", "Transfer-Encoding: chunked\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+};
+
+/* A body whose end isn't clear would be read as the next request. */
+RTEST_LOOP (rhttp, request_framing, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_request_framing))
 {
-  static const rchar req_str[] =
-      "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n";
+  const RTestHttpFraming * c = &r_test_http_request_framing[__i];
+  RHttpBodyParseType type;
   RHttpRequest * req;
   RHttpError err;
   RBuffer * buf;
+  rchar * str;
 
-  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (req_str))), !=, NULL);
+  r_assert_cmpptr ((str = r_strprintf ("POST / HTTP/%s\r\nHost: x\r\n%s\r\n",
+          c->version, c->fields)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
   r_assert_cmpptr ((req = r_http_request_new_from_buffer (buf, &err, NULL)), !=, NULL);
   r_buffer_unref (buf);
 
-  /* A negative Content-Length must not be taken as a (negative) body
-   * size -- it is rejected, leaving no body. */
-  r_assert_cmpint (r_http_request_calc_body_size (req, NULL), ==, 0);
+  r_assert_cmpint (r_http_request_calc_body_size (req, &type), ==, c->size);
+  r_assert_cmpint (type, ==, c->type);
+  r_assert_cmpint (r_http_request_calc_body_size (req, NULL), ==, c->size);
+  r_assert_cmpint (r_http_request_get_body_parse_type (req), ==, c->type);
 
+  r_http_request_unref (req);
+}
+RTEST_END;
+
+static const struct {
+  RHttpMethod method;
+  const rchar * response;
+  RHttpBodyParseType type;
+  rssize size;
+} r_test_http_response_framing[] = {
+  { R_HTTP_METHOD_GET, "200 OK\r\n\r\n", R_HTTP_BODY_PARSE_CLOSE, -1 },
+  { R_HTTP_METHOD_GET, "200 OK\r\nContent-Length: 44\r\n\r\n", R_HTTP_BODY_PARSE_SIZED, 44 },
+  { R_HTTP_METHOD_GET, "200 OK\r\nContent-Length: 44, 44\r\n\r\n", R_HTTP_BODY_PARSE_SIZED, 44 },
+  { R_HTTP_METHOD_GET, "200 OK\r\nContent-Length: 44, 45\r\n\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { R_HTTP_METHOD_GET, "200 OK\r\nContent-Length: -44\r\n\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { R_HTTP_METHOD_GET, "200 OK\r\nContent-Length: abc\r\n\r\n", R_HTTP_BODY_PARSE_INVALID, -1 },
+  { R_HTTP_METHOD_GET, "200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n", R_HTTP_BODY_PARSE_CHUNKED, -1 },
+  { R_HTTP_METHOD_GET, "200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", R_HTTP_BODY_PARSE_CHUNKED, -1 },
+  { R_HTTP_METHOD_GET, "200 OK\r\nTransfer-Encoding: gzip\r\n\r\n", R_HTTP_BODY_PARSE_CLOSE, -1 },
+  { R_HTTP_METHOD_GET, "200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n", R_HTTP_BODY_PARSE_CLOSE, -1 },
+  { R_HTTP_METHOD_GET, "200 OK\r\nContent-Length: 44\r\nTransfer-Encoding: chunked\r\n\r\n",
+    R_HTTP_BODY_PARSE_CHUNKED, -1 },
+  { R_HTTP_METHOD_HEAD, "200 OK\r\nContent-Length: 44\r\n\r\n", R_HTTP_BODY_PARSE_SIZED, 0 },
+  { R_HTTP_METHOD_HEAD, "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", R_HTTP_BODY_PARSE_SIZED, 0 },
+  { R_HTTP_METHOD_GET, "103 Early Hints\r\nContent-Length: 44\r\n\r\n", R_HTTP_BODY_PARSE_SIZED, 0 },
+  { R_HTTP_METHOD_GET, "204 No Content\r\n\r\n", R_HTTP_BODY_PARSE_SIZED, 0 },
+  { R_HTTP_METHOD_GET, "304 Not Modified\r\nContent-Length: 44\r\n\r\n", R_HTTP_BODY_PARSE_SIZED, 0 },
+  { R_HTTP_METHOD_CONNECT, "200 OK\r\nContent-Length: 44\r\n\r\n", R_HTTP_BODY_PARSE_TUNNEL, -1 },
+  { R_HTTP_METHOD_CONNECT, "403 Forbidden\r\nContent-Length: 44\r\n\r\n", R_HTTP_BODY_PARSE_SIZED, 44 },
+};
+
+RTEST_LOOP (rhttp, response_framing, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_response_framing))
+{
+  RHttpBodyParseType type;
+  RHttpRequest * req;
+  RHttpResponse * res;
+  RBuffer * buf;
+  rchar * str;
+
+  r_assert_cmpptr ((req = r_http_request_new (r_test_http_response_framing[__i].method,
+          "http://127.0.0.1/", NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((str = r_strprintf ("HTTP/1.1 %s",
+          r_test_http_response_framing[__i].response)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((res = r_http_response_new_from_buffer (req, buf, NULL, NULL)), !=, NULL);
+  r_buffer_unref (buf);
+
+  r_assert_cmpint (r_http_response_calc_body_size (res, &type), ==, r_test_http_response_framing[__i].size);
+  r_assert_cmpint (type, ==, r_test_http_response_framing[__i].type);
+  r_assert_cmpint (r_http_response_get_body_parse_type (res), ==, r_test_http_response_framing[__i].type);
+
+  r_http_response_unref (res);
   r_http_request_unref (req);
 }
 RTEST_END;
@@ -597,11 +705,20 @@ RTEST (rhttp, chunked_decode_malformed, RTEST_FAST)
 {
   RBuffer * buf, * out;
 
-  /* Non-hex chunk size. */
-  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS ("zz\r\n"))), !=, NULL);
-  r_assert_cmpint (r_http_chunked_decode (buf, &out, NULL), ==, R_HTTP_DECODE_ERROR);
-  r_assert_cmpptr (out, ==, NULL);
-  r_buffer_unref (buf);
+  static const rchar * const sizes[] = {
+    "zz\r\n", "\r\n", "-0\r\n\r\n", "+0\r\n\r\n", " 0\r\n\r\n", "0x0\r\n\r\n",
+    "\r\n1\r\n\r\n0\r\n\r\n", "3g\r\nabc\r\n0\r\n\r\n", "3\rabc\r\n0\r\n\r\n",
+    ";x\r\n\r\n", "10000000000000000\r\n\r\n",
+  };
+  rsize i;
+
+  /* A chunk size that isn't one, and nothing else but digits. */
+  for (i = 0; i < R_N_ELEMENTS (sizes); i++) {
+    r_assert_cmpptr ((buf = r_buffer_new_dup (sizes[i], r_strlen (sizes[i]))), !=, NULL);
+    r_assert_cmpint (r_http_chunked_decode (buf, &out, NULL), ==, R_HTTP_DECODE_ERROR);
+    r_assert_cmpptr (out, ==, NULL);
+    r_buffer_unref (buf);
+  }
 
   /* Chunk data not followed by CRLF. */
   r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS ("4\r\nWikiXX0\r\n\r\n"))), !=, NULL);
@@ -646,6 +763,14 @@ RTEST (rhttp, msg_is_keepalive, RTEST_FAST)
   /* HTTP/1.0 with explicit keep-alive persists. */
   r_assert (r_test_response_blob_keepalive (
         "HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n"));
+  /* Chunked persists, but not if the length is there too or with HTTP/1.0. */
+  r_assert (r_test_response_blob_keepalive (
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"));
+  r_assert (!r_test_response_blob_keepalive (
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n"
+        "Connection: keep-alive\r\n\r\n"));
+  r_assert (!r_test_response_blob_keepalive (
+        "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n"));
 
   /* Request side (version is the third start-line field). */
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,

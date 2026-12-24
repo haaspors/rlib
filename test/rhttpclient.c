@@ -797,6 +797,17 @@ r_test_http_client_raw (const rchar * blob)
   return r_test_http_client_raw_body (blob, NULL);
 }
 
+/* A response whose end isn't clear is an error, not a response without a body. */
+RTEST (rhttpclient, response_bad_length, RTEST_FAST | RTEST_SYSTEM)
+{
+  r_assert_cmpint (r_test_http_client_raw (
+        "HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\nabc"), ==, R_HTTP_CLIENT_PARSE_FAILED);
+  r_assert_cmpint (r_test_http_client_raw (
+        "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 0\r\n\r\nabc"),
+      ==, R_HTTP_CLIENT_PARSE_FAILED);
+}
+RTEST_END;
+
 /* A chunked response is decoded back into the reassembled body. */
 RTEST (rhttpclient, response_chunked, RTEST_FAST | RTEST_SYSTEM)
 {

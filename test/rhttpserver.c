@@ -1280,3 +1280,175 @@ RTEST (rhttpserver, stop_with_stalled_client, RTEST_FAST | RTEST_SYSTEM)
   r_ev_loop_unref (loop);
 }
 RTEST_END;
+
+/* A server, and a client that sends it bytes as they are, on one loop. The clock
+ * only moves when a test moves it. */
+RTEST_FIXTURE_STRUCT (rhttpserverconn)
+{
+  REvLoop * loop;
+  RClock * clock;
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  RSocket * s;
+
+  rchar handled[256];   /* "<path>:<body>;" for each request that was handled */
+  rchar answer[4096];   /* what the client received */
+  rsize size;
+  rboolean eos;
+};
+
+/* Notes the request, and answers with its path. */
+static RHttpResponse *
+r_test_http_conn_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
+    RHttpServer * server)
+{
+  RTEST_FIXTURE_STRUCT (rhttpserverconn) * f = data;
+  RHttpResponse * res;
+  RUri * uri;
+  RBuffer * buf;
+  rchar * path, * body;
+  rsize len = r_strlen (f->handled);
+  (void) addr;
+  (void) server;
+
+  r_assert_cmpptr ((uri = r_http_request_get_uri (req)), !=, NULL);
+  r_assert_cmpptr ((path = r_uri_get_path (uri)), !=, NULL);
+  r_uri_unref (uri);
+  body = r_http_request_get_body (req, NULL);
+  r_snprintf (f->handled + len, sizeof (f->handled) - len, "%s:%s;", path, body != NULL ? body : "");
+  r_free (body);
+
+  r_assert_cmpptr ((res = r_http_response_new (req, R_HTTP_STATUS_OK, NULL, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (path, r_strlen (path))), !=, NULL);
+  r_http_response_set_body_buffer (res, buf);
+  r_buffer_unref (buf);
+  return res;
+}
+
+RTEST_FIXTURE_SETUP (rhttpserverconn)
+{
+  RSocketAddress * addr;
+
+  r_assert_cmpptr ((fixture->clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((fixture->loop = r_ev_loop_new_full (fixture->clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((fixture->srv = r_http_server_new (fixture->loop)), !=, NULL);
+  r_assert (r_http_server_set_handler (fixture->srv, "/", -1, r_test_http_conn_handler, fixture, NULL));
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_http_server_add_listen_addr (fixture->srv, addr));
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((fixture->addr = r_http_server_get_local_address (fixture->srv)), !=, NULL);
+
+  r_assert_cmpptr ((fixture->s = r_socket_new (R_SOCKET_FAMILY_IPV4, R_SOCKET_TYPE_STREAM,
+          R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_socket_set_blocking (fixture->s, TRUE);
+  r_assert_cmpint (r_socket_connect (fixture->s, fixture->addr), ==, R_SOCKET_OK);
+  r_socket_set_blocking (fixture->s, FALSE);
+
+  fixture->handled[0] = fixture->answer[0] = 0;
+  fixture->size = 0;
+  fixture->eos = FALSE;
+}
+
+RTEST_FIXTURE_TEARDOWN (rhttpserverconn)
+{
+  r_socket_close (fixture->s);
+  r_socket_unref (fixture->s);
+  r_http_server_stop (fixture->srv, NULL, NULL, NULL);
+  r_assert_cmpuint (r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_http_server_unref (fixture->srv);
+  r_socket_address_unref (fixture->addr);
+  r_ev_loop_unref (fixture->loop);
+  r_clock_unref (fixture->clock);
+}
+
+static void
+r_test_http_conn_send (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f, const rchar * str)
+{
+  rsize n = 0;
+
+  r_assert_cmpint (r_socket_send (f->s, (const ruint8 *) str, r_strlen (str), &n), ==, R_SOCKET_OK);
+  r_assert_cmpuint (n, ==, r_strlen (str));
+}
+
+/* Run the loop once, and take what the client got. */
+static void
+r_test_http_conn_step (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f)
+{
+  RSocketStatus res;
+  rsize n = 0;
+
+  r_ev_loop_run (f->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (f->size, <, sizeof (f->answer) - 1);
+  res = r_socket_receive (f->s, (ruint8 *) f->answer + f->size, sizeof (f->answer) - 1 - f->size, &n);
+  if (res == R_SOCKET_OK && n > 0) {
+    f->size += n;
+    f->answer[f->size] = 0;
+  } else if (res != R_SOCKET_WOULD_BLOCK) {
+    f->eos = TRUE;
+  }
+}
+
+/* The status codes of the answers so far, "200,400,". */
+static const rchar *
+r_test_http_conn_statuses (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f, rchar * str, rsize size)
+{
+  const rchar * p = f->answer;
+  rsize len = 0;
+  rssize idx;
+
+  str[0] = 0;
+  while ((idx = r_str_idx_of_str (p, -1, "HTTP/1.1 ", -1)) >= 0) {
+    p += idx + 9;
+    r_assert_cmpuint (len + 5, <=, size);
+    len += r_snprintf (str + len, size - len, "%.3s,", p);
+  }
+  return str;
+}
+
+#define r_test_http_conn_assert(f, expect_handled, expect_statuses) R_STMT_START {      \
+  rchar __statuses[64];                                                                 \
+  r_assert_cmpstr ((f)->handled, ==, expect_handled);                                   \
+  r_assert_cmpstr (r_test_http_conn_statuses ((f), __statuses, sizeof (__statuses)),    \
+      ==, expect_statuses);                                                             \
+} R_STMT_END
+
+static const rchar * const r_test_http_bad_framing[] = {
+  "Content-Length: abc\r\n",
+  "Content-Length: -1\r\n",
+  "Content-Length: 38, 0\r\n",
+  "Content-Length: 0\r\nContent-Length: 38\r\n",
+  "Content-Length: 18446744073709551654\r\n",
+  "Transfer-Encoding: gzip\r\n",
+  "Transfer-Encoding: chunked, identity\r\n",
+  "Transfer-Encoding: chunked\r\nContent-Length: 0\r\n",
+};
+
+/* What comes after a request whose end isn't clear may be its body: it is not to
+ * be handled as the next request. */
+RTEST_LOOP_F (rhttpserverconn, bad_framing, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_bad_framing))
+{
+  rchar * req;
+
+  r_assert_cmpptr ((req = r_strprintf ("POST /a HTTP/1.1\r\nHost: x\r\n%s\r\n"
+          "GET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n", r_test_http_bad_framing[__i])), !=, NULL);
+  r_test_http_conn_send (fixture, req);
+  r_free (req);
+  r_assert_cmpint (r_socket_shutdown (fixture->s, FALSE, TRUE), ==, R_SOCKET_OK);
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_test_http_conn_assert (fixture, "", "400,");
+}
+RTEST_END;
+
+/* Not supported, which is something else than wrong. */
+RTEST_F (rhttpserverconn, chunked_request, RTEST_FAST | RTEST_SYSTEM)
+{
+  r_test_http_conn_send (fixture, "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n\r\n"
+      "3\r\nabc\r\n0\r\n\r\n");
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_test_http_conn_assert (fixture, "", "501,");
+}
+RTEST_END;

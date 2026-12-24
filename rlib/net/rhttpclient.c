@@ -738,7 +738,8 @@ r_http_client_req_recv_data (RHttpClientReqCtx * ctx, RBuffer * buf)
       break;
     }
     default:
-      /* Tunnel framing (after CONNECT) isn't implemented. */
+      /* Tunnel framing (after CONNECT) isn't implemented, and with an invalid
+       * one there is no telling what is the body. */
       R_LOG_DEBUG ("%p: request %p unsupported body framing %d",
           ctx->client, ctx, (int) ctx->bodytype);
       r_http_client_req_complete (ctx, R_HTTP_CLIENT_PARSE_FAILED, TRUE);
