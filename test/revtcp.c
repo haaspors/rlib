@@ -887,6 +887,47 @@ RTEST (revtcp, send_after_peer_shutdown, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+typedef struct {
+  RTestRecvCount rc;
+  rsize before;         /* the bytes that came before the error */
+  ruint errors;
+} RTestSendError;
+
+static void
+send_error_counted (rpointer data, REvTCP * evtcp, RSocketStatus error)
+{
+  RTestSendError * se = data;
+  (void) evtcp;
+  (void) error;
+  se->before = se->rc.bytes;
+  se->errors++;
+}
+
+/* What the peer sent last can be why a send fails. */
+RTEST (revtcp, send_error_after_data, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestSendError se = { { 0, FALSE }, 0, 0 };
+  rsize n;
+
+  r_test_conn_init (&c);
+  r_ev_tcp_set_error_handler (c.conn, send_error_counted, &se, NULL);
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, data_count_eos, &se.rc, NULL));
+  r_test_conn_run (&c, 4);
+  r_assert_cmpint (r_socket_send (c.peer, (const ruint8 *) "abc", 3, &n), ==, R_SOCKET_OK);
+  r_socket_close (c.peer);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  r_assert_cmpint (r_socket_shutdown (r_ev_tcp_get_socket (c.conn), FALSE, TRUE), ==, R_SOCKET_OK);
+  r_assert (r_ev_tcp_send_dup (c.conn, "x", 1, NULL, NULL, NULL));
+  while (se.errors == 0)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+
+  r_assert_cmpuint (se.before, ==, 3);
+  r_test_conn_clear (&c);
+  r_assert_cmpuint (se.errors, ==, 1);
+}
+RTEST_END;
+
 /* The one who closes may drop the last reference before the queue has gone out. */
 RTEST (revtcp, close_and_unref_with_blocked_send, RTEST_FAST | RTEST_SYSTEM)
 {

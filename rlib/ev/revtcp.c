@@ -470,13 +470,32 @@ r_ev_tcp_iocp_post_recv (REvTCP * evtcp)
 /* Post the rest of the buffer, or the next one; if it cannot be posted, report
  * rather than silently stalling the queue. */
 static void
+r_ev_tcp_iocp_send_error (rpointer data, rpointer user)
+{
+  REvTCP * evtcp = data;
+
+  if (evtcp->error != NULL && !(evtcp->evio.flags & R_EV_IO_CLOSED))
+    evtcp->error (evtcp->error_data, evtcp, (RSocketStatus) RPOINTER_TO_INT (user));
+}
+
+/* What the peer sent before the connection broke can be the reason. A receive of that
+ * is complete by now, so the error waits until the loop has gone through those. */
+static void
+r_ev_tcp_iocp_send_fail (REvTCP * evtcp, RSocketStatus res)
+{
+  evtcp->send_failed = TRUE;
+  r_ev_loop_add_cb_after (evtcp->evio.loop, r_ev_tcp_iocp_send_error,
+      r_ev_tcp_ref (evtcp), r_ev_tcp_unref, RINT_TO_POINTER (res), NULL);
+}
+
+static void
 r_ev_tcp_iocp_send_next (REvTCP * evtcp)
 {
   RSocketStatus res = r_ev_tcp_iocp_post_send (evtcp);
 
-  evtcp->send_failed = res != R_SOCKET_OK;
-  if (evtcp->send_failed && evtcp->error != NULL)
-    evtcp->error (evtcp->error_data, evtcp, res);
+  evtcp->send_failed = FALSE;
+  if (res != R_SOCKET_OK)
+    r_ev_tcp_iocp_send_fail (evtcp, res);
 }
 
 /* A send that failed at once, unless a completion has dealt with it since. */
@@ -525,9 +544,7 @@ r_ev_tcp_iocp_send_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   } else if (err != 0 && err != ERROR_OPERATION_ABORTED) {
     R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" send err %lu",
         evtcp->evio.loop, R_EV_IO_ARGS (evtcp), (unsigned long) err);
-    evtcp->send_failed = TRUE;
-    if (evtcp->error != NULL && !(evtcp->evio.flags & R_EV_IO_CLOSED))
-      evtcp->error (evtcp->error_data, evtcp, r_ev_tcp_iocp_status (err));
+    r_ev_tcp_iocp_send_fail (evtcp, r_ev_tcp_iocp_status (err));
   }
 
   /* Graceful close waiting on this queue (r_ev_tcp_close): finish once it has
@@ -1227,6 +1244,28 @@ r_ev_tcp_recv_iocb (REvTCP * evtcp)
     r_ev_tcp_recv_teardown (evtcp, res);
 }
 
+/* A send failed: hand over what the peer sent before the connection broke, as it can
+ * be the reason. That the stream ends there isn't a clean close, and is left out. */
+static void
+r_ev_tcp_recv_rest (REvTCP * evtcp)
+{
+  RBuffer * buf;
+  RSocketStatus res = R_SOCKET_OK;
+  rsize size;
+
+  while (res == R_SOCKET_OK && evtcp->recv_iocb_ctx != NULL &&
+      (buf = evtcp->alloc (evtcp->recv_data, evtcp)) != NULL) {
+    if (evtcp->recv_iocb_ctx != NULL &&
+        (res = r_socket_receive_message (evtcp->socket, NULL, buf, &size)) == R_SOCKET_OK) {
+      if (size > 0)
+        evtcp->recv (evtcp->recv_data, buf, evtcp);
+      else
+        res = R_SOCKET_WOULD_BLOCK;
+    }
+    r_buffer_unref (buf);
+  }
+}
+
 static void r_ev_tcp_iocb (rpointer data, REvIOEvents events, REvIO * evio);
 
 #if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
@@ -1296,7 +1335,8 @@ r_ev_tcp_send_iocb (REvTCP * evtcp)
         evtcp->send_iocb_ctx = NULL;
       }
       evtcp->send_failed = TRUE;
-      if (evtcp->error != NULL)
+      r_ev_tcp_recv_rest (evtcp);
+      if (evtcp->error != NULL && !(evtcp->evio.flags & R_EV_IO_CLOSED))
         evtcp->error (evtcp->error_data, evtcp, res);
       break;
     }
