@@ -97,6 +97,7 @@ typedef enum {
   R_HTTP_CLIENT_RECV_FAILED,    /**< Transport error, or closed before the body completed. */
   R_HTTP_CLIENT_PARSE_FAILED,   /**< Malformed response, or one that begins a tunnel. */
   R_HTTP_CLIENT_TLS_FAILED,     /**< TLS handshake failed or the session was aborted by an alert. */
+  R_HTTP_CLIENT_TIMEOUT,        /**< Not complete within @ref r_http_client_set_request_timeout. */
 } RHttpClientResult;
 
 /**
@@ -145,6 +146,25 @@ R_API rboolean r_http_client_get_keepalive (RHttpClient * client);
 R_API void r_http_client_set_idle_timeout (RHttpClient * client, RClockTimeDiff timeout);
 /** @brief The idle-connection timeout (see @ref r_http_client_set_idle_timeout). */
 R_API RClockTimeDiff r_http_client_get_idle_timeout (RHttpClient * client);
+/**
+ * @brief Set how long a request may take, from when it is made until all of its
+ * response has arrived.
+ *
+ * That includes to resolve the name, to connect, the TLS handshake, and sending it once
+ * more. A request that isn't complete by then fails with @ref R_HTTP_CLIENT_TIMEOUT,
+ * even if a part of the response is there, and its connection is closed. The server may
+ * have handled it.
+ *
+ * Looking up a name can't be stopped. After a request that timed out during that, the
+ * loop has to go on running until the resolver is done, or it and the client aren't freed.
+ *
+ * @param client  The client. The new value goes for requests made after this.
+ * @param timeout Time to wait, 0 for no limit. The default is 300 seconds. Allow for the
+ *                largest response on the slowest link.
+ */
+R_API void r_http_client_set_request_timeout (RHttpClient * client, RClockTimeDiff timeout);
+/** @brief The request timeout (see @ref r_http_client_set_request_timeout). */
+R_API RClockTimeDiff r_http_client_get_request_timeout (RHttpClient * client);
 
 /**
  * @brief Set the trust store used to authenticate HTTPS server certificates
@@ -238,7 +258,8 @@ R_API rboolean r_http_client_request (RHttpClient * client, RHttpRequest * req,
  *
  * A self-contained synchronous client: it owns a private @ref REvLoop and an
  * @ref RHttpClient, and @ref r_http_client_sync_request_to_addr runs that loop until
- * the response is in. Callers never deal with an event loop. For overlapping
+ * the response is in, or @ref r_http_client_sync_set_request_timeout has passed.
+ * Callers never deal with an event loop. For overlapping
  * or non-blocking requests, use @ref RHttpClient directly on your own loop.
  */
 typedef struct RHttpClientSync RHttpClientSync;
@@ -247,7 +268,8 @@ typedef struct RHttpClientSync RHttpClientSync;
 R_API RHttpClientSync * r_http_client_sync_new (void);
 /** @brief Take a reference (alias for @ref r_ref_ref). */
 #define r_http_client_sync_ref   r_ref_ref
-/** @brief Drop a reference (alias for @ref r_ref_unref). */
+/** @brief Drop a reference (alias for @ref r_ref_unref). The last one waits for the
+ *  resolver, if a request timed out while its name was being resolved. */
 #define r_http_client_sync_unref r_ref_unref
 
 /** @brief @ref r_http_client_set_keepalive on the underlying client. */
@@ -258,6 +280,10 @@ R_API rboolean r_http_client_sync_get_keepalive (RHttpClientSync * client);
 R_API void r_http_client_sync_set_idle_timeout (RHttpClientSync * client, RClockTimeDiff timeout);
 /** @brief @ref r_http_client_get_idle_timeout on the underlying client. */
 R_API RClockTimeDiff r_http_client_sync_get_idle_timeout (RHttpClientSync * client);
+/** @brief @ref r_http_client_set_request_timeout on the underlying client. */
+R_API void r_http_client_sync_set_request_timeout (RHttpClientSync * client, RClockTimeDiff timeout);
+/** @brief @ref r_http_client_get_request_timeout on the underlying client. */
+R_API RClockTimeDiff r_http_client_sync_get_request_timeout (RHttpClientSync * client);
 /** @brief @ref r_http_client_set_trust_store on the underlying client. */
 R_API void r_http_client_sync_set_trust_store (RHttpClientSync * client, RTrustStore * store);
 /** @brief @ref r_http_client_set_insecure on the underlying client. */

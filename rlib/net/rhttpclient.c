@@ -45,6 +45,8 @@
 
 /* Default idle-connection timeout before a pooled connection is evicted. */
 #define R_HTTP_CLIENT_IDLE_TIMEOUT  (60 * R_SECOND)
+/* Default time for a request, until all of its response is there. */
+#define R_HTTP_CLIENT_REQUEST_TIMEOUT (300 * R_SECOND)
 
 typedef struct RHttpClientConn RHttpClientConn;
 typedef struct RHttpClientReqCtx RHttpClientReqCtx;
@@ -55,8 +57,10 @@ struct RHttpClient {
   REvLoop * loop;
   RPtrArray * reqs;     /* in-flight request contexts */
   RPtrArray * idle;     /* idle RHttpClientConn, scanned by destination addr */
+  ruint resolving;      /* names being resolved, also for requests that have timed out */
   rboolean keepalive;
   RClockTimeDiff idle_timeout;
+  RClockTimeDiff request_timeout;
   RPrng * prng;         /* lazily created on the first HTTPS request */
   RTrustStore * trust;  /* anchors/pins for HTTPS server verification */
   rboolean insecure;    /* skip certificate verification (opt-in) */
@@ -82,6 +86,7 @@ struct RHttpClientReqCtx {
   rpointer data;
   RDestroyNotify notify;
 
+  RClockEntry * timer;    /* set until it is finished, if there is a limit */
   RSocketAddress * dest;  /* connect target; keys reuse and drives the retry */
   rchar * host;           /* of the request's URI, or NULL; keys reuse with TLS */
   rboolean tls;           /* HTTPS: terminate the connection with TLS */
@@ -607,6 +612,10 @@ r_http_client_req_complete (RHttpClientReqCtx * ctx, RHttpClientResult result,
   if (ctx->finished)
     return;
   ctx->finished = TRUE;
+  if (ctx->timer != NULL) {
+    r_ev_loop_cancel_timer (ctx->client->loop, ctx->timer);
+    ctx->timer = NULL;
+  }
 
   /* Keep ctx alive across the callback and the array removal below. */
   r_ref_ref (ctx);
@@ -636,7 +645,36 @@ r_http_client_req_complete (RHttpClientReqCtx * ctx, RHttpClientResult result,
   }
 
   r_ptr_array_remove_first_fast (ctx->client->reqs, ctx);
+  /* A name that is still being resolved keeps ctx a while longer. */
+  if (ctx->notify != NULL)
+    ctx->notify (ctx->data);
+  ctx->notify = NULL;
   r_ref_unref (ctx);
+}
+
+/* Whatever it is that the request waits for. Not one to send again: the time is up for
+ * that, too. */
+static void
+r_http_client_req_timeout (rpointer data, REvLoop * loop)
+{
+  RHttpClientReqCtx * ctx = data;
+  (void) loop;
+
+  ctx->timer = NULL;
+  R_LOG_DEBUG ("%p: request %p timed out", ctx->client, ctx);
+  r_http_client_req_complete (ctx, R_HTTP_CLIENT_TIMEOUT, TRUE);
+}
+
+/* From here on the array owns ctx, and every outcome is delivered via its cb. */
+static void
+r_http_client_req_begin (RHttpClientReqCtx * ctx)
+{
+  RHttpClient * client = ctx->client;
+
+  r_ptr_array_add (client->reqs, ctx, r_ref_unref);
+  if (client->request_timeout > 0)
+    r_ev_loop_add_callback_later (client->loop, &ctx->timer, client->request_timeout,
+        r_http_client_req_timeout, ctx, NULL);
 }
 
 /* Send the request again on a fresh connection, once, if it was on a pooled one. */
@@ -953,8 +991,7 @@ r_http_client_request_to_addr (RHttpClient * client, RHttpRequest * req,
     return FALSE;
   }
 
-  /* Committed: the array owns ctx and every outcome is delivered via cb. */
-  r_ptr_array_add (client->reqs, ctx, r_ref_unref);
+  r_http_client_req_begin (ctx);
   R_LOG_TRACE ("%p: request %p started", client, ctx);
   r_http_client_req_dispatch (ctx, FALSE);
 
@@ -962,14 +999,14 @@ r_http_client_request_to_addr (RHttpClient * client, RHttpRequest * req,
 }
 
 /* DNS resolution completed: reuse a pooled connection for, or connect to, the
- * first resolved address. ctx is borrowed -- it stays alive in client->reqs
- * for the duration of the resolution (nothing else can tear it down first). */
+ * first resolved address, unless the request has timed out in the meantime. */
 static void
 r_http_client_req_resolved (rpointer data, RResolvedAddr * addr,
     RResolveResult res)
 {
   RHttpClientReqCtx * ctx = data;
 
+  ctx->client->resolving--;
   if (ctx->finished)
     return;
 
@@ -1031,14 +1068,14 @@ r_http_client_request (RHttpClient * client, RHttpRequest * req,
   }
   ctx->tls = tls;
 
-  /* Committed: the array owns ctx and every outcome is delivered via cb. */
-  r_ptr_array_add (client->reqs, ctx, r_ref_unref);
-
+  r_http_client_req_begin (ctx);
   R_LOG_TRACE ("%p: request %p resolving %s:%s", client, ctx, host, service);
+  client->resolving++;
   resolve = r_ev_resolve_addr_new (host, service, 0, &hints, client->loop,
-      r_http_client_req_resolved, ctx, NULL);
+      r_http_client_req_resolved, r_ref_ref (ctx), r_ref_unref);
   r_free (host);
   if (R_UNLIKELY (resolve == NULL)) {
+    client->resolving--;
     r_http_client_req_complete (ctx, R_HTTP_CLIENT_RESOLVE_FAILED, FALSE);
     return TRUE;
   }
@@ -1091,8 +1128,10 @@ r_http_client_new (REvLoop * loop)
     ret->loop = r_ev_loop_ref (loop);
     ret->reqs = r_ptr_array_new ();
     ret->idle = r_ptr_array_new ();
+    ret->resolving = 0;
     ret->keepalive = TRUE;
     ret->idle_timeout = R_HTTP_CLIENT_IDLE_TIMEOUT;
+    ret->request_timeout = R_HTTP_CLIENT_REQUEST_TIMEOUT;
     ret->prng = NULL;
     ret->trust = NULL;
     ret->insecure = FALSE;
@@ -1132,6 +1171,19 @@ RClockTimeDiff
 r_http_client_get_idle_timeout (RHttpClient * client)
 {
   return client != NULL ? client->idle_timeout : 0;
+}
+
+void
+r_http_client_set_request_timeout (RHttpClient * client, RClockTimeDiff timeout)
+{
+  if (R_UNLIKELY (client == NULL)) return;
+  client->request_timeout = timeout;
+}
+
+RClockTimeDiff
+r_http_client_get_request_timeout (RHttpClient * client)
+{
+  return client != NULL ? client->request_timeout : 0;
 }
 
 void
@@ -1201,8 +1253,12 @@ r_http_client_sync_free (RHttpClientSync * sync)
 {
   ruint i;
 
-  if (sync->client != NULL)
+  if (sync->client != NULL) {
+    /* There is no way to stop a resolver, and it needs the loop when it is done. */
+    while (sync->client->resolving > 0)
+      r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_ONCE);
     r_http_client_unref (sync->client);
+  }
   /* Closed connections hold the loop until it has run, and some systems take a
    * moment to cancel a receive. */
   for (i = 0; i < 100 && r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_NOWAIT) != 0; i++) {
@@ -1263,6 +1319,19 @@ RClockTimeDiff
 r_http_client_sync_get_idle_timeout (RHttpClientSync * sync)
 {
   return sync != NULL ? r_http_client_get_idle_timeout (sync->client) : 0;
+}
+
+void
+r_http_client_sync_set_request_timeout (RHttpClientSync * sync, RClockTimeDiff timeout)
+{
+  if (R_UNLIKELY (sync == NULL)) return;
+  r_http_client_set_request_timeout (sync->client, timeout);
+}
+
+RClockTimeDiff
+r_http_client_sync_get_request_timeout (RHttpClientSync * sync)
+{
+  return sync != NULL ? r_http_client_get_request_timeout (sync->client) : 0;
 }
 
 void
