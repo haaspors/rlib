@@ -165,6 +165,8 @@ r_ev_wakeup_clear (REvWakeup * wakeup)
   if (wakeup->signal_handle != R_IO_HANDLE_INVALID)
     closesocket ((SOCKET)(ruintptr) wakeup->signal_handle);
 #else
+  if (wakeup->evio.handle != R_IO_HANDLE_INVALID && !R_EV_IO_IS_CLOSED ((&wakeup->evio)))
+    r_io_close (wakeup->evio.handle);
   if (wakeup->close_handle != R_IO_HANDLE_INVALID)
     r_io_close (wakeup->close_handle);
 #endif
