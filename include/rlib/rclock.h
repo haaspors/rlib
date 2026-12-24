@@ -43,8 +43,9 @@ R_BEGIN_DECLS
  *
  * Two implementations:
  *
- *  - **System clock**: singleton fetched via @ref r_system_clock_get,
- *    backed by @ref r_time_get_ts_monotonic.
+ *  - **System clock**: backed by @ref r_time_get_ts_monotonic, either the
+ *    singleton fetched via @ref r_system_clock_get or one with timeouts of its
+ *    own, created via @ref r_system_clock_new.
  *  - **Test clock**: created via @ref r_test_clock_new for use in
  *    tests where time must be advanced manually with
  *    @ref r_test_clock_update_time. Time cannot move backwards.
@@ -53,6 +54,10 @@ R_BEGIN_DECLS
  * fire when @ref r_clock_process_entries is called and the clock's
  * current time has passed the entry's timestamp; this lets event
  * loops integrate clock-driven work into their main poll.
+ *
+ * The timeouts belong to the clock and there is no lock around them, so
+ * whatever adds, cancels and processes those of one clock has to do so from
+ * one thread. Any thread can read the time of a system clock and wait for it.
  *
  * @{
  */
@@ -72,8 +77,21 @@ typedef struct RClockEntry RClockEntry;
 #define r_clock_entry_unref r_ref_unref
 
 
-/** @brief Return the process-wide system monotonic clock. */
+/**
+ * @brief Return the process-wide system monotonic clock.
+ *
+ * Its timeouts are shared with everything else in the process that adds any to
+ * it. Use @ref r_system_clock_new for a clock to keep timeouts in.
+ */
 R_API RClock * r_system_clock_get (void);
+/**
+ * @brief Create a system monotonic clock with timeouts of its own.
+ *
+ * It tells the same time as @ref r_system_clock_get.
+ * @return A new clock to be released with @ref r_clock_unref, or @c NULL if
+ *         out of memory. Pending timeouts are dropped with the last reference.
+ */
+R_API RClock * r_system_clock_new (void) R_ATTR_MALLOC;
 /**
  * @brief Create a synthetic clock for tests.
  * @param update_on_wait If @c TRUE, @ref r_clock_wait advances the

@@ -139,6 +139,38 @@ RTEST (rclock, add_cancel_timeout, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rsystemclock, own_timeouts, RTEST_FAST | RTEST_SYSTEM)
+{
+  RClock * clock, * other, * shared;
+  RClockTime ts;
+  rsize count = 0, before;
+
+  r_assert_cmpptr ((shared = r_system_clock_get ()), !=, NULL);
+  before = r_clock_timeout_count (shared);
+  r_assert_cmpptr ((clock = r_system_clock_new ()), !=, NULL);
+  r_assert_cmpptr ((other = r_system_clock_new ()), !=, NULL);
+  r_assert (!r_clock_is_synthetic (clock));
+
+  ts = r_clock_get_time (shared);
+  r_assert_cmpuint ((ts = r_clock_wait (clock, ts + 10 * R_USECOND)), !=, R_CLOCK_TIME_NONE);
+  r_assert_cmpuint (r_clock_get_time (shared), >=, ts);
+
+  r_clock_entry_unref (r_clock_add_timeout_callback (clock, 0,
+        increment_data_rsize, &count, NULL, NULL, NULL));
+  r_assert_cmpuint (r_clock_timeout_count (clock), ==, 1);
+  r_assert_cmpuint (r_clock_timeout_count (other), ==, 0);
+  r_assert_cmpuint (r_clock_timeout_count (shared), ==, before);
+  r_assert_cmpuint (r_clock_process_entries (other, NULL), ==, 0);
+  r_assert_cmpuint (count, ==, 0);
+  r_assert_cmpuint (r_clock_process_entries (clock, NULL), ==, 1);
+  r_assert_cmpuint (count, ==, 1);
+
+  r_clock_unref (other);
+  r_clock_unref (clock);
+  r_clock_unref (shared);
+}
+RTEST_END;
+
 RTEST (rtestclock, process_entries, RTEST_FAST)
 {
   RClock * clock;
