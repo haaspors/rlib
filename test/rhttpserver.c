@@ -1787,6 +1787,13 @@ static const struct {
   { "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n", "", "", "" },
   { "POST /b HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nxyz\r\n", "", "", "" },
   { "GET /a HTTP/1.1\r\nHost: x\r\n", "", "", "" },
+  /* What the target says is what counts */
+  { "GET http://y/a HTTP/1.1\r\nHost: x\r\n\r\n"
+    "GET http://y HTTP/1.1\r\nHost: x\r\n\r\n"
+    "OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n"
+    "GET /a HTTP/1.1\r\nHost: x/b?\r\n\r\n",
+    "/a:;:;:;", "200,200,200,400,", "/a" },
+  { "GET /a HTTP/1.0\r\n\r\n", "/a:;", "200,", "/a" },
   { "", "", "", "" },
 };
 

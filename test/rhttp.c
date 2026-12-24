@@ -155,8 +155,34 @@ static const struct {
   { "GET / HTTP/1.1\r\nHost: x\r\n: a\r\n\r\n", R_HTTP_DECODE_ERROR },
   { "GET / HTTP/1.1\r\nHost: x\r\nX(: a\r\n\r\n", R_HTTP_DECODE_ERROR },
   { "GET / HTTP/1.1\n\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  /* More than a host, or more than one */
+  { "GET / HTTP/1.1\r\nHost: x\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost:\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.0\r\nHost: x\r\nhost: y\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x/b?\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x?\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x#\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: y@x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x y\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x:80a\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: :80\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: [::1\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: [::1]x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: http://x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  /* The target */
+  { "GET a HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_INVALID_URI },
+  { "GET @y/a HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_INVALID_URI },
+  { "GET :80/a HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_INVALID_URI },
+  { "GET ?a HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_INVALID_URI },
+  { "GET * HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_INVALID_URI },
+  { "OPTIONS ** HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_INVALID_URI },
+  { "GET http:///a HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_INVALID_URI },
+  { "GET http://y@x/a HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_INVALID_URI },
+  { "GET ftp://x/a HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_INVALID_URI },
+  { "CONNECT /a HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_INVALID_URI },
   /* No host */
   { "GET / HTTP/1.1\r\n\r\n", R_HTTP_MISSING_HOST },
+  { "GET http://x/ HTTP/1.1\r\n\r\n", R_HTTP_MISSING_HOST },
   { "GET / HTTP/1.1\r\nHost:\r\n\r\n", R_HTTP_MISSING_HOST },
   { "GET / HTTP/1.1\r\nHost: \t\r\n\r\n", R_HTTP_MISSING_HOST },
 };
@@ -222,6 +248,48 @@ RTEST_LOOP (rhttp, odd_request, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_odd_req
   r_free (path);
   r_uri_unref (uri);
   r_buffer_unref (rest);
+  r_buffer_unref (buf);
+  r_http_request_unref (req);
+}
+RTEST_END;
+
+static const struct {
+  const rchar * request;
+  const rchar * uri;
+} r_test_http_targets[] = {
+  { "GET /a?b=c HTTP/1.1\r\nHost: x\r\n\r\n", "http://x/a?b=c" },
+  { "GET //y/a HTTP/1.1\r\nHost: x:80\r\n\r\n", "http://x:80//y/a" },
+  { "GET /http://y/ HTTP/1.1\r\nHost: x_1.example:\r\n\r\n", "http://x_1.example:/http://y/" },
+  { "GET /a HTTP/1.1\r\nHost: [fe80::1]:8080\r\n\r\n", "http://[fe80::1]:8080/a" },
+  { "GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "http://127.0.0.1/a" },
+  /* It has its own host */
+  { "GET http://y:81/a?b=c HTTP/1.1\r\nHost: x\r\n\r\n", "http://y:81/a?b=c" },
+  { "GET HTTPS://y?b HTTP/1.1\r\nHost: x\r\n\r\n", "HTTPS://y?b" },
+  { "GET http://y/a HTTP/1.0\r\n\r\n", "http://y/a" },
+  { "CONNECT y:443 HTTP/1.1\r\nHost: x\r\n\r\n", "http://y:443" },
+  { "OPTIONS * HTTP/1.1\r\nHost: x:80\r\n\r\n", "http://x:80" },
+  { "OPTIONS /a HTTP/1.1\r\nHost: x\r\n\r\n", "http://x/a" },
+  /* There was no Host field before HTTP/1.1 */
+  { "GET /a HTTP/1.0\r\n\r\n", "http:///a" },
+  { "GET /a HTTP/1.0\r\nHost:\r\n\r\n", "http:///a" },
+  { "GET /a HTTP/1.0\r\nHost: x\r\n\r\n", "http://x/a" },
+};
+
+RTEST_LOOP (rhttp, request_target, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_targets))
+{
+  const rchar * str = r_test_http_targets[__i].request;
+  RHttpRequest * req;
+  RBuffer * buf;
+  RUri * uri;
+  rchar * escaped;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((req = r_http_request_new_from_buffer (buf, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((uri = r_http_request_get_uri (req)), !=, NULL);
+  r_assert_cmpstr ((escaped = r_uri_get_escaped (uri)), ==, r_test_http_targets[__i].uri);
+
+  r_free (escaped);
+  r_uri_unref (uri);
   r_buffer_unref (buf);
   r_http_request_unref (req);
 }
