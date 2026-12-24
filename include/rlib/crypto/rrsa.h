@@ -239,6 +239,8 @@ R_API rboolean r_rsa_priv_key_get_qp (const RCryptoKey * key, rmpint * qp);
  * @p data a big-endian integer in [1, n-1]; larger values are refused with
  * @c R_CRYPTO_INVAL, not reduced. @p outsize is the capacity of @p out going
  * in, and @p size coming out.
+ *
+ * @p key is a public or private RSA key. @p prng isn't used.
  */
 R_API RCryptoResult r_rsa_raw_encrypt (const RCryptoKey * key, RPrng * prng,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize);
@@ -247,7 +249,8 @@ R_API RCryptoResult r_rsa_raw_encrypt (const RCryptoKey * key, RPrng * prng,
  * @brief Textbook RSA decryption: @c out = c^d mod n.
  *
  * @warning No padding-check. See the warning on @ref r_rsa_raw_encrypt,
- * which also describes the operand and @p outsize.
+ * which also describes the operand and @p outsize. @p key must be a private
+ * RSA key.
  */
 R_API RCryptoResult r_rsa_raw_decrypt (const RCryptoKey * key,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize);

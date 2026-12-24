@@ -1667,6 +1667,35 @@ RTEST (rrsa, checks_hash_size, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrsa, raw_encrypt_with_public_key, RTEST_FAST)
+{
+  ruint8 in[sizeof (rsa_encrypted)] = { 0 }, enc[sizeof (in)], out[sizeof (in)];
+  RCryptoKey * priv, * pub;
+  rmpint n, e;
+  rsize size = sizeof (enc);
+
+  r_mpint_init (&n);
+  r_mpint_init (&e);
+  r_assert_cmpptr ((priv = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert (r_rsa_pub_key_get_n (priv, &n));
+  r_assert (r_rsa_pub_key_get_e (priv, &e));
+  r_assert_cmpptr ((pub = r_rsa_pub_key_new (&n, &e)), !=, NULL);
+
+  in[sizeof (in) - 1] = 42;
+  r_assert_cmpint (r_rsa_raw_encrypt (pub, NULL, in, sizeof (in), enc, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpuint (size, ==, sizeof (enc));
+  size = sizeof (out);
+  r_assert_cmpint (r_rsa_raw_decrypt (pub, enc, sizeof (enc), out, &size), ==, R_CRYPTO_WRONG_TYPE);
+  r_assert_cmpint (r_rsa_raw_decrypt (priv, enc, sizeof (enc), out, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpmem (out, ==, in, sizeof (in));
+
+  r_crypto_key_unref (pub);
+  r_crypto_key_unref (priv);
+  r_mpint_clear (&n);
+  r_mpint_clear (&e);
+}
+RTEST_END;
+
 RTEST (rrsa, raw_output_buffer_too_small, RTEST_FAST)
 {
   ruint8 in[sizeof (rsa_encrypted)] = { 0 }, * out;
