@@ -781,6 +781,9 @@ r_ev_tcp_finalize_teardown (rpointer data, REvLoop * loop)
   evtcp->close_cb = NULL;
   evtcp->close_data = NULL;
   evtcp->close_datanotify = NULL;
+
+  /* What a send that failed has left can hold the last references to us. */
+  r_queue_clear (&evtcp->qsend, r_ev_tcp_send_ctx_free);
   r_ev_tcp_teardown (evtcp, close_cb, cdata, cnotify);
 }
 
