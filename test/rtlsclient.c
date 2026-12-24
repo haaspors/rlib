@@ -9267,7 +9267,9 @@ static const struct {
   { testcertpem_ecdsa521, testpkpem_ecdsa521, R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512 },
   { testcertpem_ed25519, testpkpem_ed25519, R_TLS_SIGN_SCHEME_ED25519 },
   { testcertpem_ed448, testpkpem_ed448, R_TLS_SIGN_SCHEME_ED448 },
+  { testcertpem_rsa1024, testpkpem_rsa1024, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256 },
 };
+#define R_TEST_TLS_CERT_RSA1024 6
 
 static void
 r_test_tls_set_server_cert (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rsize kind)
@@ -9416,6 +9418,8 @@ r_test_tls12_tap_start (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTestTls12T
   r_test_tls_set_client_cert (fixture, r_test_tls_certs[clicert].cert, r_test_tls_certs[clicert].key);
   r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
         R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_min_rsa_bits (fixture->server, 1024), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_set_min_rsa_bits (fixture->client, 1024), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
@@ -9437,7 +9441,8 @@ RTEST_LOOP_F (rtlsclient, tls12_signatures, RTEST_FAST, 0, R_N_ELEMENTS (r_test_
   rsize kind = left;
   RTestTls12Tap tap;
 
-  fixture->force_suite = kind > 0 ? r_test_tls12_suites[suite].ecdsa : r_test_tls12_suites[suite].rsa;
+  fixture->force_suite = r_test_tls_certs[kind].scheme != R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256 ?
+      r_test_tls12_suites[suite].ecdsa : r_test_tls12_suites[suite].rsa;
   r_test_tls12_tap_start (fixture, &tap, version, kind, kind);
   while (!r_queue_is_empty (&fixture->cli_out)) {
     r_test_tls12_tap_deliver (fixture, &tap, TRUE);
@@ -9451,9 +9456,9 @@ RTEST_LOOP_F (rtlsclient, tls12_signatures, RTEST_FAST, 0, R_N_ELEMENTS (r_test_
 }
 RTEST_END;
 
-/* Have a ClientHello or CertificateRequest list just one scheme, in place of all of ours. */
+/* Have a ClientHello or CertificateRequest list just these, in place of all of ours. */
 static void
-r_test_tls_list_sign_scheme (RBuffer * buf, RTLSSignatureScheme scheme)
+r_test_tls_list_sign_schemes (RBuffer * buf, RTLSSignatureScheme first, RTLSSignatureScheme second)
 {
   static const ruint8 list[] = { 0x00, 0x16, 0x04, 0x03, 0x05, 0x03, 0x06, 0x03 };
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
@@ -9463,7 +9468,7 @@ r_test_tls_list_sign_scheme (RBuffer * buf, RTLSSignatureScheme scheme)
   for (off = 0; off + 2 + 0x16 <= info.size && r_memcmp (info.data + off, list, sizeof (list)) != 0; off++);
   r_assert_cmpuint (off + 2 + 0x16, <=, info.size);
   for (i = 0; i < 0x16; i += 2)
-    r_store_be16 (info.data + off + 2 + i, (ruint16) scheme);
+    r_store_be16 (info.data + off + 2 + i, (ruint16) (i == 0 ? first : second));
   r_assert (r_buffer_unmap (buf, &info));
 }
 
@@ -9497,7 +9502,7 @@ RTEST_LOOP_F (rtlsclient, tls_server_sign_scheme, RTEST_FAST, 0, R_N_ELEMENTS (r
 
   r_test_tls12_tap_start (fixture, &tap, version, r_test_tls_listed[left].kind, 0);
   r_assert_cmpptr ((buf = r_queue_peek (&fixture->cli_out)), !=, NULL);
-  r_test_tls_list_sign_scheme (buf, r_test_tls_listed[left].listed);
+  r_test_tls_list_sign_schemes (buf, r_test_tls_listed[left].listed, r_test_tls_listed[left].listed);
   if (r_test_tls_is_13 (version)) {
     r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
     r_test_tls_deliver_buffer (fixture, TRUE, buf);
@@ -9513,6 +9518,30 @@ RTEST_LOOP_F (rtlsclient, tls_server_sign_scheme, RTEST_FAST, 0, R_N_ELEMENTS (r
   r_assert_cmpint (fixture->srv_error, ==, !ok);
   if (!ok)
     r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+}
+RTEST_END;
+
+/* PSS with SHA-512 takes two octets more than a 1024-bit key has. */
+RTEST_LOOP_F (rtlsclient, tls_server_sign_scheme_short_key, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions))
+{
+  RTLSVersion version = r_test_tls_versions[__i];
+  RTestTls12Tap tap;
+  RBuffer * buf;
+
+  r_test_tls12_tap_start (fixture, &tap, version, R_TEST_TLS_CERT_RSA1024, 0);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_test_tls_list_sign_schemes (buf, R_TLS_SIGN_SCHEME_RSA_PSS_SHA512, R_TLS_SIGN_SCHEME_RSA_PSS_SHA384);
+  if (!r_test_tls_is_13 (version))
+    r_test_tls12_tap (&tap, buf);
+  r_test_tls_deliver_buffer (fixture, TRUE, buf);
+  r_buffer_unref (buf);
+
+  r_assert (!fixture->srv_error);
+  if (!r_test_tls_is_13 (version)) {
+    r_test_tls12_tap_deliver (fixture, &tap, FALSE);
+    r_assert_cmphex (tap.ske, ==, R_TLS_SIGN_SCHEME_RSA_PSS_SHA384);
+    r_assert (!fixture->cli_error);
+  }
 }
 RTEST_END;
 
@@ -9532,7 +9561,7 @@ RTEST_LOOP_F (rtlsclient, tls12_client_sign_scheme, RTEST_FAST, 0, R_N_ELEMENTS 
     r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
     if (info.data[R_TEST_TLS_HS (version)] == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST) {
       r_assert (r_buffer_unmap (buf, &info));
-      r_test_tls_list_sign_scheme (buf, r_test_tls_listed[left].listed);
+      r_test_tls_list_sign_schemes (buf, r_test_tls_listed[left].listed, r_test_tls_listed[left].listed);
     } else {
       r_assert (r_buffer_unmap (buf, &info));
     }
