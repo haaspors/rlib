@@ -116,6 +116,13 @@ R_API RHttpClient * r_http_client_new (REvLoop * loop);
  * is parked in a per-client pool and reused by the next request to the same
  * destination. A caller can still force a single request to close by setting a
  * @c Connection: close header on it.
+ *
+ * The server may close such a connection just when the next request is sent. The
+ * request is then sent once more on a new connection, but only if that does no
+ * harm in case the server had it already (RFC 9110 9.2.2): not for @c POST and
+ * @c CONNECT, and not if a part of the response had arrived. Those fail with
+ * @ref R_HTTP_CLIENT_RECV_FAILED. A 408 (Request Timeout) on such a connection says
+ * that the server didn't get the request, so then any is sent once more.
  */
 R_API void r_http_client_set_keepalive (RHttpClient * client, rboolean enabled);
 /** @brief Whether keep-alive connection reuse is enabled (see @ref r_http_client_set_keepalive). */

@@ -83,6 +83,8 @@ struct RHttpClientReqCtx {
   rboolean tls;           /* HTTPS: terminate the connection with TLS */
   rboolean reused;        /* running on a pooled connection */
   rboolean retried;       /* a stale-connection retry has already happened */
+  rboolean sent;          /* the server may have the request */
+  rboolean answered;      /* the server has sent something for it */
   rboolean finished;
 };
 
@@ -622,9 +624,57 @@ r_http_client_req_complete (RHttpClientReqCtx * ctx, RHttpClientResult result,
   r_ref_unref (ctx);
 }
 
-/* Deliver a failure, but first transparently retry once if it happened on a
- * pooled connection before any response arrived -- the request almost
- * certainly never reached the server, so reconnect and resend. */
+/* Send the request again on a fresh connection, once, if it was on a pooled one. */
+static rboolean
+r_http_client_req_retry (RHttpClientReqCtx * ctx, rboolean defer)
+{
+  RHttpClientConn * conn = ctx->conn;
+
+  if (!ctx->reused || ctx->retried)
+    return FALSE;
+
+  ctx->retried = TRUE;
+  ctx->reused = ctx->sent = ctx->answered = FALSE;
+  ctx->conn = NULL;
+  if (conn != NULL) {
+    conn->req = NULL;
+    r_http_client_conn_close (conn, defer);
+    r_http_client_conn_unref (conn);
+  }
+  if (ctx->inbuf != NULL) {
+    r_buffer_unref (ctx->inbuf);
+    ctx->inbuf = NULL;
+  }
+  if (ctx->res != NULL) {
+    r_http_response_unref (ctx->res);
+    ctx->res = NULL;
+  }
+  R_LOG_DEBUG ("%p: request %p retrying on a fresh connection", ctx->client, ctx);
+  r_http_client_req_connect (ctx, defer);
+  return TRUE;
+}
+
+/* TRUE if it makes no difference to the server that it gets the request twice
+ * (RFC 9110 9.2.2). */
+static rboolean
+r_http_client_req_is_idempotent (RHttpClientReqCtx * ctx)
+{
+  switch (r_http_request_get_method (ctx->req)) {
+    case R_HTTP_METHOD_GET:
+    case R_HTTP_METHOD_HEAD:
+    case R_HTTP_METHOD_PUT:
+    case R_HTTP_METHOD_DELETE:
+    case R_HTTP_METHOD_OPTIONS:
+    case R_HTTP_METHOD_TRACE:
+      return TRUE;
+    default:
+      return FALSE;
+  }
+}
+
+/* Deliver a failure. A pooled connection that the server has closed in the meantime
+ * is one that the caller doesn't need to know of, but it can't be told from a server
+ * that failed while it handled the request. */
 static void
 r_http_client_req_fail (RHttpClientReqCtx * ctx, RHttpClientResult result,
     rboolean defer)
@@ -632,25 +682,9 @@ r_http_client_req_fail (RHttpClientReqCtx * ctx, RHttpClientResult result,
   if (ctx->finished)
     return;
 
-  if (ctx->reused && !ctx->retried && ctx->res == NULL) {
-    RHttpClientConn * conn = ctx->conn;
-
-    ctx->retried = TRUE;
-    ctx->reused = FALSE;
-    ctx->conn = NULL;
-    if (conn != NULL) {
-      conn->req = NULL;
-      r_http_client_conn_close (conn, defer);
-      r_http_client_conn_unref (conn);
-    }
-    if (ctx->inbuf != NULL) {
-      r_buffer_unref (ctx->inbuf);
-      ctx->inbuf = NULL;
-    }
-    R_LOG_DEBUG ("%p: request %p retrying on a fresh connection", ctx->client, ctx);
-    r_http_client_req_connect (ctx, defer);
+  if (!ctx->answered && (!ctx->sent || r_http_client_req_is_idempotent (ctx)) &&
+      r_http_client_req_retry (ctx, defer))
     return;
-  }
 
   r_http_client_req_complete (ctx, result, defer);
 }
@@ -672,6 +706,7 @@ r_http_client_req_recv_data (RHttpClientReqCtx * ctx, RBuffer * buf)
     return;
   }
 
+  ctx->answered = TRUE;
   if (ctx->inbuf == NULL)
     ctx->inbuf = r_buffer_ref (buf);
   else
@@ -705,6 +740,11 @@ r_http_client_req_recv_data (RHttpClientReqCtx * ctx, RBuffer * buf)
         return;
       continue;
     }
+
+    /* The server gave up on the idle connection before the request got there, so
+     * any request can be repeated (RFC 9110 15.5.9). */
+    if (status == R_HTTP_STATUS_REQUEST_TIMEOUT && r_http_client_req_retry (ctx, TRUE))
+      return;
 
     ctx->bodysize = r_http_response_calc_body_size (ctx->res, &ctx->bodytype);
   }
@@ -771,10 +811,14 @@ r_http_client_req_send (RHttpClientReqCtx * ctx, rboolean defer)
     return;
   }
   if (conn->tls != NULL)
-    r_tls_client_send_appdata (conn->tls, buf);   /* encrypt -> out -> socket */
+    ctx->sent = r_tls_client_send_appdata (conn->tls, buf);   /* encrypt -> out -> socket */
   else
-    r_ev_tcp_send_and_forget (conn->evtcp, buf);
+    ctx->sent = r_ev_tcp_send_and_forget (conn->evtcp, buf);
   r_buffer_unref (buf);
+  if (!ctx->sent) {
+    r_http_client_req_fail (ctx, R_HTTP_CLIENT_SEND_FAILED, defer);
+    return;
+  }
 
   /* The recv watch is bound to the connection for its whole life; a reused
    * connection already has it armed. */

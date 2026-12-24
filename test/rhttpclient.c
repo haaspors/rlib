@@ -1359,6 +1359,33 @@ static const struct {
     "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", R_HTTP_CLIENT_OK, "ho", 2 },
   { R_HTTP_METHOD_GET, { { R_TEST_HTTP_HI, FALSE }, { R_TEST_HTTP_HO, FALSE } }, 2, R_TEST_HTTP_HI,
     R_HTTP_CLIENT_OK, "ho", 2 },
+  /* Closed without a response: only what can be done twice is sent again, */
+  { R_HTTP_METHOD_GET, { { R_TEST_HTTP_HI, FALSE }, { NULL, TRUE }, { R_TEST_HTTP_HO, FALSE } }, 3, NULL,
+    R_HTTP_CLIENT_OK, "ho", 2 },
+  { R_HTTP_METHOD_PUT, { { R_TEST_HTTP_HI, FALSE }, { NULL, TRUE }, { R_TEST_HTTP_HO, FALSE } }, 3, NULL,
+    R_HTTP_CLIENT_OK, "ho", 2 },
+  { R_HTTP_METHOD_DELETE, { { R_TEST_HTTP_HI, FALSE }, { NULL, TRUE }, { R_TEST_HTTP_HO, FALSE } }, 3, NULL,
+    R_HTTP_CLIENT_OK, "ho", 2 },
+  { R_HTTP_METHOD_OPTIONS, { { R_TEST_HTTP_HI, FALSE }, { NULL, TRUE }, { R_TEST_HTTP_HO, FALSE } }, 3, NULL,
+    R_HTTP_CLIENT_OK, "ho", 2 },
+  { R_HTTP_METHOD_TRACE, { { R_TEST_HTTP_HI, FALSE }, { NULL, TRUE }, { R_TEST_HTTP_HO, FALSE } }, 3, NULL,
+    R_HTTP_CLIENT_OK, "ho", 2 },
+  { R_HTTP_METHOD_POST, { { R_TEST_HTTP_HI, FALSE }, { NULL, TRUE } }, 2, NULL,
+    R_HTTP_CLIENT_RECV_FAILED, NULL, 1 },
+  /* ... and only once, */
+  { R_HTTP_METHOD_GET, { { R_TEST_HTTP_HI, FALSE }, { NULL, TRUE }, { NULL, TRUE } }, 3, NULL,
+    R_HTTP_CLIENT_RECV_FAILED, NULL, 2 },
+  /* ... and not with a part of the response. */
+  { R_HTTP_METHOD_GET, { { R_TEST_HTTP_HI, FALSE }, { "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nh", TRUE } }, 2, NULL,
+    R_HTTP_CLIENT_RECV_FAILED, NULL, 1 },
+  { R_HTTP_METHOD_GET, { { R_TEST_HTTP_HI, FALSE }, { "HTTP/1.1 2", TRUE } }, 2, NULL,
+    R_HTTP_CLIENT_RECV_FAILED, NULL, 1 },
+  { R_HTTP_METHOD_GET, { { R_TEST_HTTP_HI, FALSE }, { "HTTP/1.1 100 Continue\r\n\r\n", TRUE } }, 2, NULL,
+    R_HTTP_CLIENT_RECV_FAILED, NULL, 1 },
+  /* The server gave up on the connection when the request was on its way. */
+  { R_HTTP_METHOD_POST, { { R_TEST_HTTP_HI, FALSE },
+      { "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", TRUE },
+      { R_TEST_HTTP_HO, FALSE } }, 3, NULL, R_HTTP_CLIENT_OK, "ho", 2 },
 };
 
 static RHttpResponse *
