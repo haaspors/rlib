@@ -61,10 +61,10 @@
  * A connection handles one request at a time: the next one is taken up when the
  * response is sent, so that responses keep the order of the requests. After a
  * request or a response with @c Connection: @c close nothing more is handled. The
- * server adds that field to the last response if the handler didn't. A
- * client may close its side once it has sent its requests, and still gets the
- * responses. With HTTPS that goes for the TCP connection, not for the TLS session:
- * a @c close_notify ends that in both directions.
+ * server adds that field to the last response if the handler didn't, unless it is the
+ * client that ends the connection. A client may close its side once it has sent its
+ * requests, and still gets the responses. With HTTPS that goes for the TLS session
+ * too, whatever its version (see @ref r_tls_server_set_half_close).
  *
  * A handler sees only complete requests. The server answers these itself, and
  * closes the connection as it can't tell where the next request begins:
