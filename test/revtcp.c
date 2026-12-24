@@ -1251,26 +1251,34 @@ RTEST (revtcp, recv_reset_while_stopped, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-/* What a failed send leaves in the queue must not hold up a close. */
+static void
+count_up (rpointer data)
+{
+  (*(ruint *) data)++;
+}
+
+/* A failed send is reported to the error handler, and what it leaves in the queue
+ * must not hold up a close. */
 RTEST (revtcp, close_after_failed_send, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestConn c;
   RSocketStatus err = R_SOCKET_OK;
   rboolean closed = FALSE;
+  ruint notified = 0;
 
   r_test_conn_init (&c);
   r_ev_tcp_set_error_handler (c.conn, error_received, &err, NULL);
   r_assert (r_socket_set_linger (c.peer, TRUE, 0));
   r_socket_close (c.peer);
   r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
-  if (!r_ev_tcp_send_dup (c.conn, "x", 1, NULL, NULL, NULL))
-    err = R_SOCKET_ERROR;
+  r_assert (r_ev_tcp_send_dup (c.conn, "x", 1, NULL, &notified, count_up));
   while (err == R_SOCKET_OK)
     r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
 
   r_assert (r_ev_tcp_close (c.conn, NULL, &closed, mark_true));
   r_test_conn_run (&c, 2);
   r_assert (closed);
+  r_assert_cmpuint (notified, ==, 1);
   r_test_conn_clear (&c);
 }
 RTEST_END;
