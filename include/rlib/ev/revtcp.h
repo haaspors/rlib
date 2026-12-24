@@ -224,9 +224,9 @@ R_API void r_ev_tcp_set_error_handler (REvTCP * evtcp,
  *                    dropped because it can't be sent; may be @c NULL.
  * @return @c TRUE if @p buf was queued. A send that fails after that is
  *         reported to the handler set with @ref r_ev_tcp_set_error_handler.
- *         @c FALSE if the connection is closed or being closed, or without
- *         memory for it; when closed, neither @p done nor @p datanotify is
- *         called.
+ *         @c FALSE if the connection is closed, being closed or has failed to
+ *         send before, or without memory for it. Neither @p done nor
+ *         @p datanotify is called then.
  */
 R_API rboolean r_ev_tcp_send (REvTCP * evtcp, RBuffer * buf,
     REvTCPBufferFunc done, rpointer data, RDestroyNotify datanotify);

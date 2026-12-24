@@ -1264,7 +1264,7 @@ RTEST (revtcp, close_after_failed_send, RTEST_FAST | RTEST_SYSTEM)
   RTestConn c;
   RSocketStatus err = R_SOCKET_OK;
   rboolean closed = FALSE;
-  ruint notified = 0;
+  ruint notified = 0, refused = 0;
 
   r_test_conn_init (&c);
   r_ev_tcp_set_error_handler (c.conn, error_received, &err, NULL);
@@ -1275,14 +1275,53 @@ RTEST (revtcp, close_after_failed_send, RTEST_FAST | RTEST_SYSTEM)
   while (err == R_SOCKET_OK)
     r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
 
+  r_assert (!r_ev_tcp_send_dup (c.conn, "y", 1, NULL, &refused, count_up));
   r_assert (r_ev_tcp_close (c.conn, NULL, &closed, mark_true));
   r_test_conn_run (&c, 2);
   r_assert (closed);
   r_assert_cmpuint (notified, ==, 1);
+  r_assert_cmpuint (refused, ==, 0);
   r_test_conn_clear (&c);
 }
 RTEST_END;
 #endif
+
+static void
+error_counted (rpointer data, REvTCP * evtcp, RSocketStatus error)
+{
+  (void) evtcp;
+  r_assert_cmpint (error, !=, R_SOCKET_OK);
+  (*(ruint *) data)++;
+}
+
+static void
+send_last_and_close (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  (void) data;
+  (void) buf;
+  /* Makes the next one fail. */
+  r_assert (r_socket_shutdown (r_ev_tcp_get_socket (evtcp), FALSE, TRUE) == R_SOCKET_OK);
+  r_assert (r_ev_tcp_send_dup (evtcp, "y", 1, NULL, NULL, NULL));
+  r_assert (r_ev_tcp_close (evtcp, NULL, NULL, NULL));
+}
+
+/* When the last one that is sent from a done callback fails, that is reported once and
+ * not again after the connection is gone. */
+RTEST (revtcp, send_fails_in_done_callback, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  ruint errors = 0;
+
+  r_test_conn_init (&c);
+  r_ev_tcp_set_error_handler (c.conn, error_counted, &errors, NULL);
+  r_assert (r_ev_tcp_send_dup (c.conn, "x", 1, send_last_and_close, NULL, NULL));
+  while (errors == 0)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  r_test_conn_run (&c, 4);
+  r_assert_cmpuint (errors, ==, 1);
+  r_test_conn_clear (&c);
+}
+RTEST_END;
 
 typedef struct {
   REvTCP * evtcp;
