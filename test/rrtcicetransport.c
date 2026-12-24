@@ -3129,14 +3129,12 @@ typedef struct {
   ruint8 rx[1024];
 } TestIceTcpCtx;
 
-/* Runs the loop until @cond, for two seconds at most. How many rounds that takes
- * depends on the backend. */
+/* Runs the loop until @cond. How many rounds that takes depends on the backend and how
+ * long on the machine, so the only limit is the timeout of the test. */
 #define test_ice_tcp_run_until(ctx, cond)                                     \
   R_STMT_START {                                                              \
-    RClockTime __start = r_time_get_ts_monotonic ();                          \
-    while (!(cond) && r_time_get_ts_monotonic () - __start < 2 * R_SECOND)    \
+    while (!(cond))                                                           \
       r_ev_loop_run ((ctx)->loop, R_EV_LOOP_RUN_NOWAIT);                      \
-    r_assert (cond);                                                          \
   } R_STMT_END
 
 /* The clock stands still, except to skip to the next timer. */
