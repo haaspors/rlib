@@ -19,7 +19,6 @@
 #include "config.h"
 #include <rlib/data/rdirtree.h>
 
-#include <rlib/data/rhashfuncs.h>
 #include <rlib/data/rstring.h>
 
 #include <rlib/rmem.h>
@@ -36,7 +35,6 @@ struct RDirTreeNode {
   rpointer data;
   RDestroyNotify notify;
 
-  rsize fullhash; /* Hash of full path */
   rchar name[0];   /* directory name */
 };
 
@@ -68,7 +66,6 @@ r_dir_tree_new (void)
     r_ref_init (ret, r_dir_tree_free);
 
     ret->nodes = 1;
-    ret->root.fullhash = r_str_hash (ret->root.name);
   }
 
   return ret;
@@ -101,42 +98,44 @@ r_dir_tree_add_node (RDirTree * tree, RDirTreeNode * node, RDirTreeNode * parent
 }
 
 static RDirTreeNode *
-r_dir_tree_node_find_node (RDirTreeNode * node,
-    rsize hash, const rchar * path, rsize psize, RDirTree * tree, rboolean exact)
+r_dir_tree_node_find_child (const RDirTreeNode * node, const rchar * name, rsize nsize)
 {
+  rsize i;
+
+  for (i = 0; i < node->chcount; i++) {
+    const rchar * cname = node->children[i]->name;
+    if (r_strlen (cname) == nsize && r_memcmp (cname, name, nsize) == 0)
+      return node->children[i];
+  }
+
+  return NULL;
+}
+
+static RDirTreeNode *
+r_dir_tree_node_find_node (RDirTreeNode * node,
+    const rchar * path, rsize psize, RDirTree * tree, rboolean exact)
+{
+  RDirTreeNode * child;
   const rchar * next;
-  rsize poff = 0, i, nsize;
+  rsize poff = 0, nsize;
 
   while (psize > 0 && path[psize - 1] == R_DIR_TREE_SEPARATOR) psize--;
 
   while (node != NULL && psize > poff) {
-    if (node->fullhash == hash)
-      break;
-
     while (psize > poff && path[poff] == R_DIR_TREE_SEPARATOR) poff++;
     if ((next = r_str_ptr_of_c (path + poff, psize - poff, R_DIR_TREE_SEPARATOR)) == NULL)
       next = path + psize;
     nsize = RPOINTER_TO_SIZE (next - path) - poff;
 
-    for (i = 0; i < node->chcount; i++) {
-      if (r_strncmp (node->children[i]->name, path + poff, nsize) == 0) {
-        node = node->children[i];
-        poff += nsize;
+    if ((child = r_dir_tree_node_find_child (node, path + poff, nsize)) == NULL) {
+      if (tree != NULL)
+        child = r_dir_tree_add_node (tree, r_dir_tree_node_new (path + poff, nsize), node);
+      else if (!exact)
         break;
-      }
     }
 
-    if (i < node->chcount) {
-      continue;
-    } else if (tree != NULL) {
-      node = r_dir_tree_add_node (tree,
-          r_dir_tree_node_new (path + poff, nsize), node);
-      poff += nsize;
-    } else {
-      if (exact)
-        node = NULL;
-      break;
-    }
+    node = child;
+    poff += nsize;
   }
 
   return node;
@@ -146,24 +145,21 @@ RDirTreeNode *
 r_dir_tree_get (RDirTree * tree, const rchar * path, rssize size)
 {
   rsize psize = (size < 0) ? r_strlen (path) : (rsize)size;
-  return r_dir_tree_node_find_node (&tree->root,
-      r_str_hash_sized (path, psize), path, psize, NULL, TRUE);
+  return r_dir_tree_node_find_node (&tree->root, path, psize, NULL, TRUE);
 }
 
 RDirTreeNode *
 r_dir_tree_get_or_any_parent (RDirTree * tree, const rchar * path, rssize size)
 {
   rsize psize = (size < 0) ? r_strlen (path) : (rsize)size;
-  return r_dir_tree_node_find_node (&tree->root,
-      r_str_hash_sized (path, psize), path, psize, NULL, FALSE);
+  return r_dir_tree_node_find_node (&tree->root, path, psize, NULL, FALSE);
 }
 
 RDirTreeNode *
 r_dir_tree_create (RDirTree * tree, const rchar * path, rssize size)
 {
   rsize psize = (size < 0) ? r_strlen (path) : (rsize)size;
-  return r_dir_tree_node_find_node (&tree->root,
-      r_str_hash_sized (path, psize), path, psize, tree, TRUE);
+  return r_dir_tree_node_find_node (&tree->root, path, psize, tree, TRUE);
 }
 
 RDirTreeNode *
@@ -173,8 +169,7 @@ r_dir_tree_set_full (RDirTree * tree, const rchar * path, rssize size,
   RDirTreeNode * ret = NULL;
   rsize psize = (size < 0) ? r_strlen (path) : (rsize)size;
 
-  if ((ret = r_dir_tree_node_find_node (&tree->root,
-      r_str_hash_sized (path, psize), path, psize, tree, TRUE)) != NULL) {
+  if ((ret = r_dir_tree_node_find_node (&tree->root, path, psize, tree, TRUE)) != NULL) {
     r_dir_tree_node_set_full (ret, data, notify, func);
   }
 
@@ -188,7 +183,6 @@ r_dir_tree_node_new (const rchar * name, rsize nsize)
 
   if ((ret = r_malloc0 (sizeof (RDirTreeNode) + nsize + 1)) != NULL) {
     r_memcpy (ret->name, name, nsize);
-    ret->fullhash = r_str_hash (ret->name);
   }
 
   return ret;
