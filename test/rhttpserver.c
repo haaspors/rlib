@@ -1331,6 +1331,16 @@ r_test_http_conn_handler (rpointer data, RHttpRequest * req, RSocketAddress * ad
   return res;
 }
 
+static void
+r_test_http_conn_connect (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f, RSocketAddress * addr)
+{
+  r_assert_cmpptr ((f->s = r_socket_new (R_SOCKET_FAMILY_IPV4, R_SOCKET_TYPE_STREAM,
+          R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_socket_set_blocking (f->s, TRUE);
+  r_assert_cmpint (r_socket_connect (f->s, addr), ==, R_SOCKET_OK);
+  r_socket_set_blocking (f->s, FALSE);
+}
+
 RTEST_FIXTURE_SETUP (rhttpserverconn)
 {
   RSocketAddress * addr;
@@ -1344,11 +1354,7 @@ RTEST_FIXTURE_SETUP (rhttpserverconn)
   r_socket_address_unref (addr);
   r_assert_cmpptr ((fixture->addr = r_http_server_get_local_address (fixture->srv)), !=, NULL);
 
-  r_assert_cmpptr ((fixture->s = r_socket_new (R_SOCKET_FAMILY_IPV4, R_SOCKET_TYPE_STREAM,
-          R_SOCKET_PROTOCOL_TCP)), !=, NULL);
-  r_socket_set_blocking (fixture->s, TRUE);
-  r_assert_cmpint (r_socket_connect (fixture->s, fixture->addr), ==, R_SOCKET_OK);
-  r_socket_set_blocking (fixture->s, FALSE);
+  r_test_http_conn_connect (fixture, fixture->addr);
 
   fixture->handled[0] = fixture->answer[0] = 0;
   fixture->size = 0;
@@ -1765,5 +1771,127 @@ RTEST_LOOP_F (rhttpserverconn, body_limit, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELE
     r_test_http_conn_step (fixture);
 
   r_test_http_conn_assert (fixture, r_test_http_body_limits[__i].handled, r_test_http_body_limits[__i].statuses);
+}
+RTEST_END;
+
+static const struct {
+  RClockTimeDiff idle;
+  RClockTimeDiff request;
+  const rchar * first;      /* sent before the first wait ... */
+  RClockTime wait1;
+  const rchar * second;     /* ... and before the second one, after which it is closed */
+  RClockTime wait2;
+  const rchar * handled;
+  const rchar * statuses;
+} r_test_http_timeouts[] = {
+  /* Nothing comes, or nothing more */
+  { 10 * R_SECOND, 30 * R_SECOND, "", 9 * R_SECOND, "", 1 * R_SECOND, "", "" },
+  { 10 * R_SECOND, 30 * R_SECOND, "", 9 * R_SECOND, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n",
+    10 * R_SECOND, "/a:;", "200," },
+  { 10 * R_SECOND, 30 * R_SECOND, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n",
+    9 * R_SECOND, "GET /b HTTP/1.1\r\nHost: x\r\n\r\n", 10 * R_SECOND, "/a:;/b:;", "200,200," },
+  /* An empty line isn't a part of a request. */
+  { 10 * R_SECOND, 30 * R_SECOND, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n\r\n",
+    9 * R_SECOND, "\r\n\r\n", 1 * R_SECOND, "/a:;", "200," },
+  { 10 * R_SECOND, 30 * R_SECOND, "\r\n\r\n", 9 * R_SECOND,
+    "\r\nGET /a HTTP/1.1\r\nHost: x\r\n\r\n", 10 * R_SECOND, "/a:;", "200," },
+  /* A part of a request, and more of it before the time is up */
+  { 10 * R_SECOND, 30 * R_SECOND, "G", 29 * R_SECOND, "E", 1 * R_SECOND, "", "408," },
+  { 10 * R_SECOND, 30 * R_SECOND, "GET /a HTTP/1.1\r\nHost: x\r\nX: ",
+    29 * R_SECOND, "y", 1 * R_SECOND, "", "408," },
+  { 10 * R_SECOND, 30 * R_SECOND, "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n",
+    29 * R_SECOND, "x", 1 * R_SECOND, "", "408," },
+  { 10 * R_SECOND, 30 * R_SECOND, "GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET",
+    29 * R_SECOND, " ", 1 * R_SECOND, "/a:;", "200,408," },
+  /* One of them turned off */
+  { 0, 30 * R_SECOND, "", 1000 * R_SECOND, "GET", 30 * R_SECOND, "", "408," },
+  { 10 * R_SECOND, 0, "GET /a HTTP/1.1\r\n", 1000 * R_SECOND, "Host: x\r\n\r\n",
+    10 * R_SECOND, "/a:;", "200," },
+};
+
+static void
+r_test_http_conn_wait (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f, RClockTime time)
+{
+  ruint i;
+
+  /* Loopback delivery is asynchronous on some platforms, and there is nothing to
+   * see of a part of a request. */
+  r_thread_usleep (50 * 1000);
+  for (i = 0; i < 10; i++)
+    r_test_http_conn_step (f);
+  r_assert (!f->eos);
+  r_assert (r_test_clock_update_time (f->clock, r_clock_get_time (f->clock) + time));
+}
+
+RTEST_LOOP_F (rhttpserverconn, timeout, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_timeouts))
+{
+  r_assert_cmpint (r_http_server_get_idle_timeout (fixture->srv), ==, 75 * R_SECOND);
+  r_assert_cmpint (r_http_server_get_request_timeout (fixture->srv), ==, 300 * R_SECOND);
+  r_http_server_set_idle_timeout (fixture->srv, r_test_http_timeouts[__i].idle);
+  r_http_server_set_request_timeout (fixture->srv, r_test_http_timeouts[__i].request);
+  r_assert_cmpint (r_http_server_get_idle_timeout (fixture->srv), ==, r_test_http_timeouts[__i].idle);
+  r_assert_cmpint (r_http_server_get_request_timeout (fixture->srv), ==, r_test_http_timeouts[__i].request);
+
+  if (r_test_http_timeouts[__i].first[0] != 0)
+    r_test_http_conn_send (fixture, r_test_http_timeouts[__i].first);
+  r_test_http_conn_wait (fixture, r_test_http_timeouts[__i].wait1);
+  if (r_test_http_timeouts[__i].second[0] != 0)
+    r_test_http_conn_send (fixture, r_test_http_timeouts[__i].second);
+  r_test_http_conn_wait (fixture, r_test_http_timeouts[__i].wait2);
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_test_http_conn_assert (fixture, r_test_http_timeouts[__i].handled, r_test_http_timeouts[__i].statuses);
+}
+RTEST_END;
+
+/* A client that doesn't get through the handshake doesn't begin a request either. */
+RTEST_F (rhttpserverconn, handshake_timeout, RTEST_FAST | RTEST_SYSTEM)
+{
+  RHttpServer * srv;
+  RSocketAddress * addr;
+
+  r_assert_cmpptr ((srv = r_test_https_server_new (fixture, &addr)), !=, NULL);
+  r_http_server_set_idle_timeout (srv, 10 * R_SECOND);
+  r_socket_close (fixture->s);
+  r_socket_unref (fixture->s);
+  r_test_http_conn_connect (fixture, addr);
+
+  r_test_http_conn_wait (fixture, 9 * R_SECOND);
+  r_test_http_conn_send (fixture, "\x16\x03\x01\x01");    /* of a ClientHello */
+  r_test_http_conn_wait (fixture, 1 * R_SECOND);
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  r_http_server_unref (srv);
+  r_socket_address_unref (addr);
+}
+RTEST_END;
+
+/* The time that a handler takes is its own. */
+static RHttpResponse *
+r_test_http_slow_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
+    RHttpServer * server)
+{
+  RTEST_FIXTURE_STRUCT (rhttpserverconn) * f = data;
+
+  r_assert (r_test_clock_update_time (f->clock, r_clock_get_time (f->clock) + 1000 * R_SECOND));
+  return r_test_http_conn_handler (data, req, addr, server);
+}
+
+RTEST_F (rhttpserverconn, slow_handler, RTEST_FAST | RTEST_SYSTEM)
+{
+  rchar str[64];
+
+  r_assert (r_http_server_set_handler (fixture->srv, "/slow", -1, r_test_http_slow_handler, fixture, NULL));
+  r_test_http_conn_send (fixture, "POST /slow HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\nx");
+  while (!fixture->eos && fixture->size == 0)
+    r_test_http_conn_step (fixture);
+  r_test_http_conn_assert (fixture, "/slow:x;", "200,");
+  r_test_http_conn_send (fixture, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n");
+  while (!fixture->eos && r_strlen (r_test_http_conn_statuses (fixture, str, sizeof (str))) < 8)
+    r_test_http_conn_step (fixture);
+  r_test_http_conn_assert (fixture, "/slow:x;/a:;", "200,200,");
 }
 RTEST_END;
