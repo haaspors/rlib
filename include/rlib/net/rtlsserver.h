@@ -113,9 +113,10 @@ typedef rboolean (*RTLSCertVerifyCb) (rpointer ctx, RCryptoCert * const * chain,
 /**
  * @brief Callback fired when the peer cleanly closes the session.
  *
- * Invoked once when an inbound @c close_notify is received: the session has
+ * Invoked once when an inbound @c close_notify is received. The session has
  * sent its own @c close_notify in reply and moved to its closed state, in
- * which it accepts no further application data. Distinct from
+ * which it accepts no further application data, unless it is a server that can
+ * still send, see @ref r_tls_server_set_half_close. Distinct from
  * @ref RTLSErrorCb, which signals an aborted (fatal) session. May be @c NULL.
  * @p session is the @ref RTLSServer or @ref RTLSClient the bundle is attached
  * to.
@@ -230,6 +231,26 @@ R_API RTLSError r_tls_server_set_version_range (RTLSServer * server,
 R_API RTLSError r_tls_server_set_client_cert_mode (RTLSServer * server,
     RTLSClientCertMode mode);
 /**
+ * @brief Whether the server can go on sending after the client's @c close_notify.
+ *
+ * | @p half_close     | When the client's @c close_notify comes |
+ * | ----------------- | --------------------------------------- |
+ * | @c FALSE, default | The session answers with its own and is closed: @ref r_tls_server_send_appdata refuses. |
+ * | @c TRUE           | Only what the client sends is over. Once done sending, call @ref r_tls_server_close. |
+ *
+ * @ref RTLSClosedCb is called either way. With TLS 1.3 the two directions close
+ * independently (RFC 8446, section 6.1). TLS 1.2 wants an answer at once, without what
+ * isn't sent yet (RFC 5246, section 7.2.1). There @c TRUE departs from that, for clients
+ * that close their side and still read.
+ *
+ * It can be set at any time until the @c close_notify comes. DTLS, and a session that
+ * isn't established yet, always do as with @c FALSE.
+ *
+ * @return @ref R_TLS_ERROR_OK, or @ref R_TLS_ERROR_INVAL without a @p server.
+ */
+R_API RTLSError r_tls_server_set_half_close (RTLSServer * server,
+    rboolean half_close);
+/**
  * @brief Set a callback that selects the certificate / policy by SNI host name.
  *
  * Invoked during the handshake once the ClientHello is parsed (see
@@ -248,7 +269,8 @@ R_API RTLSError r_tls_server_set_server_name_cb (RTLSServer * server,
  * @ref r_tls_server_get_peer_cert. Requires a completed TLS 1.3 handshake in
  * which the client offered the @c post_handshake_auth extension (see
  * @ref r_tls_client_set_post_handshake_auth) and no prior request still
- * outstanding; returns @ref R_TLS_ERROR_WRONG_STATE otherwise. Trust and the
+ * outstanding; returns @ref R_TLS_ERROR_WRONG_STATE otherwise, and once the client
+ * has sent its @c close_notify. Trust and the
  * empty-certificate policy follow @ref r_tls_server_set_client_cert_mode as in
  * the handshake; @ref R_TLS_CLIENT_CERT_MODE_NONE permits an empty certificate too.
  * To ask only after the handshake, and require a certificate then, set the mode

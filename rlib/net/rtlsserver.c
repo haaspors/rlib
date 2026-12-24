@@ -132,6 +132,9 @@ struct RTLSServer {
   RCryptoCert * cert;
   RCryptoKey * privkey;
 
+  rboolean half_close;                  /* a close_notify is for one direction only */
+  rboolean peer_closed;                 /* and that has come, but ours is yet to be sent */
+
   RTLSClientCertMode client_cert_mode;  /* mTLS policy; default NONE */
   rboolean client_cert_received;        /* a non-empty client cert was parsed */
   RCryptoCert * peer_cert;              /* client leaf cert, ref'd; NULL if none */
@@ -434,6 +437,15 @@ r_tls_server_set_client_cert_mode (RTLSServer * server, RTLSClientCertMode mode)
     return R_TLS_ERROR_WRONG_STATE;
 
   server->client_cert_mode = mode;
+  return R_TLS_ERROR_OK;
+}
+
+RTLSError
+r_tls_server_set_half_close (RTLSServer * server, rboolean half_close)
+{
+  if (R_UNLIKELY (server == NULL)) return R_TLS_ERROR_INVAL;
+
+  server->half_close = half_close;
   return R_TLS_ERROR_OK;
 }
 
@@ -4334,7 +4346,7 @@ r_tls_server_request_post_handshake_auth (RTLSServer * server)
 
   if (R_UNLIKELY (server == NULL)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (!server->tls13 || server->state != R_TLS_SERVER_APPDATA ||
-        !server->peer_post_handshake_auth || server->ph_auth_pending ||
+        !server->peer_post_handshake_auth || server->ph_auth_pending || server->peer_closed ||
         server->hshash == NULL))
     return R_TLS_ERROR_WRONG_STATE;
 
@@ -4896,6 +4908,10 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
   RTLSError err;
   rboolean dtls, held;
 
+  /* What comes after a close_notify is ignored (RFC 8446 6.1). */
+  if (server->peer_closed)
+    return TRUE;
+
   oldstate = server->state;
 
   /* It takes a ClientHello to know the transport. If it is a datagram, what is held
@@ -5113,14 +5129,20 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
           }
         } else if (atype == R_TLS_ALERT_TYPE_CLOSE_NOTIFY &&
             server->state < R_TLS_SERVER_CLOSED) {
-          /* Respond with our own close_notify (RFC 5246 7.2.1) and surface
-           * the orderly close to the application. */
-          r_tls_server_emit_alert (server, R_TLS_ALERT_LEVEL_WARNING,
-              R_TLS_ALERT_TYPE_CLOSE_NOTIFY);
-          r_tls_server_change_state (server, R_TLS_SERVER_CLOSED);
-          r_tls_server_send_out (server);
+          if (server->half_close && !dtls && server->state == R_TLS_SERVER_APPDATA) {
+            server->peer_closed = TRUE;
+          } else {
+            /* Respond with our own close_notify (RFC 5246 7.2.1). */
+            r_tls_server_emit_alert (server, R_TLS_ALERT_LEVEL_WARNING,
+                R_TLS_ALERT_TYPE_CLOSE_NOTIFY);
+            r_tls_server_change_state (server, R_TLS_SERVER_CLOSED);
+            r_tls_server_send_out (server);
+          }
+          /* Surface the orderly close to the application. */
           if (server->cb.closed != NULL)
             server->cb.closed (server->userdata, server);
+          if (server->peer_closed)
+            break;
         }
       } else {
         R_LOG_WARNING ("Received Alert, unable to parse! %d", err);
