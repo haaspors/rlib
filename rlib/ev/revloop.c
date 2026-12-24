@@ -302,7 +302,8 @@ r_ev_loop_next_deadline (REvLoop * loop, REvLoopRunMode mode)
       r_atomic_uint_load (&loop->tqitems) == 0)
     return loop->ts;
 
-  return r_clock_first_timeout (loop->clock);
+  /* It may be due already, if one of the callbacks just added it. */
+  return MAX (r_clock_first_timeout (loop->clock), loop->ts);
 }
 
 static inline REvIOEvents

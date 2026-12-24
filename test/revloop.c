@@ -435,6 +435,34 @@ RTEST (revloop, callback_from_callback, RTEST_FAST)
 }
 RTEST_END;
 
+static void
+r_test_loop_add_due_timer (rpointer data, REvLoop * loop)
+{
+  RTestLoopNested * n = data;
+  n->first = ++n->order;
+  r_assert (r_ev_loop_add_callback_at (loop, NULL, 0, r_test_loop_nested_timer, n, NULL));
+}
+
+/* Priority callbacks come after the timers of an iteration, so one that is due
+ * already has to wait for the next, and must not be waited for. */
+RTEST (revloop, due_timer_from_callback, RTEST_FAST)
+{
+  REvLoop * loop;
+  RClock * clock;
+  RTestLoopNested n = { 0, 0, 0, 0 };
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert (r_test_clock_update_time (clock, R_SECOND));
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert (r_ev_loop_add_callback (loop, TRUE, r_test_loop_add_due_timer, &n, NULL));
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (n.first, ==, 1);
+  r_assert_cmpuint (n.timer, ==, 2);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
 #define R_TEST_LOOP_THREADS     4
 #define R_TEST_LOOP_ROUNDS      50
 #define R_TEST_LOOP_TIMERS      8
