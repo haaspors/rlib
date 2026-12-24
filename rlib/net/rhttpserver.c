@@ -195,10 +195,14 @@ r_http_client_ctx_tcp_response_ready (rpointer data, RHttpResponse * res,
         r_http_client_ctx_close (ctx);
       }
     } else if (!ctx->keepalive) {
-      r_ev_tcp_send (ctx->evtcp, buf, r_http_client_ctx_response_sent,
-          r_ref_ref (ctx), r_ref_unref);
-    } else {
-      r_ev_tcp_send_and_forget (ctx->evtcp, buf);
+      if (!r_ev_tcp_send (ctx->evtcp, buf, r_http_client_ctx_response_sent,
+            r_ref_ref (ctx), r_ref_unref)) {
+        /* The client has left already. */
+        r_http_client_ctx_close (ctx);
+        r_ref_unref (ctx);
+      }
+    } else if (!r_ev_tcp_send_and_forget (ctx->evtcp, buf)) {
+      r_http_client_ctx_close (ctx);
     }
     r_buffer_unref (buf);
   }
