@@ -43,10 +43,6 @@ r_ossl_rsa_setup (rpointer state, const RRsaKeyParams * params)
   };
   rsize count = 2;
 
-  /* Every operation fails for these. */
-  if (!r_mpint_isodd (params->n) || r_mpint_ucmp (params->e, params->n) >= 0)
-    return FALSE;
-
   if (params->d != NULL) {
     count = 3;
     if (!r_mpint_iszero (params->p) && !r_mpint_iszero (params->q) &&

@@ -396,28 +396,93 @@ RTEST (rrsa, priv_key_new_marks_d_secure, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST (rrsa, priv_key_new_rejects_even_n, RTEST_FAST)
+/* RFC 8017, section 3.1: n is odd, and e is odd and between 3 and n - 1. */
+static const struct {
+  const rchar * n, * e;
+  rboolean valid;
+} r_test_rsa_pub_values[] = {
+  { "0xc00000000000000b", "3",                   TRUE  },
+  { "0xc00000000000000b", "0x10001",             TRUE  },
+  { "0xc00000000000000b", "0xc000000000000009",  TRUE  },
+  { "0xc00000000000000b", "0xc00000000000000b",  FALSE },
+  { "0xc00000000000000b", "0xc00000000000000d",  FALSE },
+  { "0xc00000000000000b", "0",                   FALSE },
+  { "0xc00000000000000b", "1",                   FALSE },
+  { "0xc00000000000000b", "2",                   FALSE },
+  { "0xc00000000000000b", "0x10000",             FALSE },
+  { "0xc00000000000000a", "3",                   FALSE },
+  { "0",                  "3",                   FALSE },
+};
+
+RTEST_LOOP (rrsa, key_new_checks_public_values, RTEST_FAST,
+    0, R_N_ELEMENTS (r_test_rsa_pub_values))
 {
-  /* Per-key Montgomery setup needs gcd(n, 2) = 1, so an even n has
-   * no Montgomery inverse. The precompute that runs inside every
-   * private-key constructor rejects it - test the rejection
-   * propagates so we don't return a key whose first decrypt would
-   * read garbage from the uninitialised mp cache. Not reachable
-   * with a real RSA key (n is the product of two odd primes), but
-   * the early-return chain spans five constructors and is worth
-   * guarding against silent rot. */
+  const rboolean valid = r_test_rsa_pub_values[__i].valid;
+  ruint8 nbuf[16], ebuf[16];
+  const ruint8 dbuf[] = { 7 };
+  RCryptoKey * keys[5];
   rmpint n, e, d;
-  RCryptoKey * key;
+  rsize i;
 
-  r_mpint_init_str (&n, "10000", NULL, 10);
-  r_mpint_init_str (&e, "3", NULL, 10);
-  r_mpint_init_str (&d, "7", NULL, 10);
+  r_mpint_init_str (&n, r_test_rsa_pub_values[__i].n, NULL, 0);
+  r_mpint_init_str (&e, r_test_rsa_pub_values[__i].e, NULL, 0);
+  r_mpint_init_str (&d, "7", NULL, 0);
+  r_assert (r_mpint_to_binary_with_size (&n, nbuf, sizeof (nbuf)));
+  r_assert (r_mpint_to_binary_with_size (&e, ebuf, sizeof (ebuf)));
 
-  r_assert_cmpptr ((key = r_rsa_priv_key_new (&n, &e, &d)), ==, NULL);
+  keys[0] = r_rsa_pub_key_new (&n, &e);
+  keys[1] = r_rsa_pub_key_new_binary (nbuf, sizeof (nbuf), ebuf, sizeof (ebuf));
+  keys[2] = r_rsa_priv_key_new (&n, &e, &d);
+  keys[3] = r_rsa_priv_key_new_full (0, &n, &e, &d, NULL, NULL, NULL, NULL, NULL);
+  keys[4] = r_rsa_priv_key_new_binary (nbuf, sizeof (nbuf), ebuf, sizeof (ebuf),
+      dbuf, sizeof (dbuf));
+  for (i = 0; i < R_N_ELEMENTS (keys); i++) {
+    r_assert_cmpint (keys[i] != NULL, ==, valid);
+    if (keys[i] != NULL)
+      r_crypto_key_unref (keys[i]);
+  }
 
   r_mpint_clear (&n);
   r_mpint_clear (&e);
   r_mpint_clear (&d);
+}
+RTEST_END;
+
+RTEST (rrsa, asn1_pub_checks_public_values, RTEST_FAST)
+{
+  /* SubjectPublicKeyInfo with a modulus of 8 bytes, which starts at 25, and an
+   * exponent of 3 bytes, which starts at 35. */
+  static const ruint8 der[] = {
+    0x30, 0x24, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+    0x03, 0x13, 0x00, 0x30, 0x10, 0x02, 0x09, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
+    0x02, 0x03, 0x01, 0x00, 0x01
+  };
+  static const struct { rsize pos; ruint8 value; rboolean valid; } cases[] = {
+    { 35, 0x01, TRUE  }, /* unchanged */
+    { 35, 0x00, FALSE }, /* e = 1 */
+    { 37, 0x00, FALSE }, /* e = 0x10000 */
+    { 35, 0xff, FALSE }, /* e is negative */
+    { 32, 0x0a, FALSE }, /* n is even */
+    { 24, 0xff, FALSE }, /* n is negative */
+  };
+  ruint8 buf[sizeof (der)];
+  RAsn1BinDecoder * dec;
+  RCryptoKey * key;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+    r_memcpy (buf, der, sizeof (buf));
+    buf[cases[i].pos] = cases[i].value;
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, buf, sizeof (buf))), !=, NULL);
+    r_assert_cmpuint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    key = r_crypto_key_from_asn1_public_key (dec, &tlv);
+    r_assert_cmpint (key != NULL, ==, cases[i].valid);
+    if (key != NULL)
+      r_crypto_key_unref (key);
+    r_asn1_bin_decoder_unref (dec);
+  }
 }
 RTEST_END;
 

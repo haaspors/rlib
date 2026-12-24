@@ -219,17 +219,26 @@ r_rsa_key_costs_too_much (const RRsaPubKey * pub)
     (bits > R_RSA_MAX_BITS_ANY_EXPONENT && r_mpint_bits_used (&pub->e) > 64);
 }
 
+/* RFC 8017, section 3.1. With e = 1 a signature is the padded message itself, so
+ * anyone can make one. */
+static rboolean
+r_rsa_pub_key_is_valid (const RRsaPubKey * pub)
+{
+  return r_mpint_isodd (&pub->n) && r_mpint_isodd (&pub->e) &&
+    r_mpint_cmp_i32 (&pub->e, 3) >= 0 && r_mpint_cmp (&pub->e, &pub->n) < 0;
+}
+
 /* Attach the backend once the key's fields are final; priv is NULL for a
- * public key. Returns FALSE only for a private key rlib itself rejects. */
+ * public key. Returns FALSE only for a key rlib itself rejects. */
 static rboolean
 r_rsa_key_setup (RRsaPubKey * pub, const RRsaPrivKey * priv)
 {
   const RRsaOps * ops = r_rsa_ops ();
   RRsaKeyParams params = { &pub->n, &pub->e, NULL, NULL, NULL, NULL, NULL, NULL };
 
+  if (!r_rsa_pub_key_is_valid (pub))
+    return FALSE;
   if (priv != NULL) {
-    if (!r_mpint_isodd (&pub->n))
-      return FALSE;
     params.d = &priv->d;
     params.p = &priv->p;
     params.q = &priv->q;
@@ -287,7 +296,10 @@ r_rsa_pub_key_new (const rmpint * n, const rmpint * e)
       r_mpint_init_copy (&ret->e, e);
       ret->padding = R_RSA_PADDING_PKCS1_V15;
       r_rsa_pub_key_init (&ret->key, r_mpint_bits_used (&ret->n));
-      r_rsa_key_setup (ret, NULL);
+      if (!r_rsa_key_setup (ret, NULL)) {
+        r_crypto_key_unref ((RCryptoKey *)ret);
+        return NULL;
+      }
     }
   } else {
     ret = NULL;
@@ -308,7 +320,10 @@ r_rsa_pub_key_new_binary (rconstpointer n, rsize nsize,
       r_mpint_init_binary (&ret->e, e, esize);
       ret->padding = R_RSA_PADDING_PKCS1_V15;
       r_rsa_pub_key_init (&ret->key, r_mpint_bits_used (&ret->n));
-      r_rsa_key_setup (ret, NULL);
+      if (!r_rsa_key_setup (ret, NULL)) {
+        r_crypto_key_unref ((RCryptoKey *)ret);
+        return NULL;
+      }
     }
   } else {
     ret = NULL;
