@@ -1373,13 +1373,14 @@ RTEST (revtcp, new_bind_fails, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
   r_assert_cmpptr (r_ev_tcp_new_bind (NULL, loop), ==, NULL);
 
-  /* TEST-NET, so not an address of ours. */
+#ifdef R_OS_WIN32
+  /* TEST-NET, so not an address of ours. SO_REUSEADDR would take over a port that is
+   * listened on. */
   r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (203, 0, 113, 1, 0)), !=, NULL);
   r_assert_cmpptr (r_ev_tcp_new_bind (addr, loop), ==, NULL);
   r_socket_address_unref (addr);
-
-  /* Windows lets SO_REUSEADDR take over a port that is listened on. */
-#ifndef R_OS_WIN32
+#else
+  /* Unlike an address of others, which some hosts can bind, a port that is taken. */
   r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
   r_assert_cmpptr ((server = r_ev_tcp_new_bind (addr, loop)), !=, NULL);
   r_assert_cmpint (r_ev_tcp_listen (server, 1, connection_counted, &count, NULL), ==, R_SOCKET_OK);

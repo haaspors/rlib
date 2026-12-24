@@ -113,14 +113,30 @@ RTEST (rhttpserver, listen_fails, RTEST_FAST | RTEST_SYSTEM)
   REvLoop * loop;
   RHttpServer * srv;
   RSocketAddress * addr;
+#ifndef R_OS_WIN32
+  RSocket * holder;
+#endif
 
   r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
   r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
-  /* TEST-NET, so not an address of ours. */
+#ifdef R_OS_WIN32
+  /* TEST-NET, so not an address of ours. SO_REUSEADDR would take over a port. */
   r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (203, 0, 113, 1, 0)), !=, NULL);
+#else
+  /* Unlike an address of others, which some hosts can bind, a port that is taken. */
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((holder = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (holder, addr, FALSE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_socket_get_local_address (holder)), !=, NULL);
+#endif
   r_assert (!r_http_server_add_listen_addr (srv, addr));
   r_assert_cmpptr (r_http_server_get_local_address (srv), ==, NULL);
   r_socket_address_unref (addr);
+#ifndef R_OS_WIN32
+  r_socket_unref (holder);
+#endif
 
   r_http_server_unref (srv);
   r_ev_loop_unref (loop);

@@ -3546,23 +3546,41 @@ RTEST (rrtcicetransport, tcp_packet_for_nobody, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 /* A candidate that can't be bound is refused, rather than listen elsewhere. */
-RTEST (rrtcicetransport, unbindable_candidate, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rrtcicetransport, unbindable_candidate, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_protos))
 {
   TestSrflxIdState st = { .requests = 0 };
   TestIceIdCtx * ctx = &st.ctx;
   RSocketAddress * addr;
   RRtcIceCandidate * cand;
+#ifndef R_OS_WIN32
+  RSocket * holder;
+#endif
 
   test_ice_id_setup (ctx, test_ice_silent_recv, &st);
-  /* TEST-NET, so not an address of ours. */
+#ifdef R_OS_WIN32
+  /* TEST-NET, so not an address of ours. SO_REUSEADDR would take over a port. */
   r_assert_cmpptr ((addr = r_socket_address_ipv4_new_from_string ("203.0.113.1", 0)), !=, NULL);
-  r_assert_cmpptr ((cand = test_ice_host_candidate ("2", addr)), !=, NULL);
-  r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (ctx->ice, cand), ==, R_RTC_WRONG_STATE);
-  r_rtc_ice_candidate_unref (cand);
-  r_assert_cmpptr ((cand = test_ice_tcp_candidate ("3", addr, "passive")), !=, NULL);
+#else
+  /* Unlike an address of others, which some hosts can bind, a port that is taken. */
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((holder = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          test_ice_protos[__i].type, test_ice_protos[__i].sockproto)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (holder, addr, FALSE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_socket_get_local_address (holder)), !=, NULL);
+#endif
+  r_assert_cmpptr ((cand = r_rtc_ice_candidate_new_full ("2", -1, TEST_ICE_HOST_PRI,
+          R_RTC_ICE_COMPONENT_RTP, test_ice_protos[__i].proto, addr,
+          R_RTC_ICE_CANDIDATE_HOST)), !=, NULL);
+  if (test_ice_protos[__i].proto == R_RTC_ICE_PROTO_TCP)
+    r_rtc_ice_candidate_add_ext (cand, R_STR_WITH_SIZE_ARGS ("tcptype"),
+        R_STR_WITH_SIZE_ARGS ("passive"));
   r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (ctx->ice, cand), ==, R_RTC_WRONG_STATE);
   r_rtc_ice_candidate_unref (cand);
   r_socket_address_unref (addr);
+#ifndef R_OS_WIN32
+  r_socket_unref (holder);
+#endif
 
   test_ice_id_teardown (ctx);
 }
