@@ -527,8 +527,11 @@ r_http_client_pool_acquire (RHttpClient * client, const RSocketAddress * addr,
       i++;
       continue;
     }
+    /* What the server sent meanwhile, such as a 408 for the silence, would be
+     * taken for the response to the next request (RFC 9112 9.2). */
     if ((tls && conn->policy != client->policy) ||
-        !r_socket_is_alive (r_ev_tcp_get_socket (conn->evtcp))) {
+        !r_socket_is_alive (r_ev_tcp_get_socket (conn->evtcp)) ||
+        r_ev_tcp_has_input (conn->evtcp)) {
       r_http_client_conn_evict (conn);   /* dead or checked by other rules; re-check this slot */
       continue;
     }
@@ -1200,12 +1203,22 @@ r_http_client_sync_cb (rpointer data, RHttpResponse * res,
   state->done = TRUE;
 }
 
+/* The loop only runs during a request. Catch up with what became of the idle
+ * connections since the last one: their timeouts, and what their servers sent. */
+static void
+r_http_client_sync_catch_up (RHttpClientSync * sync)
+{
+  if (sync != NULL && r_ptr_array_size (sync->client->idle) > 0)
+    r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_NOWAIT);
+}
+
 RHttpResponse *
 r_http_client_sync_request_to_addr (RHttpClientSync * sync, RHttpRequest * req,
     const RSocketAddress * addr, RHttpClientResult * result)
 {
   RHttpClientSyncState state = { NULL, R_HTTP_CLIENT_CONNECT_FAILED, FALSE };
 
+  r_http_client_sync_catch_up (sync);
   if (R_UNLIKELY (sync == NULL) ||
       !r_http_client_request_to_addr (sync->client, req, addr,
           r_http_client_sync_cb, &state, NULL)) {
@@ -1231,6 +1244,7 @@ r_http_client_sync_request (RHttpClientSync * sync, RHttpRequest * req,
 {
   RHttpClientSyncState state = { NULL, R_HTTP_CLIENT_RESOLVE_FAILED, FALSE };
 
+  r_http_client_sync_catch_up (sync);
   if (R_UNLIKELY (sync == NULL) ||
       !r_http_client_request (sync->client, req,
           r_http_client_sync_cb, &state, NULL)) {

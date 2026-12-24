@@ -123,6 +123,8 @@ struct REvLoop {
   /* In-flight overlapped ops; keeps the loop alive until they all complete
    * (the completion backend has no 'active' readiness watchers). */
   rsize iocp_inflight;
+  /* Ops whose completion was taken off the port, but not called back for */
+  REvIOCPOp * iocp_done, * iocp_done_last;
 #endif
   RQueue active;
   RQueue chg;
@@ -209,6 +211,7 @@ r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
  loop->handle = epoll_create1 (0);
 #elif defined (USE_IOCP)
   loop->iocp_inflight = 0;
+  loop->iocp_done = loop->iocp_done_last = NULL;
   loop->handle = (RIOHandle) CreateIoCompletionPort (INVALID_HANDLE_VALUE,
       NULL, 0, 0);
   if (R_UNLIKELY (loop->handle == NULL)) {
@@ -711,15 +714,68 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
   return ret;
 }
 #elif defined (USE_IOCP)
+/* Take what is complete off the port, and wait for up to @timeout ms if nothing is.
+ * Returns how many there were, or -1. */
 static int
-r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
+r_ev_loop_iocp_collect (REvLoop * loop, DWORD timeout)
 {
   OVERLAPPED_ENTRY entries[R_EV_LOOP_MAX_EVENTS];
   ULONG count = 0, i;
-  DWORD timeout;
-  int total = 0;
 
-  if (deadline == R_CLOCK_TIME_INFINITE)
+  if (!GetQueuedCompletionStatusEx (loop->handle, entries,
+        (ULONG) R_N_ELEMENTS (entries), &count, timeout, FALSE)) {
+    DWORD err = GetLastError ();
+    if (err == WAIT_TIMEOUT)
+      return 0;
+    R_LOG_ERROR ("GetQueuedCompletionStatusEx for loop %p failed (%lu)",
+        loop, (unsigned long) err);
+    return -1;
+  }
+
+  R_LOG_DEBUG ("IOCP for loop %p with %lu completions", loop,
+      (unsigned long) count);
+  for (i = 0; i < count; i++) {
+    OVERLAPPED_ENTRY * e = &entries[i];
+    REvIOCPOp * op;
+
+    /* A NULL overlapped on the reserved key is a r_ev_loop_wakeup post. */
+    if (e->lpOverlapped == NULL) {
+      if (e->lpCompletionKey == R_EV_IOCP_WAKEUP_KEY)
+        r_ev_loop_move_done_callbacks (loop);
+      continue;
+    }
+
+    op = CONTAINING_RECORD (e->lpOverlapped, REvIOCPOp, overlapped);
+    op->done = TRUE;
+    op->bytes = (rsize) e->dwNumberOfBytesTransferred;
+    op->next = NULL;
+    if (loop->iocp_done == NULL)
+      loop->iocp_done = op;
+    else
+      loop->iocp_done_last->next = op;
+    loop->iocp_done_last = op;
+  }
+
+  return (int) count;
+}
+
+rboolean
+r_ev_loop_iocp_is_done (REvLoop * loop, const REvIOCPOp * op)
+{
+  while (!op->done && r_ev_loop_iocp_collect (loop, 0) > 0)
+    ;
+  return op->done;
+}
+
+static int
+r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
+{
+  DWORD timeout;
+  int ret, total = 0;
+
+  if (loop->iocp_done != NULL)
+    timeout = 0;
+  else if (deadline == R_CLOCK_TIME_INFINITE)
     timeout = INFINITE;
   else if (deadline > loop->ts)
     timeout = (DWORD) MIN (R_TIME_AS_MSECONDS (deadline - loop->ts), INFINITE - 2) + 1;
@@ -730,41 +786,23 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
    * completion that is already ready with a non-blocking poll. This keeps one
    * loop iteration from leaving a ready completion behind -- e.g. a loopback
    * datagram whose recv completes just after the send that triggered it. */
-  for (;;) {
-    if (!GetQueuedCompletionStatusEx (loop->handle, entries,
-          (ULONG) R_N_ELEMENTS (entries), &count, timeout, FALSE)) {
-      DWORD err = GetLastError ();
-      if (err == WAIT_TIMEOUT)
-        break;
-      R_LOG_ERROR ("GetQueuedCompletionStatusEx for loop %p failed (%lu)",
-          loop, (unsigned long) err);
-      return total > 0 ? total : -1;
-    }
+  do {
+    if ((ret = r_ev_loop_iocp_collect (loop, timeout)) > 0)
+      total += ret;
+    timeout = 0;
 
-    R_LOG_DEBUG ("IOCP for loop %p with %lu completions", loop,
-        (unsigned long) count);
-    for (i = 0; i < count; i++) {
-      OVERLAPPED_ENTRY * e = &entries[i];
-      REvIOCPOp * op;
+    while (loop->iocp_done != NULL) {
+      REvIOCPOp * op = loop->iocp_done;
 
-      /* A NULL overlapped on the reserved key is a r_ev_loop_wakeup post. */
-      if (e->lpOverlapped == NULL) {
-        if (e->lpCompletionKey == R_EV_IOCP_WAKEUP_KEY)
-          r_ev_loop_move_done_callbacks (loop);
-        continue;
-      }
-
-      op = CONTAINING_RECORD (e->lpOverlapped, REvIOCPOp, overlapped);
+      loop->iocp_done = op->next;
       if (R_LIKELY (loop->iocp_inflight > 0))
         loop->iocp_inflight--;
-      op->cb (op, loop, (rsize) e->dwNumberOfBytesTransferred);
+      op->cb (op, loop, op->bytes);
+      total = MAX (total, 1);
     }
+  } while (ret > 0);
 
-    total += (int) count;
-    timeout = 0;
-  }
-
-  return total;
+  return total > 0 ? total : ret;
 }
 #else
 /* No IO backend (e.g. bare metal): the loop still drives timers / callbacks. */

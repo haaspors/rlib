@@ -24,6 +24,7 @@
 
 #include <rlib/ev/revio.h>
 #include <rlib/ev/revloop.h>
+#include <rlib/ev/revtcp.h>
 #include <rlib/ev/revwakeup.h>
 
 #include <rlib/data/rlist.h>
@@ -184,6 +185,10 @@ R_API_HIDDEN rpointer r_ev_io_start (REvIO * evio, REvIOEvents events, REvIOCB i
 R_API_HIDDEN rboolean r_ev_io_stop (REvIO * evio, rpointer ctx);
 R_API_HIDDEN rboolean r_ev_io_close (REvIO * evio, REvIOFunc close_cb,
     rpointer data, RDestroyNotify datanotify);
+
+/* TRUE if something has come that the receive callback hasn't had yet: data, the end
+ * of the stream or an error. */
+R_API_HIDDEN rboolean r_ev_tcp_has_input (REvTCP * evtcp);
 
 /* A callback may stop any watcher on @evio, start new ones, or drop the last
  * reference. Stopped ones are kept until the outermost dispatch is done, and
