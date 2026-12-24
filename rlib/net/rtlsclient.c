@@ -3898,10 +3898,11 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
    * peer retransmits just the missing pieces (RFC 9147 7.1) rather than being
    * prompted after every in-order record. The ACK needs a write key, so it is
    * held until one is installed (the pre-key ClientHello / HRR exchange is
-   * covered by the peer's own retransmit timer). */
+   * covered by the peer's own retransmit timer). Nor can it go out under the keys for
+   * early data, as they are older than those of what it is for (RFC 9147 7). */
   if (!done && r_queue_size (&client->qsend) > queued)
     client->rx_nacks = 0;
-  else if (client->rk_write.cipher != NULL && (!progressed || done))
+  else if (client->rk_write.epoch > 1 && (!progressed || done))
     r_tls_client_send_ack13 (client);
   return R_TLS_ERROR_OK;
 }

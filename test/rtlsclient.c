@@ -6815,6 +6815,57 @@ RTEST_F (rtlsclient, dtls13_early_data_accepted, RTEST_FAST)
 }
 RTEST_END;
 
+/* A client that sends early data has no keys yet that it may acknowledge the server's flight
+ * with (RFC 9147 7), so it waits for the server to send that again. */
+RTEST_F (rtlsclient, dtls13_early_data_no_ack, RTEST_FAST)
+{
+  static const ruint8 early[] = { 'G', 'E', 'T', ' ', '/' };
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, keys), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_max_early_data_size (fixture->server, 0x4000), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_3);
+  r_assert_cmpptr ((session = r_tls_client_get_session (fixture->client)), !=, NULL);
+
+  r_tls_client_unref (fixture->client);
+  r_tls_server_unref (fixture->server);
+  fixture->server = r_test_tls13_new_server (fixture, keys);
+  r_assert_cmpint (r_tls_server_set_max_early_data_size (fixture->server, 0x4000), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_session (fixture->client, session), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (early, sizeof (early))), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_early_data (fixture->client, buf), ==, R_TLS_ERROR_OK);
+  r_buffer_unref (buf);
+  fixture->cli_hs_done = fixture->srv_hs_done = FALSE;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  r_test_tls_relay (fixture, TRUE);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);   /* the ServerHello */
+  r_test_tls_deliver_buffer (fixture, FALSE, buf);
+  r_buffer_unref (buf);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);   /* is lost */
+  r_buffer_unref (buf);
+  r_assert (!r_queue_is_empty (&fixture->srv_out));
+  r_test_tls_relay (fixture, FALSE);
+  r_assert (r_queue_is_empty (&fixture->cli_out));
+
+  r_test_tls_wait (fixture, 2 * R_SECOND);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert (r_tls_server_get_early_data_accepted (fixture->server));
+  r_test_tls_assert_appdata (&fixture->srv_app, early, sizeof (early));
+  r_test_dtls_assert_settles (fixture);
+
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
 /* DTLS 1.3 0-RTT declined: the resuming server does not enable early data, so it
  * does not echo the early_data extension. The client's epoch-1 records are
  * dropped (no early read key installed) and the payload is transparently resent
