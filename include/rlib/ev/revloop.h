@@ -67,9 +67,18 @@ typedef void (*REvFunc) (rpointer data, REvLoop * loop);
 /** @brief Loop callback returning whether it should remain registered. */
 typedef rboolean (*REvFuncReturn) (rpointer data, REvLoop * loop);
 
-/** @brief Create a loop with a default clock and no task queue. */
+/** @brief Create a loop with a system clock and a task queue of its own. */
 #define r_ev_loop_new() r_ev_loop_new_full (NULL, NULL)
-/** @brief Create a loop with an explicit @p clock and task queue @p tq (either may be @c NULL). */
+/**
+ * @brief Create a loop with an explicit @p clock and task queue @p tq; it gets
+ * one of its own for each that is @c NULL.
+ *
+ * The loop keeps its timers in @p clock. Loops that are given the same clock
+ * therefore run each other's timers and wait for them, so they have to run in
+ * the same thread. That goes for @ref r_system_clock_get as well. Timers also
+ * stay in @p clock when the loop is freed, so cancel those that are left if
+ * the clock is used after that.
+ */
 R_API REvLoop * r_ev_loop_new_full (RClock * clock, RTaskQueue * tq) R_ATTR_MALLOC;
 /** @brief Return the process-wide default loop, creating it on first use. */
 R_API REvLoop * r_ev_loop_default (void);
