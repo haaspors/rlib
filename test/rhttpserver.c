@@ -1895,3 +1895,138 @@ RTEST_F (rhttpserverconn, slow_handler, RTEST_FAST | RTEST_SYSTEM)
   r_test_http_conn_assert (fixture, "/slow:x;/a:;", "200,200,");
 }
 RTEST_END;
+
+#define R_TEST_HTTP_100_X \
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+#define R_TEST_HTTP_500_X \
+  R_TEST_HTTP_100_X R_TEST_HTTP_100_X R_TEST_HTTP_100_X R_TEST_HTTP_100_X R_TEST_HTTP_100_X
+
+static const struct {
+  const rchar * request;
+  const rchar * more;       /* sent again and again */
+  const rchar * statuses;
+  RClockTime wait;
+  rboolean leave;
+} r_test_http_refused[] = {
+  { "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999\r\n\r\n",
+    "GET /b HTTP/1.1\r\nHost: x\r\n\r\n", "413,", 0, TRUE },
+  { "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999\r\n\r\n",
+    "GET /b HTTP/1.1\r\nHost: x\r\n\r\n", "413,", 10 * R_SECOND, FALSE },
+  /* A header without an end */
+  { "GET /a HTTP/1.1\r\nHost: x\r\n",
+    "X: " R_TEST_HTTP_500_X R_TEST_HTTP_500_X "\r\n", "431,", 0, TRUE },
+};
+
+/* A client that is still sending when it is refused can go on with that, and isn't
+ * cut off before it has read the answer. That doesn't last forever. */
+RTEST_LOOP_F (rhttpserverconn, refused_while_sending, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_refused))
+{
+  ruint i;
+
+  r_test_http_conn_send (fixture, r_test_http_refused[__i].request);
+  for (i = 0; i < 100; i++) {
+    r_test_http_conn_send (fixture, r_test_http_refused[__i].more);
+    r_test_http_conn_step (fixture);
+  }
+  while (!fixture->eos)
+    r_test_http_conn_step (fixture);
+  r_test_http_conn_assert (fixture, "", r_test_http_refused[__i].statuses);
+
+  for (i = 0; i < 100; i++) {
+    r_test_http_conn_send (fixture, r_test_http_refused[__i].more);
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_assert_cmpuint (r_ref_refcount (fixture->srv), >, 1);
+  if (r_test_http_refused[__i].leave)
+    r_socket_close (fixture->s);
+  r_assert (r_test_clock_update_time (fixture->clock,
+        r_clock_get_time (fixture->clock) + r_test_http_refused[__i].wait));
+  /* The connection has a reference to the server. */
+  while (r_ref_refcount (fixture->srv) > 1)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+}
+RTEST_END;
+
+/* Nor is one that sends more after its last request, however long it takes to read
+ * the response. */
+RTEST_F (rhttpserverconn, last_response_is_complete, RTEST_FAST | RTEST_SYSTEM)
+{
+  ruint8 * data;
+  rsize total = 0, n = 0;
+  RSocketStatus res;
+  ruint i;
+
+  r_assert (r_http_server_set_handler (fixture->srv, "/large", -1, r_test_http_large_handler, NULL, NULL));
+  r_assert_cmpptr ((data = r_malloc (64 * 1024)), !=, NULL);
+  r_test_http_conn_send (fixture, "GET /large HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+      "GET /b HTTP/1.1\r\nHost: x\r\n\r\n");
+  for (i = 0; i < 10; i++)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_test_http_conn_send (fixture, "GET /b HTTP/1.1\r\nHost: x\r\n\r\n");
+
+  while ((res = r_socket_receive (fixture->s, data, 64 * 1024, &n)) != R_SOCKET_OK || n > 0) {
+    if (res == R_SOCKET_OK)
+      total += n;
+    else
+      r_assert_cmpint (res, ==, R_SOCKET_WOULD_BLOCK);
+    r_assert (r_test_clock_update_time (fixture->clock, r_clock_get_time (fixture->clock) + R_SECOND));
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_free (data);
+  r_assert_cmpuint (total, >, 4 << 20);
+}
+RTEST_END;
+
+/* The same with TLS, where the end of the session, or what isn't a record at all,
+ * says nothing about whether the client has read the answer. */
+RTEST_LOOP_F (rhttpserverconn, https_refused, RTEST_FAST | RTEST_SYSTEM, 0,
+    2 * R_N_ELEMENTS (r_test_https_versions))
+{
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  RBuffer * buf;
+  RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
+      FALSE, FALSE, r_test_https_versions[__i % R_N_ELEMENTS (r_test_https_versions)],
+      "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999\r\n\r\n" };
+  ruint i;
+
+  r_assert_cmpptr ((srv = r_test_https_server_new (fixture, &addr)), !=, NULL);
+  c.loop = fixture->loop;
+  r_assert_cmpptr ((c.prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((c.resp = r_buffer_new ()), !=, NULL);
+  r_assert_cmpptr ((c.tls = r_tls_client_new (&g_test_tls_client_cbs, &c, NULL)), !=, NULL);
+  r_assert_cmpptr ((c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, fixture->loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (c.tcp, addr, r_test_tls_client_connected, &c, NULL), >=, R_SOCKET_OK);
+  while (!c.eos)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpint (r_buffer_memcmp (c.resp, 0, "HTTP/1.1 413", 12), ==, 0);
+  r_assert_cmpstr (fixture->handled, ==, "");
+
+  if (__i < R_N_ELEMENTS (r_test_https_versions)) {
+    r_tls_client_close (c.tls);
+  } else {
+    r_assert_cmpptr ((buf = r_buffer_new_dup ("not a record", 12)), !=, NULL);
+    r_assert (r_ev_tcp_send_and_forget (c.tcp, buf));
+    r_buffer_unref (buf);
+  }
+  for (i = 0; i < 10; i++) {
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+    r_thread_usleep (5 * 1000);
+  }
+  r_assert_cmpuint (r_ref_refcount (srv), >, 1);
+  r_assert (r_test_clock_update_time (fixture->clock, r_clock_get_time (fixture->clock) + 10 * R_SECOND));
+  /* The connection has a reference to the server. */
+  while (r_ref_refcount (srv) > 1)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+
+  r_ev_tcp_close (c.tcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (c.tcp);
+  r_tls_client_unref (c.tls);
+  r_buffer_unref (c.resp);
+  r_prng_unref (c.prng);
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_http_server_unref (srv);
+  r_socket_address_unref (addr);
+}
+RTEST_END;
