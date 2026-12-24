@@ -1476,3 +1476,22 @@ RTEST_F (rhttpserverconn, chunked_request, RTEST_FAST | RTEST_SYSTEM)
   r_test_http_conn_assert (fixture, "", "501,");
 }
 RTEST_END;
+
+/* No one is left to read the rest of the response. */
+RTEST_F (rhttpserverconn, reset_during_response, RTEST_FAST | RTEST_SYSTEM)
+{
+  r_assert (r_http_server_set_handler (fixture->srv, "/large", -1, r_test_http_large_handler, NULL, NULL));
+  r_test_http_conn_send (fixture, "GET /large HTTP/1.1\r\nHost: x\r\n\r\n");
+  while (fixture->size == 0) {
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+    if (r_socket_receive (fixture->s, (ruint8 *) fixture->answer, 1, &fixture->size) != R_SOCKET_OK)
+      fixture->size = 0;
+  }
+  r_assert (r_socket_set_linger (fixture->s, TRUE, 0));
+  r_socket_close (fixture->s);
+
+  /* The connection has a reference to the server. */
+  while (r_ref_refcount (fixture->srv) > 1)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+}
+RTEST_END;

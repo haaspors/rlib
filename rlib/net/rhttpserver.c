@@ -96,6 +96,8 @@ static rboolean r_http_server_process_request_full (RHttpServer * server,
     RHttpRequest * req, RSocketAddress * addr, RCryptoCert * peer_cert,
     RHttpResponseReady ready, rpointer data, RDestroyNotify notify);
 
+static void r_http_client_ctx_error (rpointer data, REvTCP * evtcp, RSocketStatus error);
+
 static void
 r_http_client_ctx_free (RHttpClientCtx * ctx)
 {
@@ -106,6 +108,7 @@ r_http_client_ctx_free (RHttpClientCtx * ctx)
   if (ctx->tls != NULL)
     r_tls_server_unref (ctx->tls);
 
+  r_ev_tcp_set_error_handler (ctx->evtcp, NULL, NULL, NULL);
   r_ev_tcp_unref (ctx->evtcp);
   r_http_server_unref (ctx->server);
   r_free (ctx);
@@ -124,6 +127,7 @@ r_http_client_ctx_new (RHttpServer * server, REvTCP * evtcp)
 
     ret->server = r_http_server_ref (server);
     ret->evtcp = r_ev_tcp_ref (evtcp);
+    r_ev_tcp_set_error_handler (evtcp, r_http_client_ctx_error, ret, NULL);
   }
 
   return ret;
@@ -145,6 +149,19 @@ r_http_client_ctx_close (RHttpClientCtx * ctx)
   R_LOG_INFO ("%p: "R_EV_IO_FORMAT, ctx->server, R_EV_IO_ARGS (ctx->evtcp));
 
   r_ev_tcp_close (ctx->evtcp, r_http_client_ctx_closed, r_ref_ref (ctx), r_ref_unref);
+}
+
+/* What is queued doesn't go out after a send that failed, so the client would wait
+ * for an answer as long as the connection is open. */
+static void
+r_http_client_ctx_error (rpointer data, REvTCP * evtcp, RSocketStatus error)
+{
+  RHttpClientCtx * ctx = data;
+  (void) evtcp;
+
+  R_LOG_DEBUG ("%p: "R_EV_IO_FORMAT" socket error (%d)",
+      ctx->server, R_EV_IO_ARGS (ctx->evtcp), (int) error);
+  r_http_client_ctx_close (ctx);
 }
 
 static void
