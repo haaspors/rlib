@@ -1054,6 +1054,7 @@ struct RHttpVhost {
   RTLSClientCertMode client_cert_mode;
   rboolean has_client_trust;
   RTrustStore * client_trust;
+  ruint client_min_rsa_bits;    /* 0 = inherit */
   /* Per-host cipher-suite preference (owned copy); NULL = library defaults. */
   RTLSCipherSuite * ciphers;
   rsize cipher_count;
@@ -1201,6 +1202,10 @@ r_http_client_ctx_tls_sni (rpointer data, const rchar * name, rpointer session)
     return err;
   if ((err = r_tls_server_set_client_cert_mode ((RTLSServer *) session,
           mode)) != R_TLS_ERROR_OK)
+    return err;
+  if (v->client_min_rsa_bits != 0 &&
+      (err = r_tls_server_set_min_rsa_bits ((RTLSServer *) session,
+          v->client_min_rsa_bits)) != R_TLS_ERROR_OK)
     return err;
   ctx->vhost = v;
   return R_TLS_ERROR_OK;
@@ -1485,6 +1490,20 @@ r_http_server_set_vhost_client_trust_store (RHttpServer * server,
     r_trust_store_unref (v->client_trust);
   v->client_trust = store;
   v->has_client_trust = TRUE;
+  return TRUE;
+}
+
+rboolean
+r_http_server_set_vhost_client_min_rsa_bits (RHttpServer * server,
+    const rchar * host, ruint bits)
+{
+  RHttpVhost * v;
+
+  if (R_UNLIKELY (server == NULL)) return FALSE;
+  if (R_UNLIKELY (bits < R_TLS_MIN_RSA_BITS_LOWEST)) return FALSE;
+  if ((v = r_http_server_vhost_find (server, host)) == NULL)
+    return FALSE;
+  v->client_min_rsa_bits = bits;
   return TRUE;
 }
 

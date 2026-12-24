@@ -667,12 +667,14 @@ r_test_mtls_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
  * leaf (chaining to the test root) in client-cert @p mode with @p trust as its
  * store (NULL = none, which exercises the fail-closed path) and @p min_rsa_bits
  * (0 = the default), and a client presenting @p cli_cert_pem / @p cli_key_pem
- * (NULL = no client certificate) to the virtual host @p vhost (NULL = none).
- * Reports whether the GET was answered and the client subject the handler
- * observed. */
+ * (NULL = no client certificate) and asking for the host @p sni (NULL = none).
+ * @p vhost (NULL = none) is added as a virtual host with @p vhost_min_rsa_bits
+ * (0 = inherit). Reports whether the GET was answered and the client subject the
+ * handler observed. */
 static void
 r_test_mtls_run_full (RTLSVersion version, RTLSClientCertMode mode, RTrustStore * trust,
-    ruint min_rsa_bits, const rchar * vhost, const rchar * cli_cert_pem, const rchar * cli_key_pem,
+    ruint min_rsa_bits, const rchar * vhost, ruint vhost_min_rsa_bits, const rchar * sni,
+    const rchar * cli_cert_pem, const rchar * cli_key_pem,
     rboolean * got_response, rchar ** peer_subject)
 {
   REvLoop * loop;
@@ -706,6 +708,8 @@ r_test_mtls_run_full (RTLSVersion version, RTLSClientCertMode mode, RTrustStore 
   r_http_server_set_client_trust_store (srv, trust);
   if (min_rsa_bits != 0)
     r_assert (r_http_server_set_client_min_rsa_bits (srv, min_rsa_bits));
+  if (vhost_min_rsa_bits != 0)
+    r_assert (r_http_server_set_vhost_client_min_rsa_bits (srv, vhost, vhost_min_rsa_bits));
 
   r_assert_cmpptr ((addr = r_http_server_get_local_address (srv)), !=, NULL);
 
@@ -721,8 +725,8 @@ r_test_mtls_run_full (RTLSVersion version, RTLSClientCertMode mode, RTrustStore 
     r_crypto_key_unref (ck);
     r_crypto_cert_unref (cc);
   }
-  if (vhost != NULL)
-    r_assert_cmpint (r_tls_client_set_server_name (c.tls, vhost), ==, R_TLS_ERROR_OK);
+  if (sni != NULL)
+    r_assert_cmpint (r_tls_client_set_server_name (c.tls, sni), ==, R_TLS_ERROR_OK);
   c.start = version;
   c.loop = loop;
   r_assert_cmpptr ((c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
@@ -762,7 +766,7 @@ r_test_mtls_run (RTLSVersion version, RTLSClientCertMode mode, rboolean configur
     if (trust_pem != NULL)
       r_assert_cmpint (r_trust_store_add_pem (trust, trust_pem, -1), ==, 1);
   }
-  r_test_mtls_run_full (version, mode, trust, 0, NULL, cli_cert_pem, cli_key_pem,
+  r_test_mtls_run_full (version, mode, trust, 0, NULL, 0, NULL, cli_cert_pem, cli_key_pem,
       got_response, peer_subject);
   if (trust != NULL)
     r_trust_store_unref (trust);
@@ -876,23 +880,36 @@ RTEST_LOOP (rhttpserver, mtls_require_no_trust_store, RTEST_FAST | RTEST_SYSTEM,
 }
 RTEST_END;
 
-/* A client with a 1024-bit key whose certificate is pinned. */
+/* A client with a 1024-bit key, whose certificate is pinned or not, at a server with
+ * the virtual host "localhost". */
 static const struct {
   RTLSVersion version;
-  ruint bits;
-  const rchar * vhost;
+  ruint bits, vhost_bits;
+  const rchar * sni;
   rboolean pin, got;
 } r_test_mtls_min_rsa_bits[] = {
-  { R_TLS_VERSION_TLS_1_2, 0, NULL, TRUE, FALSE },
-  { R_TLS_VERSION_TLS_1_2, 0, "localhost", TRUE, FALSE },
-  { R_TLS_VERSION_TLS_1_2, 1024, NULL, TRUE, TRUE },
-  { R_TLS_VERSION_TLS_1_2, 1024, "localhost", TRUE, TRUE },
-  { R_TLS_VERSION_TLS_1_2, 1024, NULL, FALSE, FALSE },
-  { R_TLS_VERSION_TLS_1_3, 0, NULL, TRUE, FALSE },
-  { R_TLS_VERSION_TLS_1_3, 0, "localhost", TRUE, FALSE },
-  { R_TLS_VERSION_TLS_1_3, 1024, NULL, TRUE, TRUE },
-  { R_TLS_VERSION_TLS_1_3, 1024, "localhost", TRUE, TRUE },
-  { R_TLS_VERSION_TLS_1_3, 1024, NULL, FALSE, FALSE },
+  { R_TLS_VERSION_TLS_1_2, 0, 0, NULL, TRUE, FALSE },
+  { R_TLS_VERSION_TLS_1_2, 0, 0, "localhost", TRUE, FALSE },
+  { R_TLS_VERSION_TLS_1_2, 1024, 0, NULL, TRUE, TRUE },
+  { R_TLS_VERSION_TLS_1_2, 1024, 0, "localhost", TRUE, TRUE },
+  { R_TLS_VERSION_TLS_1_2, 1024, 0, NULL, FALSE, FALSE },
+  { R_TLS_VERSION_TLS_1_2, 0, 1024, "localhost", TRUE, TRUE },
+  { R_TLS_VERSION_TLS_1_2, 0, 1024, "localhost", FALSE, FALSE },
+  { R_TLS_VERSION_TLS_1_2, 0, 1024, NULL, TRUE, FALSE },
+  { R_TLS_VERSION_TLS_1_2, 0, 1024, "unknown.host", TRUE, FALSE },
+  { R_TLS_VERSION_TLS_1_2, 1024, 2048, "localhost", TRUE, FALSE },
+  { R_TLS_VERSION_TLS_1_2, 1024, 2048, NULL, TRUE, TRUE },
+  { R_TLS_VERSION_TLS_1_3, 0, 0, NULL, TRUE, FALSE },
+  { R_TLS_VERSION_TLS_1_3, 0, 0, "localhost", TRUE, FALSE },
+  { R_TLS_VERSION_TLS_1_3, 1024, 0, NULL, TRUE, TRUE },
+  { R_TLS_VERSION_TLS_1_3, 1024, 0, "localhost", TRUE, TRUE },
+  { R_TLS_VERSION_TLS_1_3, 1024, 0, NULL, FALSE, FALSE },
+  { R_TLS_VERSION_TLS_1_3, 0, 1024, "localhost", TRUE, TRUE },
+  { R_TLS_VERSION_TLS_1_3, 0, 1024, "localhost", FALSE, FALSE },
+  { R_TLS_VERSION_TLS_1_3, 0, 1024, NULL, TRUE, FALSE },
+  { R_TLS_VERSION_TLS_1_3, 0, 1024, "unknown.host", TRUE, FALSE },
+  { R_TLS_VERSION_TLS_1_3, 1024, 2048, "localhost", TRUE, FALSE },
+  { R_TLS_VERSION_TLS_1_3, 1024, 2048, NULL, TRUE, TRUE },
 };
 
 RTEST_LOOP (rhttpserver, mtls_min_rsa_bits, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_mtls_min_rsa_bits))
@@ -910,7 +927,8 @@ RTEST_LOOP (rhttpserver, mtls_min_rsa_bits, RTEST_FAST | RTEST_SYSTEM, 0, R_N_EL
   }
 
   r_test_mtls_run_full (r_test_mtls_min_rsa_bits[__i].version, R_TLS_CLIENT_CERT_MODE_REQUIRE,
-      trust, r_test_mtls_min_rsa_bits[__i].bits, r_test_mtls_min_rsa_bits[__i].vhost,
+      trust, r_test_mtls_min_rsa_bits[__i].bits, "localhost",
+      r_test_mtls_min_rsa_bits[__i].vhost_bits, r_test_mtls_min_rsa_bits[__i].sni,
       testcertpem_rsa1024, testpkpem_rsa1024, &got, &subject);
   r_trust_store_unref (trust);
 
@@ -924,6 +942,8 @@ RTEST (rhttpserver, min_rsa_bits_args, RTEST_FAST)
 {
   REvLoop * loop;
   RHttpServer * srv;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
 
   r_assert (!r_http_server_set_client_min_rsa_bits (NULL, 2048));
   r_assert_cmpuint (r_http_server_get_client_min_rsa_bits (NULL), ==, 0);
@@ -934,6 +954,18 @@ RTEST (rhttpserver, min_rsa_bits_args, RTEST_FAST)
   r_assert_cmpuint (r_http_server_get_client_min_rsa_bits (srv), ==, R_TLS_MIN_RSA_BITS_DEFAULT);
   r_assert (r_http_server_set_client_min_rsa_bits (srv, R_TLS_MIN_RSA_BITS_LOWEST));
   r_assert_cmpuint (r_http_server_get_client_min_rsa_bits (srv), ==, R_TLS_MIN_RSA_BITS_LOWEST);
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (rtest_leaf_root_pem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (rtest_leaf_root_key_pem, -1, NULL, 0)), !=, NULL);
+  r_assert (r_http_server_add_vhost (srv, "localhost", cert, pk));
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_assert (!r_http_server_set_vhost_client_min_rsa_bits (NULL, "localhost", 2048));
+  r_assert (!r_http_server_set_vhost_client_min_rsa_bits (srv, NULL, 2048));
+  r_assert (!r_http_server_set_vhost_client_min_rsa_bits (srv, "unknown.host", 2048));
+  r_assert (!r_http_server_set_vhost_client_min_rsa_bits (srv, "localhost", 0));
+  r_assert (!r_http_server_set_vhost_client_min_rsa_bits (srv, "localhost", R_TLS_MIN_RSA_BITS_LOWEST - 1));
+  r_assert (r_http_server_set_vhost_client_min_rsa_bits (srv, "LOCALHOST", R_TLS_MIN_RSA_BITS_LOWEST));
   r_http_server_unref (srv);
   r_ev_loop_unref (loop);
 }

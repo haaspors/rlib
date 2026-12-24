@@ -246,7 +246,8 @@ R_API void r_http_server_set_client_trust_store (RHttpServer * server,
  *
  * A certificate with a shorter one aborts the handshake, whatever the trust store says.
  * The default is @ref R_TLS_MIN_RSA_BITS_DEFAULT. It goes for connections made after
- * this, to every listener and virtual host.
+ * this, to every listener, and to every virtual host that isn't given its own with
+ * @ref r_http_server_set_vhost_client_min_rsa_bits.
  *
  * @warning Set less only for old devices that can't get a longer key, see
  * @ref r_tls_server_set_min_rsa_bits.
@@ -269,11 +270,17 @@ R_API ruint r_http_server_get_client_min_rsa_bits (RHttpServer * server);
  * @c *.example.com serves any single sub-label). Exact hosts win over wildcards;
  * a connection whose SNI matches no vhost (or that sends none) falls back to the
  * listener certificate and the whole-server client-cert policy. A vhost
- * **inherits** the whole-server client-cert mode and trust store until overridden
- * with @ref r_http_server_set_vhost_client_cert_mode /
- * @ref r_http_server_set_vhost_client_trust_store, so adding a vhost never
+ * **inherits** the whole-server client-cert mode, trust store and shortest RSA key
+ * until overridden with @ref r_http_server_set_vhost_client_cert_mode /
+ * @ref r_http_server_set_vhost_client_trust_store /
+ * @ref r_http_server_set_vhost_client_min_rsa_bits, so adding a vhost never
  * silently weakens a server-wide requirement. @p cert and @p privkey are
  * referenced. Host matching is case-insensitive.
+ *
+ * @note Only the SNI name selects a vhost. The @c Host of a request isn't compared
+ * with it, so a client let in by one vhost can ask for another one. If their
+ * client-cert policies differ, a handler has to judge the client by its certificate,
+ * see @ref r_http_server_get_peer_cert.
  *
  * @return @c FALSE on bad arguments, if @p host is already registered, or on
  *         allocation failure.
@@ -296,6 +303,21 @@ R_API rboolean r_http_server_set_vhost_client_cert_mode (RHttpServer * server,
  */
 R_API rboolean r_http_server_set_vhost_client_trust_store (RHttpServer * server,
     const rchar * host, RTrustStore * store);
+/**
+ * @brief Set how long the RSA key in a client's certificate must be for the vhost
+ * @p host; the per-host counterpart of @ref r_http_server_set_client_min_rsa_bits.
+ *
+ * Overrides the inherited whole-server limit for this host, be it with a lower or a
+ * higher one. That way old devices can have a host of their own, while the limit
+ * stays as it is for all others.
+ *
+ * @param server The server.
+ * @param host   The host, as given to @ref r_http_server_add_vhost.
+ * @param bits   Bits in the modulus, at least @ref R_TLS_MIN_RSA_BITS_LOWEST.
+ * @return @c FALSE, with nothing changed, if @p host is unknown or @p bits is too low.
+ */
+R_API rboolean r_http_server_set_vhost_client_min_rsa_bits (RHttpServer * server,
+    const rchar * host, ruint bits);
 /**
  * @brief Set the cipher-suite preference (server order) for the vhost @p host,
  * applied when a connection's SNI selects it.
