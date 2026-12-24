@@ -2015,6 +2015,148 @@ RTEST_LOOP_F (rhttpserverconn, https_sequence, RTEST_FAST | RTEST_SYSTEM, 0,
 }
 RTEST_END;
 
+/* A client that closes its side of the session together with its requests. What it then
+ * gets isn't decrypted, as it takes no more of it. */
+typedef struct {
+  RTestTLSClient c;
+  RBuffer * out;            /* what it sends in one piece, if at all */
+} RTestTLSClosingClient;
+
+static rboolean
+r_test_tls_closing_client_out (rpointer data, RBuffer * buf, rpointer session)
+{
+  RTestTLSClosingClient * cc = data;
+
+  return cc->out != NULL ? r_buffer_append_mem_from_buffer (cc->out, buf) :
+      r_test_tls_client_out (&cc->c, buf, session);
+}
+
+static void
+r_test_tls_closing_client_hs_done (rpointer data, rpointer session)
+{
+  RTestTLSClosingClient * cc = data;
+
+  r_test_tls_client_hs_done (&cc->c, session);
+  r_assert (r_tls_client_close (cc->c.tls));
+}
+
+static const RTLSCallbacks g_test_tls_closing_client_cbs = {
+  NULL, r_test_tls_closing_client_hs_done, r_test_tls_closing_client_out,
+  NULL, NULL, NULL, NULL, NULL,
+};
+
+static void
+r_test_tls_closing_client_flush (RTestTLSClosingClient * cc)
+{
+  if (cc->out != NULL && r_buffer_get_size (cc->out) > 0) {
+    r_assert (r_ev_tcp_send_and_forget (cc->c.tcp, cc->out));
+    r_buffer_unref (cc->out);
+    r_assert_cmpptr ((cc->out = r_buffer_new ()), !=, NULL);
+  }
+}
+
+static void
+r_test_tls_closing_client_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  RTestTLSClosingClient * cc = data;
+
+  if (cc->c.version != R_TLS_VERSION_UNKNOWN && buf != NULL)
+    r_buffer_append_mem_from_buffer (cc->c.resp, buf);
+  else
+    r_test_tls_client_recv (&cc->c, buf, evtcp);
+  r_test_tls_closing_client_flush (cc);
+}
+
+static void
+r_test_tls_closing_client_connected (rpointer data, REvTCP * evtcp, int status)
+{
+  RTestTLSClosingClient * cc = data;
+  (void) evtcp;
+
+  r_assert_cmpint (status, ==, R_SOCKET_OK);
+  r_assert_cmpint (r_tls_client_start (cc->c.tls, cc->c.loop, cc->c.prng, cc->c.start), ==, R_TLS_ERROR_OK);
+  r_assert (r_ev_tcp_recv_start (cc->c.tcp, NULL, r_test_tls_closing_client_recv, cc, NULL));
+  r_test_tls_closing_client_flush (cc);
+}
+
+static const struct {
+  const rchar * requests;
+  const rchar * handled;
+  ruint answers;
+} r_test_https_closed_sides[] = {
+  { "GET /a HTTP/1.1\r\nHost: x\r\n\r\n", "/a:;", 1 },
+  { "GET /a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", "/a:;", 1 },
+  { "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
+    "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nxyz", "/a:;/b:xyz;", 2 },
+  /* Refused */
+  { "GET /a\r\n\r\n", "", 1 },
+  /* Cut off */
+  { "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
+    "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nxyz", "/a:;", 1 },
+  { "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nxyz", "", 0 },
+};
+
+/* It gets a record for each answer, and then the server's close_notify. */
+RTEST_LOOP_F (rhttpserverconn, https_closed_side, RTEST_FAST | RTEST_SYSTEM, 0,
+    R_N_ELEMENTS (r_test_https_closed_sides) * R_N_ELEMENTS (r_test_https_versions) * 2)
+{
+  rsize i = __i / 2 / R_N_ELEMENTS (r_test_https_versions);
+  RTLSVersion version = r_test_https_versions[__i / 2 % R_N_ELEMENTS (r_test_https_versions)];
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  RTestTLSClosingClient cc = { { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
+      FALSE, FALSE, version, r_test_https_closed_sides[i].requests }, NULL };
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSError err;
+  ruint records = 0;
+
+  r_assert_cmpptr ((srv = r_test_https_server_new (fixture, &addr)), !=, NULL);
+  if (__i % 2 == 0)
+    r_assert_cmpptr ((cc.out = r_buffer_new ()), !=, NULL);
+  cc.c.loop = fixture->loop;
+  r_assert_cmpptr ((cc.c.prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((cc.c.resp = r_buffer_new ()), !=, NULL);
+  r_assert_cmpptr ((cc.c.tls = r_tls_client_new (&g_test_tls_closing_client_cbs, &cc, NULL)), !=, NULL);
+  r_assert_cmpptr ((cc.c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, fixture->loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (cc.c.tcp, addr, r_test_tls_closing_client_connected, &cc, NULL),
+      >=, R_SOCKET_OK);
+  while (!cc.c.eos)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+
+  r_assert_cmpstr (fixture->handled, ==, r_test_https_closed_sides[i].handled);
+  for (err = r_tls_parser_init_buffer (&parser, cc.c.resp); err == R_TLS_ERROR_OK;
+      err = r_tls_parser_init_next (&parser, NULL)) {
+    /* The alert of 1.3 is only known by its size: it has a content type and a tag as well. */
+    if (records++ < r_test_https_closed_sides[i].answers) {
+      r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_APPLICATION_DATA);
+      r_assert_cmpuint (parser.fragment.size, >, 32);
+    } else if (version == R_TLS_VERSION_TLS_1_3) {
+      r_assert_cmpuint (parser.fragment.size, ==, 2 + 1 + 16);
+    } else {
+      r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_ALERT);
+    }
+  }
+  r_tls_parser_clear (&parser);
+  r_assert_cmpuint (records, ==, r_test_https_closed_sides[i].answers + 1);
+
+  r_ev_tcp_close (cc.c.tcp, NULL, NULL, NULL);
+  /* The connection has a reference to the server. */
+  while (r_ref_refcount (srv) > 1)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+
+  r_ev_tcp_unref (cc.c.tcp);
+  r_tls_client_unref (cc.c.tls);
+  r_buffer_unref (cc.c.resp);
+  if (cc.out != NULL)
+    r_buffer_unref (cc.out);
+  r_prng_unref (cc.c.prng);
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_http_server_unref (srv);
+  r_socket_address_unref (addr);
+}
+RTEST_END;
+
 static const struct {
   rsize limit;
   const rchar * request;

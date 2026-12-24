@@ -102,6 +102,7 @@ typedef struct {
 
   RTLSServer * tls;     /* per-connection TLS engine; NULL for plaintext */
   RHttpVhost * vhost;   /* SNI-selected vhost for this connection, or NULL */
+  rboolean tls_eos;     /* the client has closed its side of the session */
 
   RHttpClientCtxState state;
   RHttpRequest * req;   /* waits for its body */
@@ -713,7 +714,8 @@ r_http_client_ctx_recv_start (RHttpClientCtx * ctx)
 
 /* The response is sent: go on with what the client sent in the meantime, or wait for
  * more. That may be the end of the stream, as a client can close its side when it
- * has nothing more to send, and still wait for the response. */
+ * has nothing more to send, and still wait for the response. The end of a TLS session
+ * can have come together with the request. */
 static void
 r_http_client_ctx_next (RHttpClientCtx * ctx)
 {
@@ -722,7 +724,7 @@ r_http_client_ctx_next (RHttpClientCtx * ctx)
     r_http_client_ctx_parse (ctx);
 
   if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING) {
-    if (r_http_client_ctx_recv_start (ctx))
+    if (!ctx->tls_eos && r_http_client_ctx_recv_start (ctx))
       r_http_client_ctx_wait (ctx);
     else
       r_http_client_ctx_close (ctx);
@@ -1147,7 +1149,9 @@ r_http_client_ctx_tls_closed (rpointer data, rpointer session)
   RHttpClientCtx * ctx = data;
   (void) session;
 
-  if (ctx->state != R_HTTP_CLIENT_CTX_LINGERING)
+  /* What is complete still gets its response, see r_http_client_ctx_next. */
+  ctx->tls_eos = TRUE;
+  if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING)
     r_http_client_ctx_close (ctx);
 }
 
@@ -1262,6 +1266,7 @@ r_http_server_tcp_connection_ready_tls (rpointer data,
       (ctx->tls = r_tls_server_new (&g__r_http_tls_callbacks, ctx, NULL)) != NULL &&
       r_tls_server_set_cert (ctx->tls, l->cert, l->privkey) == R_TLS_ERROR_OK &&
       r_tls_server_set_client_cert_mode (ctx->tls, server->client_cert_mode) == R_TLS_ERROR_OK &&
+      r_tls_server_set_half_close (ctx->tls, TRUE) == R_TLS_ERROR_OK &&
       (server->vhosts == NULL ||
           r_tls_server_set_server_name_cb (ctx->tls, r_http_client_ctx_tls_sni) == R_TLS_ERROR_OK) &&
       r_tls_server_start (ctx->tls, server->loop, server->prng) == R_TLS_ERROR_OK &&
