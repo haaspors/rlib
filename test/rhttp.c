@@ -120,6 +120,113 @@ RTEST (rhttp, new_request_from_buffer, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  const rchar * request;
+  RHttpError err;
+} r_test_http_malformed_requests[] = {
+  /* The request line */
+  { "GET / HTTP/1.1\r\nHost: x\r\n", R_HTTP_BUF_TOO_SMALL },
+  { "\r\n\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET /\r\nHost: x\r\nX: a b\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / \r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET  HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET /  HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET /a b HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET /a\rb HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET /\tHTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { " GET / HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "G:T / HTTP/1.1\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1 \r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.10\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / http/1.1\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  /* The header fields */
+  { "GET / HTTP/1.1\r\nHost: x\r\nContent-Length : 3\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x\r\nContent-Length\t: 3\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x\r\nX: a\r\n Content-Length: 3\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x\r\nContent-Length:\r\n\t3\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\n Host: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x\r\nX: a\nContent-Length: 3\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x\r\nX: a\rContent-Length: 3\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x\r\nX: a\r\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x\r\nX\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x\r\n: a\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\r\nHost: x\r\nX(: a\r\n\r\n", R_HTTP_DECODE_ERROR },
+  { "GET / HTTP/1.1\n\r\nHost: x\r\n\r\n", R_HTTP_DECODE_ERROR },
+  /* No host */
+  { "GET / HTTP/1.1\r\n\r\n", R_HTTP_MISSING_HOST },
+  { "GET / HTTP/1.1\r\nHost:\r\n\r\n", R_HTTP_MISSING_HOST },
+  { "GET / HTTP/1.1\r\nHost: \t\r\n\r\n", R_HTTP_MISSING_HOST },
+};
+
+RTEST_LOOP (rhttp, malformed_request, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_malformed_requests))
+{
+  const rchar * str = r_test_http_malformed_requests[__i].request;
+  RHttpError err = R_HTTP_OK;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr (r_http_request_new_from_buffer (buf, &err, NULL), ==, NULL);
+  r_assert_cmpint (err, ==, r_test_http_malformed_requests[__i].err);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+RTEST (rhttp, nul_in_header_value, RTEST_FAST)
+{
+  static const rchar str[] = "GET / HTTP/1.1\r\nHost: x\r\nX: a\0b\r\n\r\n";
+  RHttpError err = R_HTTP_OK;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (str, sizeof (str) - 1)), !=, NULL);
+  r_assert_cmpptr (r_http_request_new_from_buffer (buf, &err, NULL), ==, NULL);
+  r_assert_cmpint (err, ==, R_HTTP_DECODE_ERROR);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+static const struct {
+  const rchar * request;
+  RHttpMethod method;
+  const rchar * path;
+} r_test_http_odd_requests[] = {
+  { "\r\nGET /a HTTP/1.1\r\nHost: x\r\n\r\nrest", R_HTTP_METHOD_GET, "/a" },
+  { "GET /a HTTP/1.1\nHost: x\r\n\r\nrest", R_HTTP_METHOD_GET, "/a" },
+  { "POST /a HTTP/1.0\r\nHost:x\r\nX:\r\nY-1_a.~: \t: \r\n\r\nrest", R_HTTP_METHOD_POST, "/a" },
+  { "GET /\xc3\xa6 HTTP/1.1\r\nHost: x\r\nX: \xc3\xa6\r\n\r\nrest", R_HTTP_METHOD_GET, "/\xc3\xa6" },
+  { "G /a HTTP/1.1\r\nHost: x\r\n\r\nrest", R_HTTP_METHOD_UNKNOWN, "/a" },
+  { "GETS /a HTTP/1.1\r\nHost: x\r\n\r\nrest", R_HTTP_METHOD_UNKNOWN, "/a" },
+  { "get /a HTTP/1.1\r\nHost: x\r\n\r\nrest", R_HTTP_METHOD_UNKNOWN, "/a" },
+};
+
+/* Not what a client should send, but clear enough. */
+RTEST_LOOP (rhttp, odd_request, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_odd_requests))
+{
+  const rchar * str = r_test_http_odd_requests[__i].request;
+  RHttpRequest * req;
+  RHttpError err;
+  RBuffer * buf, * rest;
+  RUri * uri;
+  rchar * path;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((req = r_http_request_new_from_buffer (buf, &err, &rest)), !=, NULL);
+  r_assert_cmpint (err, ==, R_HTTP_OK);
+  r_assert_cmpbufsstr (rest, 0, -1, ==, "rest");
+  r_assert_cmpint (r_http_request_get_method (req), ==, r_test_http_odd_requests[__i].method);
+  r_assert_cmpptr ((uri = r_http_request_get_uri (req)), !=, NULL);
+  r_assert_cmpstr ((path = r_uri_get_path (uri)), ==, r_test_http_odd_requests[__i].path);
+
+  r_free (path);
+  r_uri_unref (uri);
+  r_buffer_unref (rest);
+  r_buffer_unref (buf);
+  r_http_request_unref (req);
+}
+RTEST_END;
+
 typedef struct {
   const rchar * version;
   const rchar * fields;

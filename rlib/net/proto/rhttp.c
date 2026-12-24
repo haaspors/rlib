@@ -805,46 +805,108 @@ r_http_request_new_with_uri (RHttpMethod method,
 }
 
 static RHttpMethod
-r_http_method_parse (rpointer data, rsize size)
+r_http_method_parse (const rchar * data, rsize size)
 {
   rsize i;
   for (i = 0; i < R_N_ELEMENTS (r_http_method_supported); i++) {
-    if (r_strncmp (r_http_method_supported[i], data, size) == 0)
+    if (r_strlen (r_http_method_supported[i]) == size &&
+        r_strncmp (r_http_method_supported[i], data, size) == 0)
       return (RHttpMethod)i;
   }
 
   return R_HTTP_METHOD_UNKNOWN;
 }
 
-static RHttpError
-r_http_request_parse (rconstpointer data, rsize size,
-    RHttpMethod * method, RStrChunk * target, RStrChunk * ver,
-    rsize * hdroff, rsize * hdrsize)
+/* A character of a token (RFC 9110 5.6.2): a method, or a field name. */
+static rboolean
+r_http_is_token_char (rchar c)
 {
-  RStrMatchResult * sres;
-  rssize idx;
+  return r_ascii_isalnum (c) ||
+    (c != 0 && r_str_idx_of_c (R_STR_WITH_SIZE_ARGS ("!#$%&'*+-.^_`|~"), c) >= 0);
+}
 
-  if ((idx = r_str_idx_of_str ((const rchar *)data, size, "\r\n\r\n", 4)) >= 0) {
-    *hdrsize = (rsize)idx + 4;
-  } else {
-    return R_HTTP_BUF_TOO_SMALL;
-  }
+/* "method SP request-target SP HTTP-version" (RFC 9112 3), and nothing else. */
+static RHttpError
+r_http_request_line_parse (const rchar * p, const rchar * eol,
+    RHttpMethod * method, RStrChunk * target)
+{
+  const rchar * start = p;
 
-  /* Request line */
-  if ((sres = r_http_parse_start_line (data, size)) != NULL) {
-    *method = r_http_method_parse (sres->token[0].chunk.str,
-        sres->token[0].chunk.size);
-    *target = sres->token[2].chunk;
-    *ver = sres->token[4].chunk;
-    *hdroff = RPOINTER_TO_SIZE (sres->token[6].chunk.str) - RPOINTER_TO_SIZE (data);
-    r_free (sres);
-  } else {
+  while (p < eol && r_http_is_token_char (*p)) p++;
+  if (p == start || p == eol || *p != ' ')
     return R_HTTP_DECODE_ERROR;
-  }
+  *method = r_http_method_parse (start, (rsize) (p - start));
 
-  *hdrsize -= *hdroff;
+  target->str = (rchar *) ++p;
+  while (p < eol && *p != ' ' && !r_ascii_iscntrl (*p)) p++;
+  if ((target->size = (rsize) (p - target->str)) == 0)
+    return R_HTTP_DECODE_ERROR;
+
+  if (eol - p != 9 || r_strncmp (p, " HTTP/", 6) != 0 ||
+      !r_ascii_isdigit (p[6]) || p[7] != '.' || !r_ascii_isdigit (p[8]))
+    return R_HTTP_DECODE_ERROR;
 
   return R_HTTP_OK;
+}
+
+/* Field lines up to and with the empty line at @end. What isn't quite a field
+ * line (RFC 9112 5) is an error: skipped here, somebody else may take it for a
+ * Content-Length. That goes for whitespace before the colon, a line that
+ * continues the one before it, and a line that ends in a bare CR or LF. */
+static RHttpError
+r_http_request_fields_check (const rchar * p, const rchar * end)
+{
+  for (;;) {
+    const rchar * eol, * name = p;
+    rssize idx;
+
+    if ((idx = r_str_idx_of_str (p, (rsize) (end - p), "\r\n", 2)) < 0)
+      return R_HTTP_DECODE_ERROR;
+    eol = p + idx;
+    if (idx == 0)
+      return eol + 2 == end ? R_HTTP_OK : R_HTTP_DECODE_ERROR;
+
+    while (p < eol && r_http_is_token_char (*p)) p++;
+    if (p == name || p == eol || *p != ':')
+      return R_HTTP_DECODE_ERROR;
+    while (++p < eol) {
+      if (*p == '\r' || *p == '\n' || *p == 0)
+        return R_HTTP_DECODE_ERROR;
+    }
+    p = eol + 2;
+  }
+}
+
+static RHttpError
+r_http_request_parse (rconstpointer data, rsize size,
+    RHttpMethod * method, RStrChunk * target,
+    rsize * hdroff, rsize * hdrsize)
+{
+  const rchar * p = data, * end, * eol;
+  rssize idx;
+  RHttpError ret;
+
+  if ((idx = r_str_idx_of_str (p, size, "\r\n\r\n", 4)) < 0)
+    return R_HTTP_BUF_TOO_SMALL;
+  end = p + idx + 4;
+
+  /* Old HTTP/1.0 implementations may inject CRLF */
+  if (idx > 0 && p[0] == '\r' && p[1] == '\n')
+    p += 2;
+
+  /* Support the request line with either CRLF or only LF */
+  if ((idx = r_str_idx_of_c (p, (rsize) (end - p), '\n')) < 0)
+    return R_HTTP_DECODE_ERROR;
+  eol = p + idx;
+  *hdroff = RPOINTER_TO_SIZE (eol + 1) - RPOINTER_TO_SIZE (data);
+  *hdrsize = (rsize) (end - (eol + 1));
+  if (eol > p && eol[-1] == '\r')
+    eol--;
+
+  if ((ret = r_http_request_line_parse (p, eol, method, target)) == R_HTTP_OK)
+    ret = r_http_request_fields_check ((const rchar *) data + *hdroff, end);
+
+  return ret;
 }
 
 RHttpRequest *
@@ -860,29 +922,30 @@ r_http_request_new_from_buffer (RBuffer * buf, RHttpError * err,
 
   if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
     RHttpMethod method;
-    RStrChunk strrequest, strver;
+    RStrChunk target;
     rsize hdroff, hdrsize, hostsize;
     const rchar * host;
+    RUri * uri;
 
     if ((res = r_http_request_parse (info.data, info.size,
-          &method, &strrequest, &strver, &hdroff, &hdrsize)) == R_HTTP_OK) {
+          &method, &target, &hdroff, &hdrsize)) == R_HTTP_OK) {
       if ((host = r_http_get_header (info.data + hdroff, hdrsize,
-              R_STR_WITH_SIZE_ARGS ("Host"), &hostsize)) != NULL) {
-        if ((ret = r_mem_new (RHttpRequest)) != NULL) {
-          r_http_msg_init ((RHttpMsg *)ret, (RDestroyNotify)r_http_request_free,
-              r_buffer_view (buf, 0, hdroff),
-              r_buffer_view (buf, hdroff, hdrsize),
-              NULL);
-          ret->method = method;
-          ret->uri = r_uri_new_http_sized (host, hostsize,
-              strrequest.str, strrequest.size);
-          if (remainder != NULL)
-            *remainder = r_buffer_view (buf, hdroff + hdrsize, -1);
-        } else {
-          res = R_HTTP_OOM;
-        }
-      } else {
+              R_STR_WITH_SIZE_ARGS ("Host"), &hostsize)) == NULL || hostsize == 0) {
         res = R_HTTP_MISSING_HOST;
+      } else if ((uri = r_uri_new_http_sized (host, hostsize, target.str, target.size)) == NULL) {
+        res = R_HTTP_INVALID_URI;
+      } else if ((ret = r_mem_new (RHttpRequest)) != NULL) {
+        r_http_msg_init ((RHttpMsg *)ret, (RDestroyNotify)r_http_request_free,
+            r_buffer_view (buf, 0, hdroff),
+            r_buffer_view (buf, hdroff, hdrsize),
+            NULL);
+        ret->method = method;
+        ret->uri = uri;
+        if (remainder != NULL)
+          *remainder = r_buffer_view (buf, hdroff + hdrsize, -1);
+      } else {
+        r_uri_unref (uri);
+        res = R_HTTP_OOM;
       }
     } else if (res == R_HTTP_BUF_TOO_SMALL) {
       if (remainder != NULL)
