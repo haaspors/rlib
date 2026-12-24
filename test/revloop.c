@@ -317,6 +317,122 @@ RTEST (revloop, callback_later_cancel, RTEST_FAST)
 }
 RTEST_END;
 
+typedef struct {
+  REvLoop * loop;
+  RThread * thread;
+  rsize count;
+} RTestLoopTimers;
+
+static void
+r_test_loop_timer_cb (rpointer data, REvLoop * loop)
+{
+  RTestLoopTimers * t = data;
+
+  r_assert_cmpptr (loop, ==, t->loop);
+  r_assert_cmpptr (r_ev_loop_current (), ==, t->loop);
+  r_assert_cmpptr (r_thread_current (), ==, t->thread);
+  t->count++;
+}
+
+/* A loop neither runs the timers of another one nor waits for them. */
+RTEST (revloop, timers_of_other_loop, RTEST_FAST)
+{
+  RTestLoopTimers a = { NULL, r_thread_current (), 0 }, b = { NULL, r_thread_current (), 0 };
+
+  r_assert_cmpptr ((a.loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((b.loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr (r_ev_loop_get_clock (a.loop), !=, r_ev_loop_get_clock (b.loop));
+
+  r_assert (r_ev_loop_add_callback_at (a.loop, NULL, 0, r_test_loop_timer_cb, &a, NULL));
+  r_assert (r_ev_loop_add_callback_later (a.loop, NULL, R_SECOND * 3600,
+        r_test_loop_timer_cb, &a, NULL));
+  r_assert (r_ev_loop_add_callback_at (b.loop, NULL, 0, r_test_loop_timer_cb, &b, NULL));
+
+  r_assert_cmpuint (r_ev_loop_run (b.loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (a.count, ==, 0);
+  r_assert_cmpuint (b.count, ==, 1);
+  r_assert_cmpuint (r_ev_loop_run (a.loop, R_EV_LOOP_RUN_NOWAIT), ==, 1);
+  r_assert_cmpuint (a.count, ==, 1);
+  r_assert_cmpuint (b.count, ==, 1);
+
+  r_ev_loop_unref (b.loop);
+  r_ev_loop_unref (a.loop);
+}
+RTEST_END;
+
+static void
+r_test_loop_timer_notify (rpointer data)
+{
+  (*(rsize *) data)++;
+}
+
+/* What is left goes with the loop. */
+RTEST (revloop, unref_with_timers, RTEST_FAST)
+{
+  REvLoop * loop;
+  RClock * clock;
+  rsize count = 0, notified = 0;
+
+  /* What others keep in the system clock has nothing to do with it. */
+  r_assert_cmpptr ((clock = r_system_clock_get ()), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert (r_ev_loop_add_callback_at (loop, NULL, 0, increment_rsize, &count, NULL));
+  r_assert (r_ev_loop_add_callback_later (loop, NULL, R_SECOND * 3600,
+        increment_rsize, &notified, r_test_loop_timer_notify));
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT), ==, 1);
+  r_assert_cmpuint (count, ==, 1);
+  r_assert_cmpuint (notified, ==, 0);
+  r_ev_loop_unref (loop);
+  r_assert_cmpuint (notified, ==, 1);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
+#define R_TEST_LOOP_THREADS     4
+#define R_TEST_LOOP_ROUNDS      50
+#define R_TEST_LOOP_TIMERS      8
+
+static rpointer
+r_test_loop_timers_thread (rpointer data)
+{
+  RTestLoopTimers * t = data;
+  RClockEntry * entry;
+  rsize i, j;
+
+  t->thread = r_thread_current ();
+  r_assert_cmpptr ((t->loop = r_ev_loop_new ()), !=, NULL);
+  for (i = 0; i < R_TEST_LOOP_ROUNDS; i++) {
+    for (j = 0; j < R_TEST_LOOP_TIMERS; j++) {
+      r_assert (r_ev_loop_add_callback_later (t->loop, NULL, (j % 3) * R_USECOND,
+            r_test_loop_timer_cb, t, NULL));
+      r_assert (r_ev_loop_add_callback_later (t->loop, &entry, R_SECOND * 3600,
+            r_test_loop_timer_cb, t, NULL));
+      r_assert (r_ev_loop_cancel_timer (t->loop, entry));
+    }
+    r_assert_cmpuint (r_ev_loop_run (t->loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  }
+  r_ev_loop_unref (t->loop);
+
+  return NULL;
+}
+
+RTEST (revloop, timers_in_threads, RTEST_FAST)
+{
+  RTestLoopTimers t[R_TEST_LOOP_THREADS];
+  RThread * threads[R_TEST_LOOP_THREADS];
+  rsize i;
+
+  r_memclear (t, sizeof (t));
+  for (i = 0; i < R_N_ELEMENTS (threads); i++)
+    r_assert_cmpptr ((threads[i] = r_thread_new (NULL, r_test_loop_timers_thread, &t[i])), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (threads); i++) {
+    r_thread_join (threads[i]);
+    r_thread_unref (threads[i]);
+    r_assert_cmpuint (t[i].count, ==, R_TEST_LOOP_ROUNDS * R_TEST_LOOP_TIMERS);
+  }
+}
+RTEST_END;
+
 static void
 register_thread_task (rpointer data, RTaskQueue * queue, RTask * task)
 {

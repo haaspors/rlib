@@ -2075,13 +2075,11 @@ r_test_http_tls_server_run (rpointer data)
   return NULL;
 }
 
-/* A blocking client has a loop of its own, that nobody else can run. Loops with the
- * system clock share its timers, so the one in the other thread gets another clock. */
+/* A blocking client has a loop of its own, that nobody else can run. */
 RTEST (rhttpclientsync, https_close_notify, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestHttpTLSServer s;
   REvLoop * loop;
-  RClock * clock;
   RThread * thread;
   RHttpClientSync * sync;
   RHttpClientResult result;
@@ -2089,8 +2087,7 @@ RTEST (rhttpclientsync, https_close_notify, RTEST_FAST | RTEST_SYSTEM)
   RHttpResponse * res;
   RSocketAddress * addr;
 
-  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
-  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
   addr = r_test_http_tls_server_start (&s, loop, R_TEST_HTTP_RESPONSE ("keep-alive"), FALSE);
   r_assert_cmpptr ((thread = r_thread_new (NULL, r_test_http_tls_server_run, &s)), !=, NULL);
 
@@ -2109,7 +2106,6 @@ RTEST (rhttpclientsync, https_close_notify, RTEST_FAST | RTEST_SYSTEM)
   r_assert (s.closed);
 
   r_ev_loop_unref (loop);
-  r_clock_unref (clock);
 }
 RTEST_END;
 

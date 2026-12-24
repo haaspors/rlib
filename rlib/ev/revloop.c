@@ -164,6 +164,7 @@ r_ev_loop_free (REvLoop * loop)
   r_free (loop);
 }
 
+/* Takes the reference to @clock. */
 static void
 r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
 {
@@ -176,7 +177,7 @@ r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
   r_queue_init (&loop->active);
   r_queue_init (&loop->chg);
 
-  loop->clock = clock != NULL ? r_clock_ref (clock) : r_system_clock_get ();
+  loop->clock = clock;
   loop->ts = r_clock_get_time (loop->clock);
 
   loop->tq = tq != NULL ? r_task_queue_ref (tq) :
@@ -228,12 +229,18 @@ r_ev_loop_new_full (RClock * clock, RTaskQueue * tq)
 {
   REvLoop * loop;
 
+  /* The timers are in the clock, so that loops in different threads can't share one. */
+  if ((clock = clock != NULL ? r_clock_ref (clock) : r_system_clock_new ()) == NULL)
+    return NULL;
+
   if ((loop = r_mem_new (REvLoop)) != NULL) {
     REvLoop * prev = NULL;
     r_ref_init (loop, r_ev_loop_free);
     r_ev_loop_setup (loop, clock, tq);
 
     r_atomic_ptr_cmp_xchg_strong (&g__r_ev_loop_default, &prev, loop);
+  } else {
+    r_clock_unref (clock);
   }
 
   return loop;
