@@ -27,6 +27,10 @@
 #include <rlib/rmem.h>
 #include <rlib/rpoll.h>
 
+#ifdef HAVE_SYS_IOCTL_H
+#include <sys/ioctl.h>
+#endif
+
 #define R_LOG_CAT_DEFAULT &revlogcat
 
 typedef struct {
@@ -50,6 +54,19 @@ r_ev_tcp_send_ctx_free (rpointer data)
   REvTCPSendCtx * ctx = data;
   r_ev_tcp_send_ctx_clear (ctx);
   r_free (ctx);
+}
+
+/* How much of a buffer of @size to send next. Windows may take one of any size in one go,
+ * or say nothing about it until all of it is sent, and then a peer that takes none of it
+ * can't be told from one that does. */
+static inline rsize
+r_ev_tcp_send_ctx_next (const REvTCPSendCtx * ctx, rsize size)
+{
+#ifdef R_OS_WIN32
+  return MIN (size - ctx->sent, 256 * 1024);
+#else
+  return size - ctx->sent;
+#endif
 }
 
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
@@ -89,6 +106,7 @@ struct REvTCP {
 
   RQueue qsend;
   rboolean send_failed;        /* what is queued can never go out */
+  ruint64 written;             /* bytes the system took */
 
   /* Graceful close (r_ev_tcp_close): set while the send queue is draining
    * before the half-close. Once qsend empties (or a send fails) the write
@@ -527,6 +545,7 @@ r_ev_tcp_iocp_send_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   err = r_ev_tcp_iocp_result (evtcp, op, &sent);
   r_buffer_unmap (ctx->buf, &evtcp->iocp_send_map);
   ctx->sent += sent;
+  evtcp->written += sent;
   if (err == 0 && sent == 0 && ctx->sent < size)
     err = WSAECONNABORTED;
 
@@ -573,7 +592,7 @@ r_ev_tcp_iocp_post_send (REvTCP * evtcp)
 
   r_ev_iocp_op_init (&evtcp->iocp_send, r_ev_tcp_iocp_send_complete, evtcp);
   evtcp->iocp_send.wbuf.buf = (CHAR *) evtcp->iocp_send_map.data + ctx->sent;
-  evtcp->iocp_send.wbuf.len = r_ev_iocp_wsabuf_len (evtcp->iocp_send_map.size - ctx->sent);
+  evtcp->iocp_send.wbuf.len = (ULONG) r_ev_tcp_send_ctx_next (ctx, evtcp->iocp_send_map.size);
   evtcp->iocp_send_ctx = ctx;
   r_ev_tcp_ref (evtcp);
   r_ev_loop_iocp_submit (evtcp->evio.loop);
@@ -1285,10 +1304,11 @@ r_ev_tcp_send_rest (REvTCP * evtcp, REvTCPSendCtx * ctx)
   RSocketStatus ret;
   RBuffer * rest;
   rsize size = r_buffer_get_size (ctx->buf), sent = 0;
+  rsize next = r_ev_tcp_send_ctx_next (ctx, size);
 
-  if (ctx->sent == 0)
+  if (next == size)
     rest = r_buffer_ref (ctx->buf);
-  else if ((rest = r_buffer_view (ctx->buf, ctx->sent, -1)) == NULL)
+  else if ((rest = r_buffer_view (ctx->buf, ctx->sent, (rssize) next)) == NULL)
     return R_SOCKET_OOM;
 
   ret = r_socket_send_message (evtcp->socket, NULL, rest, &sent);
@@ -1297,6 +1317,7 @@ r_ev_tcp_send_rest (REvTCP * evtcp, REvTCPSendCtx * ctx)
     if (R_UNLIKELY (sent == 0 && ctx->sent < size))
       return R_SOCKET_ERROR;
     ctx->sent += sent;
+    evtcp->written += sent;
   }
   return ret;
 }
@@ -1474,6 +1495,23 @@ r_ev_tcp_has_input (REvTCP * evtcp)
   p.events = R_IO_IN;
   p.revents = 0;
   return r_poll (&p, 1, 0) != 0;
+}
+
+ruint64
+r_ev_tcp_get_taken (REvTCP * evtcp)
+{
+  int held = 0;
+
+#if defined (SO_NWRITE)
+  socklen_t len = sizeof (held);
+  if (getsockopt (evtcp->evio.handle, SOL_SOCKET, SO_NWRITE, &held, &len) != 0)
+    held = 0;
+#elif defined (HAVE_SYS_IOCTL_H) && defined (TIOCOUTQ)
+  if (ioctl (evtcp->evio.handle, TIOCOUTQ, &held) != 0)
+    held = 0;
+#endif
+
+  return evtcp->written - (ruint64) held;
 }
 
 void
