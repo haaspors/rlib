@@ -87,16 +87,17 @@ RTEST (revudp, bind_recv, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-/* A datagram that arrives just before recv_stop must not be delivered after it,
- * and a restart right after a stop must keep receiving. */
+/* A datagram that arrives just before recv_stop must not be delivered after it but
+ * wait for the next start, and a restart right after a stop must keep receiving. */
 RTEST (revudp, recv_stop_with_data_pending, RTEST_FAST | RTEST_SYSTEM)
 {
   REvLoop * loop;
   RClock * clock;
-  RSocketAddress * addr;
+  RSocketAddress * addr, * sender;
   REvUDP * evudp;
   REvUDPTestRecvCtx stopped, restarted;
   RSocket * sendsock;
+  RList * it;
   rsize sent;
 
   r_memclear (&stopped, sizeof (REvUDPTestRecvCtx));
@@ -114,6 +115,11 @@ RTEST (revudp, recv_stop_with_data_pending, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpptr ((sendsock = r_socket_new (R_SOCKET_FAMILY_IPV4,
           R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
 
+  r_assert_cmpptr ((sender = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (sendsock, sender, FALSE), ==, R_SOCKET_OK);
+  r_socket_address_unref (sender);
+  r_assert_cmpptr ((sender = r_socket_get_local_address (sendsock)), !=, NULL);
+
   r_assert (r_ev_udp_recv_start (evudp, NULL, buffer_recv, &stopped, NULL));
   r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
   r_assert_cmpint (r_socket_send_to (sendsock, addr, (const ruint8 *)"foo", 3, &sent), ==, R_SOCKET_OK);
@@ -126,10 +132,14 @@ RTEST (revudp, recv_stop_with_data_pending, RTEST_FAST | RTEST_SYSTEM)
   r_assert (r_ev_udp_recv_stop (evudp));
   r_assert (r_ev_udp_recv_start (evudp, NULL, buffer_recv, &restarted, NULL));
   r_assert_cmpint (r_socket_send_to (sendsock, addr, (const ruint8 *)"quux", 4, &sent), ==, R_SOCKET_OK);
-  while (restarted.buffers == NULL ||
-      r_buffer_get_size (r_list_last (restarted.buffers)->data) != 4)
+  while (r_list_len (restarted.buffers) < 2)
     r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
   r_assert_cmpptr (stopped.buffers, ==, NULL);
+  r_assert_cmpbufmem (restarted.buffers->data, 0, -1, ==, "foo", 3);
+  r_assert_cmpbufmem (restarted.buffers->next->data, 0, -1, ==, "quux", 4);
+  for (it = restarted.addrs; it != NULL; it = it->next)
+    r_assert (r_socket_address_is_equal (it->data, sender));
+  r_socket_address_unref (sender);
   r_assert (r_ev_udp_recv_stop (evudp));
 
   r_list_destroy_full (restarted.buffers, r_buffer_unref);
