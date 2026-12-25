@@ -155,12 +155,18 @@ RCryptoResult
 r_crypto_key_verify (const RCryptoKey * key, RMsgDigestType mdtype,
     rconstpointer hash, rsize hashsize, rconstpointer sig, rsize sigsize)
 {
+  const ruint failures = r_mem_failures ();
+  RCryptoResult ret;
+
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (hash == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (sig == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->verify == NULL)) return R_CRYPTO_NOT_AVAILABLE;
 
-  return key->algo->verify (key, mdtype, hash, hashsize, sig, sigsize);
+  ret = key->algo->verify (key, mdtype, hash, hashsize, sig, sigsize);
+  if (ret != R_CRYPTO_OK && r_mem_failures () != failures)
+    ret = R_CRYPTO_ERROR;
+  return ret;
 }
 
 RCryptoResult

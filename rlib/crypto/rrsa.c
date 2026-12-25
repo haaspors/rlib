@@ -692,8 +692,9 @@ r_rsa_raw_encrypt_internal (const RRsaPubKey * key,
   return R_RSA_KEY_OPS (&key->key)->public_op (key->key.state, data, out, size);
 }
 
+/* @failures is what r_mem_failures told before. */
 static RCryptoResult
-r_rsa_verify_result (RCryptoResult ret)
+r_rsa_verify_result (RCryptoResult ret, ruint failures)
 {
   switch (ret) {
     case R_CRYPTO_OK:
@@ -701,7 +702,7 @@ r_rsa_verify_result (RCryptoResult ret)
     case R_CRYPTO_ERROR:
       return ret;
     default:
-      return R_CRYPTO_VERIFY_FAILED;
+      return r_mem_failures () == failures ? R_CRYPTO_VERIFY_FAILED : R_CRYPTO_ERROR;
   }
 }
 
@@ -711,11 +712,12 @@ static RCryptoResult
 r_rsa_pkcs1v1_5_recover (const RCryptoKey * key, rconstpointer sig,
     rsize sigsize, ruint8 * t, rsize * tsize)
 {
+  const ruint failures = r_mem_failures ();
   RCryptoResult ret;
 
   if ((ret = r_rsa_check_representative ((const RRsaPubKey *)key, sig, sigsize)) == R_CRYPTO_OK)
     ret = R_RSA_KEY_OPS (key)->pkcs1_recover (key->state, sig, sigsize, t, tsize);
-  return r_rsa_verify_result (ret);
+  return r_rsa_verify_result (ret, failures);
 }
 
 RCryptoResult
@@ -1290,7 +1292,7 @@ r_rsa_pkcs1v1_5_verify_msg (const RCryptoKey * key,
 
       r_asn1_bin_decoder_unref (dec);
     } else {
-      ret = R_CRYPTO_VERIFY_FAILED;
+      ret = R_CRYPTO_ERROR;
     }
   }
 
@@ -1337,7 +1339,7 @@ r_rsa_pkcs1v1_5_verify_msg_with_hash (const RCryptoKey * key,
       }
       r_asn1_bin_decoder_unref (dec);
     } else {
-      ret = R_CRYPTO_VERIFY_FAILED;
+      ret = R_CRYPTO_ERROR;
     }
   }
 
@@ -1447,6 +1449,7 @@ r_rsa_pss_verify_hash_full (const RCryptoKey * key,
     RMsgDigestType mdtype, RMsgDigestType mgf1, rsize saltlen,
     rconstpointer hash, rsize hashsize, rconstpointer sig, rsize sigsize)
 {
+  const ruint failures = r_mem_failures ();
   RRsaPssParams pss = { mdtype, mgf1, saltlen };
   RCryptoResult ret;
   rsize k, hlen;
@@ -1471,7 +1474,7 @@ r_rsa_pss_verify_hash_full (const RCryptoKey * key,
 
   if ((ret = r_rsa_check_representative ((const RRsaPubKey *) key, sig, k)) == R_CRYPTO_OK)
     ret = R_RSA_KEY_OPS (key)->pss_verify (key->state, &pss, hash, hlen, sig, k);
-  return r_rsa_verify_result (ret);
+  return r_rsa_verify_result (ret, failures);
 }
 
 void

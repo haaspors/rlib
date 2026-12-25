@@ -2485,7 +2485,7 @@ RTEST_LOOP (rrsa, sign_verify_out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test
     r_test_oom_arm (n);
     ret = r_rsa_pkcs1v1_5_verify_hash (key, hash, sizeof (hash), sig, size);
     failed += r_test_oom_disarm ();
-    if (failed == 0)
+    if (failed == 0 || ret != R_CRYPTO_ERROR)
       r_assert_cmpint (ret, ==, R_CRYPTO_OK);
     n += 1 + n / 16;
   } while (failed > 0);
