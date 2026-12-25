@@ -48,8 +48,8 @@ RTEST (rpeparser, oversize_lfanew, RTEST_FAST)
   ruint8 evil[sizeof (RPeDosHdr)] = { 0 };
   RPeDosHdr * dos = (RPeDosHdr *)evil;
 
-  dos->magic = R_PE_DOS_MAGIC;
-  dos->lfanew = 0xFFFFFFFF;
+  dos->magic = RUINT16_TO_LE (R_PE_DOS_MAGIC);
+  dos->lfanew = RUINT32_TO_LE (0xFFFFFFFF);
 
   r_assert_cmpptr (r_pe_parser_new_from_mem (evil, sizeof (evil)), ==, NULL);
 }
@@ -128,6 +128,80 @@ RTEST (rpeparser, pe32plus_from_mem, RTEST_FAST)
 
   r_assert_cmphex (r_pe_parser_get_pe32_magic (parser), ==, R_PE_PE32PLUS_MAGIC);
   r_pe_parser_unref (parser);
+}
+RTEST_END;
+
+/* An image without sections, where all bytes of the optional header differ from the next. */
+static RPeParser *
+r_test_pe_parser_new (ruint8 * mem, rsize size, ruint16 magic, rsize nentries)
+{
+  const rsize off = sizeof (RPeDosHdr);
+  rsize i;
+
+  r_memclear (mem, off + sizeof (RPeImageHdr));
+  for (i = off + sizeof (RPeImageHdr); i < size; i++)
+    mem[i] = (ruint8)i;
+  r_store_le16 (mem, R_PE_DOS_MAGIC);
+  r_store_le32 (&mem[offsetof (RPeDosHdr, lfanew)], (ruint32)off);
+  r_store_le32 (&mem[off], R_PE_IMAGE_MAGIC);
+  r_store_le16 (&mem[off + sizeof (RPeImageHdr)], magic);
+  r_store_le32 (&mem[off + nentries], 16);
+
+  return r_pe_parser_new_from_mem (mem, size);
+}
+
+RTEST (rpeparser, optional_hdr_fields, RTEST_FAST)
+{
+  const rsize off = sizeof (RPeDosHdr);
+  RPeParser * parser;
+
+  {
+    ruint8 mem[sizeof (RPeDosHdr) + sizeof (RPe32ImageHdr)];
+    const RPe32ImageHdr * hdr;
+
+    r_assert_cmpptr ((parser = r_test_pe_parser_new (mem, sizeof (mem), R_PE_PE32_MAGIC,
+            offsetof (RPe32ImageHdr, winopt.number_rva_and_sizes))), !=, NULL);
+    r_assert_cmpptr ((hdr = r_pe_parser_get_pe32_image_hdr (parser)), !=, NULL);
+    r_assert_cmphex (hdr->opt.size_code, ==, r_load_le32 (&mem[off + offsetof (RPe32ImageHdr, opt.size_code)]));
+    r_assert_cmphex (hdr->opt.addr_entrypoint, ==, r_load_le32 (&mem[off + offsetof (RPe32ImageHdr, opt.addr_entrypoint)]));
+    r_assert_cmphex (hdr->winopt.image_base, ==, r_load_le32 (&mem[off + offsetof (RPe32ImageHdr, winopt.image_base)]));
+    r_assert_cmphex (hdr->winopt.file_alignment, ==, r_load_le32 (&mem[off + offsetof (RPe32ImageHdr, winopt.file_alignment)]));
+    r_assert_cmphex (hdr->winopt.major_os_ver, ==, r_load_le16 (&mem[off + offsetof (RPe32ImageHdr, winopt.major_os_ver)]));
+    r_assert_cmphex (hdr->winopt.minor_subsystem_ver, ==, r_load_le16 (&mem[off + offsetof (RPe32ImageHdr, winopt.minor_subsystem_ver)]));
+    r_assert_cmphex (hdr->winopt.size_image, ==, r_load_le32 (&mem[off + offsetof (RPe32ImageHdr, winopt.size_image)]));
+    r_assert_cmphex (hdr->winopt.checksum, ==, r_load_le32 (&mem[off + offsetof (RPe32ImageHdr, winopt.checksum)]));
+    r_assert_cmphex (hdr->winopt.subsystem, ==, r_load_le16 (&mem[off + offsetof (RPe32ImageHdr, winopt.subsystem)]));
+    r_assert_cmphex (hdr->winopt.dll_characteristics, ==, r_load_le16 (&mem[off + offsetof (RPe32ImageHdr, winopt.dll_characteristics)]));
+    r_assert_cmphex (hdr->winopt.size_stack_reserve, ==, r_load_le32 (&mem[off + offsetof (RPe32ImageHdr, winopt.size_stack_reserve)]));
+    r_assert_cmphex (hdr->winopt.loader_flags, ==, r_load_le32 (&mem[off + offsetof (RPe32ImageHdr, winopt.loader_flags)]));
+    r_assert_cmphex (hdr->datadir[R_PE_DATA_DIR_EXPORT].vmaddr, ==, r_load_le32 (&mem[off + offsetof (RPe32ImageHdr, datadir[R_PE_DATA_DIR_EXPORT].vmaddr)]));
+    r_assert_cmphex (hdr->datadir[R_PE_DATA_DIR_CERT].size, ==, r_load_le32 (&mem[off + offsetof (RPe32ImageHdr, datadir[R_PE_DATA_DIR_CERT].size)]));
+    r_pe_parser_unref (parser);
+  }
+  {
+    ruint8 mem[sizeof (RPeDosHdr) + sizeof (RPe32PlusImageHdr)];
+    const RPe32PlusImageHdr * hdr;
+
+    r_assert_cmpptr ((parser = r_test_pe_parser_new (mem, sizeof (mem), R_PE_PE32PLUS_MAGIC,
+            offsetof (RPe32PlusImageHdr, winopt.number_rva_and_sizes))), !=, NULL);
+    r_assert_cmpptr ((hdr = r_pe_parser_get_pe32p_image_hdr (parser)), !=, NULL);
+    r_assert_cmphex (hdr->opt.size_code, ==, r_load_le32 (&mem[off + offsetof (RPe32PlusImageHdr, opt.size_code)]));
+    r_assert_cmphex (hdr->opt.addr_entrypoint, ==, r_load_le32 (&mem[off + offsetof (RPe32PlusImageHdr, opt.addr_entrypoint)]));
+    r_assert_cmphex (hdr->winopt.image_base, ==, r_load_le64 (&mem[off + offsetof (RPe32PlusImageHdr, winopt.image_base)]));
+    r_assert_cmphex (hdr->winopt.file_alignment, ==, r_load_le32 (&mem[off + offsetof (RPe32PlusImageHdr, winopt.file_alignment)]));
+    r_assert_cmphex (hdr->winopt.major_os_ver, ==, r_load_le16 (&mem[off + offsetof (RPe32PlusImageHdr, winopt.major_os_ver)]));
+    r_assert_cmphex (hdr->winopt.minor_subsystem_ver, ==, r_load_le16 (&mem[off + offsetof (RPe32PlusImageHdr, winopt.minor_subsystem_ver)]));
+    r_assert_cmphex (hdr->winopt.size_image, ==, r_load_le32 (&mem[off + offsetof (RPe32PlusImageHdr, winopt.size_image)]));
+    r_assert_cmphex (hdr->winopt.checksum, ==, r_load_le32 (&mem[off + offsetof (RPe32PlusImageHdr, winopt.checksum)]));
+    r_assert_cmphex (hdr->winopt.subsystem, ==, r_load_le16 (&mem[off + offsetof (RPe32PlusImageHdr, winopt.subsystem)]));
+    r_assert_cmphex (hdr->winopt.dll_characteristics, ==, r_load_le16 (&mem[off + offsetof (RPe32PlusImageHdr, winopt.dll_characteristics)]));
+    r_assert_cmphex (hdr->winopt.size_stack_reserve, ==, r_load_le64 (&mem[off + offsetof (RPe32PlusImageHdr, winopt.size_stack_reserve)]));
+    r_assert_cmphex (hdr->winopt.size_heap_commit, ==, r_load_le64 (&mem[off + offsetof (RPe32PlusImageHdr, winopt.size_heap_commit)]));
+    r_assert_cmphex (hdr->winopt.loader_flags, ==, r_load_le32 (&mem[off + offsetof (RPe32PlusImageHdr, winopt.loader_flags)]));
+    r_assert_cmphex (hdr->datadir[R_PE_DATA_DIR_EXPORT].vmaddr, ==, r_load_le32 (&mem[off + offsetof (RPe32PlusImageHdr, datadir[R_PE_DATA_DIR_EXPORT].vmaddr)]));
+    r_assert_cmphex (hdr->datadir[R_PE_DATA_DIR_CERT].size, ==, r_load_le32 (&mem[off + offsetof (RPe32PlusImageHdr, datadir[R_PE_DATA_DIR_CERT].size)]));
+    r_pe_parser_unref (parser);
+  }
 }
 RTEST_END;
 

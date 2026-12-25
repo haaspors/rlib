@@ -34,7 +34,81 @@ struct RPeParser {
   rsize imgsize;  /* from imghdr to the end */
   RPeSectionHdr * sectbl;
   rpointer rawdata;
+  rpointer copy;  /* what imghdr and sectbl point into when it isn't mem */
 };
+
+/* Numbers that follow each other, as { bytes in each, how many }. One byte is for
+ * what has no byte order. */
+typedef struct {
+  ruint8 width;
+  ruint8 count;
+} RPeFields;
+
+static const RPeFields r_pe_image_fields[] = {
+  { 4, 1 }, { 2, 2 }, { 4, 3 }, { 2, 2 },               /* RPeImageHdr */
+  { 2, 1 }, { 1, 2 }, { 4, 5 },                         /* RPeOptHdr */
+};
+static const RPeFields r_pe_winopt32_fields[] = {
+  { 4, 4 }, { 2, 6 }, { 4, 4 }, { 2, 2 }, { 4, 6 },     /* RPe32WinOptHdr */
+  { 4, 2 * 16 },                                        /* RPeDataDirectory */
+};
+static const RPeFields r_pe_winopt64_fields[] = {
+  { 8, 1 }, { 4, 2 }, { 2, 6 }, { 4, 4 }, { 2, 2 }, { 8, 4 }, { 4, 2 }, /* RPe32PlusWinOptHdr */
+  { 4, 2 * 16 },                                        /* RPeDataDirectory */
+};
+static const RPeFields r_pe_section_fields[] = {
+  { 1, 8 }, { 4, 6 }, { 2, 2 }, { 4, 1 },               /* RPeSectionHdr */
+};
+
+static void
+r_pe_swap (rpointer mem, const RPeFields * fields, rsize count)
+{
+  ruint8 * ptr = mem;
+  rsize i, j;
+
+  for (i = 0; i < count; i++) {
+    for (j = 0; j < fields[i].count; j++, ptr += fields[i].width) {
+      switch (fields[i].width) {
+        case 2: r_store_be16 (ptr, r_load_le16 (ptr)); break;
+        case 4: r_store_be32 (ptr, r_load_le32 (ptr)); break;
+        case 8: r_store_be64 (ptr, r_load_le64 (ptr)); break;
+      }
+    }
+  }
+}
+
+/* Let imghdr and sectbl point to copies in the byte order of a big-endian host.
+ * One after the other, as they may overlap in the file. */
+static rboolean
+r_pe_parser_swap_headers (RPeParser * parser, rsize nsect)
+{
+  const rsize total = sizeof (RPe32PlusImageHdr) + nsect * sizeof (RPeSectionHdr);
+  rsize i;
+
+  if (R_UNLIKELY ((parser->copy = r_malloc0 (total)) == NULL))
+    return FALSE;
+
+  r_memcpy (parser->copy, parser->imghdr, MIN (parser->imgsize, sizeof (RPe32PlusImageHdr)));
+  parser->imghdr = parser->copy;
+  r_pe_swap (parser->imghdr, r_pe_image_fields, R_N_ELEMENTS (r_pe_image_fields));
+  switch (r_pe_parser_get_pe32_magic (parser)) {
+    case R_PE_PE32_MAGIC:
+      r_pe_swap (&((RPe32ImageHdr *)parser->copy)->winopt,
+          r_pe_winopt32_fields, R_N_ELEMENTS (r_pe_winopt32_fields));
+      break;
+    case R_PE_PE32PLUS_MAGIC:
+      r_pe_swap (&((RPe32PlusImageHdr *)parser->copy)->winopt,
+          r_pe_winopt64_fields, R_N_ELEMENTS (r_pe_winopt64_fields));
+      break;
+  }
+
+  r_memcpy ((ruint8 *)parser->copy + sizeof (RPe32PlusImageHdr), parser->sectbl, nsect * sizeof (RPeSectionHdr));
+  parser->sectbl = (RPeSectionHdr *)((ruint8 *)parser->copy + sizeof (RPe32PlusImageHdr));
+  for (i = 0; i < nsect; i++)
+    r_pe_swap (&parser->sectbl[i], r_pe_section_fields, R_N_ELEMENTS (r_pe_section_fields));
+
+  return TRUE;
+}
 
 static RPeParser *
 r_pe_parser_new_from_mem_file (RMemFile * file)
@@ -88,6 +162,7 @@ r_pe_parser_free (RPeParser * parser)
 {
   if (parser->file != NULL)
     r_mem_file_unref (parser->file);
+  r_free (parser->copy);
   r_free (parser);
 }
 
@@ -97,24 +172,26 @@ r_pe_parser_new_from_mem (rpointer mem, rsize size)
   RPeParser * ret = NULL;
   RPeImageHdr * hdr;
   const RPeDosHdr * dos;
-  rsize sectbl_off, rawdata_off;
+  rsize sectbl_off, rawdata_off, lfanew, nsect;
 
   if (R_UNLIKELY (mem == NULL || size < sizeof (RPeDosHdr)))
     return NULL;
 
   /* Pre-validate dos->lfanew before r_pe_image_from_dos_header dereferences it. */
   dos = mem;
-  if (dos->magic != R_PE_DOS_MAGIC ||
-      dos->lfanew > size ||
-      size - dos->lfanew < sizeof (RPeImageHdr))
+  lfanew = RUINT32_FROM_LE (dos->lfanew);
+  if (RUINT16_FROM_LE (dos->magic) != R_PE_DOS_MAGIC ||
+      lfanew > size ||
+      size - lfanew < sizeof (RPeImageHdr))
     return NULL;
 
   if ((hdr = r_pe_image_from_dos_header (mem)) != NULL) {
-    sectbl_off = (rsize)dos->lfanew + sizeof (RPeImageHdr) + hdr->coff.size_opthdr;
+    nsect = RUINT16_FROM_LE (hdr->coff.nsect);
+    sectbl_off = lfanew + sizeof (RPeImageHdr) + RUINT16_FROM_LE (hdr->coff.size_opthdr);
     if (sectbl_off > size ||
-        (size - sectbl_off) / sizeof (RPeSectionHdr) < hdr->coff.nsect)
+        (size - sectbl_off) / sizeof (RPeSectionHdr) < nsect)
       return NULL;
-    rawdata_off = sectbl_off + (rsize)hdr->coff.nsect * sizeof (RPeSectionHdr);
+    rawdata_off = sectbl_off + nsect * sizeof (RPeSectionHdr);
 
     if (R_LIKELY (ret = r_mem_new (RPeParser))) {
       r_ref_init (ret, r_pe_parser_free);
@@ -122,9 +199,15 @@ r_pe_parser_new_from_mem (rpointer mem, rsize size)
       ret->mem = mem;
       ret->size = size;
       ret->imghdr = hdr;
-      ret->imgsize = size - dos->lfanew;
+      ret->imgsize = size - lfanew;
       ret->sectbl = (RPeSectionHdr *)((ruint8 *)mem + sectbl_off);
       ret->rawdata = (ruint8 *)mem + rawdata_off;
+      ret->copy = NULL;
+
+      if (R_BYTE_ORDER == R_BIG_ENDIAN && !r_pe_parser_swap_headers (ret, nsect)) {
+        r_pe_parser_unref (ret);
+        return NULL;
+      }
     }
   }
 
