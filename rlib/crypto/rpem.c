@@ -50,6 +50,7 @@
 #define R_PEM_DSAPRIVKEY      "DSA PRIVATE KEY"
 #define R_PEM_RSAPRIVKEY      "RSA PRIVATE KEY"
 #define R_PEM_ENCPRIVKEY      "ENCRYPTED PRIVATE KEY"
+#define R_PEM_ECPRIVKEY       "EC PRIVATE KEY"
 
 #define R_PEM_BEGIN_PUBKEY    R_PEM_BEGIN_START R_PEM_PUBKEY R_PEM_BEGIN_END "\n"
 #define R_PEM_END_PUBKEY      R_PEM_END_START   R_PEM_PUBKEY R_PEM_END_END   "\n"
@@ -303,6 +304,8 @@ r_pem_type_from_label (const rchar * label)
     return R_PEM_TYPE_PRIVATE_KEY;
   else if (r_str_equals (label, R_PEM_ENCPRIVKEY))
     return R_PEM_TYPE_ENCRYPTED_PRIVATE_KEY;
+  else if (r_str_equals (label, R_PEM_ECPRIVKEY))
+    return R_PEM_TYPE_EC_PRIVATE_KEY;
 
   return R_PEM_TYPE_UNKNOWN;
 }
@@ -859,6 +862,9 @@ r_pem_block_get_key (RPemBlock * block, const rchar * passphrase, rsize ppsize)
     case R_PEM_TYPE_DSA_PRIVATE_KEY:
       ret = r_dsa_priv_key_new_from_asn1 (dec, &tlv);
       break;
+    case R_PEM_TYPE_EC_PRIVATE_KEY:
+      ret = r_ecc_priv_key_new_from_asn1 (dec, &tlv, R_ECURVE_ID_NONE, FALSE);
+      break;
     case R_PEM_TYPE_PRIVATE_KEY:
       ret = r_crypto_key_from_asn1_private_key (dec, &tlv);
       break;
@@ -1077,8 +1083,10 @@ r_pem_parse_key_from_data (const rchar * data, rssize size,
 
   if ((parser = r_pem_parser_new (data, size)) != NULL) {
     RPemBlock * block;
-    if ((block = r_pem_parser_next_block (parser)) != NULL) {
-      ret = r_pem_block_get_key (block, passphrase, ppsize);
+    rboolean found = FALSE;
+    while (!found && (block = r_pem_parser_next_block (parser)) != NULL) {
+      if ((found = r_pem_block_is_key (block)))
+        ret = r_pem_block_get_key (block, passphrase, ppsize);
       r_pem_block_unref (block);
     }
     r_pem_parser_unref (parser);
