@@ -1540,6 +1540,15 @@ r_str_chunk_wstrip (RStrChunk * buf)
   }
 }
 
+/* What is from @str to @end, without the whitespace that it starts with. */
+static void
+r_str_kv_set_chunk (RStrChunk * chunk, const rchar * str, const rchar * end)
+{
+  chunk->str = (rchar *)str;
+  chunk->size = RPOINTER_TO_SIZE (end) - RPOINTER_TO_SIZE (str);
+  r_str_chunk_lwstrip (chunk);
+}
+
 RStrParse
 r_str_kv_parse (RStrKV * kv, const rchar * str, rssize size,
     const rchar * delim, const rchar ** endptr)
@@ -1555,10 +1564,8 @@ r_str_kv_parse (RStrKV * kv, const rchar * str, rssize size,
   if ((ptr = r_str_ptr_of_str (str, size, delim, dsize)) != NULL) {
     const rchar * end = str + ((size < 0) ? r_strlen (str) : (rsize)size);
 
-    kv->key.str = (rchar *)r_str_lwstrip (str);
-    kv->key.size = ptr - kv->key.str;
-    kv->val.str = (rchar *)r_str_lwstrip (ptr + dsize);
-    kv->val.size = end - kv->val.str;
+    r_str_kv_set_chunk (&kv->key, str, ptr);
+    r_str_kv_set_chunk (&kv->val, ptr + dsize, end);
 
     if (endptr != NULL)
       *endptr = end;
@@ -1587,17 +1594,14 @@ r_str_kv_parse_multiple (RStrKV * kv, const rchar * str, rssize size,
   if ((ptr = r_str_ptr_of_str (str, size, kvdelim, kvdsize)) != NULL) {
     const rchar * end;
 
-    kv->key.str = (rchar *)r_str_lwstrip (str);
-    kv->key.size = ptr - kv->key.str;
-    kv->val.str = (rchar *)r_str_lwstrip (ptr + dsize);
+    r_str_kv_set_chunk (&kv->key, str, ptr);
+    r_str_kv_set_chunk (&kv->val, ptr + kvdsize, str + size);
 
-    if ((end = r_str_ptr_of_str (kv->val.str, RPOINTER_TO_SIZE (str + size - kv->val.str),
-            delim, dsize)) != NULL) {
-      kv->val.size = end - kv->val.str;
+    if ((end = r_str_ptr_of_str (kv->val.str, kv->val.size, delim, dsize)) != NULL) {
+      kv->val.size = RPOINTER_TO_SIZE (end) - RPOINTER_TO_SIZE (kv->val.str);
       end += dsize;
     } else {
       end = str + size;
-      kv->val.size = end - kv->val.str;
     }
 
     if (endptr != NULL)
