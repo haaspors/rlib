@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "../rlib-private.h"
+#include "../crypto/rcrypto-private.h"
 #include "rnet-private.h"
 #include <rlib/net/rtlsclient.h>
 #include "proto/rtls-private.h"
@@ -3419,8 +3420,7 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
     err = r_tls_client_flight13 (client, parser);
     if (err == R_TLS_ERROR_OK && client->flight13_step >= 4) {
       err = r_tls_client_change_state (client, R_TLS_CLIENT_APPDATA);
-      /* Keep the transcript alive for post-handshake authentication: a later
-       * CertificateRequest and our answering flight extend it (RFC 8446 4.6.2).
+      /* Post-handshake authentication goes on from the transcript (RFC 8446 4.4).
        * Otherwise drop it now that the handshake is done. */
       if (!client->post_handshake_auth) {
         r_msg_digest_free (client->hshash);
@@ -3825,8 +3825,9 @@ r_tls_client_recv_key_update13 (RTLSClient * client, const RTLSParser * parser)
 
 /* Answer a post-handshake CertificateRequest (RFC 8446 4.6.2): send Certificate
  * echoing the request context, a CertificateVerify when we hold a certificate,
- * and a Finished keyed from the client application-traffic secret. The whole
- * flight extends the transcript kept alive since the handshake. */
+ * and a Finished keyed from the client application-traffic secret. Each request and
+ * its answer have the transcript of the handshake before them, and no other request
+ * (RFC 8446 4.4). */
 static RTLSError
 r_tls_client_recv_certificate_request13 (RTLSClient * client, const RTLSParser * parser)
 {
@@ -3834,8 +3835,9 @@ r_tls_client_recv_certificate_request13 (RTLSClient * client, const RTLSParser *
   RTLSError err;
   ruint8 th[R_TLS13_SECRET_MAX], finkey[R_TLS13_SECRET_MAX], cvd[R_TLS13_SECRET_MAX];
   rsize hlen = r_msg_digest_type_size (client->cs13_hash);
+  RMsgDigest * handshake = client->hshash;
 
-  if (R_UNLIKELY (client->hshash == NULL))
+  if (R_UNLIKELY (handshake == NULL))
     return R_TLS_ERROR_WRONG_STATE;
   if ((err = r_tls_parser_parse_certificate_request13 (parser, &req)) == R_TLS_ERROR_OK) {
     /* The post-handshake context is server-chosen and non-empty (RFC 8446 4.6.2). */
@@ -3847,6 +3849,11 @@ r_tls_client_recv_certificate_request13 (RTLSClient * client, const RTLSParser *
   if (err != R_TLS_ERROR_OK) {
     r_tls_client_send_alert (client, r_tls_alert_for_error (err));
     return err;
+  }
+
+  if ((client->hshash = r_msg_digest_dup (handshake)) == NULL) {
+    err = R_TLS_ERROR_OOM;
+    goto beach;
   }
 
   /* Fold the CertificateRequest; our answering flight signs over it. */
@@ -3877,6 +3884,8 @@ r_tls_client_recv_certificate_request13 (RTLSClient * client, const RTLSParser *
   client->rx_nacks = 0;         /* this acknowledges the request (RFC 9147 7.1) */
 
 beach:
+  r_msg_digest_free (client->hshash);
+  client->hshash = handshake;
   if (err != R_TLS_ERROR_OK)
     r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
   return err;
