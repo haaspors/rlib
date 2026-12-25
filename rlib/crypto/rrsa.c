@@ -246,6 +246,9 @@ r_rsa_key_setup (RRsaPubKey * pub, const RRsaPrivKey * priv)
   if (priv != NULL) {
     if (!r_rsa_exponent_is_valid (&priv->d, &pub->n))
       return FALSE;
+    if (r_mpint_isoom (&priv->p) || r_mpint_isoom (&priv->q) ||
+        r_mpint_isoom (&priv->dp) || r_mpint_isoom (&priv->dq) || r_mpint_isoom (&priv->qp))
+      return FALSE;
     params.d = &priv->d;
     params.p = &priv->p;
     params.q = &priv->q;
@@ -558,7 +561,7 @@ r_rsa_pub_key_get_e (const RCryptoKey * key, rmpint * e)
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return FALSE;
 
   r_mpint_set (e, &((const RRsaPubKey*)key)->e);
-  return TRUE;
+  return !r_mpint_isoom (e);
 }
 
 rboolean
@@ -568,7 +571,7 @@ r_rsa_pub_key_get_n (const RCryptoKey * key, rmpint * n)
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return FALSE;
 
   r_mpint_set (n, &((const RRsaPubKey*)key)->n);
-  return TRUE;
+  return !r_mpint_isoom (n);
 }
 
 rboolean
@@ -579,7 +582,7 @@ r_rsa_priv_key_get_d (const RCryptoKey * key, rmpint * d)
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return FALSE;
 
   r_mpint_set (d, &((const RRsaPrivKey*)key)->d);
-  return TRUE;
+  return !r_mpint_isoom (d);
 }
 
 rboolean
@@ -590,7 +593,7 @@ r_rsa_priv_key_get_p (const RCryptoKey * key, rmpint * p)
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return FALSE;
 
   r_mpint_set (p, &((const RRsaPrivKey*)key)->p);
-  return TRUE;
+  return !r_mpint_isoom (p);
 }
 
 rboolean
@@ -601,7 +604,7 @@ r_rsa_priv_key_get_q (const RCryptoKey * key, rmpint * q)
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return FALSE;
 
   r_mpint_set (q, &((const RRsaPrivKey*)key)->q);
-  return TRUE;
+  return !r_mpint_isoom (q);
 }
 
 rboolean
@@ -612,7 +615,7 @@ r_rsa_priv_key_get_dp (const RCryptoKey * key, rmpint * dp)
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return FALSE;
 
   r_mpint_set (dp, &((const RRsaPrivKey*)key)->dp);
-  return TRUE;
+  return !r_mpint_isoom (dp);
 }
 
 rboolean
@@ -623,7 +626,7 @@ r_rsa_priv_key_get_dq (const RCryptoKey * key, rmpint * dq)
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return FALSE;
 
   r_mpint_set (dq, &((const RRsaPrivKey*)key)->dq);
-  return TRUE;
+  return !r_mpint_isoom (dq);
 }
 
 rboolean
@@ -634,7 +637,7 @@ r_rsa_priv_key_get_qp (const RCryptoKey * key, rmpint * qp)
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return FALSE;
 
   r_mpint_set (qp, &((const RRsaPrivKey*)key)->qp);
-  return TRUE;
+  return !r_mpint_isoom (qp);
 }
 
 /* Whether the key is an RSA one that isn't for RSASSA-PSS alone. */
@@ -664,7 +667,9 @@ r_rsa_check_representative (const RRsaPubKey * key, rconstpointer data,
     return R_CRYPTO_INVAL;
 
   r_mpint_init_binary (&x, data, size);
-  if (r_mpint_iszero (&x))
+  if (r_mpint_isoom (&x))
+    ret = R_CRYPTO_ERROR;
+  else if (r_mpint_iszero (&x))
     ret = R_CRYPTO_WRONG_SIZE;
   else if (r_mpint_cmp (&x, &key->n) >= 0)
     ret = R_CRYPTO_INVAL;
@@ -831,6 +836,7 @@ r_rsa_oaep_decrypt_full (const RCryptoKey * key,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize)
 {
   RRsaOaepParams oaep = { mdtype, mgf1, label, labelsize };
+  RCryptoResult ret;
   rsize hlen;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
@@ -847,8 +853,8 @@ r_rsa_oaep_decrypt_full (const RCryptoKey * key,
   if (size != r_rsa_modulus_size ((const RRsaPubKey *)key) || size < 2 * hlen + 2)
     return R_CRYPTO_WRONG_SIZE;
 
-  if (r_rsa_check_representative ((const RRsaPubKey *)key, data, size) != R_CRYPTO_OK)
-    return R_CRYPTO_INVALID_PADDING;
+  if ((ret = r_rsa_check_representative ((const RRsaPubKey *)key, data, size)) != R_CRYPTO_OK)
+    return ret == R_CRYPTO_ERROR ? ret : R_CRYPTO_INVALID_PADDING;
   if (key->backend == NULL)
     return R_CRYPTO_NOT_AVAILABLE;
   return R_RSA_KEY_OPS (key)->oaep_decrypt (key->state, &oaep, data, size, out, outsize);
