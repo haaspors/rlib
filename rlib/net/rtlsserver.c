@@ -4211,11 +4211,12 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
           r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
           return R_TLS_ERROR_WRONG_TYPE;
         }
-        if (parser->fragment.size > 0 &&
-            (buf = r_buffer_view (parser->buf, parser->offset, parser->fragment.size)) != NULL) {
-          server->cb.appdata (server->userdata, buf, server);
-          r_buffer_unref (buf);
-        }
+        if (parser->fragment.size == 0)
+          return R_TLS_ERROR_OK;
+        if ((buf = r_buffer_view (parser->buf, parser->offset, parser->fragment.size)) == NULL)
+          return R_TLS_ERROR_OOM;
+        server->cb.appdata (server->userdata, buf, server);
+        r_buffer_unref (buf);
         return R_TLS_ERROR_OK;
       }
       if (server->dtls13) {
@@ -4719,8 +4720,10 @@ r_tls_server_state_appdata (RTLSServer * server, const RTLSParser * parser)
     } else if ((buf = r_buffer_view (parser->buf, parser->offset, parser->fragment.size)) != NULL) {
       server->cb.appdata (server->userdata, buf, server);
       r_buffer_unref (buf);
-    } else {
-      R_LOG_WARNING ("Unable to create view of TLS appdata buffer");
+    } else if (!r_tls_version_is_dtls (server->version)) {
+      /* The rest would look like all there is. */
+      r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+      return R_TLS_ERROR_OOM;
     }
   } else if (parser->content == R_TLS_CONTENT_TYPE_HANDSHAKE) {
     RTLSHandshakeType hstype;
@@ -5386,6 +5389,10 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
         err = statefuncs[server->state] (server, &parser);
       } while (err == R_TLS_ERROR_NOT_NEEDED);
     }
+
+    /* Nothing comes of the handshake now, so don't leave the peer waiting. */
+    if (R_UNLIKELY (err < R_TLS_ERROR_OK) && !dtls && server->state < R_TLS_SERVER_APPDATA)
+      r_tls_server_send_alert (server, r_tls_alert_for_error (err));
   }
 
   /* DTLS preserves the association: what can't be read is dropped along with the rest of

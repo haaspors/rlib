@@ -4063,6 +4063,10 @@ r_tls_client_state_appdata (RTLSClient * client, const RTLSParser * parser)
     } else if ((buf = r_buffer_view (parser->buf, parser->offset, parser->fragment.size)) != NULL) {
       client->cb.appdata (client->userdata, buf, client);
       r_buffer_unref (buf);
+    } else if (!r_tls_version_is_dtls (client->version)) {
+      /* The rest would look like all there is. */
+      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+      return R_TLS_ERROR_OOM;
     }
   } else if (parser->content == R_TLS_CONTENT_TYPE_HANDSHAKE) {
     /* Post-handshake messages (1.3): store a NewSessionTicket for resumption,
@@ -4551,6 +4555,10 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
         err = statefuncs[client->state] (client, &parser);
       } while (err == R_TLS_ERROR_NOT_NEEDED);
     }
+
+    /* Nothing comes of the handshake now, so don't leave the peer waiting. */
+    if (R_UNLIKELY (err < R_TLS_ERROR_OK) && !dtls && client->state < R_TLS_CLIENT_APPDATA)
+      r_tls_client_send_alert (client, r_tls_alert_for_error (err));
   }
 
   r_tls_parser_clear (&parser);

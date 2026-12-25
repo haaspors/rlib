@@ -604,10 +604,17 @@ r_tls_parser_init (RTLSParser * parser, rconstpointer buf, rsize size)
     ret = r_tls_parser_init_buffer (parser, buffer);
     r_buffer_unref (buffer);
   } else {
-    ret = R_TLS_ERROR_INVAL;
+    ret = R_TLS_ERROR_OOM;
   }
 
   return ret;
+}
+
+/* Why the first @size bytes of @buf couldn't be mapped. */
+static RTLSError
+r_tls_parser_map_error (RBuffer * buf, rsize size)
+{
+  return r_buffer_get_size (buf) >= size ? R_TLS_ERROR_OOM : R_TLS_ERROR_BUF_TOO_SMALL;
 }
 
 /* A record can be empty, but there is nothing to map at the end of a buffer. */
@@ -634,7 +641,7 @@ r_tls_parser_init_buffer (RTLSParser * parser, RBuffer * buf)
   if (R_UNLIKELY (buf == NULL)) return R_TLS_ERROR_INVAL;
 
   if (!r_buffer_map_byte_range (buf, 0, 5, &info, R_MEM_MAP_READ))
-    return R_TLS_ERROR_BUF_TOO_SMALL;
+    return r_tls_parser_map_error (buf, 5);
 
   /* DTLS 1.3 AEAD-protected records use the variable-length unified header
    * (RFC 9147 4), whose first byte has the fixed high bits 001 -- outside the
@@ -647,7 +654,7 @@ r_tls_parser_init_buffer (RTLSParser * parser, RBuffer * buf)
 
     r_buffer_unmap (buf, &info);
     if (!r_buffer_map_byte_range (buf, 0, -1, &full, R_MEM_MAP_READ))
-      return R_TLS_ERROR_BUF_TOO_SMALL;
+      return R_TLS_ERROR_OOM;
     ret = r_dtls13_parse_unified_hdr (full.data, full.size, parser->cidlen, &hdr);
     if (ret == R_TLS_ERROR_OK) {
       parser->content = (RTLSContentType) full.data[0];
@@ -661,7 +668,7 @@ r_tls_parser_init_buffer (RTLSParser * parser, RBuffer * buf)
       return ret;
 
     if (!r_tls_parser_map_fragment (parser, buf, hdr.length))
-      return R_TLS_ERROR_BUF_TOO_SMALL;
+      return r_tls_parser_map_error (buf, parser->offset + hdr.length);
     parser->buf = r_buffer_ref (buf);
     parser->recsize = parser->offset + hdr.length;
     return R_TLS_ERROR_OK;
@@ -697,7 +704,7 @@ r_tls_parser_init_buffer (RTLSParser * parser, RBuffer * buf)
     }
 
     if (!r_buffer_map_byte_range (buf, 5, 6 + 2, &dtlsext, R_MEM_MAP_READ)) {
-      ret = R_TLS_ERROR_BUF_TOO_SMALL;
+      ret = r_tls_parser_map_error (buf, 5 + 6 + 2);
       goto beach;
     }
 
@@ -714,7 +721,7 @@ r_tls_parser_init_buffer (RTLSParser * parser, RBuffer * buf)
     goto beach;
   }
   if (!r_tls_parser_map_fragment (parser, buf, fraglen)) {
-    ret = R_TLS_ERROR_BUF_TOO_SMALL;
+    ret = r_tls_parser_map_error (buf, parser->offset + fraglen);
     goto beach;
   }
 
@@ -743,8 +750,8 @@ r_tls_parser_init_next (RTLSParser * parser, RBuffer ** buf)
     else
       r_buffer_unref (next);
   } else {
+    ret = r_buffer_get_size (parser->buf) > parser->recsize ? R_TLS_ERROR_OOM : R_TLS_ERROR_EOB;
     r_tls_parser_clear (parser);
-    ret = R_TLS_ERROR_EOB;
     if (buf != NULL)
       *buf = NULL;
   }
