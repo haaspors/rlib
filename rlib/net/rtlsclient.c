@@ -840,7 +840,8 @@ r_tls_client_send_out (RTLSClient * client)
     client->cb.out (client->userdata, buf, client);
     r_buffer_unref (buf);
   }
-  r_dtls_rtx_arm (&client->rtx, client->loop, r_tls_client_rtx_fire, client);
+  r_dtls_rtx_arm (&client->rtx, client->loop, client->dtls13 && client->state < R_TLS_CLIENT_APPDATA,
+      r_tls_client_rtx_fire, client);
   r_tls_client_unref (client);
 }
 

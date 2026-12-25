@@ -6559,6 +6559,32 @@ RTEST_LOOP_F (rtlsclient, dtls13_forged_ack, RTEST_FAST, 0, R_N_ELEMENTS (r_test
 }
 RTEST_END;
 
+/* The first record of a flight tells that ours has arrived, but if the rest never comes the
+ * handshake fails for it instead of waiting forever. */
+RTEST_LOOP_F (rtlsclient, dtls_partial_flight_times_out, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_dtls_versions))
+{
+  rsize left = __i;
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  rboolean * error = server ? &fixture->srv_error : &fixture->cli_error;
+  RBuffer * buf;
+  rsize i;
+
+  r_test_dtls_start_handshake (fixture, R_TEST_PICK (&left, r_test_dtls_versions) == R_TLS_VERSION_DTLS_1_3 ? 2 : 4);
+  r_test_tls_relay (fixture, TRUE);
+  if (server)
+    r_test_tls_relay (fixture, FALSE);
+  r_assert_cmpptr ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)), !=, NULL);
+  r_test_tls_deliver_buffer (fixture, server, buf);
+  r_buffer_unref (buf);
+
+  for (i = 0; i < 30 && !*error; i++)
+    r_test_tls_wait (fixture, 10 * R_SECOND);
+  r_assert (*error);
+  r_assert_cmpuint (i, >, 20);
+  r_assert (server ? !fixture->srv_hs_done : !fixture->cli_hs_done);
+}
+RTEST_END;
+
 /* Each time that a flight is sent again the wait for an answer is twice as long, up to a
  * minute, and after eight times that is that (RFC 6347 4.2.4.1, RFC 9147 5.8.2). */
 RTEST_LOOP_F (rtlsclient, dtls_retransmit_backoff, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions) * R_N_ELEMENTS (r_test_tls_ends))

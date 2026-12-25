@@ -4761,7 +4761,8 @@ r_tls_server_send_out (RTLSServer * server)
     server->cb.out (server->userdata, buf, server);
     r_buffer_unref (buf);
   }
-  r_dtls_rtx_arm (&server->rtx, server->loop, r_tls_server_rtx_fire, server);
+  r_dtls_rtx_arm (&server->rtx, server->loop, server->dtls13 && server->state < R_TLS_SERVER_APPDATA,
+      r_tls_server_rtx_fire, server);
   r_tls_server_unref (server);
 }
 

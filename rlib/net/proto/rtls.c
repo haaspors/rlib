@@ -1718,7 +1718,7 @@ r_dtls_rtx_disarm (RDtlsRtx * rtx, REvLoop * loop)
 }
 
 void
-r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, REvFunc fire, rpointer ep)
+r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more, REvFunc fire, rpointer ep)
 {
   if (!rtx->capturing || loop == NULL)
     return;
@@ -1728,7 +1728,8 @@ r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, REvFunc fire, rpointer ep)
     rtx->tries = 0;
     rtx->fresh = FALSE;
   }
-  if (rtx->timer != NULL || rtx->tries > R_DTLS_RTX_TRIES || r_ptr_array_size (&rtx->flight) == 0)
+  if (rtx->timer != NULL || rtx->tries > R_DTLS_RTX_TRIES ||
+      (r_ptr_array_size (&rtx->flight) == 0 && !more))
     return;
   r_ev_loop_add_callback_later (loop, &rtx->timer, rtx->timeout, fire, ep, NULL);
 }
