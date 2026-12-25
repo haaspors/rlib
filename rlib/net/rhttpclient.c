@@ -398,8 +398,7 @@ r_http_client_tls_out (rpointer data, RBuffer * buf, rpointer session)
   }
 
   /* Borrowed buffer: the send path queues its own reference. */
-  r_ev_tcp_send_and_forget (conn->evtcp, buf);
-  return TRUE;
+  return r_ev_tcp_send_and_forget (conn->evtcp, buf);
 }
 
 static void

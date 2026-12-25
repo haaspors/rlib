@@ -11899,6 +11899,28 @@ HEAVY_RTEST_LOOP_F (rtlsclient, exchange_out_of_memory_each, RTEST_SLOW, 0, R_N_
 }
 RTEST_END;
 
+/* A record that is refused ends the session, and its sender hears of it. */
+RTEST_LOOP_F (rtlsclient, refused_record, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_stream_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_stream_versions);
+  rboolean server = r_test_tls_ends[left];
+  RTestTlsOomEnd srv = { { NULL, NULL, TRUE, FALSE, 0, 0, R_QUEUE_INIT }, FALSE, FALSE, server, 0 };
+  RTestTlsOomEnd cli = { { NULL, NULL, FALSE, FALSE, 0, 0, R_QUEUE_INIT }, FALSE, FALSE, !server, 0 };
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem_ecdsa, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem_ecdsa, -1, NULL, 0)), !=, NULL);
+  r_test_tls_oom_exchange (fixture, cert, pk, version, &srv, &cli);
+  r_assert_cmpint (cli.told, ==, !server);
+  r_assert_cmpuint (srv.end.errors, ==, server);
+  r_assert_cmpuint (cli.end.errors, ==, 0);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+}
+RTEST_END;
+
 /* A session whose last reference goes in one of its callbacks. */
 typedef enum {
   R_TEST_TLS_DROP_HANDSHAKE_DONE,

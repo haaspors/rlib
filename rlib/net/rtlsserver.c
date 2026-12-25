@@ -3680,7 +3680,7 @@ r_tls_server_parse_finished (RTLSServer * server, const RTLSParser * parser)
 }
 
 
-static void r_tls_server_send_out (RTLSServer * server);
+static rboolean r_tls_server_send_out (RTLSServer * server);
 static void r_tls_server_resend_lost (RTLSServer * server);
 static void r_tls_server_revive_flight (RTLSServer * server);
 static void r_tls_server_send_ack13 (RTLSServer * server);
@@ -4510,8 +4510,7 @@ r_tls_server_request_post_handshake_auth (RTLSServer * server)
   server->ph_auth_pending = TRUE;
   r_tls_server_drop_peer_cert (server);
 
-  r_tls_server_send_out (server);
-  return R_TLS_ERROR_OK;
+  return r_tls_server_send_out (server) ? R_TLS_ERROR_OK : R_TLS_ERROR_QUEUE_FULL;
 }
 
 /* Parse the client's Certificate (RFC 8446 4.4.2): the echoed context must match our
@@ -4854,19 +4853,30 @@ r_tls_server_rtx_fire (rpointer data, REvLoop * loop)
   r_tls_server_unref (server);
 }
 
-static void
+/* DTLS recovers from a record that is lost, but in TLS nothing that follows it can be read. So
+ * the session is over if one is refused: FALSE when the caller has to say that. */
+static rboolean
 r_tls_server_send_out (RTLSServer * server)
 {
   RBuffer * buf;
+  rboolean ret = TRUE;
 
   r_tls_server_ref (server);     /* a callback may drop the last one */
   while ((buf = r_queue_pop (&server->qsend)) != NULL) {
-    server->cb.out (server->userdata, buf, server);
+    rboolean sent = server->cb.out (server->userdata, buf, server);
     r_buffer_unref (buf);
+    if (R_UNLIKELY (!sent) && !r_tls_version_is_dtls (server->version != 0 ? server->version : server->recordver)) {
+      r_queue_clear (&server->qsend, r_buffer_unref);
+      if (server->state < R_TLS_SERVER_CLOSED) {
+        r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
+        ret = FALSE;
+      }
+    }
   }
   r_dtls_rtx_arm (&server->rtx, server->loop, server->dtls13 && server->state < R_TLS_SERVER_APPDATA,
       r_tls_server_rtx_fire, server);
   r_tls_server_unref (server);
+  return ret;
 }
 
 /* ACK the received handshake records so the peer sends only the rest of its flight again,
@@ -5424,7 +5434,11 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
       r_tls_server_revive_flight (server);
     r_tls_server_renew_keys13 (server, 1);
   }
-  r_tls_server_send_out (server);
+  if (!r_tls_server_send_out (server)) {
+    if (server->cb.error != NULL)
+      server->cb.error (server->userdata, R_TLS_ALERT_TYPE_INTERNAL_ERROR, server);
+    return FALSE;
+  }
   r_tls_server_replay_deferred (server, oldstate);
 
   return err >= R_TLS_ERROR_OK || err == R_TLS_ERROR_BUF_TOO_SMALL;
@@ -5505,7 +5519,8 @@ r_tls_server_send_appdata (RTLSServer * server, RBuffer * buffer)
   r_buffer_unmap (buffer, &in);
 
   /* There can be a KeyUpdate to send even if the data has to wait for it. */
-  r_tls_server_send_out (server);
+  if (!r_tls_server_send_out (server))
+    ret = R_TLS_ERROR_QUEUE_FULL;
   r_tls_server_unref (server);
   return ret == R_TLS_ERROR_OK;
 }
@@ -5524,7 +5539,8 @@ r_tls_server_key_update (RTLSServer * server, rboolean request_peer_update)
   r_tls_server_ref (server);     /* a callback may drop the last one */
   ret = r_tls_server_send_key_update13 (server, request_peer_update) == R_TLS_ERROR_OK;
   /* An earlier one can go out once more instead. */
-  r_tls_server_send_out (server);
+  if (!r_tls_server_send_out (server))
+    ret = FALSE;
   r_tls_server_unref (server);
   return ret;
 }
@@ -5545,8 +5561,7 @@ r_tls_server_close (RTLSServer * server)
     server->self_closed = TRUE;
   else
     r_tls_server_change_state (server, R_TLS_SERVER_CLOSED);
-  r_tls_server_send_out (server);
-  return TRUE;
+  return r_tls_server_send_out (server);
 }
 
 RTLSError
