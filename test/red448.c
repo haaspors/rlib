@@ -1,4 +1,5 @@
 #include <rlib/rcrypto.h>
+#include "oomhook.h"
 
 /* RFC 8032 §7.4 Ed448 test vectors. Pure Ed448 (empty context). */
 
@@ -370,6 +371,70 @@ RTEST (red448, metadata, RTEST_FAST)
   r_assert_cmpint (r_crypto_key_get_algo (pub), ==, R_CRYPTO_ALGO_ED448);
   r_assert_cmpstr (r_crypto_key_get_strtype (pub), ==, R_ED448_STR);
   r_assert_cmpint (r_crypto_key_get_type (pub), ==, R_CRYPTO_PUBLIC_KEY);
+  r_crypto_key_unref (pub);
+}
+RTEST_END;
+
+RTEST_LOOP (red448, out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  static const ruint8 bad_msg[1] = { 0x73 };
+  RCryptoKey * priv, * pub, * key;
+  const ruint8 * got;
+  ruint8 sig[114];
+  rsize size;
+  RCryptoResult ret;
+  ruint n, failed;
+
+  r_assert_cmpptr ((priv = r_ed448_priv_key_new (t2_seed, sizeof (t2_seed))), !=, NULL);
+  r_assert_cmpptr ((pub = r_ed448_pub_key_new (t2_pub, sizeof (t2_pub))), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  n = 0;
+  do {
+    r_test_oom_arm (n);
+    key = r_ed448_priv_key_new (t2_seed, sizeof (t2_seed));
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpptr (key, !=, NULL);
+    if (key != NULL) {
+      r_assert (r_ed448_key_get_pub (key, &got, &size));
+      r_assert_cmpmemsize (got, size, ==, t2_pub, sizeof (t2_pub));
+      r_crypto_key_unref (key);
+    }
+    n += 1 + n / 16;
+  } while (failed > 0);
+
+  n = 0;
+  do {
+    size = sizeof (sig);
+    r_test_oom_arm (n);
+    ret = r_ed448_sign (priv, t2_msg, sizeof (t2_msg), sig, &size);
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    if (ret == R_CRYPTO_OK)
+      r_assert_cmpmemsize (sig, size, ==, t2_sig, sizeof (t2_sig));
+    n += 1 + n / 16;
+  } while (failed > 0);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n);
+    ret = r_ed448_verify (pub, bad_msg, sizeof (bad_msg), t2_sig, sizeof (t2_sig));
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ret, !=, R_CRYPTO_OK);
+
+    r_test_oom_arm (n);
+    ret = r_ed448_verify (pub, t2_msg, sizeof (t2_msg), t2_sig, sizeof (t2_sig));
+    failed += r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_crypto_key_unref (priv);
   r_crypto_key_unref (pub);
 }
 RTEST_END;
