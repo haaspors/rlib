@@ -2381,6 +2381,7 @@ typedef struct {
   TestTurnChannelState chan;
   TestIceIdCtx ctx;
   ruint stale;              /* requests to answer with a 438, once each */
+  rboolean unbound;         /* refuses to bind a channel */
   ruint nonces;
   ruint requests;
   ruint permissions;
@@ -2475,6 +2476,9 @@ test_turn_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
         st->stale &= ~stale;
         test_turn_id_reply (st, addr, info.data, 38);
         relay = FALSE;
+      } else if (st->unbound && stale == TEST_STALE_CHANNEL) {
+        test_turn_id_reply (st, addr, info.data, 3);
+        relay = FALSE;
       } else if (stale == TEST_STALE_REFRESH) {
         test_turn_id_reply (st, addr, info.data, 0);
         relay = FALSE;
@@ -2516,9 +2520,15 @@ static void
 test_turn_id_send_media (TestTurnIdState * st)
 {
   RBuffer * buf;
+  RRtcError res;
+  rsize failed = st->ctx.ids.failed;
 
   r_assert_cmpptr ((buf = r_buffer_new_dup ("media", 5)), !=, NULL);
-  r_assert_cmpint (r_rtc_crypto_transport_send (st->ctx.raw, buf), ==, R_RTC_OK);
+  /* An indication needs an id. */
+  if ((res = r_rtc_crypto_transport_send (st->ctx.raw, buf)) != R_RTC_OK) {
+    r_assert_cmpint (res, ==, R_RTC_IO_ERROR);
+    r_assert_cmpuint (st->ctx.ids.failed, >, failed);
+  }
   r_buffer_unref (buf);
 }
 
@@ -2871,8 +2881,36 @@ test_ice_relay_connect (TestTurnIdState * st)
       r_rtc_ice_transport_get_state (ctx->ice) != R_RTC_ICE_STATE_CONNECTED; i++)
     test_ice_id_step (ctx);
   r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
-  r_assert_cmpuint (st->chan.channel_binds, ==, 1);
+  r_assert_cmpuint (st->chan.channel_binds, ==, st->unbound ? 0 : 1);
 }
+
+static const rboolean test_ice_relay_unbound[] = { FALSE, TRUE };
+
+/* What the relay is to pass on has 16 bits for its length, with a channel or without. */
+RTEST_LOOP (rrtcicetransport, relayed_send_too_large, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_relay_unbound))
+{
+  static ruint8 data[0xffff + 1];
+  TestTurnIdState st = { .unbound = test_ice_relay_unbound[__i] };
+  TestIceIdCtx * ctx = &st.ctx;
+  RBuffer * buf;
+  ruint indications;
+
+  test_turn_id_setup (&st);
+  test_ice_relay_connect (&st);
+  indications = st.indications;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_send (ctx->raw, buf), ==, R_RTC_IO_ERROR);
+  r_buffer_unref (buf);
+
+  test_turn_id_send_media (&st);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (st.media, ==, 1);
+  r_assert_cmpuint (st.indications - indications, ==, test_ice_relay_unbound[__i] ? 1 : 0);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
 
 RTEST (rrtcicetransport, close_relayed, RTEST_FAST | RTEST_SYSTEM)
 {
@@ -3913,6 +3951,25 @@ RTEST (rrtcicetransport, tcp_redials_peer, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpuint (r_clock_get_time (ctx.clock) - start, ==, 50 * R_MSECOND);
   test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED));
 
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+/* A frame has 16 bits for its length (RFC 4571). */
+RTEST (rrtcicetransport, tcp_send_too_large, RTEST_FAST | RTEST_SYSTEM)
+{
+  static ruint8 data[0xffff + 1];
+  TestIceTcpCtx ctx;
+  RBuffer * buf;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  test_ice_tcp_connect (&ctx);
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_send (ctx.raw, buf), ==, R_RTC_IO_ERROR);
+  r_buffer_unref (buf);
+
+  test_ice_tcp_exchange (&ctx);
   test_ice_tcp_teardown (&ctx);
 }
 RTEST_END;
