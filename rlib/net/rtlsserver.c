@@ -5196,8 +5196,9 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
     }
 
     /* Honour a negotiated max_fragment_length: a plaintext fragment larger than
-     * the cap is a fatal record_overflow (RFC 6066). */
-    if (server->max_fragment != 0 &&
+     * the cap is a fatal record_overflow (RFC 6066). In DTLS one in the clear can come
+     * from anyone, or be the ClientHello once more, which was sent before the cap. */
+    if (server->max_fragment != 0 && (!dtls || parser.epoch > 0) &&
         parser.fragment.size > ((rsize) 1u << (8 + server->max_fragment))) {
       r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
       err = R_TLS_ERROR_RECORD_OVERFLOW;

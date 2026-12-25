@@ -368,7 +368,7 @@ static rsize
 r_test_tls_build_dtls_client_hello_exts (RPrng * prng, ruint8 * out, rsize outsz,
     const ruint8 * exts, rsize extssize)
 {
-  ruint8 body[256];
+  ruint8 body[1024];
   ruint8 * p = body;
   ruint8 * extlenp;
   rsize bodylen, hs;
@@ -1846,33 +1846,104 @@ RTEST_END;
  * with a fatal record_overflow. */
 RTEST_F (rtlsserver, dtls_max_fragment_incoming_overflow, RTEST_FAST)
 {
-  ruint8 ch[256], big[R_DTLS_RECORD_HDR_SIZE + 600];
+  static const ruint sizes[] = { 4096, 4097 };
+  RCryptoCipher * srv_cipher, * cli_cipher;
+  RHmac * srv_hmac, * cli_hmac;
+  RBuffer * buf, * enc;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint8 ch[256], rec[R_DTLS_RECORD_HDR_SIZE + 4097], iv[16], data[4097] = { 0 };
+  rsize chlen, reclen;
+  ruint i;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  chlen = r_test_tls_build_dtls_client_hello_mfl (fixture->prng, ch, sizeof (ch), 4);
+  r_test_tls_server_feed (fixture->server, ch, chlen);
+
+  r_assert_cmpptr ((buf = r_test_tls_server_queue_agg (&fixture->qout)), !=, NULL);
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+  r_test_tls_dtls_client_complete (fixture->server, fixture->prng,
+      ch, chlen, info.data, info.size, FALSE, FALSE, &srv_cipher, &srv_hmac, NULL, NULL,
+      &cli_cipher, &cli_hmac);
+  r_buffer_unmap (buf, &info);
+  r_buffer_unref (buf);
+  r_assert (fixture->hs_done);
+
+  for (i = 0; i < R_N_ELEMENTS (sizes); i++) {
+    r_assert (!fixture->got_error);
+    r_assert_cmpint (r_dtls_write_application_data (rec, sizeof (rec), &reclen,
+          R_TLS_VERSION_DTLS_1_2, 1, 1 + i, data, sizes[i]), ==, R_TLS_ERROR_OK);
+    r_assert_cmpptr ((buf = r_buffer_new_dup (rec, reclen)), !=, NULL);
+    r_prng_fill (fixture->prng, iv, sizeof (iv));
+    r_assert_cmpptr ((enc = r_dtls_encrypt_buffer (buf, cli_cipher, iv, cli_hmac, FALSE)), !=, NULL);
+    r_buffer_unref (buf);
+    r_tls_server_incoming_data (fixture->server, enc);
+    r_buffer_unref (enc);
+  }
+  r_assert (fixture->got_error);
+  r_assert_cmpuint (fixture->last_alert, ==, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
+
+  r_hmac_free (srv_hmac);
+  r_crypto_cipher_unref (srv_cipher);
+  r_hmac_free (cli_hmac);
+  r_crypto_cipher_unref (cli_cipher);
+}
+RTEST_END;
+
+/* In the handshake it can come from anyone, and doesn't end that. */
+RTEST_F (rtlsserver, dtls_max_fragment_large_in_the_clear, RTEST_FAST)
+{
+  ruint8 ch[256], big[R_DTLS_RECORD_HDR_SIZE + 4097] = { R_TLS_CONTENT_TYPE_HEARTBEAT, 0xfe, 0xfd };
+  RCryptoCipher * cipher;
+  RHmac * hmac;
+  RBuffer * buf;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
   rsize chlen;
 
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
-  chlen = r_test_tls_build_dtls_client_hello_mfl (fixture->prng, ch, sizeof (ch), 1);
+  chlen = r_test_tls_build_dtls_client_hello_mfl (fixture->prng, ch, sizeof (ch), 4);
   r_test_tls_server_feed (fixture->server, ch, chlen);
 
-  /* A 600-byte epoch-0 record exceeds the negotiated 512-byte cap. Feed it
-   * directly (r_test_tls_server_feed asserts a TRUE return, but an over-cap
-   * record is rejected, so incoming_data returns FALSE). */
-  r_memclear (big, sizeof (big));
-  big[0] = R_TLS_CONTENT_TYPE_HANDSHAKE;
-  big[1] = 0xfe; big[2] = 0xfd;              /* DTLS 1.2 */
-  big[3] = 0; big[4] = 0;                    /* epoch 0 */
-  big[10] = 1;                               /* sequence number 1 */
-  r_store_be16 (&big[11], 600);              /* fragment length */
-  {
-    RBuffer * rec = r_buffer_new_wrapped (R_MEM_FLAG_NONE, big, sizeof (big),
-        sizeof (big), 0, NULL, NULL);
-    r_assert_cmpptr (rec, !=, NULL);
-    r_tls_server_incoming_data (fixture->server, rec);
-    r_buffer_unref (rec);
-  }
+  big[10] = 1;                               /* sequence number */
+  r_store_be16 (&big[11], 4097);             /* fragment length */
+  r_assert_cmpptr ((buf = r_buffer_new_dup (big, sizeof (big))), !=, NULL);
+  r_tls_server_incoming_data (fixture->server, buf);
+  r_buffer_unref (buf);
+  r_assert (!fixture->got_error);
 
-  r_assert (fixture->got_error);
-  r_assert_cmpuint (fixture->last_alert, ==, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
+  r_assert_cmpptr ((buf = r_test_tls_server_queue_agg (&fixture->qout)), !=, NULL);
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+  r_test_tls_dtls_client_complete (fixture->server, fixture->prng,
+      ch, chlen, info.data, info.size, FALSE, FALSE, &cipher, &hmac, NULL, NULL, NULL, NULL);
+  r_buffer_unmap (buf, &info);
+  r_buffer_unref (buf);
+  r_assert (fixture->hs_done);
+
+  r_hmac_free (hmac);
+  r_crypto_cipher_unref (cipher);
+}
+RTEST_END;
+
+/* The ClientHello can be larger than what it asks for. When the server's flight is lost it
+ * comes again as it was, and is answered. */
+RTEST_F (rtlsserver, dtls_max_fragment_large_client_hello, RTEST_FAST)
+{
+  ruint8 exts[5 + 4 + 600] = { 0x00, 0x01, 0x00, 0x01, 0x01, 0x00, 0x15, 0x02, 0x58 };   /* and padding */
+  ruint8 ch[1024];
+  rsize chlen, flight;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  chlen = r_test_tls_build_dtls_client_hello_exts (fixture->prng, ch, sizeof (ch), exts, sizeof (exts));
+  r_test_tls_server_feed (fixture->server, ch, chlen);
+  r_assert_cmpuint ((flight = r_queue_size (&fixture->qout)), >, 0);
+  r_queue_clear (&fixture->qout, r_buffer_unref);
+
+  ch[10] = 1;                                /* sequence number */
+  r_test_tls_server_feed (fixture->server, ch, chlen);
+  r_assert (!fixture->got_error);
+  r_assert_cmpuint (r_queue_size (&fixture->qout), ==, flight);
 }
 RTEST_END;
 
