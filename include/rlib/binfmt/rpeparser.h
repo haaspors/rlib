@@ -106,11 +106,24 @@ R_API ruint16 r_pe_parser_get_characteristics (const RPeParser * parser);
  * to call.
  */
 R_API ruint16 r_pe_parser_get_pe32_magic (RPeParser * parser);
-/** @brief Pointer to the common prefix of the optional header. */
+/**
+ * @brief Pointer to the common prefix of the optional header, or
+ * @c NULL if the file ends before it does.
+ */
 R_API RPeOptHdr * r_pe_parser_get_optional_hdr (RPeParser * parser);
-/** @brief Typed PE32 image header pointer, or @c NULL if the file is PE32+. */
+/**
+ * @brief Typed PE32 image header pointer, or @c NULL if the file is
+ * PE32+ or ends before the data directories do.
+ *
+ * Only the first @c number_rva_and_sizes data directories exist.
+ */
 R_API RPe32ImageHdr * r_pe_parser_get_pe32_image_hdr (RPeParser * parser);
-/** @brief Typed PE32+ image header pointer, or @c NULL if the file is PE32. */
+/**
+ * @brief Typed PE32+ image header pointer, or @c NULL if the file is
+ * PE32 or ends before the data directories do.
+ *
+ * Only the first @c number_rva_and_sizes data directories exist.
+ */
 R_API RPe32PlusImageHdr * r_pe_parser_get_pe32p_image_hdr (RPeParser * parser);
 
 

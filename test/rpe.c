@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <rlib/rbinfmt.h>
 #include "pe32.inc"
 #include "pe32plus.inc"
@@ -51,6 +52,37 @@ RTEST (rpeparser, oversize_lfanew, RTEST_FAST)
   dos->lfanew = 0xFFFFFFFF;
 
   r_assert_cmpptr (r_pe_parser_new_from_mem (evil, sizeof (evil)), ==, NULL);
+}
+RTEST_END;
+
+RTEST (rpeparser, truncated_optional_hdr, RTEST_FAST)
+{
+  /* An image without sections that ends anywhere in its optional header; each
+   * on the heap at its own size, so that reading on is an error. */
+  const rsize off = r_load_le32 (&pe_32_tiny[offsetof (RPeDosHdr, lfanew)]);
+  const rsize full = off + sizeof (RPe32ImageHdr);
+  const rsize dirs = MIN (16, r_load_le32 (&pe_32_tiny[off + offsetof (RPe32ImageHdr, winopt.number_rva_and_sizes)]));
+  rsize size, i;
+
+  for (size = off + sizeof (RPeImageHdr); size <= full; size++) {
+    ruint8 * mem;
+    RPeParser * parser;
+
+    r_assert_cmpptr ((mem = r_memdup (pe_32_tiny, size)), !=, NULL);
+    r_store_le16 (&mem[off + offsetof (RPeImageHdr, coff.nsect)], 0);
+    r_store_le16 (&mem[off + offsetof (RPeImageHdr, coff.size_opthdr)], 0);
+    r_assert_cmpptr ((parser = r_pe_parser_new_from_mem (mem, size)), !=, NULL);
+
+    r_assert_cmphex (r_pe_parser_get_pe32_magic (parser), ==,
+        size < off + offsetof (RPe32ImageHdr, winopt) ? 0 : R_PE_PE32_MAGIC);
+    r_assert_cmpint (r_pe_parser_get_pe32_image_hdr (parser) != NULL, ==,
+        size >= off + offsetof (RPe32ImageHdr, datadir) + dirs * sizeof (RPeDataDirectory));
+    for (i = 0; i < R_PE_DATA_DIR_ZERO; i++)
+      r_assert_cmpptr (r_pe_parser_get_section_hdr_by_data_dir (parser, (RPeDataDirEntry)i), ==, NULL);
+
+    r_pe_parser_unref (parser);
+    r_free (mem);
+  }
 }
 RTEST_END;
 
