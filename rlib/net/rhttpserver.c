@@ -956,6 +956,7 @@ r_http_server_process_request_full (RHttpServer * server,
 
   if (req != NULL && ready != NULL &&
       (uri = r_http_request_get_uri (req)) != NULL) {
+    rboolean ret;
     const rchar * path;
     rsize size = 0;
     RHttpServerHandlerEntry * entry = NULL;
@@ -990,10 +991,13 @@ r_http_server_process_request_full (RHttpServer * server,
           server, req, (int)size, path);
     }
 
-    r_ev_loop_add_callback (server->loop, FALSE,
-        r_http_server_request_handler, ctx, r_http_server_handler_ctx_free);
+    if (R_UNLIKELY (!(ret = r_ev_loop_add_callback (server->loop, FALSE,
+              r_http_server_request_handler, ctx, r_http_server_handler_ctx_free)))) {
+      ctx->notify = NULL;   /* data stays with the caller */
+      r_http_server_handler_ctx_free (ctx);
+    }
     r_uri_unref (uri);
-    return TRUE;
+    return ret;
   }
 
   R_LOG_WARNING ("%p: Request %p not processed", server, req);

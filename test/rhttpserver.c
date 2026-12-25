@@ -5,6 +5,7 @@
 
 #include "rtlstestcerts.h"
 #include "rsa1024cert.h"
+#include "oomhook.h"
 
 static const rchar testcertpem[] =
   "-----BEGIN CERTIFICATE-----\r\n"
@@ -185,6 +186,64 @@ RTEST (rhttpserver, process, RTEST_FAST)
   r_http_response_unref (res);
   r_http_server_unref (srv);
   r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+typedef struct {
+  ruint ready;
+  ruint notified;
+} RTestHttpProcessed;
+
+static void
+r_test_http_processed_ready (rpointer data, RHttpResponse * res, RHttpServer * server)
+{
+  (void) server;
+  r_assert_cmpptr (res, !=, NULL);
+  ((RTestHttpProcessed *) data)->ready++;
+}
+
+static void
+r_test_http_processed_notify (rpointer data)
+{
+  ((RTestHttpProcessed *) data)->notified++;
+}
+
+/* A request that won't get a response is refused, and leaves nothing behind. */
+RTEST (rhttpserver, process_out_of_memory, RTEST_FAST)
+{
+  REvLoop * loop;
+  RHttpServer * srv;
+  RHttpRequest * req;
+  ruint n = 0, failed, refused = 0;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
+          "http://example.org", NULL, NULL)), !=, NULL);
+
+  do {
+    RTestHttpProcessed p = { 0, 0 };
+    rboolean ok;
+
+    r_test_oom_arm (n++);
+    ok = r_http_server_process_request (srv, req, NULL,
+        r_test_http_processed_ready, &p, r_test_http_processed_notify);
+    failed = r_test_oom_disarm ();
+
+    r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+    r_assert_cmpuint (p.ready, ==, ok ? 1 : 0);
+    r_assert_cmpuint (p.notified, ==, ok ? 1 : 0);
+    r_assert_cmpuint (r_ref_refcount (req), ==, 1);
+    if (!ok)
+      refused++;
+  } while (failed > 0);
+  r_assert_cmpuint (refused, >, 0);
+
+  r_http_request_unref (req);
+  r_http_server_unref (srv);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
 }
 RTEST_END;
 
