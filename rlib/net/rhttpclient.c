@@ -981,6 +981,7 @@ r_http_client_req_ctx_new (RHttpClient * client, RHttpRequest * req,
 {
   RHttpClientReqCtx * ctx;
   RUri * uri;
+  rsize size;
 
   if ((ctx = r_mem_new0 (RHttpClientReqCtx)) == NULL)
     return NULL;
@@ -988,7 +989,12 @@ r_http_client_req_ctx_new (RHttpClient * client, RHttpRequest * req,
   ctx->client = r_http_client_ref (client);
   ctx->req = r_http_request_ref (req);
   if ((uri = r_http_request_get_uri (req)) != NULL) {
-    ctx->host = r_uri_get_hostname (uri);
+    /* It is what the certificate is checked for, and what is pooled under. */
+    if ((ctx->host = r_uri_get_hostname (uri)) == NULL && r_uri_get_hostname_ptr (uri, &size) != NULL) {
+      r_uri_unref (uri);
+      r_ref_unref (ctx);
+      return NULL;
+    }
     r_uri_unref (uri);
   }
   ctx->bodytype = R_HTTP_BODY_PARSE_SIZED;
