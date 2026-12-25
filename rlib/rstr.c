@@ -1092,7 +1092,7 @@ r_str_strip (rchar * str, const rchar * chars)
 {
   if (R_LIKELY (str != NULL)) {
     rsize size;
-    while (strchr (chars, *str)) str++;
+    while (*str != 0 && strchr (chars, *str) != NULL) str++;
     size = strlen (str);
     while (size > 0 && strchr (chars, str[size - 1])) size--;
     str[size] = 0;
@@ -1104,7 +1104,7 @@ const rchar *
 r_str_lstrip (const rchar * str, const rchar * chars)
 {
   if (R_LIKELY (str != NULL))
-    while (strchr (chars, *str) != NULL) str++;
+    while (*str != 0 && strchr (chars, *str) != NULL) str++;
   return str;
 }
 
