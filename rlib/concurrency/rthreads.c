@@ -111,8 +111,9 @@ r_thread_init (void)
 
   /* Windows threads are Win32 HANDLEs (see the struct), not pthread_t, so the
    * pthread name query only applies off Windows -- mingw ships winpthreads, so
-   * gate on the OS, not just HAVE_PTHREAD_GETNAME_NP. */
-#if !defined (R_OS_WIN32) && defined (HAVE_PTHREAD_GETNAME_NP)
+   * gate on the OS, not just HAVE_PTHREAD_GETNAME_NP. Without threads there is
+   * no handle at all. */
+#if defined (RLIB_HAVE_THREADS) && !defined (R_OS_WIN32) && defined (HAVE_PTHREAD_GETNAME_NP)
   #define MAX_GETNAME_NP 24
   rchar name[MAX_GETNAME_NP + 1];
   if (pthread_getname_np (thread->thread, name, MAX_GETNAME_NP) == 0 && name[0] != 0) {
@@ -696,6 +697,7 @@ RThread *
 r_thread_new_full (const rchar * name,
     const RBitset * cpuset, RThreadFunc func, rpointer data)
 {
+#ifdef RLIB_HAVE_THREADS
   RThread * ret;
 
   if (R_UNLIKELY (func == NULL)) return NULL;
@@ -716,7 +718,6 @@ r_thread_new_full (const rchar * name,
     ret->joined = FALSE;
     ret->is_rthread = TRUE;
     ret->is_root = FALSE;
-#ifdef RLIB_HAVE_THREADS
     /* Hand-off ref for the about-to-start trampoline. Without this, a
      * caller that detaches by unref'ing immediately can race the OS
      * thread scheduler and free the RThread before the trampoline
@@ -769,13 +770,19 @@ r_thread_new_full (const rchar * name,
     }
     pthread_attr_destroy (&attr);
 #endif
-#endif
   }
 
   if (ret != NULL && cpuset != NULL)
     r_thread_set_affinity (ret, cpuset);
 
   return ret;
+#else
+  (void) name;
+  (void) cpuset;
+  (void) func;
+  (void) data;
+  return NULL;
+#endif
 }
 
 #if RLIB_SIZEOF_VOID_P == 8
