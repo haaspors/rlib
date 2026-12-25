@@ -119,6 +119,27 @@ R_API RTLSError r_tls_client_set_cert (RTLSClient * client,
 R_API RTLSError r_tls_client_set_post_handshake_auth (RTLSClient * client,
     rboolean enable);
 /**
+ * @brief Whether a @c close_notify ends one direction only.
+ *
+ * | @p half_close     | After @ref r_tls_client_close | When the server's @c close_notify comes |
+ * | ----------------- | ----------------------------- | --------------------------------------- |
+ * | @c FALSE, default | What the server still sends is dropped. | The session answers with its own and is closed: @ref r_tls_client_send_appdata refuses. |
+ * | @c TRUE           | It is still received, until the server's @c close_notify. | Only what the server sends is over. Once done sending, call @ref r_tls_client_close. |
+ *
+ * It lets a client say that it has sent all, and then read the answer. Not every server
+ * goes on after that: with TLS 1.3 the two directions close independently (RFC 8446,
+ * section 6.1), but a TLS 1.2 server is to close at once (RFC 5246, section 7.2.1).
+ * @ref RTLSClosedCb is called when the server's comes, unless the session is closed by
+ * then.
+ *
+ * It can be set at any time until the first @c close_notify. DTLS, and a session that
+ * isn't established yet, always do as with @c FALSE.
+ *
+ * @return @ref R_TLS_ERROR_OK, or @ref R_TLS_ERROR_INVAL without a @p client.
+ */
+R_API RTLSError r_tls_client_set_half_close (RTLSClient * client,
+    rboolean half_close);
+/**
  * @brief Offer @p host in the ClientHello @c server_name (SNI) extension.
  *
  * Lets the server select a certificate (and policy) for the requested name --
@@ -386,7 +407,8 @@ R_API rboolean r_tls_client_key_update (RTLSClient * client,
  * @brief Cleanly close an established session.
  *
  * Emits a warning @c close_notify alert to the peer and moves the session to
- * its closed state; @ref r_tls_client_send_appdata refuses thereafter. Returns
+ * its closed state; @ref r_tls_client_send_appdata refuses thereafter. What the
+ * server sends is dropped too, see @ref r_tls_client_set_half_close. Returns
  * @c TRUE if the alert was emitted, @c FALSE if the session was not in its
  * application-data state (so a second call is a no-op). This does not free the
  * session — drop the reference with @ref r_tls_client_unref.

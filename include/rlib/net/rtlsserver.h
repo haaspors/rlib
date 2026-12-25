@@ -117,8 +117,9 @@ typedef rboolean (*RTLSCertVerifyCb) (rpointer ctx, RCryptoCert * const * chain,
  *
  * Invoked once when an inbound @c close_notify is received. The session has
  * sent its own @c close_notify in reply and moved to its closed state, in
- * which it accepts no further application data, unless it is a server that can
- * still send, see @ref r_tls_server_set_half_close. Distinct from
+ * which it accepts no further application data, unless each direction closes on
+ * its own, see @ref r_tls_server_set_half_close and
+ * @ref r_tls_client_set_half_close. Distinct from
  * @ref RTLSErrorCb, which signals an aborted (fatal) session. May be @c NULL.
  * @p session is the @ref RTLSServer or @ref RTLSClient the bundle is attached
  * to.
@@ -260,19 +261,19 @@ R_API RTLSError r_tls_server_set_client_cert_mode (RTLSServer * server,
 R_API RTLSError r_tls_server_set_min_rsa_bits (RTLSServer * server,
     ruint bits);
 /**
- * @brief Whether the server can go on sending after the client's @c close_notify.
+ * @brief Whether a @c close_notify ends one direction only.
  *
- * | @p half_close     | When the client's @c close_notify comes |
- * | ----------------- | --------------------------------------- |
- * | @c FALSE, default | The session answers with its own and is closed: @ref r_tls_server_send_appdata refuses. |
- * | @c TRUE           | Only what the client sends is over. Once done sending, call @ref r_tls_server_close. |
+ * | @p half_close     | When the client's @c close_notify comes | After @ref r_tls_server_close |
+ * | ----------------- | --------------------------------------- | ----------------------------- |
+ * | @c FALSE, default | The session answers with its own and is closed: @ref r_tls_server_send_appdata refuses. | What the client still sends is dropped. |
+ * | @c TRUE           | Only what the client sends is over. Once done sending, call @ref r_tls_server_close. | It is still received, until the client's @c close_notify. |
  *
- * @ref RTLSClosedCb is called either way. With TLS 1.3 the two directions close
- * independently (RFC 8446, section 6.1). TLS 1.2 wants an answer at once, without what
- * isn't sent yet (RFC 5246, section 7.2.1). There @c TRUE departs from that, for clients
- * that close their side and still read.
+ * @ref RTLSClosedCb is called when the client's comes, unless the session is closed by
+ * then. With TLS 1.3 the two directions close independently (RFC 8446, section 6.1).
+ * TLS 1.2 wants an answer at once, without what isn't sent yet (RFC 5246, section 7.2.1).
+ * There @c TRUE departs from that, for clients that close their side and still read.
  *
- * It can be set at any time until the @c close_notify comes. DTLS, and a session that
+ * It can be set at any time until the first @c close_notify. DTLS, and a session that
  * isn't established yet, always do as with @c FALSE.
  *
  * @return @ref R_TLS_ERROR_OK, or @ref R_TLS_ERROR_INVAL without a @p server.
@@ -524,7 +525,8 @@ R_API rboolean r_tls_server_key_update (RTLSServer * server,
  * @brief Cleanly close an established session.
  *
  * Emits a warning @c close_notify alert to the peer and moves the session to
- * its closed state; @ref r_tls_server_send_appdata refuses thereafter. Returns
+ * its closed state; @ref r_tls_server_send_appdata refuses thereafter. What the
+ * client sends is dropped too, see @ref r_tls_server_set_half_close. Returns
  * @c TRUE if the alert was emitted, @c FALSE if the session was not in its
  * application-data state (so a second call is a no-op). This does not free the
  * session — drop the reference with @ref r_tls_server_unref.

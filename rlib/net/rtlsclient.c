@@ -108,6 +108,11 @@ struct RTLSClient {
 
   REvLoop * loop;
   RPrng * prng;
+
+  rboolean half_close;         /* a close_notify is for one direction only */
+  rboolean peer_closed;        /* and that has come, but ours is yet to be sent */
+  rboolean self_closed;        /* and ours is sent, but that is yet to come */
+
   RCryptoCert * peer_cert;
   ruint min_rsa_bits;          /* shortest RSA key taken in it */
 
@@ -585,6 +590,15 @@ r_tls_client_set_post_handshake_auth (RTLSClient * client, rboolean enable)
   return R_TLS_ERROR_OK;
 }
 
+RTLSError
+r_tls_client_set_half_close (RTLSClient * client, rboolean half_close)
+{
+  if (R_UNLIKELY (client == NULL)) return R_TLS_ERROR_INVAL;
+
+  client->half_close = half_close;
+  return R_TLS_ERROR_OK;
+}
+
 const ruint8 *
 r_tls_client_get_ocsp_response (const RTLSClient * client, rsize * len)
 {
@@ -847,6 +861,9 @@ r_tls_client_emit_alert (RTLSClient * client, RTLSAlertLevel level,
   RBuffer * buf;
   RTLSError ret = R_TLS_ERROR_OOM;
   RTLSVersion ver = (client->version != 0) ? client->version : client->recordver;
+
+  if (client->self_closed)     /* a close_notify is the last that we send */
+    return R_TLS_ERROR_WRONG_STATE;
 
   /* Once 1.3 write keys are installed, alerts are AEAD-protected as
    * application_data (RFC 8446 5); only the pre-key handshake alerts are
@@ -3736,7 +3753,7 @@ r_tls_client_send_key_update13 (RTLSClient * client, rboolean request_peer_updat
   rsize hdrlen;
   RTLSError ret;
 
-  if (client->ku_pending || client->rk_write.epoch == RUINT16_MAX)
+  if (client->ku_pending || client->rk_write.epoch == RUINT16_MAX || client->self_closed)
     return R_TLS_ERROR_NOT_NEEDED;
 
   /* DTLS carries the 12-byte handshake header (message_seq continues past the
@@ -3919,7 +3936,8 @@ r_tls_client_state_appdata (RTLSClient * client, const RTLSParser * parser)
         return r_tls_client_recv_key_update13 (client, parser);
       else if (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST &&
           client->post_handshake_auth)
-        return r_tls_client_recv_certificate_request13 (client, parser);
+        return client->self_closed ? R_TLS_ERROR_OK :
+            r_tls_client_recv_certificate_request13 (client, parser);
       else if (!client->cid_negotiated || (type != R_TLS_HANDSHAKE_TYPE_REQUEST_CONNECTION_ID &&
             type != R_TLS_HANDSHAKE_TYPE_NEW_CONNECTION_ID)) {
         r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
@@ -4130,6 +4148,10 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
   RTLSError err;
   rboolean dtls, held;
 
+  /* What comes after a close_notify is ignored (RFC 8446 6.1). */
+  if (client->peer_closed)
+    return TRUE;
+
   oldstate = client->state;
 
   dtls = r_tls_version_is_dtls (client->version);
@@ -4311,14 +4333,21 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
           }
         } else if (atype == R_TLS_ALERT_TYPE_CLOSE_NOTIFY &&
             client->state < R_TLS_CLIENT_CLOSED) {
-          /* Respond with our own close_notify (RFC 5246 7.2.1) and surface
-           * the orderly close to the application. */
-          r_tls_client_emit_alert (client, R_TLS_ALERT_LEVEL_WARNING,
-              R_TLS_ALERT_TYPE_CLOSE_NOTIFY);
-          r_tls_client_change_state (client, R_TLS_CLIENT_CLOSED);
-          r_tls_client_send_out (client);
+          if (client->half_close && !dtls && client->state == R_TLS_CLIENT_APPDATA &&
+              !client->self_closed) {
+            client->peer_closed = TRUE;
+          } else {
+            /* Respond with our own close_notify (RFC 5246 7.2.1). */
+            r_tls_client_emit_alert (client, R_TLS_ALERT_LEVEL_WARNING,
+                R_TLS_ALERT_TYPE_CLOSE_NOTIFY);
+            r_tls_client_change_state (client, R_TLS_CLIENT_CLOSED);
+            r_tls_client_send_out (client);
+          }
+          /* Surface the orderly close to the application. */
           if (client->cb.closed != NULL)
             client->cb.closed (client->userdata, client);
+          if (client->peer_closed)
+            break;
         }
       } else if (!dtls) {
         r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_DECODE_ERROR);
@@ -4437,7 +4466,7 @@ r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer)
   RTLSError ret;
 
   if (R_UNLIKELY (client == NULL || buffer == NULL)) return FALSE;
-  if (R_UNLIKELY (client->state != R_TLS_CLIENT_APPDATA)) return FALSE;
+  if (R_UNLIKELY (client->state != R_TLS_CLIENT_APPDATA || client->self_closed)) return FALSE;
   if (R_UNLIKELY (!r_buffer_map (buffer, &in, R_MEM_MAP_READ))) return FALSE;
 
   if (client->tls13) {
@@ -4482,14 +4511,17 @@ r_tls_client_close (RTLSClient * client)
 {
   if (R_UNLIKELY (client == NULL)) return FALSE;
   /* Only an established session can be cleanly closed; a second call is a
-   * no-op (the state has already advanced past APPDATA). */
-  if (client->state != R_TLS_CLIENT_APPDATA) return FALSE;
+   * no-op. */
+  if (client->state != R_TLS_CLIENT_APPDATA || client->self_closed) return FALSE;
 
   if (r_tls_client_emit_alert (client, R_TLS_ALERT_LEVEL_WARNING,
         R_TLS_ALERT_TYPE_CLOSE_NOTIFY) != R_TLS_ERROR_OK)
     return FALSE;
 
-  r_tls_client_change_state (client, R_TLS_CLIENT_CLOSED);
+  if (client->half_close && !client->peer_closed && !r_tls_version_is_dtls (client->version))
+    client->self_closed = TRUE;
+  else
+    r_tls_client_change_state (client, R_TLS_CLIENT_CLOSED);
   r_tls_client_send_out (client);
   return TRUE;
 }
