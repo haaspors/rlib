@@ -85,10 +85,11 @@ typedef rboolean (*RTLSPreferredCipherSuitesCb) (rpointer ctx, RTLSVersion ver, 
  * @brief Callback fired when the session aborts with a fatal alert.
  *
  * @p alert is the alert description sent to the peer or received from it, or
- * @c R_TLS_ALERT_TYPE_INTERNAL_ERROR when a DTLS peer has stopped answering. The
- * session has moved to its error state, and the callback isn't called for it again.
- * May be @c NULL. @p session is the @ref RTLSServer or @ref RTLSClient the bundle is
- * attached to.
+ * @c R_TLS_ALERT_TYPE_INTERNAL_ERROR when a DTLS peer has stopped answering, which
+ * @ref r_tls_client_get_timed_out and @ref r_tls_server_get_timed_out tell from a
+ * fault. The session has moved to its error state, and the callback isn't called for
+ * it again. May be @c NULL. @p session is the @ref RTLSServer or @ref RTLSClient the
+ * bundle is attached to.
  */
 typedef void (*RTLSErrorCb) (rpointer ctx, RTLSAlertType alert, rpointer session);
 /**
@@ -556,6 +557,15 @@ R_API RTLSError r_tls_server_export_keying_material (const RTLSServer * server,
     const ruint8 * ctx, rsize ctxsize);
 
 
+/**
+ * @brief Whether a DTLS session has failed because the client stopped answering.
+ *
+ * There is no alert for that, so @ref RTLSErrorCb gets
+ * @c R_TLS_ALERT_TYPE_INTERNAL_ERROR, as it does for a fault of our own. The answer
+ * is there from within that callback on. Always @c FALSE for TLS, where it is
+ * up to the transport to tell that the client is gone.
+ */
+R_API rboolean r_tls_server_get_timed_out (const RTLSServer * server);
 /** @brief Negotiated TLS / DTLS version. */
 R_API RTLSVersion r_tls_server_get_version (const RTLSServer * server);
 /** @brief Negotiated cipher suite, or @c NULL before the handshake completes. */

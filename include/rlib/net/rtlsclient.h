@@ -438,6 +438,15 @@ R_API RTLSError r_tls_client_export_keying_material (const RTLSClient * client,
     ruint8 * material, rsize size, const rchar * label, rsize len,
     const ruint8 * ctx, rsize ctxsize);
 
+/**
+ * @brief Whether a DTLS session has failed because the server stopped answering.
+ *
+ * There is no alert for that, so @ref RTLSErrorCb gets
+ * @c R_TLS_ALERT_TYPE_INTERNAL_ERROR, as it does for a fault of our own. The answer
+ * is there from within that callback on. Always @c FALSE for TLS, where it is
+ * up to the transport to tell that the server is gone.
+ */
+R_API rboolean r_tls_client_get_timed_out (const RTLSClient * client);
 /** @brief Negotiated TLS / DTLS version. */
 R_API RTLSVersion r_tls_client_get_version (const RTLSClient * client);
 /** @brief Negotiated cipher suite, or @c NULL before the ServerHello. */

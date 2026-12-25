@@ -168,6 +168,7 @@ struct RTLSClient {
 
   /* DTLS flight retransmission (RFC 6347 4.2.4, RFC 9147 5.8) + ACKs (RFC 9147 7). */
   RDtlsRtx rtx;                         /* flight retransmission state */
+  rboolean timed_out;                   /* the server has stopped answering */
   RDtls13AckList rx_acks;               /* received handshake records to ACK */
 
   RTLS13Schedule sched13;               /* 1-RTT key schedule */
@@ -817,6 +818,7 @@ r_tls_client_retransmit (RTLSClient * client)
     if (client->state == R_TLS_CLIENT_APPDATA &&
         (client->rk_read.seq > 0 || client->rk_read.epoch > R_DTLS13_EPOCH_APPLICATION))
       return;
+    client->timed_out = TRUE;
     r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
     if (client->cb.error != NULL)
       client->cb.error (client->userdata, R_TLS_ALERT_TYPE_INTERNAL_ERROR, client);
@@ -4597,6 +4599,12 @@ r_tls_client_export_keying_material (const RTLSClient * client,
       client->clirandom, (rsize)R_TLS_HELLO_RANDOM_BYTES,
       client->servrandom, (rsize)R_TLS_HELLO_RANDOM_BYTES,
       ctx != NULL ? ctxlen : NULL, sizeof (ctxlen), ctx, ctxsize, NULL);
+}
+
+rboolean
+r_tls_client_get_timed_out (const RTLSClient * client)
+{
+  return client != NULL && client->timed_out;
 }
 
 RTLSVersion
