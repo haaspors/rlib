@@ -17,6 +17,7 @@
  */
 
 #include "config.h"
+#include "ruri-private.h"
 #include <rlib/ruri.h>
 
 #include <rlib/charset/rascii.h>
@@ -251,6 +252,14 @@ r_uri_new_unescaped (const rchar * uri, rssize size)
 RUri *
 r_uri_new_escaped (const rchar * uri, rssize size)
 {
+  rboolean oom;
+
+  return r_uri_new_escaped_full (uri, size, &oom);
+}
+
+RUri *
+r_uri_new_escaped_full (const rchar * uri, rssize size, rboolean * oom)
+{
   RUri * ret;
 
   if (R_UNLIKELY (uri == NULL)) return NULL;
@@ -272,6 +281,8 @@ r_uri_new_escaped (const rchar * uri, rssize size)
       r_uri_unref (ret);
       ret = NULL;
     }
+  } else {
+    *oom = TRUE;
   }
 
   return ret;

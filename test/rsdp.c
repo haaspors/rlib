@@ -1183,6 +1183,330 @@ RTEST (rsdp, map_out_of_memory, RTEST_FAST)
 }
 RTEST_END;
 
+/* How many fail before there is memory again. */
+static const ruint r_test_sdp_oom_max[] = { 1, RUINT_MAX };
+
+RTEST_LOOP (rsdp, msg_from_sdp_buffer_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdp_oom_max))
+{
+  RBuffer * buf;
+  RSdpBuf sdp;
+  RSdpMsg * msg;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (sdp_every_line))), !=, NULL);
+  r_assert_cmpint (r_sdp_buffer_map (&sdp, buf), ==, R_SDP_OK);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_sdp_oom_max[__i];
+  do {
+    r_test_oom_arm (n++);
+    msg = r_sdp_msg_new_from_sdp_buffer (&sdp);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (msg == NULL, ==, failed > 0);
+  } while (failed > 0);
+  r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
+  r_buffer_unref (buf);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    buf = r_sdp_msg_to_buffer (msg);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (buf == NULL, ==, failed > 0);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_sdp_msg_unref (msg);
+  r_assert_cmpbufsstr (buf, 0, -1, ==, sdp_every_line);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+RTEST (rsdp, msg_from_sdp_buffer_bad_uri, RTEST_FAST)
+{
+  static const rchar text[] =
+    "v=0\r\n"
+    "o=jdoe 1 1 IN IP4 10.47.16.5\r\n"
+    "s=-\r\n"
+    "u=no-scheme\r\n"
+    "t=0 0\r\n";
+  RBuffer * buf;
+  RSdpBuf sdp;
+  RSdpMsg * msg;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (text))), !=, NULL);
+  r_assert_cmpint (r_sdp_buffer_map (&sdp, buf), ==, R_SDP_OK);
+  r_assert_cmpptr ((msg = r_sdp_msg_new_from_sdp_buffer (&sdp)), !=, NULL);
+  r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
+  r_buffer_unref (buf);
+
+  r_assert_cmpptr ((buf = r_sdp_msg_to_buffer (msg)), !=, NULL);
+  r_sdp_msg_unref (msg);
+  r_assert_cmpbufsstr (buf, 0, -1, ==,
+      "v=0\r\n"
+      "o=jdoe 1 1 IN IP4 10.47.16.5\r\n"
+      "s=-\r\n"
+      "t=0 0\r\n");
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+typedef struct {
+  RSdpMsg * msg;
+  RSdpMedia * media;
+  RSocketAddress * addr;
+} RTestSdpBuild;
+
+static RSdpResult
+r_test_sdp_set_version (RTestSdpBuild * b)
+{
+  return r_sdp_msg_set_version (b->msg, "1", -1);
+}
+
+static RSdpResult
+r_test_sdp_set_originator (RTestSdpBuild * b)
+{
+  return r_sdp_msg_set_originator (b->msg, "jdoe", -1, "42", -1, "7", -1,
+      "IN", -1, "IP4", -1, "10.47.16.5", -1);
+}
+
+static RSdpResult
+r_test_sdp_set_session_name (RTestSdpBuild * b)
+{
+  return r_sdp_msg_set_session_name (b->msg, "name", -1);
+}
+
+static RSdpResult
+r_test_sdp_set_session_info (RTestSdpBuild * b)
+{
+  return r_sdp_msg_set_session_info (b->msg, "info", -1);
+}
+
+static RSdpResult
+r_test_sdp_add_email (RTestSdpBuild * b)
+{
+  return r_sdp_msg_add_email (b->msg, "doe@example.com", -1);
+}
+
+static RSdpResult
+r_test_sdp_add_phone (RTestSdpBuild * b)
+{
+  return r_sdp_msg_add_phone (b->msg, "+1 617 555-6011", -1);
+}
+
+static RSdpResult
+r_test_sdp_set_connection (RTestSdpBuild * b)
+{
+  return r_sdp_msg_set_connection_full (b->msg, "IN", -1, "IP4", -1, "192.0.2.1", -1, 0, 1);
+}
+
+static RSdpResult
+r_test_sdp_add_bandwidth (RTestSdpBuild * b)
+{
+  return r_sdp_msg_add_bandwidth (b->msg, "CT", -1, 1);
+}
+
+static RSdpResult
+r_test_sdp_add_time (RTestSdpBuild * b)
+{
+  return r_sdp_msg_add_time (b->msg, 1, 2);
+}
+
+static RSdpResult
+r_test_sdp_add_time_repeat (RTestSdpBuild * b)
+{
+  return r_sdp_msg_add_time_repeat (b->msg, 1, "3 4 5", -1);
+}
+
+static RSdpResult
+r_test_sdp_add_time_zone (RTestSdpBuild * b)
+{
+  return r_sdp_msg_add_time_zone (b->msg, 6, -7);
+}
+
+static RSdpResult
+r_test_sdp_set_key (RTestSdpBuild * b)
+{
+  return r_sdp_msg_set_key (b->msg, "clear", -1, "secret", -1);
+}
+
+static RSdpResult
+r_test_sdp_add_attribute (RTestSdpBuild * b)
+{
+  return r_sdp_msg_add_attribute (b->msg, "tool", -1, "rlib", -1);
+}
+
+static RSdpResult
+r_test_sdp_add_media (RTestSdpBuild * b)
+{
+  return r_sdp_msg_add_media (b->msg, b->media);
+}
+
+static RSdpResult
+r_test_sdp_media_add_fmt (RTestSdpBuild * b)
+{
+  return r_sdp_media_add_fmt (b->media, "webrtc-datachannel", -1);
+}
+
+static RSdpResult
+r_test_sdp_media_add_rtp_fmt (RTestSdpBuild * b)
+{
+  return r_sdp_media_add_rtp_fmt (b->media, (RRTPPayloadType) 111, "opus", -1, 48000, 2);
+}
+
+static RSdpResult
+r_test_sdp_media_add_connection (RTestSdpBuild * b)
+{
+  return r_sdp_media_add_connection_unicast (b->media, b->addr);
+}
+
+static RSdpResult
+r_test_sdp_media_set_info (RTestSdpBuild * b)
+{
+  return r_sdp_media_set_media_info (b->media, "sound", -1);
+}
+
+static RSdpResult
+r_test_sdp_media_add_bandwidth (RTestSdpBuild * b)
+{
+  return r_sdp_media_add_bandwidth (b->media, "AS", -1, 3);
+}
+
+static RSdpResult
+r_test_sdp_media_set_key (RTestSdpBuild * b)
+{
+  return r_sdp_media_set_key (b->media, "prompt", -1, NULL, 0);
+}
+
+static RSdpResult
+r_test_sdp_media_add_pt_specific (RTestSdpBuild * b)
+{
+  return r_sdp_media_add_pt_specific_attribute (b->media, (RRTPPayloadType) 111,
+      "fmtp", -1, "useinbandfec=1", -1);
+}
+
+static RSdpResult
+r_test_sdp_media_add_cname (RTestSdpBuild * b)
+{
+  return r_sdp_media_add_ssrc_cname (b->media, 9, "cname", -1);
+}
+
+static RSdpResult
+r_test_sdp_media_add_msid (RTestSdpBuild * b)
+{
+  return r_sdp_media_add_jsep_msid (b->media, 9, "stream", -1, "track", -1);
+}
+
+static RSdpResult
+r_test_sdp_media_add_ice_credentials (RTestSdpBuild * b)
+{
+  return r_sdp_media_add_ice_credentials (b->media, "ufrag", -1, "pwd", -1);
+}
+
+static RSdpResult
+r_test_sdp_media_add_ice_candidate (RTestSdpBuild * b)
+{
+  return r_sdp_media_add_ice_candidate (b->media, "1", -1, 1, "udp", -1, 5,
+      b->addr, R_SDP_ICE_TYPE_SRFLX, b->addr, "generation 0", -1);
+}
+
+static RSdpResult
+r_test_sdp_media_add_dtls_setup (RTestSdpBuild * b)
+{
+  return r_sdp_media_add_dtls_setup (b->media, R_SDP_CONN_ROLE_ACTIVE,
+      R_MSG_DIGEST_TYPE_SHA256, "AB:CD", -1);
+}
+
+/* What there is no memory for isn't added at all, so that it can be added again. */
+RTEST_LOOP (rsdp, build_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdp_oom_max))
+{
+  static const struct {
+    RSdpResult (*add) (RTestSdpBuild * b);
+    ruint count;                      /* enough for its list to grow */
+  } steps[] = {
+    { r_test_sdp_set_version, 2 },
+    { r_test_sdp_set_originator, 2 },
+    { r_test_sdp_set_session_name, 2 },
+    { r_test_sdp_set_session_info, 2 },
+    { r_test_sdp_add_email, 9 },
+    { r_test_sdp_add_phone, 9 },
+    { r_test_sdp_set_connection, 2 },
+    { r_test_sdp_add_bandwidth, 9 },
+    { r_test_sdp_add_time, 9 },
+    { r_test_sdp_add_time_repeat, 9 },
+    { r_test_sdp_add_time_zone, 9 },
+    { r_test_sdp_set_key, 2 },
+    { r_test_sdp_add_media, 9 },
+    { r_test_sdp_add_attribute, 9 },
+    { r_test_sdp_media_add_fmt, 9 },
+    { r_test_sdp_media_add_rtp_fmt, 9 },
+    { r_test_sdp_media_add_connection, 9 },
+    { r_test_sdp_media_set_info, 2 },
+    { r_test_sdp_media_add_bandwidth, 9 },
+    { r_test_sdp_media_set_key, 2 },
+    { r_test_sdp_media_add_pt_specific, 9 },
+    { r_test_sdp_media_add_cname, 9 },
+    { r_test_sdp_media_add_msid, 9 },
+    { r_test_sdp_media_add_ice_credentials, 9 },
+    { r_test_sdp_media_add_ice_candidate, 9 },
+    { r_test_sdp_media_add_dtls_setup, 9 },
+  };
+  RTestSdpBuild b;
+  RBuffer * before, * after;
+  RSdpResult ret;
+  rboolean same;
+  rsize i;
+  ruint j, n, failed;
+
+  r_assert_cmpptr ((b.addr = r_socket_address_ipv4_new_uint8 (192, 0, 2, 2, 4242)), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_sdp_oom_max[__i];
+
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    b.msg = r_sdp_msg_new_jsep (1, 1);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (b.msg == NULL, ==, failed > 0);
+  } while (failed > 0);
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    b.media = r_sdp_media_new_jsep_dtls ("audio", -1, "audio", -1, R_SDP_MD_SENDRECV);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (b.media == NULL, ==, failed > 0);
+  } while (failed > 0);
+
+  r_assert_cmpptr ((before = r_sdp_msg_to_buffer (b.msg)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (steps); i++) {
+    for (j = 0; j < steps[i].count; j++) {
+      n = 0;
+      do {
+        r_test_oom_arm (n++);
+        ret = steps[i].add (&b);
+        failed = r_test_oom_disarm ();
+        r_assert_cmpint (ret, ==, failed == 0 ? R_SDP_OK : R_SDP_OOM);
+
+        r_assert_cmpptr ((after = r_sdp_msg_to_buffer (b.msg)), !=, NULL);
+        same = r_buffer_get_size (after) == r_buffer_get_size (before) &&
+          r_buffer_cmp (after, 0, before, 0, r_buffer_get_size (before)) == 0;
+        if (failed > 0 || j == 0)
+          r_assert_cmpint (same, ==, failed > 0);
+        r_buffer_unref (before);
+        before = after;
+      } while (failed > 0);
+    }
+  }
+  r_buffer_unref (before);
+  r_test_oom_uninstall ();
+
+  r_sdp_media_unref (b.media);
+  r_sdp_msg_unref (b.msg);
+  r_socket_address_unref (b.addr);
+}
+RTEST_END;
+
 RTEST (rsdp, source_specific_out_of_memory, RTEST_FAST)
 {
   /* More of both than the arrays have room for at first. */
