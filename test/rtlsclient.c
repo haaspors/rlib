@@ -7763,6 +7763,34 @@ HEAVY_RTEST_LOOP_F (rtlsclient, dtls13_key_updates_past_16_bits, RTEST_SLOW | RT
 }
 RTEST_END;
 
+/* The ACK for the client's Finished is lost, and a KeyUpdate of the client arrives before it
+ * comes again. The server still has to acknowledge it (RFC 9147 5.8.1), or the client
+ * couldn't go over to its new keys. */
+RTEST_F (rtlsclient, dtls13_key_update_before_finished_acked, RTEST_FAST)
+{
+  ruint i;
+
+  r_test_dtls_start_handshake (fixture, 0);
+  while (!fixture->srv_hs_done) {
+    r_queue_clear (&fixture->srv_out, r_buffer_unref);
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+    r_test_tls_relay (fixture, TRUE);
+    if (!fixture->srv_hs_done)
+      r_test_tls_relay (fixture, FALSE);
+  }
+  r_queue_clear (&fixture->srv_out, r_buffer_unref);
+
+  r_assert (r_tls_client_key_update (fixture->client, FALSE));
+  r_test_tls_loopback_pump (fixture);
+  for (i = 0; i < 6; i++) {
+    r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, TRUE), ==, (4 + i) % 4);
+    r_assert (r_tls_client_key_update (fixture->client, FALSE));
+    r_test_tls_loopback_pump (fixture);
+  }
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
 static const struct {
   ruint64 records, failures;
   RTLSError err;
@@ -12152,6 +12180,41 @@ r_test_tls13_peer_send_ack (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_assert_cmpint (r_dtls13_write_ack (body, sizeof (body), &size, nums, count), ==, R_TLS_ERROR_OK);
   r_test_tls13_peer_send_content (fixture, peer, R_TLS_CONTENT_TYPE_ACK, body, size);
 }
+
+/* A record that overtakes the KeyUpdate ahead of it waits for that. The header has only the
+ * lowest two bits of the epoch, and with the third KeyUpdate they are those of the handshake
+ * again, which the server has keys for longer than for others. */
+RTEST_LOOP_F (rtlsclient, dtls13_data_overtakes_key_update, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const ruint8 data[] = { 'x' }, ku[] = { R_TLS_KEY_UPDATE_NOT_REQUESTED };
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * app = server ? &fixture->srv_app : &fixture->cli_app;
+  RTestTls13Peer peer;
+  RTLS13RecordKeys old, next;
+  ruint8 * secret;
+  ruint16 epoch;
+
+  r_test_tls13_peer_open (fixture, &peer, R_TLS_VERSION_DTLS_1_3, server);
+  secret = server ? peer.sched.cap : peer.sched.sap;
+  for (epoch = 4; epoch < 12; epoch++) {
+    old = peer.wk;
+    r_crypto_cipher_ref (old.cipher);
+    r_assert (r_tls13_traffic_update_full (R_MSG_DIGEST_TYPE_SHA256, peer.version, secret, secret));
+    r_test_tls13_peer_set_key (&peer, secret, epoch);
+    r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA, data, sizeof (data));
+    r_assert (r_queue_is_empty (app));
+
+    next = peer.wk;
+    peer.wk = old;
+    r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, ku, sizeof (ku));
+    r_test_tls_assert_appdata (app, data, sizeof (data));
+    peer.wk = next;
+    r_crypto_cipher_unref (old.cipher);
+  }
+  r_assert (!fixture->srv_error && !fixture->cli_error);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
 
 /* What is late from the handshake can be larger than the limit for records, which not every
  * end knows, or keeps to, at the time. */
