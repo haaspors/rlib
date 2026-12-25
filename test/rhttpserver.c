@@ -204,8 +204,6 @@ r_test_http_simple_status_handler (rpointer data,
     if ((buf = r_buffer_new_take (str, r_strlen (str))) != NULL) {
       r_http_response_set_body_buffer (ret, buf);
       r_buffer_unref (buf);
-    } else {
-      r_free (str);
     }
   }
 
