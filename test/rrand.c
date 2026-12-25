@@ -1,6 +1,7 @@
 #include <rlib/rlib.h>
 
 #include "failprng.h"
+#include "oomhook.h"
 
 #if !defined (R_OS_WIN32)
 #include <sys/wait.h>
@@ -30,6 +31,21 @@ RTEST (rrand, entropy_fill, RTEST_FAST)
   r_assert (!r_rand_entropy_fill (NULL, sizeof (buffer)));
   r_assert (!r_rand_entropy_fill (buffer, 0));
   r_assert (r_rand_entropy_fill (buffer, sizeof (buffer)));
+}
+RTEST_END;
+
+/* The crypto PRNG can't go on without entropy, so a lack of memory must not look like that. */
+RTEST (rrand, entropy_out_of_memory, RTEST_FAST)
+{
+  ruint8 buffer[64];
+  rboolean ret;
+
+  r_test_oom_install ();
+  r_test_oom_arm (0);
+  ret = r_rand_entropy_fill (buffer, sizeof (buffer));
+  r_test_oom_disarm ();
+  r_test_oom_uninstall ();
+  r_assert (ret);
 }
 RTEST_END;
 
