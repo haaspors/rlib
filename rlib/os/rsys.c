@@ -586,8 +586,8 @@ struct RSysNode {
   RRef ref;
 
   rsize idx;
-  rsize availablemem;
-  rsize totalmem;
+  ruint64 availablemem;
+  ruint64 totalmem;
 
   rsize * distance;
   rsize distancecount;
@@ -1067,12 +1067,12 @@ r_sys_topology_prepend_cpu (rsize bit, rpointer data)
 
 #if defined (R_OS_LINUX)
 /* The per-node meminfo lines read "Node N <key> <n> kB". */
-static rsize
+static ruint64
 r_sys_node_meminfo (rsize idx, const rchar * key)
 {
   rchar path[256];
   RFile * f;
-  rsize ret = 0;
+  ruint64 ret = 0;
 
   r_snprintf (path, sizeof (path), R_SYSFS_NODE_FMT "/meminfo", (ruint)idx);
   if ((f = r_file_open (path, "r")) != NULL) {
@@ -1085,7 +1085,7 @@ r_sys_node_meminfo (rsize idx, const rchar * key)
         RStrParse res;
         ruint64 kb = r_str_to_uint64 (p + keylen, NULL, 10, &res);
         if (res == R_STR_PARSE_OK)
-          ret = (rsize) (kb * 1024);
+          ret = kb * 1024;
         break;
       }
     }
@@ -1158,13 +1158,13 @@ r_sys_node_discover (rsize idx, RSysTopology * topo)
       MEMORYSTATUSEX ms = { 0, };
 
       GetNumaAvailableMemoryNode ((ruchar)idx, &availmem);
-      ret->availablemem = (rsize)availmem;
+      ret->availablemem = availmem;
 
       /* No per-node total to ask for, but on one node it is the
        * machine's. */
       ms.dwLength = sizeof (ms);
       if (r_sys_node_count () == 1 && GlobalMemoryStatusEx (&ms))
-        ret->totalmem = (rsize)ms.ullTotalPhys;
+        ret->totalmem = ms.ullTotalPhys;
     }
 #elif defined (R_OS_LINUX)
     ret->availablemem = r_sys_node_meminfo (idx, "MemFree:");
@@ -1173,7 +1173,7 @@ r_sys_node_discover (rsize idx, RSysTopology * topo)
 #elif defined (HAVE_SYSCTLBYNAME)
     /* Darwin has no per-node memory; only the flat case is answerable. */
     if (r_sys_node_count () == 1)
-      ret->totalmem = (rsize)r_sys_sysctl_u64 ("hw.memsize");
+      ret->totalmem = r_sys_sysctl_u64 ("hw.memsize");
 #endif
   }
 
@@ -1274,14 +1274,14 @@ rsize
 r_sys_topology_node_available_memory (const RSysNode * node)
 {
   if (R_UNLIKELY (node == NULL)) return 0;
-  return node->availablemem;
+  return (rsize) MIN (node->availablemem, RSIZE_MAX);
 }
 
 rsize
 r_sys_topology_node_total_memory (const RSysNode * node)
 {
   if (R_UNLIKELY (node == NULL)) return 0;
-  return node->totalmem;
+  return (rsize) MIN (node->totalmem, RSIZE_MAX);
 }
 
 rsize

@@ -145,7 +145,8 @@ R_API rsize r_sys_topology_node_cpu_count (const RSysNode * node);
 R_API RSysCpu * r_sys_topology_node_cpu (RSysNode * node, rsize idx);
 /**
  * @brief Bytes of available (free) memory local to @p node, or 0 when
- * the platform does not expose it.
+ * the platform does not expose it. At most @c RSIZE_MAX, which is less
+ * than what a 32-bit process can find in the machine.
  */
 R_API rsize r_sys_topology_node_available_memory (const RSysNode * node);
 /**
@@ -154,7 +155,7 @@ R_API rsize r_sys_topology_node_available_memory (const RSysNode * node);
  *
  * On a single-node machine this is the machine's total physical
  * memory, which win32 and Darwin do report even though neither has a
- * per-node query.
+ * per-node query. At most @c RSIZE_MAX, as above.
  */
 R_API rsize r_sys_topology_node_total_memory (const RSysNode * node);
 /**
