@@ -727,7 +727,8 @@ r_rtc_session_description_parse_sdp_mline (RRtcSessionDescription * sd,
   /* TRANSPORT */
   if ((tinfo = r_rtc_transport_info_new_full (mid->str, mid->size, NULL, rtcpmux)) != NULL) {
     r_rtc_session_description_parse_sdp_transport (tinfo, media, sdp);
-    r_rtc_session_description_take_transport (sd, tinfo);
+    if (R_UNLIKELY (r_rtc_session_description_take_transport (sd, tinfo) != R_RTC_OK))
+      r_rtc_transport_info_unref (tinfo);
   }
 
   /* MEDIA LINE */

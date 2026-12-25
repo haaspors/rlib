@@ -1397,3 +1397,37 @@ RTEST (rrtcsessiondescription, sdp_parse_without_mid, RTEST_FAST)
   }
 }
 RTEST_END;
+
+/* The transport of the second one is let go of, as the first has the name. */
+RTEST (rrtcsessiondescription, sdp_parse_same_mid_twice, RTEST_FAST)
+{
+  static const rchar sdp[] =
+    "v=0\r\n"
+    "o=- 1 2 IN IP4 127.0.0.1\r\n"
+    "s=-\r\n"
+    "t=0 0\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVPF 0\r\n"
+    "c=IN IP4 0.0.0.0\r\n"
+    "a=mid:same\r\n"
+    "a=ice-ufrag:one\r\n"
+    "a=ice-pwd:FckU0ZVjV+e5dfAwXpFREIXq\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVPF 0\r\n"
+    "c=IN IP4 0.0.0.0\r\n"
+    "a=mid:same\r\n"
+    "a=ice-ufrag:two\r\n"
+    "a=ice-pwd:FckU0ZVjV+e5dfAwXpFREIXq\r\n";
+  RRtcSessionDescription * sd;
+  RRtcTransportInfo * trans;
+  RRtcError err;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (sdp))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_assert_cmpuint (r_rtc_session_description_transport_count (sd), ==, 1);
+  r_assert_cmpptr ((trans = r_rtc_session_description_get_transport (sd, "same")), !=, NULL);
+  r_assert_cmpstr (trans->rtp.ice.ufrag, ==, "one");
+  r_rtc_session_description_unref (sd);
+  r_buffer_unref (buf);
+}
+RTEST_END;
