@@ -367,6 +367,9 @@ R_API rsize r_http_server_stop (RHttpServer * server, RHttpServerStop func,
  *
  * Useful for testing or for serving requests received out-of-band;
  * @p ready fires with the produced response.
+ *
+ * @return @c FALSE if there won't be a response, for lack of memory or as
+ *         @p req can't be processed. @p data then stays with the caller.
  */
 R_API rboolean r_http_server_process_request (RHttpServer * server,
     RHttpRequest * req, RSocketAddress * addr,
