@@ -147,80 +147,49 @@ r_bitset_set_n_bits_at (RBitset * bitset, rsize n, rsize bit, rboolean set)
   return TRUE;
 }
 
+static rboolean
+r_bitset_set_value_at (RBitset * bitset, rbsword w, rsize n, rsize bit)
+{
+  rbsword mask = RBSWORD_MAX >> (R_BSWORD_BITS - n);
+  rsize d, pos;
+
+  if (R_UNLIKELY (bitset == NULL)) return FALSE;
+  if (R_UNLIKELY (n > bitset->bits || bit > bitset->bits - n)) return FALSE;
+
+  d = R_BITSET_BIT_IDX (bit);
+  pos = R_BITSET_BIT_POS (bit);
+
+  bitset->data[d] = (bitset->data[d] & ~(mask << pos)) | (w << pos);
+  if (pos > R_BSWORD_BITS - n) {
+    pos = R_BSWORD_BITS - pos;
+    bitset->data[d + 1] = (bitset->data[d + 1] & ~(mask >> pos)) | (w >> pos);
+  }
+
+  return TRUE;
+}
+
 rboolean
 r_bitset_set_u8_at (RBitset * bitset, ruint8 u8, rsize bit)
 {
-  rsize d;
-  rbsword w = (rbsword)u8;
-
-  if (R_UNLIKELY (bitset == NULL)) return FALSE;
-  if (R_UNLIKELY (bit + 8 > bitset->bits)) return FALSE;
-
-  d = R_BITSET_BIT_IDX (bit);
-  bit = R_BITSET_BIT_POS (bit);
-
-  bitset->data[d] |= w << bit;
-  if (bit > R_BSWORD_BITS - 8)
-    bitset->data[d + 1] |= w >> (R_BSWORD_BITS - bit);
-
-  return TRUE;
+  return r_bitset_set_value_at (bitset, u8, 8, bit);
 }
 
 rboolean
 r_bitset_set_u16_at (RBitset * bitset, ruint16 u16, rsize bit)
 {
-  rsize d;
-  rbsword w = (rbsword)u16;
-
-  if (R_UNLIKELY (bitset == NULL)) return FALSE;
-  if (R_UNLIKELY (bit + 16 > bitset->bits)) return FALSE;
-
-  d = R_BITSET_BIT_IDX (bit);
-  bit = R_BITSET_BIT_POS (bit);
-
-  bitset->data[d] |= w << bit;
-  if (bit > R_BSWORD_BITS - 16)
-    bitset->data[d + 1] |= w >> (R_BSWORD_BITS - bit);
-
-  return TRUE;
+  return r_bitset_set_value_at (bitset, u16, 16, bit);
 }
 
 rboolean
 r_bitset_set_u32_at (RBitset * bitset, ruint32 u32, rsize bit)
 {
-  rsize d;
-  rbsword w = (rbsword)u32;
-
-  if (R_UNLIKELY (bitset == NULL)) return FALSE;
-  if (R_UNLIKELY (bit + 32 > bitset->bits)) return FALSE;
-
-  d = R_BITSET_BIT_IDX (bit);
-  bit = R_BITSET_BIT_POS (bit);
-
-  bitset->data[d] |= w << bit;
-  if (bit > R_BSWORD_BITS - 32)
-    bitset->data[d + 1] |= w >> (R_BSWORD_BITS - bit);
-
-  return TRUE;
+  return r_bitset_set_value_at (bitset, u32, 32, bit);
 }
 
 rboolean
 r_bitset_set_u64_at (RBitset * bitset, ruint64 u64, rsize bit)
 {
-  rsize d;
-  rbsword w = (rbsword)u64;
-
-  if (R_UNLIKELY (bitset == NULL)) return FALSE;
-  if (R_UNLIKELY (bit + 64 > bitset->bits)) return FALSE;
-
-  d = R_BITSET_BIT_IDX (bit);
-  bit = R_BITSET_BIT_POS (bit);
-
-  bitset->data[d] |= w << bit;
-  if (bit > R_BSWORD_BITS - 64)
-    bitset->data[d + 1] |= w >> (R_BSWORD_BITS - bit);
-
-  return TRUE;
+  return r_bitset_set_value_at (bitset, u64, 64, bit);
 }
 
 rboolean

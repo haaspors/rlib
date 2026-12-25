@@ -253,6 +253,36 @@ RTEST (rbitset, set_at, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rbitset, set_at_replaces, RTEST_FAST)
+{
+  RBitset * a;
+  rsize width, bit, i;
+
+  r_assert (r_bitset_init_stack (a, 200));
+
+  for (width = 8; width <= 64; width *= 2) {
+    for (bit = 0; bit + width <= a->bits; bit++) {
+      r_assert (r_bitset_set_all (a, TRUE));
+      switch (width) {
+        case 8:   r_assert (r_bitset_set_u8_at (a, 0x5A, bit)); break;
+        case 16:  r_assert (r_bitset_set_u16_at (a, 0x5A5A, bit)); break;
+        case 32:  r_assert (r_bitset_set_u32_at (a, 0x5A5A5A5A, bit)); break;
+        default:  r_assert (r_bitset_set_u64_at (a, RUINT64_CONSTANT (0x5A5A5A5A5A5A5A5A), bit)); break;
+      }
+      for (i = 0; i < a->bits; i++) {
+        rboolean set = i < bit || i >= bit + width || ((0x5A >> ((i - bit) % 8)) & 1) != 0;
+        r_assert_cmpuint (!!r_bitset_is_bit_set (a, i), ==, set);
+      }
+    }
+  }
+
+  r_assert (!r_bitset_set_u8_at (a, 42, a->bits - 7));
+  r_assert (!r_bitset_set_u64_at (a, 42, a->bits - 63));
+  r_assert (!r_bitset_set_u8_at (a, 42, RSIZE_MAX));
+  r_assert (!r_bitset_set_u64_at (a, 42, RSIZE_MAX - 63));
+}
+RTEST_END;
+
 static void
 bitset_counter (rsize bit, rpointer user)
 {
