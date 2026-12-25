@@ -84,9 +84,11 @@ r_dh_builtin_generate (const rmpint * p, const rmpint * g, ruint ebits,
     xbytes = (r_mpint_bits_used (p) + 7) / 8;
     xbuf = r_alloca (xbytes);
     r_mpint_init (&p_2);
-    r_mpint_sub_i32 (&p_2, p, 2);
-    while ((ok = r_prng_fill (prng, xbuf, xbytes))) {
+    ok = r_mpint_sub_i32 (&p_2, p, 2);
+    while (ok && (ok = r_prng_fill (prng, xbuf, xbytes))) {
       r_mpint_set_binary (x, xbuf, xbytes);
+      if (!(ok = !r_mpint_isoom (x)))
+        break;
       if (r_mpint_cmp_i32 (x, 2) >= 0 && r_mpint_cmp (x, &p_2) <= 0)
         break;
     }

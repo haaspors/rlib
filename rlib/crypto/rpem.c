@@ -105,7 +105,7 @@ r_pem_encode_dh_priv_pkcs8 (const RCryptoKey * key, rsize * outsize)
   r_mpint_init (&q);
   r_mpint_init_secure (&x);
   x942 = r_dh_pub_key_get_q (key, &q);
-  if (r_dh_pub_key_get_p (key, &p) && r_dh_pub_key_get_g (key, &g) &&
+  if (!r_mpint_isoom (&q) && r_dh_pub_key_get_p (key, &p) && r_dh_pub_key_get_g (key, &g) &&
       r_dh_priv_key_get_x (key, &x) &&
       r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
       r_asn1_bin_encoder_add_integer_i32 (enc, 0) == R_ASN1_ENCODER_OK &&

@@ -93,7 +93,8 @@ typedef enum {
  * @brief Initialise @p p and @p g with the parameters of a named group.
  *
  * The caller is responsible for clearing both @c rmpints. Returns
- * @c FALSE if @p group is @c R_DH_GROUP_UNKNOWN or out of range.
+ * @c FALSE if @p group is @c R_DH_GROUP_UNKNOWN or out of range, or if there
+ * is no memory; there is nothing to clear then.
  */
 R_API rboolean r_dh_named_group_get_params (RDhNamedGroup group,
     rmpint * p, rmpint * g);
@@ -196,7 +197,8 @@ R_API rboolean r_dh_pub_key_get_g (const RCryptoKey * key, rmpint * g);
  * @brief Copy the order @c q of the subgroup into @p q.
  *
  * @return @c FALSE when the key has none: only an X9.42 key read from ASN.1 or
- *         PEM does.
+ *         PEM does. Also when there is no memory for it: @ref r_mpint_isoom is
+ *         true for @p q then.
  */
 R_API rboolean r_dh_pub_key_get_q (const RCryptoKey * key, rmpint * q);
 /** @brief Copy the public value @c y = g^x mod p into @p y. */
