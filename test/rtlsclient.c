@@ -11732,6 +11732,173 @@ RTEST_LOOP_F (rtlsclient, early_data_over_direct_transport, RTEST_FAST, 0, R_N_E
 }
 RTEST_END;
 
+/* The first member is what r_test_tls_direct_out wants. */
+typedef struct {
+  RTestTlsDirect end;
+  rboolean oom;           /* whose allocations fail */
+  rboolean told, refuses;
+  rsize got;
+} RTestTlsOomEnd;
+
+static const rchar r_test_tls_oom_request[] = "one two three four", r_test_tls_oom_response[] = "five six";
+
+/* The one it gives the records to has memory. */
+static rboolean
+r_test_tls_oom_out (rpointer ctx, RBuffer * buf, rpointer session)
+{
+  RTestTlsOomEnd * end = ctx;
+  rpointer armed = r_tss_get (&r_test_oom_armed);
+  rboolean ret = !end->refuses;
+
+  r_tss_set (&r_test_oom_armed, NULL);
+  if (ret)
+    ret = r_test_tls_direct_out (ctx, buf, session);
+  r_tss_set (&r_test_oom_armed, armed);
+  return ret;
+}
+
+/* In pieces, each with a record of its own. */
+static void
+r_test_tls_oom_send (RTestTlsOomEnd * end, const rchar * data, rsize size)
+{
+  rsize off;
+
+  for (off = 0; off < size && !end->told; off += 3) {
+    RBuffer * buf = r_buffer_new_dup (data + off, MIN (size - off, 3));
+
+    if (buf == NULL || !(end->end.server ? r_tls_server_send_appdata (end->end.session, buf) :
+          r_tls_client_send_appdata (end->end.session, buf)))
+      end->told = TRUE;
+    if (buf != NULL)
+      r_buffer_unref (buf);
+  }
+}
+
+static void
+r_test_tls_oom_done (rpointer ctx, rpointer session)
+{
+  RTestTlsOomEnd * end = ctx;
+  (void) session;
+
+  if (!end->end.server)
+    r_test_tls_oom_send (end, R_STR_WITH_SIZE_ARGS (r_test_tls_oom_request));
+}
+
+static rboolean
+r_test_tls_oom_appdata (rpointer ctx, RBuffer * buf, rpointer session)
+{
+  RTestTlsOomEnd * end = ctx;
+  const rchar * expected = end->end.server ? r_test_tls_oom_request : r_test_tls_oom_response;
+  rchar data[4];
+  rsize size;
+  (void) session;
+
+  /* Whatever came in between was told of, or there is nothing missing. */
+  r_assert_cmpuint ((size = r_buffer_extract (buf, 0, data, sizeof (data))), <=, 3);
+  r_assert_cmpmem (data, ==, expected + end->got, size);
+  end->got += size;
+  if (end->end.server && end->got == R_STR_SIZEOF (r_test_tls_oom_request))
+    r_test_tls_oom_send (end, R_STR_WITH_SIZE_ARGS (r_test_tls_oom_response));
+  return TRUE;
+}
+
+static const RTLSCallbacks r_test_tls_oom_cbs = {
+  NULL, r_test_tls_oom_done, r_test_tls_oom_out, r_test_tls_oom_appdata, r_test_tls_direct_error, NULL, NULL, NULL,
+};
+
+static rboolean
+r_test_tls_oom_is_complete (const RTestTlsOomEnd * srv, const RTestTlsOomEnd * cli)
+{
+  return srv->got == R_STR_SIZEOF (r_test_tls_oom_request) && cli->got == R_STR_SIZEOF (r_test_tls_oom_response);
+}
+
+/* All of a session, from the first record until there is nothing more to send. */
+static void
+r_test_tls_oom_exchange (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RCryptoCert * cert,
+    RCryptoKey * pk, RTLSVersion version, RTestTlsOomEnd * srv, RTestTlsOomEnd * cli)
+{
+  RBuffer * buf;
+
+  r_tss_set (&r_test_oom_armed, NULL);
+  r_assert_cmpptr ((srv->end.session = r_tls_server_new (&r_test_tls_oom_cbs, srv, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_cert (srv->end.session, cert, pk), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((cli->end.session = r_tls_client_new (&r_test_tls_oom_cbs, cli, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_server_start (srv->end.session, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+
+  r_tss_set (&r_test_oom_armed, RUINT_TO_POINTER (cli->oom));
+  if (r_tls_client_start (cli->end.session, fixture->evloop, fixture->prng, version) != R_TLS_ERROR_OK)
+    cli->told = TRUE;
+  r_tss_set (&r_test_oom_armed, NULL);
+  while (!r_queue_is_empty (&cli->end.out) || !r_queue_is_empty (&srv->end.out)) {
+    RTestTlsOomEnd * from = r_queue_is_empty (&cli->end.out) ? srv : cli, * to = from == srv ? cli : srv;
+
+    buf = r_queue_pop (&from->end.out);
+    r_tss_set (&r_test_oom_armed, RUINT_TO_POINTER (to->oom));
+    r_test_tls_direct_deliver (&to->end, buf);
+    r_tss_set (&r_test_oom_armed, NULL);
+    r_buffer_unref (buf);
+  }
+
+  r_tls_client_unref (cli->end.session);
+  r_tls_server_unref (srv->end.session);
+}
+
+/* What there is no memory for ends the session, rather than leaving both ends waiting or
+ * looking like all there was. */
+static void
+r_test_tls_oom_sweep (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion version,
+    rboolean server, ruint first, ruint step)
+{
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  ruint n, failed, lost = 0;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem_ecdsa, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem_ecdsa, -1, NULL, 0)), !=, NULL);
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  n = first;
+  do {
+    RTestTlsOomEnd srv = { { NULL, NULL, TRUE, FALSE, 0, 0, R_QUEUE_INIT }, server, FALSE, FALSE, 0 };
+    RTestTlsOomEnd cli = { { NULL, NULL, FALSE, FALSE, 0, 0, R_QUEUE_INIT }, !server, FALSE, FALSE, 0 };
+    RTestTlsOomEnd * end = server ? &srv : &cli;
+
+    r_test_oom_arm (n);
+    r_test_tls_oom_exchange (fixture, cert, pk, version, &srv, &cli);
+    failed = r_test_oom_disarm ();
+    if (!r_test_tls_oom_is_complete (&srv, &cli)) {
+      r_assert_cmpuint (failed, ==, 1);
+      r_assert (end->told || end->end.errors > 0);
+      lost++;
+    }
+    n += step;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (lost, >, 0);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+}
+
+static const RTLSVersion r_test_tls_stream_versions[] = { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_3 };
+
+RTEST_LOOP_F (rtlsclient, exchange_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_stream_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_stream_versions);
+
+  r_test_tls_oom_sweep (fixture, version, r_test_tls_ends[left], (ruint) __i, 11);
+}
+RTEST_END;
+
+HEAVY_RTEST_LOOP_F (rtlsclient, exchange_out_of_memory_each, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_tls_stream_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_stream_versions);
+
+  r_test_tls_oom_sweep (fixture, version, r_test_tls_ends[left], 0, 1);
+}
+RTEST_END;
+
 /* A session whose last reference goes in one of its callbacks. */
 typedef enum {
   R_TEST_TLS_DROP_HANDSHAKE_DONE,
