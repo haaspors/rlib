@@ -50,3 +50,122 @@ RTEST (rcryptokey, import_ssh_public_key_invalid, RTEST_FAST)
 }
 RTEST_END;
 
+typedef enum {
+  R_TEST_KEY_SPKI_PARAMS,
+  R_TEST_KEY_SPKI_PARAMS_NULL,
+  R_TEST_KEY_SPKI_PARAMS_LEFT_OUT,
+  R_TEST_KEY_SPKI_PARAMS_INDEFINITE,        /* as one of indefinite length, in one too */
+} RTestKeySpkiParams;
+
+/* SubjectPublicKeyInfo with n numbers as parameters: 11, 12, 13... and a public value
+ * of 42. */
+static rsize
+r_test_key_spki_new (ruint8 buf[128], const ruint8 * oid, rsize oidsize, RTestKeySpkiParams params, ruint n)
+{
+  ruint8 algo[64], * a = algo;
+  static const ruint8 value[] = { 0x03, 0x04, 0x00, 0x02, 0x01, 42 };
+  ruint i;
+
+  *a++ = 0x06;
+  *a++ = (ruint8)oidsize;
+  r_memcpy (a, oid, oidsize);
+  a += oidsize;
+  if (params == R_TEST_KEY_SPKI_PARAMS_NULL) {
+    *a++ = 0x05;
+    *a++ = 0x00;
+  } else if (params != R_TEST_KEY_SPKI_PARAMS_LEFT_OUT) {
+    *a++ = 0x30;
+    *a++ = params == R_TEST_KEY_SPKI_PARAMS_INDEFINITE ? 0x80 : (ruint8)(n * 3);
+    for (i = 0; i < n; i++) {
+      *a++ = 0x02;
+      *a++ = 0x01;
+      *a++ = (ruint8)(11 + i);
+    }
+  }
+  if (params == R_TEST_KEY_SPKI_PARAMS_INDEFINITE) {
+    r_memset (a, 0, 4);
+    a += 4;
+  }
+
+  i = (ruint)(a - algo);
+  buf[0] = 0x30;
+  buf[1] = (ruint8)(2 + i + sizeof (value));
+  buf[2] = 0x30;
+  buf[3] = params == R_TEST_KEY_SPKI_PARAMS_INDEFINITE ? 0x80 : (ruint8)i;
+  r_memcpy (&buf[4], algo, i);
+  r_memcpy (&buf[4 + i], value, sizeof (value));
+  return 4 + i + sizeof (value);
+}
+
+static const struct {
+  RCryptoAlgorithm algo;
+  RTestKeySpkiParams params;
+  ruint n;
+  rboolean ok;
+} r_test_key_spki_params[] = {
+  { R_CRYPTO_ALGO_DSA, R_TEST_KEY_SPKI_PARAMS, 3, TRUE },
+  { R_CRYPTO_ALGO_DSA, R_TEST_KEY_SPKI_PARAMS_INDEFINITE, 3, TRUE },
+  { R_CRYPTO_ALGO_DSA, R_TEST_KEY_SPKI_PARAMS_LEFT_OUT, 0, TRUE },
+  { R_CRYPTO_ALGO_DSA, R_TEST_KEY_SPKI_PARAMS, 2, FALSE },
+  { R_CRYPTO_ALGO_DSA, R_TEST_KEY_SPKI_PARAMS, 1, FALSE },
+  { R_CRYPTO_ALGO_DSA, R_TEST_KEY_SPKI_PARAMS, 0, FALSE },
+  { R_CRYPTO_ALGO_DSA, R_TEST_KEY_SPKI_PARAMS_INDEFINITE, 2, FALSE },
+  { R_CRYPTO_ALGO_DSA, R_TEST_KEY_SPKI_PARAMS_NULL, 0, FALSE },
+  { R_CRYPTO_ALGO_DH, R_TEST_KEY_SPKI_PARAMS, 2, TRUE },
+  { R_CRYPTO_ALGO_DH, R_TEST_KEY_SPKI_PARAMS, 3, TRUE },    /* privateValueLength */
+  { R_CRYPTO_ALGO_DH, R_TEST_KEY_SPKI_PARAMS_INDEFINITE, 2, TRUE },
+  { R_CRYPTO_ALGO_DH, R_TEST_KEY_SPKI_PARAMS, 1, FALSE },
+  { R_CRYPTO_ALGO_DH, R_TEST_KEY_SPKI_PARAMS, 0, FALSE },
+  { R_CRYPTO_ALGO_DH, R_TEST_KEY_SPKI_PARAMS_INDEFINITE, 1, FALSE },
+  { R_CRYPTO_ALGO_DH, R_TEST_KEY_SPKI_PARAMS_LEFT_OUT, 0, FALSE },
+  { R_CRYPTO_ALGO_DH, R_TEST_KEY_SPKI_PARAMS_NULL, 0, FALSE },
+};
+
+/* A parameter that isn't there must not get the value of another. */
+RTEST_LOOP (rcryptokey, public_key_params, RTEST_FAST, 0, R_N_ELEMENTS (r_test_key_spki_params))
+{
+  static const ruint8 oid_dsa[] = { 0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x01 };
+  static const ruint8 oid_dh[] = { 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x03, 0x01 };
+  const rboolean dsa = r_test_key_spki_params[__i].algo == R_CRYPTO_ALGO_DSA;
+  const rint32 first = r_test_key_spki_params[__i].n > 0 ? 11 : 0;
+  ruint8 buf[128];
+  rsize size;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RCryptoKey * key;
+  rmpint v;
+
+  size = r_test_key_spki_new (buf, dsa ? oid_dsa : oid_dh, dsa ? sizeof (oid_dsa) : sizeof (oid_dh),
+      r_test_key_spki_params[__i].params, r_test_key_spki_params[__i].n);
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_BER, buf, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  key = r_crypto_key_from_asn1_public_key (dec, &tlv);
+  r_asn1_bin_decoder_unref (dec);
+
+  if (!r_test_key_spki_params[__i].ok) {
+    r_assert_cmpptr (key, ==, NULL);
+  } else {
+    r_assert_cmpptr (key, !=, NULL);
+    r_assert_cmpuint (r_crypto_key_get_algo (key), ==, r_test_key_spki_params[__i].algo);
+    r_mpint_init (&v);
+    if (dsa) {
+      r_assert (r_dsa_pub_key_get_p (key, &v));
+      r_assert_cmpint (r_mpint_cmp_i32 (&v, first), ==, 0);
+      r_assert (r_dsa_pub_key_get_q (key, &v));
+      r_assert_cmpint (r_mpint_cmp_i32 (&v, first > 0 ? 12 : 0), ==, 0);
+      r_assert (r_dsa_pub_key_get_g (key, &v));
+      r_assert_cmpint (r_mpint_cmp_i32 (&v, first > 0 ? 13 : 0), ==, 0);
+      r_assert (r_dsa_pub_key_get_y (key, &v));
+    } else {
+      r_assert (r_dh_pub_key_get_p (key, &v));
+      r_assert_cmpint (r_mpint_cmp_i32 (&v, 11), ==, 0);
+      r_assert (r_dh_pub_key_get_g (key, &v));
+      r_assert_cmpint (r_mpint_cmp_i32 (&v, 12), ==, 0);
+      r_assert (r_dh_pub_key_get_y (key, &v));
+    }
+    r_assert_cmpint (r_mpint_cmp_i32 (&v, 42), ==, 0);
+    r_mpint_clear (&v);
+    r_crypto_key_unref (key);
+  }
+}
+RTEST_END;

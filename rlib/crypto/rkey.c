@@ -260,6 +260,94 @@ r_crypto_key_import_ssh_public_key (const rchar * data, rsize size)
   return ret;
 }
 
+/* Read the first n INTEGERs of the parameters that follow an algorithm's OID,
+ * and leave the AlgorithmIdentifier. FALSE if they are not all there. */
+static rboolean
+r_crypto_key_read_algo_params (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
+    rmpint * const * param, rsize n)
+{
+  rsize i = 0;
+
+  if (r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
+      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) &&
+      r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
+    while (r_asn1_bin_tlv_parse_integer_mpint (tlv, param[i]) == R_ASN1_DECODER_OK &&
+        ++i < n && r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK);
+    r_asn1_bin_decoder_out (dec, tlv);
+  }
+
+  return r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK && i == n;
+}
+
+/* Read the INTEGER that is the public value, in the BIT STRING that follows the
+ * AlgorithmIdentifier. */
+static rboolean
+r_crypto_key_read_public_value (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rmpint * y)
+{
+  rboolean ret;
+
+  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+    return FALSE;
+  ret = r_asn1_bin_tlv_parse_integer_mpint (tlv, y) == R_ASN1_DECODER_OK;
+  r_asn1_bin_decoder_out (dec, tlv);
+  return ret;
+}
+
+/* DHParameter { p, g, privateValueLength OPTIONAL } from PKCS#3, and y. The
+ * decoder is at the algorithm's OID, here and below. */
+static RCryptoKey *
+r_dh_pub_key_new_from_spki (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
+{
+  RCryptoKey * ret = NULL;
+  rmpint p, g, y;
+  rmpint * const param[] = { &p, &g };
+
+  r_mpint_init (&p);
+  r_mpint_init (&g);
+  r_mpint_init (&y);
+
+  if (r_crypto_key_read_algo_params (dec, tlv, param, R_N_ELEMENTS (param)) &&
+      r_crypto_key_read_public_value (dec, tlv, &y))
+    ret = r_dh_pub_key_new (&p, &g, &y);
+
+  r_mpint_clear (&p);
+  r_mpint_clear (&g);
+  r_mpint_clear (&y);
+  return ret;
+}
+
+/* Dss-Parms { p, q, g } and y. The parameters are left out altogether when they
+ * are inherited from the issuer (RFC 3279 section 2.3.2). */
+static RCryptoKey *
+r_dsa_pub_key_new_from_spki (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
+{
+  RCryptoKey * ret = NULL;
+  rmpint p, q, g, y;
+  rmpint * const param[] = { &p, &q, &g };
+  RAsn1BinTLV next = *tlv;
+  rboolean ok;
+
+  r_mpint_init (&p);
+  r_mpint_init (&q);
+  r_mpint_init (&g);
+  r_mpint_init (&y);
+
+  if (r_asn1_bin_decoder_next (dec, &next) == R_ASN1_DECODER_EOC ||
+      R_ASN1_BIN_TLV_IS_ID (&next, R_ASN1_ID_EOC))
+    ok = r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK;
+  else
+    ok = r_crypto_key_read_algo_params (dec, tlv, param, R_N_ELEMENTS (param));
+
+  if (ok && r_crypto_key_read_public_value (dec, tlv, &y))
+    ret = r_dsa_pub_key_new_full (&p, &q, &g, &y);
+
+  r_mpint_clear (&p);
+  r_mpint_clear (&q);
+  r_mpint_clear (&g);
+  r_mpint_clear (&y);
+  return ret;
+}
+
 RCryptoKey *
 r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 {
@@ -293,67 +381,9 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
         r_mpint_clear (&e);
         r_mpint_clear (&n);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_DH_KEY_AGREEMENT)) {
-        rmpint p, g, y;
-        r_mpint_init (&p);
-        r_mpint_init (&g);
-        r_mpint_init (&y);
-
-        r_asn1_bin_decoder_next (dec, tlv);
-        if (R_ASN1_BIN_TLV_ID_PC (tlv) == R_ASN1_ID_CONSTRUCTED &&
-            r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-          if (R_ASN1_BIN_TLV_ID_TAG (tlv) == R_ASN1_ID_INTEGER) {
-            r_asn1_bin_tlv_parse_integer_mpint (tlv, &p);
-            r_asn1_bin_decoder_next (dec, tlv);
-          }
-          if (R_ASN1_BIN_TLV_ID_TAG (tlv) == R_ASN1_ID_INTEGER) {
-            r_asn1_bin_tlv_parse_integer_mpint (tlv, &g);
-            r_asn1_bin_decoder_next (dec, tlv);
-          }
-          r_asn1_bin_decoder_out (dec, tlv);
-        }
-        r_asn1_bin_decoder_out (dec, tlv);
-        if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-          if (r_asn1_bin_tlv_parse_integer_mpint (tlv, &y) == R_ASN1_DECODER_OK)
-            ret = r_dh_pub_key_new (&p, &g, &y);
-          r_asn1_bin_decoder_out (dec, tlv);
-        }
-        r_mpint_clear (&p);
-        r_mpint_clear (&g);
-        r_mpint_clear (&y);
+        ret = r_dh_pub_key_new_from_spki (dec, tlv);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_X9CM_OID_DSA)) {
-        rmpint p, q, g, y;
-        r_mpint_init (&p);
-        r_mpint_init (&q);
-        r_mpint_init (&g);
-        r_mpint_init (&y);
-
-        r_asn1_bin_decoder_next (dec, tlv);
-        if (R_ASN1_BIN_TLV_ID_PC (tlv) == R_ASN1_ID_CONSTRUCTED &&
-            r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-          if (R_ASN1_BIN_TLV_ID_TAG (tlv) == R_ASN1_ID_INTEGER) {
-            r_asn1_bin_tlv_parse_integer_mpint (tlv, &p);
-            r_asn1_bin_decoder_next (dec, tlv);
-          }
-          if (R_ASN1_BIN_TLV_ID_TAG (tlv) == R_ASN1_ID_INTEGER) {
-            r_asn1_bin_tlv_parse_integer_mpint (tlv, &q);
-            r_asn1_bin_decoder_next (dec, tlv);
-          }
-          if (R_ASN1_BIN_TLV_ID_TAG (tlv) == R_ASN1_ID_INTEGER) {
-            r_asn1_bin_tlv_parse_integer_mpint (tlv, &g);
-            r_asn1_bin_decoder_next (dec, tlv);
-          }
-          r_asn1_bin_decoder_out (dec, tlv);
-        }
-        r_asn1_bin_decoder_out (dec, tlv);
-        if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-          if (r_asn1_bin_tlv_parse_integer_mpint (tlv, &y) == R_ASN1_DECODER_OK)
-            ret = r_dsa_pub_key_new_full (&p, &q, &g, &y);
-          r_asn1_bin_decoder_out (dec, tlv);
-        }
-        r_mpint_clear (&p);
-        r_mpint_clear (&q);
-        r_mpint_clear (&g);
-        r_mpint_clear (&y);
+        ret = r_dsa_pub_key_new_from_spki (dec, tlv);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_X9_62_OID_EC_PUB_KEY)) {
         REcurveID curve;
 
@@ -432,25 +462,6 @@ r_ecc_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
   }
 
   return ret;
-}
-
-/* Read the first n INTEGERs of the parameters that follow an algorithm's OID,
- * and leave the AlgorithmIdentifier. FALSE if they are not all there. */
-static rboolean
-r_crypto_key_read_algo_params (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
-    rmpint * const * param, rsize n)
-{
-  rsize i = 0;
-
-  if (r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
-      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) &&
-      r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-    while (r_asn1_bin_tlv_parse_integer_mpint (tlv, param[i]) == R_ASN1_DECODER_OK &&
-        ++i < n && r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK);
-    r_asn1_bin_decoder_out (dec, tlv);
-  }
-
-  return r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK && i == n;
 }
 
 /* A DSA PrivateKeyInfo keeps p, q and g in the algorithm parameters, and x
