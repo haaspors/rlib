@@ -883,6 +883,103 @@ RTEST_LOOP (rdsa, wycheproof_2048_256_sha256_verify, RTEST_SLOW,
 }
 RTEST_END;
 
+/* Key and signatures with a q of 224 bits, from Wycheproof dsa_2048_224_<digest>_test.json */
+static const rchar dsa_2048_224_p[] =
+  "8f7935d9b9aae9bfabed887acf4951b6f32ec59e3baf3718e8eac4961f3efd3606e74351a9c4183339b809e7c2ae1c53"
+  "9ba7475b85d011adb8b47987754984695cac0e8f14b3360828a22ffa27110a3d62a993453409a0fe696c4658f84bdd20"
+  "819c3709a01057b195adcd00233dba5484b6291f9d648ef883448677979cec04b434a6ac2e75e9985de23db0292fc111"
+  "8c9ffa9d8181e7338db792b730d7b9e349592f68099872153915ea3d6b8b4653c633458f803b32a4c2e0f27290256e4e"
+  "3f8a3b0838a1c450e4e18c1a29a37ddf5ea143de4b66ff04903ed5cf1623e158d487c608e97f211cd81dca23cb6e3807"
+  "65f822e342be484c05763939601cd667";
+static const rchar dsa_2048_224_q[] =
+  "baf696a68578f7dfdee7fa67c977c785ef32b233bae580c0bcd5695d";
+static const rchar dsa_2048_224_g[] =
+  "16a65c58204850704e7502a39757040d34da3a3478c154d4e4a5c02d242ee04f96e61e4bd0904abdac8f37eeb1e09f31"
+  "82d23c9043cb642f88004160edf9ca09b32076a79c32a627f2473e91879ba2c4e744bd2081544cb55b802c368d1fa83e"
+  "d489e94e0fa0688e32428a5c78c478c68d0527b71c9a3abb0b0be12c44689639e7d3ce74db101a65aa2b87f64c6826db"
+  "3ec72f4b5599834bb4edb02f7c90e9a496d3a55d535bebfc45d4f619f63f3dedbb873925c2f224e07731296da887ec1e"
+  "4748f87efb5fdeb75484316b2232dee553ddaf02112b0d1f02da30973224fe27aeda8b9d4b2922d9ba8be39ed9e103a6"
+  "3c52810bc688b7e2ed4316e1ef17dbde";
+static const rchar dsa_2048_224_y[] =
+  "1e77f842b1ae0fcd9929d394161d41e14614ff7507a9a31f4a1f14d22e2a627a1f4e596624883f1a5b168e9425146f22"
+  "d5f6ee28757414714bb994ba1129f015d6e04a717edf9b530a5d5cab94f14631e8b4cf79aeb358cc741845553841e8ac"
+  "461630e804a62f43676ba6794af66899c377b869ea612a7b9fe6611aa96be52eb8b62c979117bbbcca8a7ec1e1ffab1c"
+  "7dfcfc7048700d3ae3858136e897701d7c2921b5dfef1d1f897f50d96ca1b5c2edc58cada18919e35642f0807eebfa00"
+  "c99a32f4d095c3188f78ed54711be0325c4b532aeccd6540a567c327225440ea15319bde06510479a1861799e25b57de"
+  "cc73c036d75a0702bd373ca231349931";
+
+static const struct {
+  RMsgDigestType mdtype;
+  const rchar * msg, * sig;
+} dsa_2048_224_test_data[] = {
+  { R_MSG_DIGEST_TYPE_SHA224, "313233343030",
+    "303d021d00a545d62d6e336775fb6a9b8495721646a54bd8c6173fc0a2295a1b7b021c068259cf902e5d55eb26e7bf850a82d40fc5456b3a902679612ea4a8" }, /* sha224 2 */
+  { R_MSG_DIGEST_TYPE_SHA224, "32323534363238393834",
+    "303d021d00ae0bf0ce838e2edb37604efa49b6cd1d5f900c3c64e5736c673339b8021c18ef9233f76217a6ad249b1f08c59457918a60ea86e8c2a277938c89" }, /* sha224 291 */
+  { R_MSG_DIGEST_TYPE_SHA256, "313233343030",
+    "303d021d00a545d62d6e336775fb6a9b8495721646a54bd8c6173fc0a2295a1b7b021c3be6bae0e8763818840a9151ad8ed2b3b348e4a2c488d3fbdbbca844" }, /* sha256 2, digest wider than q */
+};
+
+RTEST_LOOP (rdsa, verify_2048_224, RTEST_FAST, 0, R_N_ELEMENTS (dsa_2048_224_test_data))
+{
+  const RMsgDigestType mdtype = dsa_2048_224_test_data[__i].mdtype;
+  ruint8 * p, * q, * g, * y, * msg, * sig;
+  rsize psize, qsize, gsize, ysize, msgsize, sigsize;
+  RCryptoKey * key;
+
+  r_assert_cmpptr ((p = r_str_hex_mem (dsa_2048_224_p, &psize)), !=, NULL);
+  r_assert_cmpptr ((q = r_str_hex_mem (dsa_2048_224_q, &qsize)), !=, NULL);
+  r_assert_cmpptr ((g = r_str_hex_mem (dsa_2048_224_g, &gsize)), !=, NULL);
+  r_assert_cmpptr ((y = r_str_hex_mem (dsa_2048_224_y, &ysize)), !=, NULL);
+  r_assert_cmpptr ((msg = r_str_hex_mem (dsa_2048_224_test_data[__i].msg, &msgsize)), !=, NULL);
+  r_assert_cmpptr ((sig = r_str_hex_mem (dsa_2048_224_test_data[__i].sig, &sigsize)), !=, NULL);
+
+  r_assert_cmpptr ((key = r_dsa_pub_key_new_binary (p, psize, q, qsize, g, gsize, y, ysize)), !=, NULL);
+  r_assert_cmpint (r_dsa_verify_msg (key, mdtype, msg, msgsize, sig, sigsize), ==, R_CRYPTO_OK);
+  msg[0] ^= 1;
+  r_assert_cmpint (r_dsa_verify_msg (key, mdtype, msg, msgsize, sig, sigsize), ==, R_CRYPTO_VERIFY_FAILED);
+
+  r_crypto_key_unref (key);
+  r_free (p);
+  r_free (q);
+  r_free (g);
+  r_free (y);
+  r_free (msg);
+  r_free (sig);
+}
+RTEST_END;
+
+static const RMsgDigestType dsa_2048_224_digests[] = {
+  R_MSG_DIGEST_TYPE_SHA1, R_MSG_DIGEST_TYPE_SHA224, R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_SHA512
+};
+
+RTEST_LOOP (rdsa, sign_2048_224, RTEST_FAST, 0, R_N_ELEMENTS (dsa_2048_224_digests))
+{
+  static const ruint8 msg[] = "q of 224 bits";
+  rmpint p, q, g, y, x;
+  RCryptoKey * key;
+  RPrng * prng;
+  ruint8 sig[72];
+  rsize sigsize = sizeof (sig);
+
+  r_mpint_init_str (&p, dsa_2048_224_p, NULL, 16);
+  r_mpint_init_str (&q, dsa_2048_224_q, NULL, 16);
+  r_mpint_init_str (&g, dsa_2048_224_g, NULL, 16);
+  r_mpint_init_str (&x, "0123456789abcdef0123456789abcdef0123456789abcdef01234567", NULL, 16);
+  r_mpint_init (&y);
+  r_assert (r_mpint_expmod (&y, &g, &x, &p));
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((key = r_dsa_priv_key_new (&p, &q, &g, &y, &x)), !=, NULL);
+  r_assert_cmpint (r_dsa_sign_msg (key, prng, dsa_2048_224_digests[__i], msg, sizeof (msg), sig, &sigsize), ==, R_CRYPTO_OK);
+  r_assert_cmpint (r_dsa_verify_msg (key, dsa_2048_224_digests[__i], msg, sizeof (msg), sig, sigsize), ==, R_CRYPTO_OK);
+
+  r_crypto_key_unref (key);
+  r_prng_unref (prng);
+  clear_dsa_mpints (&p, &q, &g, &y, &x);
+}
+RTEST_END;
+
 RTEST (rdsa, sign_msg_verify_msg_roundtrip, RTEST_FAST)
 {
   /* The _msg helpers hash internally and produce signatures verify-able
