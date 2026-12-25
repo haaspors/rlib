@@ -79,9 +79,12 @@ typedef struct {
 R_API_HIDDEN void r_dtls_rtx_init (RDtlsRtx * rtx);
 /* Cancel any timer and release the flight (teardown). */
 R_API_HIDDEN void r_dtls_rtx_clear (RDtlsRtx * rtx, REvLoop * loop);
-/* Add @rec, sent as record @epoch/@seq, to the flight when capturing is enabled. */
-R_API_HIDDEN void r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec,
+/* Add @rec, sent as record @epoch/@seq, to the flight when capturing is enabled. FALSE if it
+ * isn't there after that. */
+R_API_HIDDEN rboolean r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec,
     ruint64 epoch, ruint64 seq);
+/* The last one that was added didn't go out after all. */
+R_API_HIDDEN void r_dtls_rtx_uncapture (RDtlsRtx * rtx);
 /* Add the DTLSPlaintext @rec if it is one that belongs to a flight. */
 R_API_HIDDEN void r_dtls_rtx_capture_record (RDtlsRtx * rtx, RBuffer * rec);
 /* @rec went out once more, as record @seq. */

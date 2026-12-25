@@ -2670,14 +2670,20 @@ r_tls_server_protect_record13_one (RTLSServer * server, RTLSContentType ct,
 {
   RTLSError ret;
   RBuffer * buf;
+  rboolean keep = server->dtls13 && ct == R_TLS_CONTENT_TYPE_HANDSHAKE && server->rtx.capturing;
 
-  /* Keep handshake records (not ACKs) for as long as the peer can miss them. */
-  if ((ret = r_tls_server_protect_record13_with (server, &server->rk_write, ct, plain, plainlen)) == R_TLS_ERROR_OK &&
-      server->dtls13 && ct == R_TLS_CONTENT_TYPE_HANDSHAKE && server->rtx.capturing &&
-      (buf = r_buffer_new_dup (plain, plainlen)) != NULL) {
-    r_dtls_rtx_capture (&server->rtx, buf, server->rk_write.epoch, server->rk_write.seq - 1);
+  /* Keep handshake records (not ACKs) for as long as the peer can miss them. One that can't be
+   * kept isn't sent either, as the peer waits for good for a message that is lost. */
+  if (keep) {
+    if ((buf = r_buffer_new_dup (plain, plainlen)) == NULL)
+      return R_TLS_ERROR_OOM;
+    keep = r_dtls_rtx_capture (&server->rtx, buf, server->rk_write.epoch, server->rk_write.seq);
     r_buffer_unref (buf);
+    if (!keep)
+      return R_TLS_ERROR_OOM;
   }
+  if ((ret = r_tls_server_protect_record13_with (server, &server->rk_write, ct, plain, plainlen)) != R_TLS_ERROR_OK && keep)
+    r_dtls_rtx_uncapture (&server->rtx);
 
   return ret;
 }
@@ -4301,14 +4307,17 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
   return err;
 }
 
+/* We can't go on without the keys that the peer expects from here on. */
 static RTLSError
 r_tls_server_rotate_write_keys13 (RTLSServer * server)
 {
   if (!r_tls13_traffic_update_full (server->cs13_hash, server->version,
           server->sched13.sap, server->sched13.sap) ||
       !r_tls_server_install_keys13 (server, &server->rk_write, server->sched13.sap,
-        server->rk_write.epoch + 1))
+        server->rk_write.epoch + 1)) {
+    r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
     return R_TLS_ERROR_ENCRYPTION_FAILED;
+  }
   return R_TLS_ERROR_OK;
 }
 
@@ -4334,7 +4343,7 @@ r_tls_server_send_key_update13 (RTLSServer * server, rboolean request_peer_updat
    * handshake so the peer reassembles it in order); TLS uses the 4-byte one. */
   if (server->dtls13) {
     r_dtls13_write_hs_hdr (msg, (ruint8) R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, 1,
-        server->server.msgseq++, 0, 1);
+        server->server.msgseq, 0, 1);
     hdrlen = R_DTLS_HS_HDR_SIZE;
   } else {
     msg[0] = (ruint8) R_TLS_HANDSHAKE_TYPE_KEY_UPDATE;
@@ -4351,8 +4360,9 @@ r_tls_server_send_key_update13 (RTLSServer * server, rboolean request_peer_updat
     return ret;
 
   if (server->dtls13) {
-    server->ku_pending = r_dtls_rtx_has (&server->rtx, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE);
-    return server->ku_pending ? R_TLS_ERROR_OK : R_TLS_ERROR_OOM;
+    server->server.msgseq++;
+    server->ku_pending = TRUE;
+    return R_TLS_ERROR_OK;
   }
   return r_tls_server_rotate_write_keys13 (server);
 }
@@ -4365,9 +4375,7 @@ r_tls_server_finish_key_update13 (RTLSServer * server)
 {
   if (server->ku_pending && r_ptr_array_size (&server->rtx.flight) == 0) {
     server->ku_pending = FALSE;
-    if (r_tls_server_rotate_write_keys13 (server) != R_TLS_ERROR_OK) {
-      r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
-    } else if (server->ku_due) {
+    if (r_tls_server_rotate_write_keys13 (server) == R_TLS_ERROR_OK && server->ku_due) {
       server->ku_due = FALSE;
       r_tls_server_send_key_update13 (server, FALSE);
     }
@@ -4385,7 +4393,7 @@ r_tls_server_renew_keys13 (RTLSServer * server, rsize n)
   if ((ask || server->rk_write.seq + n > server->key_records / 2) &&
       r_tls_server_send_key_update13 (server, ask) == R_TLS_ERROR_OK && ask)
     server->ku_asked = TRUE;
-  return server->rk_write.seq + n <= server->key_records;
+  return server->state == R_TLS_SERVER_APPDATA && server->rk_write.seq + n <= server->key_records;
 }
 
 /* Count a record that isn't from the peer, or was changed on the way. Every one is an
@@ -5472,6 +5480,7 @@ r_tls_server_send_appdata (RTLSServer * server, RBuffer * buffer)
   if (R_UNLIKELY (server->state != R_TLS_SERVER_APPDATA || server->self_closed)) return FALSE;
   if (R_UNLIKELY (!r_buffer_map (buffer, &in, R_MEM_MAP_READ))) return FALSE;
 
+  r_tls_server_ref (server);     /* a callback may drop the last one */
   max = r_tls_server_record_max (server);
   do {
     rsize chunk = MIN (in.size - off, max);
@@ -5490,6 +5499,7 @@ r_tls_server_send_appdata (RTLSServer * server, RBuffer * buffer)
 
   /* There can be a KeyUpdate to send even if the data has to wait for it. */
   r_tls_server_send_out (server);
+  r_tls_server_unref (server);
   return ret == R_TLS_ERROR_OK;
 }
 
@@ -5504,9 +5514,11 @@ r_tls_server_key_update (RTLSServer * server, rboolean request_peer_update)
   if (R_UNLIKELY (!server->tls13 || server->state != R_TLS_SERVER_APPDATA))
     return FALSE;
 
+  r_tls_server_ref (server);     /* a callback may drop the last one */
   ret = r_tls_server_send_key_update13 (server, request_peer_update) == R_TLS_ERROR_OK;
   /* An earlier one can go out once more instead. */
   r_tls_server_send_out (server);
+  r_tls_server_unref (server);
   return ret;
 }
 
