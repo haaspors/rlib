@@ -1406,6 +1406,18 @@ r_dtls_reassembler_prefix (const RDtlsReassembler * r)
   return 0;
 }
 
+rboolean
+r_dtls_reassembler_is_empty (const RDtlsReassembler * r)
+{
+  ruint i;
+
+  for (i = 0; i < R_DTLS_REASM_SLOTS; i++) {
+    if (r->slots[i].active)
+      return FALSE;
+  }
+  return TRUE;
+}
+
 static void
 r_dtls_reasm_slot_clear (RDtlsReasmSlot * s)
 {
