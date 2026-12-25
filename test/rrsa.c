@@ -1600,29 +1600,59 @@ RTEST (rrsa, sign_with_exponents_apart, RTEST_FAST)
 }
 RTEST_END;
 
-#ifndef R_CRYPTO_BACKEND_OPENSSL
-RTEST (rrsa, private_exponent_of_another_key, RTEST_FAST)
+/* Nor does such a key decrypt to garbage. */
+RTEST (rrsa, decrypt_with_exponents_apart, RTEST_FAST)
 {
+  static const struct { rint32 add_d, add_e, add_dp; rboolean primes; RCryptoResult expected; } cases[] = {
+    { 0, 0, 0, FALSE, R_CRYPTO_OK }, { 0, 0, 0, TRUE, R_CRYPTO_OK },
+    { 2, 0, 0, FALSE, R_CRYPTO_DECRYPT_FAILED }, { 2, 0, 2, TRUE, R_CRYPTO_DECRYPT_FAILED },
+    { 0, 2, 0, FALSE, R_CRYPTO_DECRYPT_FAILED }, { 0, 2, 0, TRUE, R_CRYPTO_DECRYPT_FAILED },
+  };
   rmpint v[R_N_ELEMENTS (r_test_rsa_uneven)];
-  RCryptoKey * key;
-  ruint8 in[128], out[sizeof (in)];
-  rsize i, size = sizeof (out);
+  RCryptoKey * key, * pub;
+  RPrng * prng;
+  ruint8 msg[] = { 1, 2, 3 }, raw[128], pkcs[128], oaep[128], out[128];
+  rsize i, j, size;
 
-  for (i = 0; i < R_N_ELEMENTS (r_test_rsa_uneven); i++)
-    r_mpint_init_str (&v[i], r_test_rsa_uneven[i], NULL, 16);
-  r_mpint_add_i32 (&v[D], &v[D], 2);
-  r_mpint_add_i32 (&v[DP], &v[DP], 2);
-  r_assert_cmpptr ((key = r_rsa_priv_key_new_full (0, &v[N], &v[E], &v[D],
-          &v[P], &v[Q], &v[DP], &v[DQ], &v[QP])), !=, NULL);
-  r_memset (in, 0x2a, sizeof (in));
-  r_assert_cmpint (r_rsa_raw_decrypt (key, in, sizeof (in), out, &size), !=, R_CRYPTO_OK);
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_memset (raw, 0x2a, sizeof (raw));
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    for (j = 0; j < R_N_ELEMENTS (r_test_rsa_uneven); j++)
+      r_mpint_init_str (&v[j], r_test_rsa_uneven[j], NULL, 16);
+    if (i == 0) {
+      r_assert_cmpptr ((pub = r_rsa_pub_key_new (&v[N], &v[E])), !=, NULL);
+      size = sizeof (pkcs);
+      r_assert_cmpint (r_rsa_pkcs1v1_5_encrypt (pub, prng, msg, sizeof (msg), pkcs, &size), ==, R_CRYPTO_OK);
+      size = sizeof (oaep);
+      r_assert_cmpint (r_rsa_oaep_encrypt (pub, prng, msg, sizeof (msg), oaep, &size), ==, R_CRYPTO_OK);
+      r_crypto_key_unref (pub);
+    }
+    r_mpint_add_i32 (&v[D], &v[D], cases[i].add_d);
+    r_mpint_add_i32 (&v[E], &v[E], cases[i].add_e);
+    r_mpint_add_i32 (&v[DP], &v[DP], cases[i].add_dp);
+    if (cases[i].primes)
+      key = r_rsa_priv_key_new_full (0, &v[N], &v[E], &v[D], &v[P], &v[Q], &v[DP], &v[DQ], &v[QP]);
+    else
+      key = r_rsa_priv_key_new (&v[N], &v[E], &v[D]);
+    r_assert_cmpptr (key, !=, NULL);
 
-  r_crypto_key_unref (key);
-  for (i = 0; i < R_N_ELEMENTS (r_test_rsa_uneven); i++)
-    r_mpint_clear (&v[i]);
+    size = sizeof (out);
+    r_assert_cmpint (r_rsa_raw_decrypt (key, raw, sizeof (raw), out, &size), ==, cases[i].expected);
+    size = sizeof (out);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_decrypt (key, pkcs, sizeof (pkcs), out, &size), ==, cases[i].expected);
+    size = sizeof (out);
+    r_assert_cmpint (r_rsa_oaep_decrypt (key, oaep, sizeof (oaep), out, &size), ==, cases[i].expected);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_decrypt_implicit (key, pkcs, sizeof (pkcs), out, sizeof (msg)), ==, cases[i].expected);
+    if (cases[i].expected == R_CRYPTO_OK)
+      r_assert_cmpmem (out, ==, msg, sizeof (msg));
+
+    r_crypto_key_unref (key);
+    for (j = 0; j < R_N_ELEMENTS (r_test_rsa_uneven); j++)
+      r_mpint_clear (&v[j]);
+  }
+  r_prng_unref (prng);
 }
 RTEST_END;
-#endif
 
 RTEST (rrsa, checks_hash_size, RTEST_FAST)
 {

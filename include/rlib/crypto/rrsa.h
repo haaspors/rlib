@@ -123,7 +123,7 @@ R_API RCryptoKey * r_rsa_pub_key_new_binary (rconstpointer n, rsize nsize,
  * @param n  Modulus, odd.
  * @param e  Public exponent, odd, at least 3 and less than @p n.
  * @param d  Private exponent, odd, at least 3 and less than @p n. One that doesn't
- * belong to @p e isn't noticed until the key is used, and gives no signatures.
+ * belong to @p e isn't noticed until the key is used: it signs and decrypts nothing.
  * @return New @ref RCryptoKey, or @c NULL if a value is @c NULL or not allowed.
  */
 R_API RCryptoKey * r_rsa_priv_key_new (const rmpint * n, const rmpint * e,

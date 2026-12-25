@@ -25,7 +25,10 @@
 
 typedef struct {
   EVP_PKEY * pkey;
+  rboolean apart;       /* The private exponent doesn't belong to the public one. */
 } ROsslRsa;
+
+static rboolean r_ossl_rsa_exponents_apart (const ROsslRsa * s);
 
 static rboolean
 r_ossl_rsa_setup (rpointer state, const RRsaKeyParams * params)
@@ -54,7 +57,10 @@ r_ossl_rsa_setup (rpointer state, const RRsaKeyParams * params)
   s->pkey = r_ossl_pkey_from_mpints ("RSA",
       params->d != NULL ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY,
       names, values, count, 2);
-  return s->pkey != NULL;
+  if (s->pkey == NULL)
+    return FALSE;
+  s->apart = params->d != NULL && r_ossl_rsa_exponents_apart (s);
+  return TRUE;
 }
 
 static void
@@ -104,6 +110,22 @@ r_ossl_rsa_op (const ROsslRsa * s, rboolean private_op,
   return ret;
 }
 
+/* OpenSSL decrypts to garbage with such a key, and says nothing about it. To check each
+ * result would show in the time it takes, so this is done once, when the key is made. */
+static rboolean
+r_ossl_rsa_exponents_apart (const ROsslRsa * s)
+{
+  rsize size = (rsize) EVP_PKEY_get_size (s->pkey);
+  ruint8 * in = r_alloca0 (size), * out = r_alloca (size);
+
+  if (size == 0)
+    return FALSE;
+  in[size - 1] = 2;
+  return r_ossl_rsa_op (s, TRUE, in, out, size, R_CRYPTO_DECRYPT_FAILED) == R_CRYPTO_OK &&
+    r_ossl_rsa_op (s, FALSE, out, out, size, R_CRYPTO_ENCRYPT_FAILED) == R_CRYPTO_OK &&
+    r_memcmp (in, out, size) != 0;
+}
+
 static RCryptoResult
 r_ossl_rsa_public_op (rconstpointer state, const ruint8 * in, ruint8 * out,
     rsize size)
@@ -115,8 +137,12 @@ static RCryptoResult
 r_ossl_rsa_private_op (rconstpointer state, RPrng * prng, const ruint8 * in,
     ruint8 * out, rsize size)
 {
+  const ROsslRsa * s = state;
+
   (void) prng;
-  return r_ossl_rsa_op (state, TRUE, in, out, size, R_CRYPTO_DECRYPT_FAILED);
+  if (R_UNLIKELY (s->apart))
+    return R_CRYPTO_DECRYPT_FAILED;
+  return r_ossl_rsa_op (s, TRUE, in, out, size, R_CRYPTO_DECRYPT_FAILED);
 }
 
 typedef enum {
@@ -231,6 +257,8 @@ r_ossl_rsa_decrypt (const ROsslRsa * s, int padding,
 
   if (!r_ossl_rsa_size_ok (s, size))
     return R_CRYPTO_INVAL;
+  if (R_UNLIKELY (s->apart))
+    return R_CRYPTO_DECRYPT_FAILED;
   buf = r_alloca (size);
 
   ERR_set_mark ();
