@@ -193,7 +193,8 @@ R_API void r_ecurve_point_set_infinity (REcurveAffinePoint * point);
  * @brief Copy @p src into @p dst, including the @c is_infinity flag.
  *
  * @p dst must already be initialised. Coordinates are deep-copied
- * via @c r_mpint_set.
+ * via @c r_mpint_set, and have no value if there is no memory for them
+ * (@ref r_mpint_isoom).
  *
  * @param dst  Destination point (must be initialised).
  * @param src  Source point.
@@ -210,8 +211,9 @@ R_API void r_ecurve_point_copy (REcurveAffinePoint * dst, const REcurveAffinePoi
  *
  * @param curve  Output curve to initialise.
  * @param named  Curve identifier.
- * @return @c TRUE on success; @c FALSE if @p curve is NULL or @p
- *         named is not a supported prime curve.
+ * @return @c TRUE on success; @c FALSE if @p curve is NULL, @p
+ *         named is not a supported prime curve or there is no memory
+ *         for it. There is nothing to clear then.
  */
 R_API rboolean r_ecurve_init (REcurve * curve, REcurveID named);
 

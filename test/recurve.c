@@ -1,4 +1,5 @@
 #include <rlib/rcrypto.h>
+#include "oomhook.h"
 
 static const REcurveID all_curves[] = {
   R_ECURVE_ID_SECP192R1,
@@ -328,5 +329,174 @@ RTEST (recurve, codec_rejects_malformed, RTEST_FAST)
   r_ecurve_point_clear (&decoded);
   r_ecurve_point_clear (&infinity);
   r_ecurve_clear (&curve);
+}
+RTEST_END;
+
+RTEST_LOOP (recurve, init_out_of_memory, RTEST_FAST, 0,
+    R_N_ELEMENTS (all_curves) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  REcurve curve;
+  ruint n = 0, failed;
+  rboolean ret;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
+  do {
+    r_memset (&curve, 0xaa, sizeof (curve));
+    r_test_oom_arm (n);
+    ret = r_ecurve_init (&curve, all_curves[idx]);
+    failed = r_test_oom_disarm ();
+
+    if (failed == 0)
+      r_assert (ret);
+    if (ret) {
+      r_assert (r_ecurve_point_is_on_curve (&curve.G, &curve));
+      r_ecurve_clear (&curve);
+    }
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+typedef rboolean (*RTestEcurveOp) (REcurveAffinePoint * out,
+    const REcurveAffinePoint * a, const REcurveAffinePoint * b,
+    const rmpint * k, const REcurve * curve);
+
+static rboolean
+r_test_ecurve_neg (REcurveAffinePoint * out, const REcurveAffinePoint * a,
+    const REcurveAffinePoint * b, const rmpint * k, const REcurve * curve)
+{
+  (void) b;
+  (void) k;
+  return r_ecurve_point_neg (out, a, curve);
+}
+
+static rboolean
+r_test_ecurve_dbl (REcurveAffinePoint * out, const REcurveAffinePoint * a,
+    const REcurveAffinePoint * b, const rmpint * k, const REcurve * curve)
+{
+  (void) b;
+  (void) k;
+  return r_ecurve_point_dbl (out, a, curve);
+}
+
+static rboolean
+r_test_ecurve_add (REcurveAffinePoint * out, const REcurveAffinePoint * a,
+    const REcurveAffinePoint * b, const rmpint * k, const REcurve * curve)
+{
+  (void) k;
+  return r_ecurve_point_add (out, a, b, curve);
+}
+
+static rboolean
+r_test_ecurve_add_to_infinity (REcurveAffinePoint * out, const REcurveAffinePoint * a,
+    const REcurveAffinePoint * b, const rmpint * k, const REcurve * curve)
+{
+  REcurveAffinePoint infinity;
+  rboolean ret;
+
+  (void) b;
+  (void) k;
+  r_ecurve_point_init (&infinity);
+  ret = r_ecurve_point_add (out, &infinity, a, curve);
+  r_ecurve_point_clear (&infinity);
+  return ret;
+}
+
+static rboolean
+r_test_ecurve_scalar_mul (REcurveAffinePoint * out, const REcurveAffinePoint * a,
+    const REcurveAffinePoint * b, const rmpint * k, const REcurve * curve)
+{
+  (void) b;
+  return r_ecurve_point_scalar_mul (out, k, a, curve);
+}
+
+static const RTestEcurveOp r_test_ecurve_ops[] = {
+  r_test_ecurve_neg,
+  r_test_ecurve_dbl,
+  r_test_ecurve_add,
+  r_test_ecurve_add_to_infinity,
+  r_test_ecurve_scalar_mul,
+};
+
+RTEST_LOOP (recurve, op_out_of_memory, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_ecurve_ops) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  const RTestEcurveOp op = r_test_ecurve_ops[idx];
+  REcurve curve;
+  REcurveAffinePoint b, out, expected;
+  rmpint k;
+  ruint n = 0, failed;
+  rboolean ret;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
+  r_assert (r_ecurve_init (&curve, R_ECURVE_ID_SECP256R1));
+  r_ecurve_point_init (&b);
+  r_ecurve_point_init (&expected);
+  r_mpint_init (&k);
+  r_mpint_set_u32 (&k, 12345);
+  r_assert (r_ecurve_point_dbl (&b, &curve.G, &curve));
+  r_assert (op (&expected, &curve.G, &b, &k, &curve));
+
+  do {
+    r_memclear (&out, sizeof (out));
+    r_test_oom_arm (n);
+    ret = op (&out, &curve.G, &b, &k, &curve);
+    failed = r_test_oom_disarm ();
+
+    if (failed == 0)
+      r_assert (ret);
+    if (ret) {
+      r_assert (!out.is_infinity);
+      r_assert_cmpint (r_mpint_cmp (&out.x, &expected.x), ==, 0);
+      r_assert_cmpint (r_mpint_cmp (&out.y, &expected.y), ==, 0);
+    }
+    r_ecurve_point_clear (&out);
+    n += 1 + n / 16;
+  } while (failed > 0);
+
+  r_mpint_clear (&k);
+  r_ecurve_point_clear (&b);
+  r_ecurve_point_clear (&expected);
+  r_ecurve_clear (&curve);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+RTEST (recurve, without_value, RTEST_FAST)
+{
+  REcurve curve;
+  REcurveAffinePoint none, out;
+  rmpint k;
+  rsize i;
+
+  r_test_oom_install ();
+  r_assert (r_ecurve_init (&curve, R_ECURVE_ID_SECP256R1));
+  r_ecurve_point_init (&out);
+  r_test_oom_arm (0);
+  r_mpint_init (&k);
+  r_ecurve_point_init (&none);
+  r_ecurve_point_copy (&none, &curve.G);
+  r_test_oom_disarm ();
+  r_assert (r_mpint_isoom (&k));
+  r_assert (r_mpint_isoom (&none.x));
+  r_assert (r_mpint_isoom (&none.y));
+
+  /* Neither the point nor the scalar is taken for zero. */
+  for (i = 0; i < R_N_ELEMENTS (r_test_ecurve_ops); i++)
+    r_assert (!r_test_ecurve_ops[i] (&out, &none, &curve.G, &curve.n, &curve));
+  r_assert (!r_ecurve_point_add (&out, &curve.G, &none, &curve));
+  r_assert (!r_ecurve_point_scalar_mul (&out, &k, &curve.G, &curve));
+  r_assert (!r_ecurve_point_is_on_curve (&none, &curve));
+
+  r_mpint_clear (&k);
+  r_ecurve_point_clear (&none);
+  r_ecurve_point_clear (&out);
+  r_ecurve_clear (&curve);
+  r_test_oom_uninstall ();
 }
 RTEST_END;

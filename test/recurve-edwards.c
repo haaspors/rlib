@@ -1,4 +1,5 @@
 #include <rlib/rcrypto.h>
+#include "oomhook.h"
 
 /* Encoded base points for round-trip validation. The Y bytes per RFC
  * 8032 §5.1.5 / §5.2.5; sign bit of x packed into the top of the
@@ -215,5 +216,55 @@ RTEST (recurve_edwards, init_rejects_unsupported_curve, RTEST_FAST)
   REcurveEdwards curve;
   r_assert (!r_ecurve_edwards_init (&curve, R_ECURVE_ID_SECP256R1));
   r_assert (!r_ecurve_edwards_init (&curve, R_ECURVE_ID_NONE));
+}
+RTEST_END;
+
+static const struct {
+  REcurveID curve;
+  const ruint8 * encoded;
+  rsize size;
+} r_test_edwards_points[] = {
+  { R_ECURVE_ID_X25519, ed25519_B_encoded, sizeof (ed25519_B_encoded) },
+  { R_ECURVE_ID_X448, ed448_B_encoded, sizeof (ed448_B_encoded) },
+};
+
+static rboolean
+r_test_edwards_decode_and_encode (REcurveID id, const ruint8 * in, ruint8 * out)
+{
+  REcurveEdwards curve;
+  REcurveEdwardsPoint point;
+  rboolean ret;
+
+  if (!r_ecurve_edwards_init (&curve, id))
+    return FALSE;
+  ret = r_ecurve_edwards_point_decode (&point, in, &curve) &&
+    r_ecurve_edwards_point_encode (out, &point, &curve);
+  r_ecurve_edwards_clear (&curve);
+  return ret;
+}
+
+RTEST_LOOP (recurve_edwards, out_of_memory, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_edwards_points) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  ruint8 out[57];
+  ruint n = 0, failed;
+  rboolean ret;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
+  do {
+    r_test_oom_arm (n++);
+    ret = r_test_edwards_decode_and_encode (r_test_edwards_points[idx].curve,
+        r_test_edwards_points[idx].encoded, out);
+    failed = r_test_oom_disarm ();
+
+    if (failed == 0)
+      r_assert (ret);
+    if (ret)
+      r_assert_cmpmem (out, ==, r_test_edwards_points[idx].encoded,
+          r_test_edwards_points[idx].size);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
 }
 RTEST_END;
