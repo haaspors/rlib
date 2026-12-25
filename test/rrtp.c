@@ -633,7 +633,7 @@ RTEST (rrtp, read_plain_hdr_pcmu_payload, RTEST_FAST)
 
   r_assert (r_rtp_buffer_map (&rtp, buf, R_MEM_MAP_READ));
   r_assert_cmpuint (rtp.hdr.size, ==, R_RTP_HDR_SIZE);
-  r_assert_cmpuint (rtp.ext.data, ==, NULL);
+  r_assert_cmpptr (rtp.ext.data, ==, NULL);
   r_assert_cmpuint (rtp.pay.size, ==, 160);
   r_assert_cmpmem (rtp.pay.data, ==, &pkt_rtp_pcmu[R_RTP_HDR_SIZE], rtp.pay.size);
   r_assert_cmpuint (rtp.hdr.size + rtp.ext.size + rtp.pay.size, ==, sizeof (pkt_rtp_pcmu));

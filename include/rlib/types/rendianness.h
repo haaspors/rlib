@@ -170,22 +170,10 @@ R_BEGIN_DECLS
 #define RLONG_TO_BE(val)      ((rlong)  RINT16_TO_BE  (val))
 #endif
 
-#if RLIB_SIZEOF_INTMAX == 8
-#define RUINTMAX_TO_LE(val)   ((rulong) RUINT64_TO_LE (val))
-#define RINTMAX_TO_LE(val)    ((rlong)  RINT64_TO_LE  (val))
-#define RUINTMAX_TO_BE(val)   ((rulong) RUINT64_TO_BE (val))
-#define RINTMAX_TO_BE(val)    ((rlong)  RINT64_TO_BE  (val))
-#elif RLIB_SIZEOF_INTMAX == 4
-#define RUINTMAX_TO_LE(val)   ((rulong) RUINT32_TO_LE (val))
-#define RINTMAX_TO_LE(val)    ((rlong)  RINT32_TO_LE  (val))
-#define RUINTMAX_TO_BE(val)   ((rulong) RUINT32_TO_BE (val))
-#define RINTMAX_TO_BE(val)    ((rlong)  RINT32_TO_BE  (val))
-#elif RLIB_SIZEOF_INTMAX == 2
-#define RUINTMAX_TO_LE(val)   ((rulong) RUINT16_TO_LE (val))
-#define RINTMAX_TO_LE(val)    ((rlong)  RINT16_TO_LE  (val))
-#define RUINTMAX_TO_BE(val)   ((rulong) RUINT16_TO_BE (val))
-#define RINTMAX_TO_BE(val)    ((rlong)  RINT16_TO_BE  (val))
-#endif
+#define RUINTMAX_TO_LE(val)   ((ruintmax) RUINT64_TO_LE (val))
+#define RINTMAX_TO_LE(val)    ((rintmax)  RINT64_TO_LE  (val))
+#define RUINTMAX_TO_BE(val)   ((ruintmax) RUINT64_TO_BE (val))
+#define RINTMAX_TO_BE(val)    ((rintmax)  RINT64_TO_BE  (val))
 
 #if RLIB_SIZEOF_INT == 8
 #define RUINT_TO_LE(val)      ((rulong) RUINT64_TO_LE (val))

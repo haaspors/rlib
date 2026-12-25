@@ -297,10 +297,10 @@ RTEST (rmem, scan_pattern, RTEST_FAST)
   r_assert_cmpuint (res->token[1].chunk.size, ==, 1);
   r_assert_cmpuint (res->token[2].chunk.size, ==, 0);
   r_assert_cmpuint (res->token[3].chunk.size, ==, 1);
-  r_assert_cmpuint (res->token[2].chunk.data, >=, res->token[1].chunk.data);
-  r_assert_cmpuint (res->token[3].chunk.data, >, res->token[1].chunk.data);
-  r_assert_cmpuint (res->token[3].chunk.data, <, res->token[5].chunk.data);
-  r_assert_cmpuint (res->token[4].chunk.data, <=, res->token[5].chunk.data);
+  r_assert_cmpptr (res->token[2].chunk.data, >=, res->token[1].chunk.data);
+  r_assert_cmpptr (res->token[3].chunk.data, >, res->token[1].chunk.data);
+  r_assert_cmpptr (res->token[3].chunk.data, <, res->token[5].chunk.data);
+  r_assert_cmpptr (res->token[4].chunk.data, <=, res->token[5].chunk.data);
   r_assert_cmpuint (res->token[4].chunk.size, ==, 0);
   r_assert_cmpuint (res->token[5].chunk.size, ==, 1);
   r_assert_cmpuint (res->token[6].chunk.size, ==, 1);

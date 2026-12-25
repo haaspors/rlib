@@ -956,7 +956,7 @@ RTEST (rstr, printf, RTEST_FAST)
 {
   rchar * str = NULL;
 
-  r_assert_cmpint ((str = r_strprintf ("%s: %u", foobar, 42)), !=, NULL);
+  r_assert_cmpptr ((str = r_strprintf ("%s: %u", foobar, 42)), !=, NULL);
   r_assert_cmpstr (str, ==, "foobar: 42");
   r_free (str);
   r_assert_cmpptr (r_strprintf (NULL), ==, NULL);

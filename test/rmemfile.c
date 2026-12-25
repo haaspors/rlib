@@ -12,7 +12,7 @@ RTEST (rmemfile, read, RTEST_FAST | RTEST_SYSTEM)
   /********/
   /* Generate tmp file to read from */
   /********/
-  r_assert_cmpint ((handle = r_io_open_tmp (NULL, NULL, &tmpfile)), >=, 0);
+  r_assert ((handle = r_io_open_tmp (NULL, NULL, &tmpfile)) != R_IO_HANDLE_INVALID);
   r_io_write (handle, testdata, sizeof (testdata)); /* This also writes the terminating zero */
   r_assert (r_io_close (handle));
   r_assert_cmpstr (tmpfile, !=, NULL);
