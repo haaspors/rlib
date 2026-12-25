@@ -426,3 +426,26 @@ RTEST (rhashtable, insert_out_of_memory, RTEST_FAST)
   r_hash_table_unref (ht);
 }
 RTEST_END;
+
+/* These share a hash, as two of them are ones that a table has a use of its own for. */
+static const rsize r_test_hash_table_reserved[] = { RSIZE_MAX, RSIZE_MAX - 1, RSIZE_MAX - 2 };
+
+RTEST (rhashtable, same_hash_without_equal_func, RTEST_FAST)
+{
+  RHashTable * ht;
+  rsize i;
+
+  r_assert_cmpptr ((ht = r_hash_table_new (NULL, NULL)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (r_test_hash_table_reserved); i++) {
+    r_assert_cmpint (r_hash_table_contains (ht,
+          RSIZE_TO_POINTER (r_test_hash_table_reserved[i])), ==, R_HASH_TABLE_NOT_FOUND);
+    r_assert_cmpint (r_hash_table_insert (ht, RSIZE_TO_POINTER (r_test_hash_table_reserved[i]),
+          RSIZE_TO_POINTER (i + 1)), ==, R_HASH_TABLE_OK);
+    r_assert_cmpuint (r_hash_table_size (ht), ==, i + 1);
+  }
+  for (i = 0; i < R_N_ELEMENTS (r_test_hash_table_reserved); i++)
+    r_assert_cmpptr (r_hash_table_lookup (ht,
+          RSIZE_TO_POINTER (r_test_hash_table_reserved[i])), ==, RSIZE_TO_POINTER (i + 1));
+  r_hash_table_unref (ht);
+}
+RTEST_END;

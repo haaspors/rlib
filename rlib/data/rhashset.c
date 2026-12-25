@@ -183,8 +183,8 @@ r_hash_set_lookup_bucket (RHashSet * hs, rconstpointer item, rsize * hash)
 
   while (hs->buckets[idx].hash != R_HASH_EMPTY) {
     if (hs->buckets[idx].hash == *hash) {
-      if ((hs->equalfunc == NULL && item == hs->buckets[idx].item) ||
-          hs->equalfunc (item, hs->buckets[idx].item))
+      if (hs->equalfunc != NULL ?
+          hs->equalfunc (item, hs->buckets[idx].item) : item == hs->buckets[idx].item)
         break;
     }
 
