@@ -139,7 +139,7 @@ R_API RCryptoAlgorithm r_crypto_key_get_algo (const RCryptoKey * key);
  *  (e.g. @c "RSA", @c "ECDSA", @c "Ed25519"). */
 R_API const rchar * r_crypto_key_get_strtype (const RCryptoKey * key);
 /** @brief Return the natural bit size of @p key (modulus bits for
- *  RSA / DH, curve size for ECC, encoding size for EdDSA). */
+ *  RSA / DH, size of the curve's field for ECC, encoding size for EdDSA). */
 R_API ruint r_crypto_key_get_bitsize (const RCryptoKey * key);
 
 /**
