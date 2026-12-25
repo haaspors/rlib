@@ -36,6 +36,8 @@
 /* How many answers to a post-handshake CertificateRequest the server can leave
  * unacknowledged before we take no more of its messages (DTLS 1.3). */
 #define R_TLS_CLIENT_ANSWERS_MAX        4
+/* How many HelloVerifyRequests we answer in a handshake. */
+#define R_TLS_CLIENT_HELLO_REQUESTS_MAX 8
 
 /* The parts of a ClientHello. ALPN and the ticket, which the server chooses the
  * length of, are not in the first; all of them together fit in one record. */
@@ -201,6 +203,7 @@ struct RTLSClient {
   rboolean hello_verified;              /* it is that of a HelloVerifyRequest (DTLS 1.2) */
   ruint64 hello_seqno;                  /* first record of the ClientHello with that cookie */
   ruint64 hello_request;                /* record number of the HelloVerifyRequest */
+  ruint hello_requests;                 /* how many of those we answered */
   RTLSClientSession * resume;           /* session to offer for resumption, or NULL */
   rboolean psk13_offered;               /* the last ClientHello had a pre_shared_key for it */
   RTLSClientSession * new_session;      /* session from a received NewSessionTicket */
@@ -3446,12 +3449,16 @@ r_tls_client_recv_hello_verify_request (RTLSClient * client, const RTLSParser * 
   if (client->hello_verified && parser->seqno < client->hello_seqno &&
       (parser->seqno != client->hello_request || !client->rtx.resent || !r_dtls_reassembler_is_empty (client->reasm)))
     return R_TLS_ERROR_OK;
+  /* Each starts the wait for the server over, so with ever new cookies there is no end. */
+  if (client->hello_requests >= R_TLS_CLIENT_HELLO_REQUESTS_MAX)
+    return R_TLS_ERROR_OK;
   if (client->dtls13 && (err = r_tls_client_fall_back (client)) != R_TLS_ERROR_OK)
     return err;
 
   r_memcpy (client->cookie, cookie, cookielen);
   client->cookielen = cookielen;
   client->hello_verified = TRUE;
+  client->hello_requests++;
   client->hello_request = parser->seqno;
   client->hello_seqno = client->client.seqno;
   r_free (client->clienthello);
