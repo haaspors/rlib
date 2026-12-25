@@ -1224,6 +1224,7 @@ RTEST (relf, strtbl, RTEST_FAST)
 {
   RElfParser * parser;
   RElf64SHdr * hdr;
+  rpointer data;
   rsize size;
 
   r_assert_cmpptr ((parser =
@@ -1243,8 +1244,8 @@ RTEST (relf, strtbl, RTEST_FAST)
   r_assert_cmpuint (hdr->entsize, ==, 0);
   r_assert_cmpstr (r_elf_parser_strtbl_get_str (parser, hdr->name), ==, ".shstrtab");
   r_assert_cmpstr (r_elf_parser_shdr64_get_name (parser, hdr), ==, ".shstrtab");
-  r_assert_cmpptr (r_elf_parser_shdr64_get_data (parser, hdr, &size), ==, elf_o + hdr->offset);
-  r_assert_cmpuint (size, ==, hdr->size);
+  r_assert_cmpptr ((data = r_elf_parser_shdr64_get_data (parser, hdr, &size)), !=, NULL);
+  r_assert_cmpmemsize (data, size, ==, elf_o + hdr->offset, hdr->size);
 
   /* Index past the end of the strtab must not return an OOB pointer. */
   r_assert_cmpptr (r_elf_parser_strtbl64_get_str (parser, hdr, hdr->size), ==, NULL);
