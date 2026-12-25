@@ -322,6 +322,13 @@ typedef struct {
 R_API_HIDDEN void r_tls_hs_messages_add (RTLSHsMessages * msgs, const ruint8 * msg, rsize size);
 R_API_HIDDEN void r_tls_hs_messages_clear (RTLSHsMessages * msgs);
 
+/* The next of the plaintext records, with no more than @cap bytes after the record
+ * header, that the one in @buf is split into. Its length field can be too small for what
+ * there is. A DTLS handshake message gets a header for each fragment. @off is for this
+ * function alone, and 0 at first. @rec is NULL when there are no more of them. */
+R_API_HIDDEN RTLSError r_tls_record_split (RBuffer * buf, rboolean dtls, rsize cap,
+    ruint64 seqno, rsize * off, RBuffer ** rec);
+
 /* Select the TLS 1.2 PRF and a fresh handshake-transcript digest for a cipher
  * suite's hash (@ref RTLSCipherSuiteInfo.prf): SHA-256 or SHA-384. Writes the
  * PRF function to @prf and an owned digest (caller frees) to @hshash. Returns

@@ -54,6 +54,64 @@ r_tls_hs_messages_clear (RTLSHsMessages * msgs)
   r_memset (msgs, 0, sizeof (RTLSHsMessages));
 }
 
+static void
+r_tls_write_u24 (ruint8 * ptr, ruint32 u24)
+{
+  *ptr = (ruint8) (u24 >> 16);
+  r_store_be16 (ptr + 1, (ruint16) u24);
+}
+
+static void
+r_tls_write_u48 (ruint8 * ptr, ruint64 u48)
+{
+  r_store_be16 (ptr, (ruint16) (u48 >> 32));
+  r_store_be32 (ptr + 2, (ruint32) u48);
+}
+
+RTLSError
+r_tls_record_split (RBuffer * buf, rboolean dtls, rsize cap, ruint64 seqno,
+    rsize * off, RBuffer ** rec)
+{
+  RMemMapInfo in = R_MEM_MAP_INFO_INIT, out = R_MEM_MAP_INFO_INIT;
+  rsize rechdr = dtls ? R_DTLS_RECORD_HDR_SIZE : R_TLS_RECORD_HDR_SIZE, hdr = rechdr, size;
+  RTLSError ret = R_TLS_ERROR_OOM;
+
+  *rec = NULL;
+  if (*off == 0 && r_buffer_get_size (buf) <= rechdr + cap) {
+    *off = RSIZE_MAX;
+    *rec = r_buffer_ref (buf);
+    return R_TLS_ERROR_OK;
+  }
+  if (*off == RSIZE_MAX)
+    return R_TLS_ERROR_OK;
+  if (!r_buffer_map (buf, &in, R_MEM_MAP_READ))
+    return R_TLS_ERROR_OOM;
+
+  if (dtls && in.data[0] == R_TLS_CONTENT_TYPE_HANDSHAKE)
+    hdr += R_DTLS_HS_HDR_SIZE;
+  size = MIN (rechdr + cap - hdr, in.size - hdr - *off);
+  if ((*rec = r_buffer_new_alloc (NULL, hdr + size, NULL)) != NULL &&
+      r_buffer_map (*rec, &out, R_MEM_MAP_WRITE)) {
+    r_memcpy (out.data, in.data, hdr);
+    r_store_be16 (out.data + rechdr - sizeof (ruint16), (ruint16) (hdr - rechdr + size));
+    if (dtls)
+      r_tls_write_u48 (out.data + 5, seqno);
+    if (hdr > rechdr) {
+      r_tls_write_u24 (out.data + rechdr + 6, (ruint32) *off);
+      r_tls_write_u24 (out.data + rechdr + 9, (ruint32) size);
+    }
+    r_memcpy (out.data + hdr, in.data + hdr + *off, size);
+    r_buffer_unmap (*rec, &out);
+    *off = *off + size < in.size - hdr ? *off + size : RSIZE_MAX;
+    ret = R_TLS_ERROR_OK;
+  } else if (*rec != NULL) {
+    r_buffer_unref (*rec);
+    *rec = NULL;
+  }
+  r_buffer_unmap (buf, &in);
+  return ret;
+}
+
 rboolean
 r_tls_prf_and_hash_for (RMsgDigestType hash, RTLSPrfFunc * prf, RMsgDigest ** hshash)
 {
