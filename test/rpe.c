@@ -156,6 +156,27 @@ RTEST (rpeparser, get_section_by_name, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rpeparser, get_section_by_full_name, RTEST_FAST)
+{
+  /* A name of eight bytes has no terminator. */
+  static const rchar full[] = ".textbss";
+  ruint8 mut[sizeof (pe_32_tiny)];
+  RPeParser * parser;
+  RPeSectionHdr * sec;
+
+  r_memcpy (mut, pe_32_tiny, sizeof (pe_32_tiny));
+  r_assert_cmpptr ((parser = r_pe_parser_new_from_mem (mut, sizeof (mut))), !=, NULL);
+  r_assert_cmpptr ((sec = r_pe_parser_get_section_hdr_by_idx (parser, 0)), !=, NULL);
+  r_memcpy (sec->name, full, sizeof (sec->name));
+
+  r_assert_cmpptr (r_pe_parser_get_section_hdr_by_name (parser, full, -1), ==, sec);
+  r_assert_cmpptr (r_pe_parser_get_section_hdr_by_name (parser, ".textbs", -1), ==, NULL);
+  r_assert_cmpptr (r_pe_parser_get_section_hdr_by_name (parser, ".textbss2", -1), ==, NULL);
+
+  r_pe_parser_unref (parser);
+}
+RTEST_END;
+
 RTEST (rpeparser, get_section_by_data_dir, RTEST_FAST)
 {
   /* Drive r_pe_parser_get_section_hdr_by_data_dir against the tiny
