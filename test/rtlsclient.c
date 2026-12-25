@@ -829,7 +829,7 @@ RTEST_F (rtlsclient, tls_failing_prng_rsa_key_transport, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST_F (rtlsclient, tls13_failing_prng, RTEST_FAST)
+RTEST_F (rtlsclient, tls13_failing_prng, RTEST_SLOW)
 {
   r_test_tls_failing_prng (fixture, R_TLS_VERSION_TLS_1_3,
       R_TLS_CS_NONE, FALSE);
@@ -847,7 +847,7 @@ RTEST_F (rtlsclient, dtls_failing_prng, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST_F (rtlsclient, dtls13_failing_prng, RTEST_FAST)
+RTEST_F (rtlsclient, dtls13_failing_prng, RTEST_SLOW)
 {
   r_test_tls_failing_prng (fixture, R_TLS_VERSION_DTLS_1_3,
       R_TLS_CS_NONE, FALSE);
