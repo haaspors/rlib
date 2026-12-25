@@ -268,8 +268,9 @@ R_API rboolean r_http_client_request_to_addr (RHttpClient * client, RHttpRequest
  * @return @c TRUE if the request was started, in which case @p cb delivers the
  *         outcome (including @ref R_HTTP_CLIENT_RESOLVE_FAILED) and @p notify is
  *         called once the request finishes. On @c FALSE the request could not
- *         be started -- the URI lacked a usable host/port -- and the caller
- *         retains ownership of @p data (@p notify is not called).
+ *         be started -- the URI lacked a usable host/port, or there is no
+ *         memory for it -- and the caller retains ownership of @p data
+ *         (@p notify is not called).
  */
 R_API rboolean r_http_client_request (RHttpClient * client, RHttpRequest * req,
     RHttpClientResponseFunc cb, rpointer data, RDestroyNotify notify);

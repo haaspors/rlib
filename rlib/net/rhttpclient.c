@@ -610,6 +610,22 @@ r_http_client_req_reusable (RHttpClientReqCtx * ctx, RHttpClientConn * conn)
   return leftover == 0;
 }
 
+/* Put conn in the pool, which takes the caller's reference. FALSE if there is no memory
+ * for that: without its timer it would stay for good. */
+static rboolean
+r_http_client_conn_park (RHttpClientConn * conn)
+{
+  RHttpClient * client = conn->client;
+
+  if (client->idle_timeout > 0 &&
+      !r_ev_loop_add_callback_later (client->loop, &conn->timer, client->idle_timeout,
+        r_http_client_conn_idle_timeout, conn, NULL))
+    return FALSE;
+
+  R_LOG_TRACE ("%p: parking idle connection %p", client, conn);
+  return r_ptr_array_add (client->idle, conn, r_http_client_conn_unref) != R_PTR_ARRAY_INVALID_IDX;
+}
+
 /* Deliver the outcome once, then either park the connection for reuse (on a
  * successful, reusable exchange) or close it, and tear the request down. */
 static void
@@ -640,14 +656,8 @@ r_http_client_req_complete (RHttpClientReqCtx * ctx, RHttpClientResult result,
   ctx->conn = NULL;
   if (conn != NULL) {
     conn->req = NULL;
-    if (result == R_HTTP_CLIENT_OK && r_http_client_req_reusable (ctx, conn)) {
-      if (ctx->client->idle_timeout > 0)
-        r_ev_loop_add_callback_later (ctx->client->loop, &conn->timer,
-            ctx->client->idle_timeout, r_http_client_conn_idle_timeout, conn,
-            NULL);
-      R_LOG_TRACE ("%p: parking idle connection %p", ctx->client, conn);
-      r_ptr_array_add (ctx->client->idle, conn, r_http_client_conn_unref);
-    } else {
+    if (result != R_HTTP_CLIENT_OK || !r_http_client_req_reusable (ctx, conn) ||
+        !r_http_client_conn_park (conn)) {
       r_http_client_conn_close (conn, defer);
       r_http_client_conn_unref (conn);
     }
@@ -674,16 +684,36 @@ r_http_client_req_timeout (rpointer data, REvLoop * loop)
   r_http_client_req_complete (ctx, R_HTTP_CLIENT_TIMEOUT, TRUE);
 }
 
-/* From here on the array owns ctx, and every outcome is delivered via its cb. */
+/* Let go of a request that isn't started, and leave its data with the caller. */
 static void
+r_http_client_req_drop (RHttpClientReqCtx * ctx)
+{
+  ctx->cb = NULL;
+  ctx->notify = NULL;
+  r_ref_unref (ctx);
+}
+
+/* From here on the array owns ctx, and every outcome is delivered via its cb. FALSE if
+ * there is no memory for that, and then ctx is gone. */
+static rboolean
 r_http_client_req_begin (RHttpClientReqCtx * ctx)
 {
   RHttpClient * client = ctx->client;
 
-  r_ptr_array_add (client->reqs, ctx, r_ref_unref);
-  if (client->request_timeout > 0)
-    r_ev_loop_add_callback_later (client->loop, &ctx->timer, client->request_timeout,
-        r_http_client_req_timeout, ctx, NULL);
+  if (client->request_timeout > 0 &&
+      !r_ev_loop_add_callback_later (client->loop, &ctx->timer, client->request_timeout,
+        r_http_client_req_timeout, ctx, NULL)) {
+    r_http_client_req_drop (ctx);
+    return FALSE;
+  }
+  if (r_ptr_array_add (client->reqs, ctx, r_ref_unref) == R_PTR_ARRAY_INVALID_IDX) {
+    if (ctx->timer != NULL)
+      r_ev_loop_cancel_timer (client->loop, ctx->timer);
+    r_http_client_req_drop (ctx);
+    return FALSE;
+  }
+
+  return TRUE;
 }
 
 /* Send the request again on a fresh connection, once, if it was on a pooled one. */
@@ -1007,13 +1037,11 @@ r_http_client_request_to_addr (RHttpClient * client, RHttpRequest * req,
     return FALSE;
   ctx->tls = r_http_request_uri_is_https (req);
   if ((ctx->dest = r_socket_address_copy (addr)) == NULL) {
-    ctx->cb = NULL;     /* not committed: notify must not run */
-    ctx->notify = NULL;
-    r_ref_unref (ctx);
+    r_http_client_req_drop (ctx);
     return FALSE;
   }
-
-  r_http_client_req_begin (ctx);
+  if (!r_http_client_req_begin (ctx))
+    return FALSE;
   R_LOG_TRACE ("%p: request %p started", client, ctx);
   r_http_client_req_dispatch (ctx, FALSE);
 
@@ -1087,8 +1115,11 @@ r_http_client_request (RHttpClient * client, RHttpRequest * req,
     return FALSE;
   }
   ctx->tls = tls;
+  if (!r_http_client_req_begin (ctx)) {
+    r_free (host);
+    return FALSE;
+  }
 
-  r_http_client_req_begin (ctx);
   R_LOG_TRACE ("%p: request %p resolving %s:%s", client, ctx, host, service);
   client->resolving++;
   resolve = r_ev_resolve_addr_new (host, service, 0, &hints, client->loop,
@@ -1144,11 +1175,19 @@ r_http_client_new (REvLoop * loop)
   if (R_UNLIKELY (loop == NULL)) return NULL;
 
   if ((ret = r_mem_new (RHttpClient)) != NULL) {
-    r_ref_init (ret, r_http_client_free);
-
-    ret->loop = r_ev_loop_ref (loop);
     ret->reqs = r_ptr_array_new ();
     ret->idle = r_ptr_array_new ();
+    if (R_UNLIKELY (ret->reqs == NULL || ret->idle == NULL)) {
+      if (ret->reqs != NULL)
+        r_ptr_array_unref (ret->reqs);
+      if (ret->idle != NULL)
+        r_ptr_array_unref (ret->idle);
+      r_free (ret);
+      return NULL;
+    }
+
+    r_ref_init (ret, r_http_client_free);
+    ret->loop = r_ev_loop_ref (loop);
     ret->resolving = 0;
     ret->keepalive = TRUE;
     ret->idle_timeout = R_HTTP_CLIENT_IDLE_TIMEOUT;

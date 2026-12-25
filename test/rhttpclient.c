@@ -1918,6 +1918,147 @@ RTEST (rhttpclient, https_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+RTEST (rhttpclient, new_out_of_memory, RTEST_FAST)
+{
+  REvLoop * loop;
+  RHttpClient * client;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  do {
+    r_test_oom_arm (n++);
+    client = r_http_client_new (loop);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (client == NULL, ==, failed > 0);
+    if (client != NULL)
+      r_http_client_unref (client);
+    r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  } while (failed > 0);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+/* A request that takes longer than it may ends, whatever there was no memory for when it
+ * started. */
+RTEST_LOOP (rhttpclient, request_timer_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_oom_max))
+{
+  REvLoop * loop;
+  RClock * clock;
+  RHttpRequest * req;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_http_oom_max[__i];
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "http://127.0.0.1/", NULL, NULL)), !=, NULL);
+
+  do {
+    RTestHttpOutcome o = { R_HTTP_CLIENT_TIMEOUT, 0, 0 };
+    RHttpClient * client;
+    RSocketAddress * addr;
+    RSocket * listener;
+    rboolean started;
+
+    listener = r_test_http_listen_blocking (&addr);
+    r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+    r_http_client_set_request_timeout (client, 10 * R_SECOND);
+
+    r_test_oom_arm (n++);
+    started = r_http_client_request_to_addr (client, req, addr,
+        r_test_http_outcome_cb, &o, r_test_http_outcome_notify);
+    failed = r_test_oom_disarm ();
+    r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 10 * R_SECOND));
+    if (started)
+      r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+    r_assert_cmpuint (o.delivered, ==, started ? 1 : 0);
+    r_assert_cmpuint (o.notified, ==, started ? 1 : 0);
+    r_assert_cmpint (o.result, !=, R_HTTP_CLIENT_OK);
+    r_assert_cmpuint (r_ref_refcount (client), ==, 1);
+
+    r_socket_address_unref (addr);
+    r_http_client_unref (client);
+    r_socket_unref (listener);
+    r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  } while (failed > 0);
+
+  r_http_request_unref (req);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+/* A connection that has done its request is closed once it was idle for long enough, or
+ * at once if there is no memory for waiting. */
+RTEST_LOOP (rhttpclient, idle_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_oom_max))
+{
+  static const rchar answer[] = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx";
+  REvLoop * loop;
+  RClock * clock;
+  RHttpRequest * req;
+  ruint n = 0, failed, delivered = 0;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_http_oom_max[__i];
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "http://127.0.0.1/", NULL, NULL)), !=, NULL);
+
+  do {
+    RTestHttpOutcome o = { R_HTTP_CLIENT_OK, 0, 0 };
+    RHttpClient * client;
+    RSocketAddress * addr;
+    RSocket * listener, * peer;
+    ruint8 in[256];
+    rsize len;
+    ruint i;
+
+    listener = r_test_http_listen_blocking (&addr);
+    r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+    r_http_client_set_request_timeout (client, 10 * R_SECOND);
+    r_http_client_set_idle_timeout (client, 5 * R_SECOND);
+    r_assert (r_http_client_request_to_addr (client, req, addr,
+          r_test_http_outcome_cb, &o, r_test_http_outcome_notify));
+    r_assert_cmpptr ((peer = r_socket_accept (listener, NULL)), !=, NULL);
+    for (i = 0; i < 4; i++)
+      r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_assert_cmpint (r_socket_receive (peer, in, sizeof (in), &len), ==, R_SOCKET_OK);
+    r_assert_cmpint (r_socket_send (peer, (const ruint8 *) answer, sizeof (answer) - 1, &len), ==, R_SOCKET_OK);
+    r_thread_usleep (1000);
+
+    r_test_oom_arm (n);
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    failed = r_test_oom_disarm ();
+    n += 1 + n / 16;
+    if (o.delivered > 0)
+      delivered++;
+
+    r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 10 * R_SECOND));
+    r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+    r_assert_cmpuint (o.delivered, ==, 1);
+    r_assert_cmpuint (o.notified, ==, 1);
+    r_assert (r_socket_set_blocking (peer, FALSE));
+    r_assert_cmpint (r_socket_receive (peer, in, sizeof (in), &len), !=, R_SOCKET_WOULD_BLOCK);
+    r_assert_cmpuint (r_ref_refcount (client), ==, 1);
+
+    r_socket_unref (peer);
+    r_socket_unref (listener);
+    r_socket_address_unref (addr);
+    r_http_client_unref (client);
+    r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  } while (failed > 0);
+  r_assert_cmpuint (delivered, >, 0);
+
+  r_http_request_unref (req);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
 /* The connection is there, as the system accepts it, but nobody answers. The client has
  * closed it when it returns. */
 RTEST (rhttpclientsync, request_timeout, RTEST_FAST | RTEST_SYSTEM)
