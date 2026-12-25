@@ -290,7 +290,7 @@ r_poll_set_check_owner (RPollSet * ps)
 #define R_POLL_SET_CHECK_OWNER(ps)  R_STMT_START { } R_STMT_END
 #endif
 
-void
+rboolean
 r_poll_set_init (RPollSet * ps, ruint alloc)
 {
   ps->handle_user = r_hash_table_new (NULL, NULL);
@@ -299,14 +299,24 @@ r_poll_set_init (RPollSet * ps, ruint alloc)
   ps->alloc = MAX (alloc, R_POLL_SET_MIN_INCREASE);
   ps->handles = r_mem_new0_n (RPoll, ps->alloc);
   ps->owner = NULL;
+
+  if (R_UNLIKELY (ps->handle_user == NULL || ps->handle_idx == NULL ||
+        ps->handles == NULL)) {
+    r_poll_set_clear (ps);
+    return FALSE;
+  }
+
+  return TRUE;
 }
 
 void
 r_poll_set_clear (RPollSet * ps)
 {
   r_free (ps->handles);
-  r_hash_table_unref (ps->handle_idx);
-  r_hash_table_unref (ps->handle_user);
+  if (ps->handle_idx != NULL)
+    r_hash_table_unref (ps->handle_idx);
+  if (ps->handle_user != NULL)
+    r_hash_table_unref (ps->handle_user);
 
   r_memclear (ps, sizeof (RPollSet));
 }
@@ -331,16 +341,23 @@ r_poll_set_get_user (RPollSet * ps, RIOHandle handle)
   return r_hash_table_lookup (ps->handle_user, RIO_HANDLE_TO_POINTER (handle));
 }
 
-static void
+/* Only fails for a handle that isn't in the set. */
+static rboolean
 r_poll_set_update (RPollSet * ps, ruint idx, RIOHandle handle, rushort events, rpointer user)
 {
-  r_hash_table_insert (ps->handle_user, RIO_HANDLE_TO_POINTER (handle), user);
-  r_hash_table_insert (ps->handle_idx, RIO_HANDLE_TO_POINTER (handle),
-      RUINT_TO_POINTER (idx));
+  if (R_UNLIKELY (R_HASH_TABLE_IS_ERROR (r_hash_table_insert (ps->handle_user,
+              RIO_HANDLE_TO_POINTER (handle), user))))
+    return FALSE;
+  if (R_UNLIKELY (R_HASH_TABLE_IS_ERROR (r_hash_table_insert (ps->handle_idx,
+              RIO_HANDLE_TO_POINTER (handle), RUINT_TO_POINTER (idx))))) {
+    r_hash_table_remove (ps->handle_user, RIO_HANDLE_TO_POINTER (handle));
+    return FALSE;
+  }
 
   ps->handles[idx].handle = handle;
   ps->handles[idx].events = events;
   ps->handles[idx].revents = 0;
+  return TRUE;
 }
 
 int
@@ -381,8 +398,10 @@ r_poll_set_add (RPollSet * ps, RIOHandle handle, rushort events, rpointer user)
     ps->alloc = nalloc;
   }
 
-  idx = ps->count++;
-  r_poll_set_update (ps, idx, handle, events, user);
+  idx = ps->count;
+  if (R_UNLIKELY (!r_poll_set_update (ps, idx, handle, events, user)))
+    return -1;
+  ps->count++;
   return (int)idx;
 }
 
