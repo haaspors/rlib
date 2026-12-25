@@ -2651,6 +2651,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
           return R_TLS_ERROR_HANDSHAKE_FAILURE;
       }
 
+      if (client->rtx.capturing)
+        r_dtls_rtx_begin (&client->rtx, client->loop, client->reasm);
       if (client->cert_requested13) {
         if ((err = r_tls_client_send_certificate13 (client, client->cert_scheme,
                 NULL, 0)) != R_TLS_ERROR_OK)
@@ -4061,7 +4063,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
       r_dtls_reassembler_goto (client->reasm, msgseq);
   }
 
-  if (!client->dtls13 && r_dtls_rtx_repeat (&client->rtx, client->loop, client->reasm, parser)) {
+  if (r_dtls_rtx_repeat (&client->rtx, client->loop, client->reasm, parser)) {
     r_tls_client_resend_lost (client);
     return R_TLS_ERROR_OK;
   }
