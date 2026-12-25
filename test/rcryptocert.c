@@ -1107,22 +1107,70 @@ RTEST (rcryptocert, x509_rsassa_pss, RTEST_FAST)
 }
 RTEST_END;
 
-/* The TBSCertificate of a certificate. */
+/* An AlgorithmIdentifier of oid and then params. */
 static ruint8 *
-r_test_cert_dup_tbs (const RCryptoCert * cert, rsize * size)
+r_test_cert_algorithm (const rchar * oid, const ruint8 * params, rsize paramsize, rsize * size)
+{
+  RAsn1BinEncoder * enc;
+  ruint8 * alg, * ret;
+  rsize algsize;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_add_oid_rawsz (enc, oid), ==, R_ASN1_ENCODER_OK);
+  r_assert_cmpptr ((alg = r_asn1_bin_encoder_get_data (enc, &algsize)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+
+  /* The size takes one byte. */
+  r_assert_cmpuint (algsize + paramsize, <, 128);
+  *size = 2 + algsize + paramsize;
+  r_assert_cmpptr ((ret = r_malloc (*size)), !=, NULL);
+  ret[0] = R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE;
+  ret[1] = (ruint8)(algsize + paramsize);
+  r_memcpy (ret + 2, alg, algsize);
+  if (paramsize > 0)
+    r_memcpy (ret + 2 + algsize, params, paramsize);
+  r_free (alg);
+  return ret;
+}
+
+/* The TBSCertificate of a certificate, with that algorithm as its signature field. */
+static ruint8 *
+r_test_cert_dup_tbs (const RCryptoCert * cert, const rchar * oid,
+    const ruint8 * params, rsize paramsize, rsize * size)
 {
   RAsn1BinDecoder * dec;
-  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
-  ruint8 * der, * ret;
-  rsize dersize;
+  RAsn1BinEncoder * enc;
+  RAsn1BinTLV tbs = R_ASN1_BIN_TLV_INIT, tlv;
+  const ruint8 * rest;
+  ruint8 * der, * alg, * body, * ret;
+  rsize dersize, algsize, before, after;
 
   r_assert_cmpptr ((der = r_crypto_cert_dup_data (cert, &dersize)), !=, NULL);
   r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, dersize)), !=, NULL);
-  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tbs), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tbs), ==, R_ASN1_DECODER_OK);
+  tlv = tbs;
+  /* version, serialNumber, signature */
   r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
-  *size = (rsize)(tlv.value - tlv.start) + tlv.len;
-  r_assert_cmpptr ((ret = r_memdup (tlv.start, *size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  rest = tlv.value + tlv.len;
+  before = (rsize)(tlv.start - tbs.value);
+  after = tbs.len - (rsize)(rest - tbs.value);
   r_asn1_bin_decoder_unref (dec);
+
+  alg = r_test_cert_algorithm (oid, params, paramsize, &algsize);
+  r_assert_cmpptr ((body = r_malloc (before + algsize + after)), !=, NULL);
+  r_memcpy (body, tbs.value, before);
+  r_memcpy (body + before, alg, algsize);
+  r_memcpy (body + before + algsize, rest, after);
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE,
+        body, before + algsize + after), ==, R_ASN1_ENCODER_OK);
+  r_assert_cmpptr ((ret = r_asn1_bin_encoder_get_data (enc, size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  r_free (body);
+  r_free (alg);
   r_free (der);
   return ret;
 }
@@ -1132,31 +1180,20 @@ static RCryptoCert *
 r_test_cert_new_signed (const ruint8 * tbs, rsize tbssize, const rchar * oid,
     const ruint8 * params, rsize paramsize, const ruint8 * sig, rsize sigsize)
 {
-  const ruint8 seq = R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE;
   RAsn1BinEncoder * enc;
   RCryptoCert * ret;
   ruint8 * alg, * der, * body, * p;
   rsize algsize, size;
 
-  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
-  r_assert_cmpint (r_asn1_bin_encoder_add_oid_rawsz (enc, oid), ==, R_ASN1_ENCODER_OK);
-  r_assert_cmpptr ((alg = r_asn1_bin_encoder_get_data (enc, &algsize)), !=, NULL);
-  r_asn1_bin_encoder_unref (enc);
-
-  /* SEQUENCE { oid, params } and the BIT STRING, of sizes that take one byte. */
-  r_assert_cmpuint (algsize + paramsize, <, 128);
+  alg = r_test_cert_algorithm (oid, params, paramsize, &algsize);
+  /* The BIT STRING has a size that takes one byte. */
   r_assert_cmpuint (sigsize, ==, 128);
-  r_assert_cmpptr ((body = r_malloc (tbssize + 2 + algsize + paramsize + 4 + sigsize)), !=, NULL);
+  r_assert_cmpptr ((body = r_malloc (tbssize + algsize + 4 + sigsize)), !=, NULL);
   p = body;
   r_memcpy (p, tbs, tbssize);
   p += tbssize;
-  *p++ = seq;
-  *p++ = (ruint8)(algsize + paramsize);
   r_memcpy (p, alg, algsize);
   p += algsize;
-  if (paramsize > 0)
-    r_memcpy (p, params, paramsize);
-  p += paramsize;
   *p++ = R_ASN1_ID_BIT_STRING;
   *p++ = 0x81;
   *p++ = (ruint8)(sigsize + 1);
@@ -1165,7 +1202,8 @@ r_test_cert_new_signed (const ruint8 * tbs, rsize tbssize, const rchar * oid,
   p += sigsize;
 
   r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
-  r_assert_cmpint (r_asn1_bin_encoder_add_raw (enc, seq, body, (rsize)(p - body)), ==, R_ASN1_ENCODER_OK);
+  r_assert_cmpint (r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE,
+        body, (rsize)(p - body)), ==, R_ASN1_ENCODER_OK);
   r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
   r_asn1_bin_encoder_unref (enc);
   ret = r_crypto_x509_cert_new (der, size);
@@ -1231,7 +1269,7 @@ RTEST_LOOP (rcryptocert, x509_rsassa_pss_params, RTEST_FAST, 0, R_N_ELEMENTS (r_
   if (r_test_cert_pss_params[__i].params[0] != 0)
     r_assert_cmpptr ((params = r_str_hex_mem (r_test_cert_pss_params[__i].params, &paramsize)), !=, NULL);
   r_assert_cmpptr ((cert = cert_of (pem_pss_default)), !=, NULL);
-  r_assert_cmpptr ((tbs = r_test_cert_dup_tbs (cert, &size)), !=, NULL);
+  r_assert_cmpptr ((tbs = r_test_cert_dup_tbs (cert, R_RSA_OID_RSASSA_PSS, params, paramsize, &size)), !=, NULL);
 
   made = r_test_cert_new_signed (tbs, size, R_RSA_OID_RSASSA_PSS, params, paramsize, sig, sizeof (sig));
   r_assert_cmpint (made != NULL, ==, r_test_cert_pss_params[__i].sig);
@@ -1341,14 +1379,16 @@ RTEST (rcryptocert, x509_rsassa_pss_issuer_params, RTEST_FAST)
   r_assert (r_rsa_pub_key_get_n (limited, &n) && r_rsa_pub_key_get_e (limited, &e) &&
       r_rsa_priv_key_get_d (limited, &d));
   r_assert_cmpptr ((key = r_rsa_priv_key_new (&n, &e, &d)), !=, NULL);
-  r_assert_cmpptr ((tbs = r_test_cert_dup_tbs (issuer, &tbssize)), !=, NULL);
 
   for (i = 0; i < R_N_ELEMENTS (cases); i++) {
     const rboolean pss = cases[i].mgf1 != R_MSG_DIGEST_TYPE_NONE;
+    const rchar * oid = pss ? R_RSA_OID_RSASSA_PSS : R_RSA_OID_SHA256_WITH_RSA;
     RMsgDigest * md;
     ruint8 hash[64], sig[128];
     rsize hashsize, sigsize = sizeof (sig);
 
+    r_assert_cmpptr ((params = r_str_hex_mem (cases[i].params, &paramsize)), !=, NULL);
+    r_assert_cmpptr ((tbs = r_test_cert_dup_tbs (issuer, oid, params, paramsize, &tbssize)), !=, NULL);
     r_assert_cmpptr ((md = r_msg_digest_new (cases[i].mdtype)), !=, NULL);
     r_assert (r_msg_digest_update (md, tbs, tbssize));
     r_assert (r_msg_digest_get_data (md, hash, sizeof (hash), &hashsize));
@@ -1361,9 +1401,7 @@ RTEST (rcryptocert, x509_rsassa_pss_issuer_params, RTEST_FAST)
             hash, hashsize, sig, &sigsize), ==, R_CRYPTO_OK);
     }
 
-    r_assert_cmpptr ((params = r_str_hex_mem (cases[i].params, &paramsize)), !=, NULL);
-    r_assert_cmpptr ((cert = r_test_cert_new_signed (tbs, tbssize,
-            pss ? R_RSA_OID_RSASSA_PSS : R_RSA_OID_SHA256_WITH_RSA,
+    r_assert_cmpptr ((cert = r_test_cert_new_signed (tbs, tbssize, oid,
             params, paramsize, sig, sigsize)), !=, NULL);
     r_assert_cmpint (r_crypto_x509_cert_verify_signature (cert, issuer), ==, cases[i].expected);
     /* Another issuer whose key takes any parameters, but isn't the one that signed. */
@@ -1371,9 +1409,9 @@ RTEST (rcryptocert, x509_rsassa_pss_issuer_params, RTEST_FAST)
         pss ? R_CRYPTO_VERIFY_FAILED : R_CRYPTO_WRONG_TYPE);
     r_crypto_cert_unref (cert);
     r_free (params);
+    r_free (tbs);
   }
 
-  r_free (tbs);
   r_mpint_clear (&n);
   r_mpint_clear (&e);
   r_mpint_clear (&d);
@@ -1382,6 +1420,42 @@ RTEST (rcryptocert, x509_rsassa_pss_issuer_params, RTEST_FAST)
   r_crypto_cert_unref (issuer);
   r_crypto_cert_unref (plain);
   r_prng_unref (prng);
+}
+RTEST_END;
+
+/* The algorithm that is signed, and the one next to the signature (RFC 5280 section 4.1.1.2). */
+static const struct { const rchar * tbs, * tbsparams, * sig, * sigparams; rboolean loads; } r_test_cert_algorithms[] = {
+  { R_RSA_OID_SHA256_WITH_RSA, "0500", R_RSA_OID_SHA256_WITH_RSA, "0500", TRUE },
+  { R_RSA_OID_SHA1_WITH_RSA, "0500", R_RSA_OID_SHA256_WITH_RSA, "0500", FALSE },
+  { R_RSA_OID_SHA256_WITH_RSA, "0500", R_RSA_OID_SHA1_WITH_RSA, "0500", FALSE },
+  { R_RSA_OID_SHA256_WITH_RSA, "0500", R_RSA_OID_RSASSA_PSS, "3000", FALSE },
+  { R_RSA_OID_RSASSA_PSS, "3005a203020120", R_RSA_OID_RSASSA_PSS, "3005a203020120", TRUE },
+  { R_RSA_OID_RSASSA_PSS, "3005a203020120", R_RSA_OID_RSASSA_PSS, "3005a203020121", FALSE },
+  { R_RSA_OID_RSASSA_PSS, "3005a203020120", R_RSA_OID_RSASSA_PSS, "3000", FALSE },
+};
+
+RTEST_LOOP (rcryptocert, x509_signature_algorithms, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_algorithms))
+{
+  static const ruint8 sig[128] = { 0x01 };
+  RCryptoCert * cert, * made;
+  ruint8 * tbs, * params;
+  rsize tbssize, paramsize;
+
+  r_assert_cmpptr ((cert = cert_of (rtest_root_pem)), !=, NULL);
+  r_assert_cmpptr ((params = r_str_hex_mem (r_test_cert_algorithms[__i].tbsparams, &paramsize)), !=, NULL);
+  r_assert_cmpptr ((tbs = r_test_cert_dup_tbs (cert, r_test_cert_algorithms[__i].tbs,
+          params, paramsize, &tbssize)), !=, NULL);
+  r_free (params);
+  r_crypto_cert_unref (cert);
+
+  r_assert_cmpptr ((params = r_str_hex_mem (r_test_cert_algorithms[__i].sigparams, &paramsize)), !=, NULL);
+  made = r_test_cert_new_signed (tbs, tbssize, r_test_cert_algorithms[__i].sig,
+      params, paramsize, sig, sizeof (sig));
+  r_assert_cmpint (made != NULL, ==, r_test_cert_algorithms[__i].loads);
+  if (made != NULL)
+    r_crypto_cert_unref (made);
+  r_free (params);
+  r_free (tbs);
 }
 RTEST_END;
 
