@@ -10977,6 +10977,96 @@ RTEST_LOOP_F (rtlsclient, tls13_server_message_missing_extension, RTEST_FAST, 0,
 }
 RTEST_END;
 
+static const struct {
+  ruint8 alert[2];
+  rboolean error, closed;
+} r_test_tls13_alerts[] = {
+  { { R_TLS_ALERT_LEVEL_WARNING, R_TLS_ALERT_TYPE_CLOSE_NOTIFY }, FALSE, TRUE },
+  { { R_TLS_ALERT_LEVEL_FATAL, R_TLS_ALERT_TYPE_CLOSE_NOTIFY }, FALSE, TRUE },
+  { { R_TLS_ALERT_LEVEL_WARNING, R_TLS_ALERT_TYPE_USER_CANCELED }, FALSE, FALSE },
+  { { R_TLS_ALERT_LEVEL_FATAL, R_TLS_ALERT_TYPE_USER_CANCELED }, FALSE, FALSE },
+  { { R_TLS_ALERT_LEVEL_WARNING, R_TLS_ALERT_TYPE_INTERNAL_ERROR }, TRUE, FALSE },
+  { { R_TLS_ALERT_LEVEL_FATAL, R_TLS_ALERT_TYPE_INTERNAL_ERROR }, TRUE, FALSE },
+  { { R_TLS_ALERT_LEVEL_WARNING, 0xfe }, TRUE, FALSE },
+  { { 0, R_TLS_ALERT_TYPE_NO_RENEGOTIATION }, TRUE, FALSE },
+};
+
+/* In 1.3 the type of an alert says whether it is an error, and not its level (RFC 8446,
+ * section 6). */
+RTEST_LOOP_F (rtlsclient, tls13_alert_types, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_tls13_alerts))
+{
+  static const ruint8 data[] = { 'd', 'a', 't', 'a' };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  const ruint8 * alert = r_test_tls13_alerts[left].alert;
+  RTestTls13Peer peer;
+  RBuffer * ch;
+  ruint8 th[32];
+
+  if (server) {
+    r_test_tls13_peer_connect (fixture, &peer, version);
+    r_assert (r_msg_digest_get_data (peer.md, th, sizeof (th), NULL));
+    r_assert (r_tls13_schedule_master (&peer.sched, th));
+    r_test_tls13_peer_send_finished (fixture, &peer);
+    r_assert (fixture->srv_hs_done);
+    r_test_tls13_peer_set_key (&peer, peer.sched.cap, 3);
+  } else {
+    ch = r_test_tls13_peer_start (fixture, &peer, version);
+    r_test_tls13_peer_answer (fixture, &peer, ch);
+    r_test_tls13_peer_finish (fixture, &peer);
+    r_buffer_unref (ch);
+  }
+
+  r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_ALERT, alert, 2);
+  r_assert_cmpint (server ? fixture->srv_error : fixture->cli_error, ==, r_test_tls13_alerts[left].error);
+  r_assert_cmpint (server ? fixture->srv_closed : fixture->cli_closed, ==, r_test_tls13_alerts[left].closed);
+  if (r_test_tls13_alerts[left].error) {
+    r_assert_cmpuint (server ? fixture->srv_alert : fixture->cli_alert, ==, alert[1]);
+  } else if (!r_test_tls13_alerts[left].closed) {
+    r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA, data, sizeof (data));
+    r_test_tls_assert_appdata (server ? &fixture->srv_app : &fixture->cli_app, data, sizeof (data));
+  }
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+static const struct {
+  RTLSVersion min, max;
+  rboolean error;
+} r_test_tls_early_alerts[] = {
+  { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_3, TRUE },
+  { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_3, FALSE },
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3, TRUE },
+};
+
+/* That goes for an answer to the ClientHello as well, unless it offers 1.2 too. */
+RTEST_LOOP_F (rtlsclient, tls13_alert_before_server_hello, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_early_alerts))
+{
+  rboolean dtls = r_tls_version_is_dtls (r_test_tls_early_alerts[__i].max);
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + 2];
+  rsize size;
+
+  if (!dtls) {
+    r_assert_cmpint (r_tls_client_set_version_range (fixture->client,
+          r_test_tls_early_alerts[__i].min, r_test_tls_early_alerts[__i].max), ==, R_TLS_ERROR_OK);
+  }
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_tls_early_alerts[__i].max), ==, R_TLS_ERROR_OK);
+  if (dtls)
+    r_assert_cmpint (r_dtls_write_alert (rec, sizeof (rec), &size, R_TLS_VERSION_DTLS_1_2, 0, 0,
+          R_TLS_ALERT_LEVEL_WARNING, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE), ==, R_TLS_ERROR_OK);
+  else
+    r_assert_cmpint (r_tls_write_alert (rec, sizeof (rec), &size, R_TLS_VERSION_TLS_1_2,
+          R_TLS_ALERT_LEVEL_WARNING, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE), ==, R_TLS_ERROR_OK);
+  r_test_tls_deliver (fixture, FALSE, rec, size);
+
+  r_assert_cmpint (fixture->cli_error, ==, r_test_tls_early_alerts[__i].error);
+  if (r_test_tls_early_alerts[__i].error)
+    r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+}
+RTEST_END;
+
 static const ruint8 r_test_tls12_staple[] = { 1, 0, 0, 5, 0x30, 0x03, 0x0a, 0x01, 0x00 };
 static const ruint8 r_test_tls12_staple_empty[] = { 1, 0, 0, 0 };
 static const ruint8 r_test_tls12_staple_short[] = { 1, 0, 0, 6, 0x30, 0x03, 0x0a, 0x01, 0x00 };

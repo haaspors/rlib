@@ -154,6 +154,10 @@ R_API_HIDDEN void r_dtls_rtx_begin (RDtlsRtx * rtx, REvLoop * loop, const RDtlsR
 R_API_HIDDEN rboolean r_dtls_rtx_repeat (RDtlsRtx * rtx, REvLoop * loop,
     const RDtlsReassembler * r, const RTLSParser * parser);
 
+/* Whether an alert ends the session with an error. Before 1.3 that is up to the sender;
+ * there it is any but the two that announce a closure (RFC 8446 6). */
+R_API_HIDDEN rboolean r_tls_alert_is_error (rboolean tls13, RTLSAlertLevel level, RTLSAlertType type);
+
 /* --- Records that are received in pieces ------------------------------------
  * TLS runs over a stream, so a record can end in what is received later. What there is
  * of it is copied, not to keep a whole receive buffer for the sake of a few bytes. */
