@@ -79,6 +79,31 @@ RTEST (rcryptobackend, refused_key, RTEST_FAST)
 }
 RTEST_END;
 
+/* The key generators make a PRNG when they aren't given one, or need none. */
+RTEST (rcryptobackend, keygen_without_prng, RTEST_FAST)
+{
+  RCryptoKey * keys[7];
+  rmpint p, g;
+  rsize i;
+
+  r_assert (r_dh_named_group_get_params (R_DH_GROUP_FFDHE_2048, &p, &g));
+  keys[0] = r_rsa_priv_key_new_gen (512, 65537, NULL);
+  keys[1] = r_dh_priv_key_new_gen (&p, &g, NULL);
+  keys[2] = r_dh_priv_key_new_gen_named (R_DH_GROUP_FFDHE_2048, NULL);
+  keys[3] = r_ecdh_priv_key_new_gen (R_ECURVE_ID_SECP256R1, NULL);
+  keys[4] = r_xdh_priv_key_new_gen (R_ECURVE_ID_X25519, NULL);
+  keys[5] = r_ed25519_priv_key_new_gen (NULL);
+  keys[6] = r_ed448_priv_key_new_gen (NULL);
+  for (i = 0; i < R_N_ELEMENTS (keys); i++) {
+    r_assert_cmpptr (keys[i], !=, NULL);
+    r_assert_cmpuint (r_crypto_key_get_type (keys[i]), ==, R_CRYPTO_PRIVATE_KEY);
+    r_crypto_key_unref (keys[i]);
+  }
+  r_mpint_clear (&p);
+  r_mpint_clear (&g);
+}
+RTEST_END;
+
 /* There is no telling whether a signature is good when the key can't be used, so whatever
  * the signature looks like, that is the result. */
 RTEST (rcryptobackend, verify_with_refused_key, RTEST_FAST)

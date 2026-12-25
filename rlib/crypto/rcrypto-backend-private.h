@@ -38,6 +38,12 @@ R_BEGIN_DECLS
  * Exactly one backend is built, and an algorithm it lacks is not available;
  * nothing is borrowed from the other. */
 
+/* The randomness for generate, below: the caller's prng or, when that is NULL,
+ * a new one. OpenSSL draws from its own, so it gets NULL and none is made that
+ * could fail. FALSE if there is none. */
+R_API_HIDDEN rboolean r_crypto_keygen_prng_ref (RPrng ** prng);
+R_API_HIDDEN void r_crypto_keygen_prng_unref (RPrng * prng);
+
 /* Message digests. The front-end allocates statesize bytes zeroed after its
  * header, calls setup once (if set), then init on creation and every reset.
  * get reads a fixed-size output and squeeze an XOF output, both only after

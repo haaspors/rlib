@@ -226,16 +226,12 @@ r_eddsa_priv_key_new_gen (const REdDsaParams * params, RPrng * prng)
   ruint8 seed[R_EDDSA_MAX_SIZE];
   RCryptoKey * key = NULL;
 
-  if (prng == NULL) {
-    if ((prng = r_prng_new_crypto ()) == NULL) return NULL;
-  } else {
-    r_prng_ref (prng);
-  }
+  if (!r_crypto_keygen_prng_ref (&prng)) return NULL;
   if (r_eddsa_ops (params)->generate (prng, seed))
     key = r_eddsa_priv_key_new (params, seed, params->size);
 
   r_memclear_secure (seed, sizeof (seed));
-  r_prng_unref (prng);
+  r_crypto_keygen_prng_unref (prng);
   return key;
 }
 

@@ -112,7 +112,7 @@ R_API RCryptoKey * r_xdh_priv_key_new (REcurveID curve,
  * @param curve  Either @c R_ECURVE_ID_X25519 or @c R_ECURVE_ID_X448.
  * @param prng   PRNG to draw from, or @c NULL for a fresh
  *               @ref r_prng_new_crypto. Any PRNG you supply must be
- *               cryptographically secure.
+ *               cryptographically secure. May be ignored by the crypto backend.
  * @return Owning reference to a new private key, or @c NULL on
  *         unsupported curve / PRNG failure / allocation failure.
  */

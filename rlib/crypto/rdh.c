@@ -340,12 +340,8 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
   if (R_UNLIKELY (r_mpint_cmp_i32 (p, 5) < 0))
     return NULL;
 
-  if (prng == NULL) {
-    if ((prng = r_prng_new_crypto ()) == NULL)
-      return NULL;
-  } else {
-    r_prng_ref (prng);
-  }
+  if (!r_crypto_keygen_prng_ref (&prng))
+    return NULL;
 
   if ((ret = r_mem_new0 (RDhPrivKey)) == NULL)
     goto out;
@@ -372,7 +368,7 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
   r_mpint_clear (&p_2);
 
 out:
-  r_prng_unref (prng);
+  r_crypto_keygen_prng_unref (prng);
 
   return (RCryptoKey *)ret;
 }

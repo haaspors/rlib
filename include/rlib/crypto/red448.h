@@ -122,7 +122,7 @@ R_API RCryptoKey * r_ed448_priv_key_new (rconstpointer seed,
  *
  * @param prng  PRNG to draw from, or @c NULL for a fresh
  *              @ref r_prng_new_crypto. Any PRNG you supply must be
- *              cryptographically secure.
+ *              cryptographically secure. May be ignored by the crypto backend.
  * @return Owning reference to a new private key, or @c NULL on
  *         PRNG or allocation failure.
  */

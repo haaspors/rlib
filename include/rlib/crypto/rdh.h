@@ -149,10 +149,10 @@ R_API RCryptoKey * r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec,
  *
  * @param p     Prime modulus, at least 5.
  * @param g     Generator.
- * @param prng  Randomness source for sampling @c x; must be
- *              cryptographically secure — use @ref r_prng_new_crypto,
- *              not @ref r_prng_new_kiss / @ref r_prng_new_mt. May be
- *              ignored by the crypto backend.
+ * @param prng  Randomness source for sampling @c x, or @c NULL for a fresh
+ *              @ref r_prng_new_crypto. Any PRNG you supply must be
+ *              cryptographically secure, not @ref r_prng_new_kiss /
+ *              @ref r_prng_new_mt. May be ignored by the crypto backend.
  * @return The private key, or @c NULL on a bad argument or when the
  *         crypto backend refuses the group (OpenSSL takes an odd @p p
  *         of 512 bits or more).
@@ -173,10 +173,10 @@ R_API RCryptoKey * r_dh_priv_key_new_gen (const rmpint * p, const rmpint * g,
  * the shorter exponent proportionally reduces the modexp cost.
  *
  * @param group  A named MODP / FFDHE group.
- * @param prng   Randomness source for sampling @c x; must be
- *               cryptographically secure — use @ref r_prng_new_crypto,
- *               not @ref r_prng_new_kiss / @ref r_prng_new_mt. May be
- *               ignored by the crypto backend.
+ * @param prng   Randomness source for sampling @c x, or @c NULL for a fresh
+ *               @ref r_prng_new_crypto. Any PRNG you supply must be
+ *               cryptographically secure, not @ref r_prng_new_kiss /
+ *               @ref r_prng_new_mt. May be ignored by the crypto backend.
  */
 R_API RCryptoKey * r_dh_priv_key_new_gen_named (RDhNamedGroup group,
     RPrng * prng) R_ATTR_MALLOC;

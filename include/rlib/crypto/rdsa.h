@@ -128,8 +128,9 @@ R_API RCryptoKey * r_dsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1Bin
  *
  * @param L     Modulus size in bits.
  * @param N     Subgroup-order size in bits.
- * @param prng  Randomness source; must be cryptographically secure —
- *              use @ref r_prng_new_crypto, not @ref r_prng_new_kiss /
+ * @param prng  Randomness source, or @c NULL for a fresh
+ *              @ref r_prng_new_crypto. Any PRNG you supply must be
+ *              cryptographically secure, not @ref r_prng_new_kiss /
  *              @ref r_prng_new_mt. May be ignored by the crypto backend.
  *
  * @c (L, N) must be one of the FIPS-approved size combinations:
