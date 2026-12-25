@@ -17,9 +17,10 @@
  */
 
 #include "config.h"
-#include <rlib/rstr.h>
+#include "rstr-private.h"
 #include <rlib/charset/rascii.h>
 
+#include <rlib/rassert.h>
 #include <rlib/rmem.h>
 
 #include <stdlib.h>
@@ -1016,6 +1017,31 @@ r_strdup_size (const rchar * str, rssize size)
   }
 
   return ret;
+}
+
+rboolean
+r_str_replace_all (const RStrReplace * strs, rsize count)
+{
+  rchar * dup[R_STR_REPLACE_MAX] = { NULL };
+  rsize i;
+
+  r_assert_cmpuint (count, <=, R_N_ELEMENTS (dup));
+
+  for (i = 0; i < count; i++) {
+    if (strs[i].src != NULL &&
+        R_UNLIKELY ((dup[i] = r_strdup_size (strs[i].src, strs[i].size)) == NULL)) {
+      while (i > 0)
+        r_free (dup[--i]);
+      return FALSE;
+    }
+  }
+
+  for (i = 0; i < count; i++) {
+    r_free (*strs[i].dst);
+    *strs[i].dst = dup[i];
+  }
+
+  return TRUE;
 }
 
 rchar *

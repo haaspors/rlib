@@ -17,6 +17,8 @@
  */
 
 #include "config.h"
+#include "../../rstr-private.h"
+#include "../../ruri-private.h"
 #include <rlib/net/proto/rsdp.h>
 
 #include <rlib/data/rptrarray.h>
@@ -35,7 +37,7 @@ typedef struct {
 
 typedef struct {
   ruint64 start, stop;
-  RPtrArray * repeat;  /* Owned rchar* strings (post "r=" content). */
+  RPtrArray repeat;   /* Owned rchar* strings (post "r=" content). */
 } RSdpTime;
 
 typedef struct {
@@ -56,13 +58,13 @@ struct RSdpMedia {
   ruint portcount;
   rchar * proto;
 
-  RPtrArray * fmt;
+  RPtrArray fmt;
 
   rchar * info;
-  RPtrArray * conn;
-  RPtrArray * bw;
+  RPtrArray conn;
+  RPtrArray bw;
   RSdpAttrib * key;
-  RPtrArray * attrib;
+  RPtrArray attrib;
 };
 
 struct RSdpMsg {
@@ -81,16 +83,62 @@ struct RSdpMsg {
   rchar * name;
   rchar * info;
   RUri * uri;
-  RPtrArray * email;
-  RPtrArray * phone;
+  RPtrArray email;
+  RPtrArray phone;
   RSdpConn conn;
-  RPtrArray * bw;
-  RPtrArray * time;
-  RPtrArray * zone;
+  RPtrArray bw;
+  RPtrArray time;
+  RPtrArray zone;
   RSdpAttrib * key;
-  RPtrArray * attrib;
-  RPtrArray * media;
+  RPtrArray attrib;
+  RPtrArray media;
 };
+
+static RSdpResult
+r_sdp_set_strs (const RStrReplace * strs, rsize count)
+{
+  return r_str_replace_all (strs, count) ? R_SDP_OK : R_SDP_OOM;
+}
+
+static RSdpResult
+r_sdp_set_str (rchar ** dst, const rchar * src, rssize size)
+{
+  const RStrReplace str = { dst, src, size };
+  return r_sdp_set_strs (&str, 1);
+}
+
+/* Takes the data, also when there is no memory to keep it. */
+static RSdpResult
+r_sdp_array_take (RPtrArray * array, rpointer data, RDestroyNotify notify)
+{
+  if (R_UNLIKELY (r_ptr_array_add (array, data, notify) == R_PTR_ARRAY_INVALID_IDX)) {
+    notify (data);
+    return R_SDP_OOM;
+  }
+
+  return R_SDP_OK;
+}
+
+static RSdpResult
+r_sdp_conn_set (RSdpConn * conn,
+    const rchar * nettype, rssize ntsize,
+    const rchar * addrtype, rssize atsize, const rchar * addr, rssize asize,
+    ruint ttl, ruint addrcount)
+{
+  const RStrReplace strs[] = {
+    { &conn->nettype,   nettype,  ntsize },
+    { &conn->addrtype,  addrtype, atsize },
+    { &conn->addr,      addr,     asize  },
+  };
+  RSdpResult ret;
+
+  if ((ret = r_sdp_set_strs (strs, R_N_ELEMENTS (strs))) == R_SDP_OK) {
+    conn->ttl = ttl;
+    conn->addrcount = addrcount;
+  }
+
+  return ret;
+}
 
 static void
 r_sdp_msg_free (RSdpMsg * msg)
@@ -106,17 +154,17 @@ r_sdp_msg_free (RSdpMsg * msg)
   r_free (msg->info);
   if (msg->uri != NULL)
     r_uri_unref (msg->uri);
-  r_ptr_array_unref (msg->email);
-  r_ptr_array_unref (msg->phone);
+  r_ptr_array_clear (&msg->email);
+  r_ptr_array_clear (&msg->phone);
   r_free (msg->conn.nettype);
   r_free (msg->conn.addrtype);
   r_free (msg->conn.addr);
-  r_ptr_array_unref (msg->bw);
-  r_ptr_array_unref (msg->time);
-  r_ptr_array_unref (msg->zone);
+  r_ptr_array_clear (&msg->bw);
+  r_ptr_array_clear (&msg->time);
+  r_ptr_array_clear (&msg->zone);
   r_free (msg->key);
-  r_ptr_array_unref (msg->attrib);
-  r_ptr_array_unref (msg->media);
+  r_ptr_array_clear (&msg->attrib);
+  r_ptr_array_clear (&msg->media);
   r_free (msg);
 }
 
@@ -128,13 +176,13 @@ r_sdp_msg_new (void)
   if ((ret = r_mem_new0 (RSdpMsg)) != NULL) {
     r_ref_init (ret, r_sdp_msg_free);
 
-    ret->email = r_ptr_array_new ();
-    ret->phone = r_ptr_array_new ();
-    ret->bw = r_ptr_array_new ();
-    ret->time = r_ptr_array_new ();
-    ret->zone = r_ptr_array_new ();
-    ret->attrib = r_ptr_array_new ();
-    ret->media = r_ptr_array_new ();
+    r_ptr_array_init (&ret->email);
+    r_ptr_array_init (&ret->phone);
+    r_ptr_array_init (&ret->bw);
+    r_ptr_array_init (&ret->time);
+    r_ptr_array_init (&ret->zone);
+    r_ptr_array_init (&ret->attrib);
+    r_ptr_array_init (&ret->media);
   }
 
   return ret;
@@ -149,138 +197,189 @@ r_sdp_msg_new_jsep (ruint64 sessid, ruint sessver)
     ret->jsep = TRUE;
     ret->sid = r_strprintf ("%"RUINT64_FMT, sessid);
     ret->sver = r_strprintf ("%u", sessver);
-    r_sdp_msg_add_time (ret, 0, 0);
+    if (R_UNLIKELY (ret->sid == NULL || ret->sver == NULL ||
+          r_sdp_msg_add_time (ret, 0, 0) != R_SDP_OK)) {
+      r_sdp_msg_unref (ret);
+      ret = NULL;
+    }
   }
 
   return ret;
 }
 
+static RSdpMedia *
+r_sdp_media_new_from_media_buf (const RSdpMediaBuf * buf)
+{
+  RSdpMedia * ret;
+  rboolean oom = FALSE;
+  rsize i;
+
+  if (R_UNLIKELY ((ret = r_sdp_media_new_full (buf->type.str, buf->type.size,
+            buf->port, buf->portcount, buf->proto.str, buf->proto.size)) == NULL))
+    return NULL;
+
+  for (i = 0; i < buf->fmtcount; i++)
+    oom |= r_sdp_media_add_fmt (ret, buf->fmt[i].str, buf->fmt[i].size) == R_SDP_OOM;
+  oom |= r_sdp_media_set_media_info (ret, buf->info.str, buf->info.size) == R_SDP_OOM;
+  for (i = 0; i < buf->ccount; i++) {
+    oom |= r_sdp_media_add_connection_full (ret,
+        buf->conn[i].nettype.str,  buf->conn[i].nettype.size,
+        buf->conn[i].addrtype.str, buf->conn[i].addrtype.size,
+        buf->conn[i].addr.str,     buf->conn[i].addr.size,
+        buf->conn[i].ttl, buf->conn[i].addrcount) == R_SDP_OOM;
+  }
+  for (i = 0; i < buf->bcount; i++) {
+    oom |= r_sdp_media_add_bandwidth (ret, buf->bw[i].key.str, buf->bw[i].key.size,
+        r_sdp_media_buf_bandwidth_raw (buf, i)) == R_SDP_OOM;
+  }
+  oom |= r_sdp_media_set_key (ret, buf->key.key.str, buf->key.key.size,
+      buf->key.val.str, buf->key.val.size) == R_SDP_OOM;
+  for (i = 0; i < buf->acount; i++) {
+    oom |= r_sdp_media_add_attribute (ret,
+        buf->attrib[i].key.str, buf->attrib[i].key.size,
+        buf->attrib[i].val.str, buf->attrib[i].val.size) == R_SDP_OOM;
+  }
+
+  if (R_UNLIKELY (oom)) {
+    r_sdp_media_unref (ret);
+    ret = NULL;
+  }
+
+  return ret;
+}
+
+/* What there was no memory for is an error, but what isn't valid is only left out. */
 RSdpMsg *
 r_sdp_msg_new_from_sdp_buffer (const RSdpBuf * buf)
 {
   RSdpMsg * ret;
+  rboolean oom = FALSE;
+  RUri * uri;
+  rsize i, j;
 
-  if ((ret = r_sdp_msg_new ()) != NULL) {
-    RUri * uri;
-    rsize i, j;
+  if (R_UNLIKELY ((ret = r_sdp_msg_new ()) == NULL))
+    return NULL;
 
-    r_sdp_msg_set_version (ret, buf->ver.str, buf->ver.size);
-    r_sdp_msg_set_originator (ret,
-        buf->orig.username.str, buf->orig.username.size,
-        buf->orig.sess_id.str, buf->orig.sess_id.size,
-        buf->orig.sess_version.str, buf->orig.sess_version.size,
-        buf->orig.nettype.str, buf->orig.nettype.size,
-        buf->orig.addrtype.str, buf->orig.addrtype.size,
-        buf->orig.addr.str, buf->orig.addr.size);
-    r_sdp_msg_set_session_name (ret,
-        buf->session_name.str, buf->session_name.size);
-    r_sdp_msg_set_session_info (ret,
-        buf->session_info.str, buf->session_info.size);
-    if (buf->uri.str != NULL &&
-        (uri = r_uri_new_escaped (buf->uri.str, buf->uri.size)) != NULL) {
+  oom |= r_sdp_msg_set_version (ret, buf->ver.str, buf->ver.size) == R_SDP_OOM;
+  oom |= r_sdp_msg_set_originator (ret,
+      buf->orig.username.str, buf->orig.username.size,
+      buf->orig.sess_id.str, buf->orig.sess_id.size,
+      buf->orig.sess_version.str, buf->orig.sess_version.size,
+      buf->orig.nettype.str, buf->orig.nettype.size,
+      buf->orig.addrtype.str, buf->orig.addrtype.size,
+      buf->orig.addr.str, buf->orig.addr.size) == R_SDP_OOM;
+  oom |= r_sdp_msg_set_session_name (ret,
+      buf->session_name.str, buf->session_name.size) == R_SDP_OOM;
+  oom |= r_sdp_msg_set_session_info (ret,
+      buf->session_info.str, buf->session_info.size) == R_SDP_OOM;
+  if (buf->uri.str != NULL) {
+    if ((uri = r_uri_new_escaped_full (buf->uri.str, buf->uri.size, &oom)) != NULL) {
       r_sdp_msg_set_uri (ret, uri);
       r_uri_unref (uri);
     }
-    for (i = 0; i < buf->ecount; i++)
-      r_sdp_msg_add_email (ret, buf->email[i].str, buf->email[i].size);
-    for (i = 0; i < buf->pcount; i++)
-      r_sdp_msg_add_phone (ret, buf->phone[i].str, buf->phone[i].size);
-    if (buf->conn.addrcount > 0) {
-      r_sdp_msg_set_connection_full (ret,
-          buf->conn.nettype.str, buf->conn.nettype.size,
-          buf->conn.addrtype.str, buf->conn.addrtype.size,
-          buf->conn.addr.str, buf->conn.addr.size,
-          buf->conn.ttl, buf->conn.addrcount);
+  }
+  for (i = 0; i < buf->ecount; i++)
+    oom |= r_sdp_msg_add_email (ret, buf->email[i].str, buf->email[i].size) == R_SDP_OOM;
+  for (i = 0; i < buf->pcount; i++)
+    oom |= r_sdp_msg_add_phone (ret, buf->phone[i].str, buf->phone[i].size) == R_SDP_OOM;
+  if (buf->conn.addrcount > 0) {
+    oom |= r_sdp_msg_set_connection_full (ret,
+        buf->conn.nettype.str, buf->conn.nettype.size,
+        buf->conn.addrtype.str, buf->conn.addrtype.size,
+        buf->conn.addr.str, buf->conn.addr.size,
+        buf->conn.ttl, buf->conn.addrcount) == R_SDP_OOM;
+  }
+  for (i = 0; i < buf->bcount; i++) {
+    oom |= r_sdp_msg_add_bandwidth (ret, buf->bw[i].key.str, buf->bw[i].key.size,
+        r_sdp_buf_bandwidth_raw (buf, i)) == R_SDP_OOM;
+  }
+  for (i = 0; i < buf->tcount; i++) {
+    oom |= r_sdp_msg_add_time (ret,
+        r_str_to_uint (buf->time[i].start.str, NULL, 10, NULL),
+        r_str_to_uint (buf->time[i].stop.str, NULL, 10, NULL)) == R_SDP_OOM;
+    for (j = 0; j < buf->time[i].rcount; j++) {
+      oom |= r_sdp_msg_add_time_repeat (ret, i, buf->time[i].repeat[j].str,
+          (rssize) buf->time[i].repeat[j].size) == R_SDP_OOM;
     }
-    for (i = 0; i < buf->bcount; i++) {
-      r_sdp_msg_add_bandwidth (ret, buf->bw[i].key.str, buf->bw[i].key.size,
-          r_sdp_buf_bandwidth_raw (buf, i));
-    }
-    for (i = 0; i < buf->tcount; i++) {
-      rsize j;
-      r_sdp_msg_add_time (ret,
-          r_str_to_uint (buf->time[i].start.str, NULL, 10, NULL),
-          r_str_to_uint (buf->time[i].stop.str, NULL, 10, NULL));
-      for (j = 0; j < buf->time[i].rcount; j++) {
-        r_sdp_msg_add_time_repeat (ret, i,
-            buf->time[i].repeat[j].str, (rssize) buf->time[i].repeat[j].size);
-      }
-    }
-    for (i = 0; i < buf->zcount; i++) {
-      r_sdp_msg_add_time_zone (ret,
-          r_sdp_buf_zone_time_uint (buf, i),
-          (rint64) r_str_to_int64 (buf->zone[i].val.str, NULL, 10, NULL));
-    }
-    r_sdp_msg_set_key (ret,
-        buf->key.key.str, buf->key.key.size,
-        buf->key.val.str, buf->key.val.size);
-    for (i = 0; i < buf->acount; i++) {
-      r_sdp_msg_add_attribute (ret,
-          buf->attrib[i].key.str, buf->attrib[i].key.size,
-          buf->attrib[i].val.str, buf->attrib[i].val.size);
-    }
-    for (j = 0; j < buf->mcount; j++) {
-      RSdpMedia * media;
+  }
+  for (i = 0; i < buf->zcount; i++) {
+    oom |= r_sdp_msg_add_time_zone (ret, r_sdp_buf_zone_time_uint (buf, i),
+        (rint64) r_str_to_int64 (buf->zone[i].val.str, NULL, 10, NULL)) == R_SDP_OOM;
+  }
+  oom |= r_sdp_msg_set_key (ret, buf->key.key.str, buf->key.key.size,
+      buf->key.val.str, buf->key.val.size) == R_SDP_OOM;
+  for (i = 0; i < buf->acount; i++) {
+    oom |= r_sdp_msg_add_attribute (ret,
+        buf->attrib[i].key.str, buf->attrib[i].key.size,
+        buf->attrib[i].val.str, buf->attrib[i].val.size) == R_SDP_OOM;
+  }
+  for (i = 0; i < buf->mcount; i++) {
+    RSdpMedia * media;
 
-      if (R_UNLIKELY ((media = r_sdp_media_new_full (
-                buf->media[j].type.str, buf->media[j].type.size,
-                buf->media[j].port, buf->media[j].portcount,
-                buf->media[j].proto.str, buf->media[j].proto.size)) == NULL))
-        continue;
-      r_sdp_msg_add_media (ret, media);
-
-      for (i = 0; i < buf->media[j].fmtcount; i++)
-        r_ptr_array_add (media->fmt, r_sdp_buf_media_fmt (buf, j, i), r_free);
-      r_sdp_media_set_media_info (media,
-          buf->media[j].info.str, buf->media[j].info.size);
-      for (i = 0; i < buf->media[j].ccount; i++) {
-        r_sdp_media_add_connection_full (media,
-            buf->media[j].conn[i].nettype.str,  buf->media[j].conn[i].nettype.size,
-            buf->media[j].conn[i].addrtype.str, buf->media[j].conn[i].addrtype.size,
-            buf->media[j].conn[i].addr.str,     buf->media[j].conn[i].addr.size,
-            r_sdp_buf_media_conn_ttl (buf, j, i),
-            r_sdp_buf_media_conn_addrcount (buf, j, i));
-      }
-      for (i = 0; i < buf->media[j].bcount; i++) {
-        r_sdp_media_add_bandwidth (media,
-            buf->media[j].bw[i].key.str, buf->media[j].bw[i].key.size,
-            r_sdp_buf_media_bandwidth_raw (buf, j, i));
-      }
-      r_sdp_media_set_key (media,
-          buf->media[j].key.key.str, buf->media[j].key.key.size,
-          buf->media[j].key.val.str, buf->media[j].key.val.size);
-      for (i = 0; i < buf->media[j].acount; i++) {
-        r_sdp_media_add_attribute (media,
-            buf->media[j].attrib[i].key.str, buf->media[j].attrib[i].key.size,
-            buf->media[j].attrib[i].val.str, buf->media[j].attrib[i].val.size);
-      }
+    if (R_LIKELY ((media = r_sdp_media_new_from_media_buf (&buf->media[i])) != NULL)) {
+      oom |= r_sdp_msg_add_media (ret, media) == R_SDP_OOM;
       r_sdp_media_unref (media);
+    } else {
+      oom = TRUE;
     }
   }
 
+  if (R_UNLIKELY (oom)) {
+    r_sdp_msg_unref (ret);
+    ret = NULL;
+  }
+
   return ret;
+}
+
+typedef struct {
+  RString * str;
+  rboolean oom;
+} RSdpWriter;
+
+static void r_sdp_writer_add (RSdpWriter * w, const rchar * fmt, ...) R_ATTR_PRINTF (2, 3);
+
+/* Never adds an empty text, so nothing added is out of memory. */
+static void
+r_sdp_writer_add (RSdpWriter * w, const rchar * fmt, ...)
+{
+  va_list args;
+
+  va_start (args, fmt);
+  if (R_UNLIKELY (r_string_append_vprintf (w->str, fmt, args) == 0))
+    w->oom = TRUE;
+  va_end (args);
+}
+
+static void
+r_sdp_writer_add_all (RSdpWriter * w, const RPtrArray * array, RFunc func)
+{
+  rsize i;
+
+  for (i = 0; i < r_ptr_array_size (array); i++)
+    func ((rpointer) r_ptr_array_get_const (array, i), w);
 }
 
 static void
 _r_sdp_msg_add_e_line (rpointer data, rpointer user)
 {
-  r_string_append_printf (user, "e=%s\r\n", (rchar *)data);
+  r_sdp_writer_add (user, "e=%s\r\n", (rchar *)data);
 }
 
 static void
 _r_sdp_msg_add_p_line (rpointer data, rpointer user)
 {
-  r_string_append_printf (user, "p=%s\r\n", (rchar *)data);
+  r_sdp_writer_add (user, "p=%s\r\n", (rchar *)data);
 }
 
 static void
-_r_sdp_msg_add_netaddr (RString * str, const rchar * nettype,
+_r_sdp_msg_add_netaddr (RSdpWriter * w, const rchar * nettype,
     const rchar * addrtype, const rchar * addr, const rchar * def)
 {
   if (addr != NULL)
-    r_string_append_printf (str, "%s %s %s", nettype, addrtype, addr);
+    r_sdp_writer_add (w, "%s %s %s", nettype, addrtype, addr);
   else
-    r_string_append (str, def);
+    r_sdp_writer_add (w, "%s", def);
 }
 
 static void
@@ -288,63 +387,63 @@ _r_sdp_msg_add_c_line (rpointer data, rpointer user)
 {
   const RSdpConn * c = data;
 
-  r_string_append (user, "c=");
+  r_sdp_writer_add (user, "c=");
   _r_sdp_msg_add_netaddr (user, c->nettype, c->addrtype, c->addr,
       "IN IP4 0.0.0.0");
   if (c->addr != NULL && c->addrtype != NULL) {
     if (c->ttl > 0 && r_str_equals (c->addrtype, "IP4"))
-      r_string_append_printf (user, "/%u", c->ttl);
+      r_sdp_writer_add (user, "/%u", c->ttl);
     if (c->addrcount > 1)
-      r_string_append_printf (user, "/%u", c->addrcount);
+      r_sdp_writer_add (user, "/%u", c->addrcount);
   }
-  r_string_append (user, "\r\n");
+  r_sdp_writer_add (user, "\r\n");
 }
 
 static void
 _r_sdp_msg_add_b_line (rpointer data, rpointer user)
 {
-  r_string_append_printf (user, "b=%s\r\n", ((const RSdpAttrib *)data)->data);
+  r_sdp_writer_add (user, "b=%s\r\n", ((const RSdpAttrib *)data)->data);
 }
 
 static void
 _r_sdp_msg_add_k_line (rpointer data, rpointer user)
 {
-  r_string_append_printf (user, "k=%s\r\n", ((const RSdpAttrib *)data)->data);
+  r_sdp_writer_add (user, "k=%s\r\n", ((const RSdpAttrib *)data)->data);
 }
 
 static void
 _r_sdp_msg_add_r_line (rpointer data, rpointer user)
 {
-  r_string_append_printf (user, "r=%s\r\n", (const rchar *) data);
+  r_sdp_writer_add (user, "r=%s\r\n", (const rchar *) data);
 }
 
 static void
 _r_sdp_msg_add_t_line (rpointer data, rpointer user)
 {
   const RSdpTime * t = data;
-  r_string_append_printf (user, "t=%"RUINT64_FMT" %"RUINT64_FMT"\r\n",
+  r_sdp_writer_add (user, "t=%"RUINT64_FMT" %"RUINT64_FMT"\r\n",
       t->start, t->stop);
-  r_ptr_array_foreach (t->repeat, _r_sdp_msg_add_r_line, user);
+  r_sdp_writer_add_all (user, &t->repeat, _r_sdp_msg_add_r_line);
 }
 
 static void
 _r_sdp_msg_add_z_line (rpointer data, rpointer user)
 {
   const RSdpZone * z = data;
-  r_string_append_printf (user, "z=%"RUINT64_FMT" %"RINT64_FMT"\r\n",
+  r_sdp_writer_add (user, "z=%"RUINT64_FMT" %"RINT64_FMT"\r\n",
       z->time, z->offset);
 }
 
 static void
 _r_sdp_msg_add_a_line (rpointer data, rpointer user)
 {
-  r_string_append_printf (user, "a=%s\r\n", ((const RSdpAttrib *)data)->data);
+  r_sdp_writer_add (user, "a=%s\r\n", ((const RSdpAttrib *)data)->data);
 }
 
 static void
 _r_sdp_media_add_fmt (rpointer data, rpointer user)
 {
-  r_string_append_printf (user, " %s", (rchar *)data);
+  r_sdp_writer_add (user, " %s", (rchar *)data);
 }
 
 static void
@@ -352,110 +451,108 @@ _r_sdp_msg_add_m_line (rpointer data, rpointer user)
 {
   const RSdpMedia * m = data;
   if (m->portcount <= 1)
-    r_string_append_printf (user, "m=%s %u %s", m->type, m->port, m->proto);
+    r_sdp_writer_add (user, "m=%s %u %s", m->type, m->port, m->proto);
   else
-    r_string_append_printf (user, "m=%s %u/%u %s", m->type, m->port, m->portcount, m->proto);
-  r_ptr_array_foreach (m->fmt, _r_sdp_media_add_fmt, user);
-  r_string_append (user, "\r\n");
+    r_sdp_writer_add (user, "m=%s %u/%u %s", m->type, m->port, m->portcount, m->proto);
+  r_sdp_writer_add_all (user, &m->fmt, _r_sdp_media_add_fmt);
+  r_sdp_writer_add (user, "\r\n");
 
   /* i= */
   if (m->info != NULL)
-    r_string_append_printf (user, "i=%s\r\n", m->info);
+    r_sdp_writer_add (user, "i=%s\r\n", m->info);
 
   /* c= */
-  r_ptr_array_foreach (m->conn, _r_sdp_msg_add_c_line, user);
+  r_sdp_writer_add_all (user, &m->conn, _r_sdp_msg_add_c_line);
   /* b= */
-  r_ptr_array_foreach (m->bw, _r_sdp_msg_add_b_line, user);
+  r_sdp_writer_add_all (user, &m->bw, _r_sdp_msg_add_b_line);
   /* k= */
   if (m->key != NULL)
     _r_sdp_msg_add_k_line (m->key, user);
   /* a= */
-  r_ptr_array_foreach (m->attrib, _r_sdp_msg_add_a_line, user);
+  r_sdp_writer_add_all (user, &m->attrib, _r_sdp_msg_add_a_line);
 }
 
 RBuffer *
 r_sdp_msg_to_buffer (const RSdpMsg * msg)
 {
+  RSdpWriter w = { NULL, FALSE };
   RBuffer * ret;
+  RMem * mem;
+  rsize alloc, size;
 
-  if ((ret = r_buffer_new ()) != NULL) {
-    RString * str;
+  if (R_UNLIKELY ((w.str = r_string_new_sized (4096)) == NULL))
+    return NULL;
 
-    if ((str = r_string_new_sized (4096)) != NULL) {
-      rsize alloc, size;
-      rpointer data;
-      RMem * mem;
+  /* v= */
+  if (msg->ver != NULL)
+    r_sdp_writer_add (&w, "v=%s\r\n", msg->ver);
+  else
+    r_sdp_writer_add (&w, "v=0\r\n");
 
-      /* v= */
-      if (msg->ver != NULL)
-        r_string_append_printf (str, "v=%s\r\n", msg->ver);
-      else
-        r_string_append (str, "v=0\r\n");
+  /* o= */
+  r_sdp_writer_add (&w, "o=%s %s %s ",
+      (msg->username != NULL) ? msg->username : "-",
+      (msg->sid != NULL)      ? msg->sid      : "0", /* FIXME: default? */
+      (msg->sver != NULL)     ? msg->sver     : "0");
+  _r_sdp_msg_add_netaddr (&w, msg->origin_nt, msg->origin_at, msg->origin_addr,
+      "IN IP4 127.0.0.1");
+  r_sdp_writer_add (&w, "\r\n");
 
-      /* o= */
-      r_string_append_printf (str, "o=%s %s %s ",
-          (msg->username != NULL) ? msg->username : "-",
-          (msg->sid != NULL)      ? msg->sid      : "0", /* FIXME: default? */
-          (msg->sver != NULL)     ? msg->sver     : "0");
-      _r_sdp_msg_add_netaddr (str, msg->origin_nt, msg->origin_at, msg->origin_addr,
-          "IN IP4 127.0.0.1");
-      r_string_append (str, "\r\n");
+  /* s= */
+  if (msg->name != NULL)
+    r_sdp_writer_add (&w, "s=%s\r\n", msg->name);
+  else
+    r_sdp_writer_add (&w, "s=-\r\n");
 
-      /* s= */
-      if (msg->name != NULL)
-        r_string_append_printf (str, "s=%s\r\n", msg->name);
-      else
-        r_string_append (str, "s=-\r\n");
+  /* i= */
+  if (msg->info != NULL)
+    r_sdp_writer_add (&w, "i=%s\r\n", msg->info);
 
-      /* i= */
-      if (msg->info != NULL)
-        r_string_append_printf (str, "i=%s\r\n", msg->info);
+  /* u= */
+  if (msg->uri != NULL) {
+    rsize size;
+    const rchar * u = r_uri_get_escaped_ptr (msg->uri, &size);
 
-      /* u= */
-      if (msg->uri != NULL) {
-        rchar * u;
-        if ((u = r_uri_get_escaped (msg->uri)) != NULL) {
-          r_string_append_printf (str, "u=%s\r\n", u);
-          r_free (u);
-        }
-      }
-
-      /* e= */
-      r_ptr_array_foreach (msg->email, _r_sdp_msg_add_e_line, str);
-      /* p= */
-      r_ptr_array_foreach (msg->phone, _r_sdp_msg_add_p_line, str);
-      /* c= */
-      if (msg->conn.addrcount > 0)
-        _r_sdp_msg_add_c_line ((rpointer)&msg->conn, str);
-      /* b= */
-      r_ptr_array_foreach (msg->bw, _r_sdp_msg_add_b_line, str);
-      /* t= */
-      r_ptr_array_foreach (msg->time, _r_sdp_msg_add_t_line, str);
-      /* z= */
-      r_ptr_array_foreach (msg->zone, _r_sdp_msg_add_z_line, str);
-      /* k= */
-      if (msg->key != NULL)
-        _r_sdp_msg_add_k_line (msg->key, str);
-      /* a= */
-      r_ptr_array_foreach (msg->attrib, _r_sdp_msg_add_a_line, str);
-      /* m= */
-      r_ptr_array_foreach (msg->media, _r_sdp_msg_add_m_line, str);
-
-      size = r_string_length (str);
-      alloc = r_string_alloc_size (str);
-      data = r_string_free_keep (str);
-      if ((mem = r_mem_new_take (R_MEM_FLAG_NONE, data, alloc, size, 0)) == NULL ||
-          !r_buffer_mem_append (ret, mem)) {
-        r_buffer_unref (ret);
-        ret = NULL;
-      }
-      if (mem != NULL)
-        r_mem_unref (mem);
-    } else {
-      r_buffer_unref (ret);
-      ret = NULL;
-    }
+    r_sdp_writer_add (&w, "u=%.*s\r\n", (int) size, u);
   }
+
+  /* e= */
+  r_sdp_writer_add_all (&w, &msg->email, _r_sdp_msg_add_e_line);
+  /* p= */
+  r_sdp_writer_add_all (&w, &msg->phone, _r_sdp_msg_add_p_line);
+  /* c= */
+  if (msg->conn.addrcount > 0)
+    _r_sdp_msg_add_c_line ((rpointer)&msg->conn, &w);
+  /* b= */
+  r_sdp_writer_add_all (&w, &msg->bw, _r_sdp_msg_add_b_line);
+  /* t= */
+  r_sdp_writer_add_all (&w, &msg->time, _r_sdp_msg_add_t_line);
+  /* z= */
+  r_sdp_writer_add_all (&w, &msg->zone, _r_sdp_msg_add_z_line);
+  /* k= */
+  if (msg->key != NULL)
+    _r_sdp_msg_add_k_line (msg->key, &w);
+  /* a= */
+  r_sdp_writer_add_all (&w, &msg->attrib, _r_sdp_msg_add_a_line);
+  /* m= */
+  r_sdp_writer_add_all (&w, &msg->media, _r_sdp_msg_add_m_line);
+
+  if (R_UNLIKELY (w.oom)) {
+    r_string_free (w.str);
+    return NULL;
+  }
+
+  size = r_string_length (w.str);
+  alloc = r_string_alloc_size (w.str);
+  if (R_UNLIKELY ((mem = r_mem_new_take (R_MEM_FLAG_NONE,
+            r_string_free_keep (w.str), alloc, size, 0)) == NULL))
+    return NULL;
+
+  if ((ret = r_buffer_new ()) != NULL && R_UNLIKELY (!r_buffer_mem_append (ret, mem))) {
+    r_buffer_unref (ret);
+    ret = NULL;
+  }
+  r_mem_unref (mem);
 
   return ret;
 }
@@ -465,9 +562,7 @@ r_sdp_msg_set_version (RSdpMsg * msg, const rchar * ver, rssize size)
 {
   if (R_UNLIKELY (msg == NULL)) return R_SDP_INVAL;
 
-  r_free (msg->ver);
-  msg->ver = r_strdup_size (ver, size);
-  return R_SDP_OK;
+  return r_sdp_set_str (&msg->ver, ver, size);
 }
 
 RSdpResult
@@ -479,20 +574,18 @@ r_sdp_msg_set_originator (RSdpMsg * msg,
 {
   if (R_UNLIKELY (msg == NULL)) return R_SDP_INVAL;
 
-  r_free (msg->username);
-  msg->username = r_strdup_size (username, usize);
-  r_free (msg->sid);
-  msg->sid = r_strdup_size (sid, sidsize);
-  r_free (msg->sver);
-  msg->sver = r_strdup_size (sver, sversize);
+  {
+    const RStrReplace strs[] = {
+      { &msg->username,     username, usize    },
+      { &msg->sid,          sid,      sidsize  },
+      { &msg->sver,         sver,     sversize },
+      { &msg->origin_nt,    nettype,  ntsize   },
+      { &msg->origin_at,    addrtype, atsize   },
+      { &msg->origin_addr,  addr,     asize    },
+    };
 
-  r_free (msg->origin_nt);
-  msg->origin_nt = r_strdup_size (nettype, ntsize);
-  r_free (msg->origin_at);
-  msg->origin_at = r_strdup_size (addrtype, atsize);
-  r_free (msg->origin_addr);
-  msg->origin_addr = r_strdup_size (addr, asize);
-  return R_SDP_OK;
+    return r_sdp_set_strs (strs, R_N_ELEMENTS (strs));
+  }
 }
 
 RSdpResult
@@ -501,9 +594,7 @@ r_sdp_msg_set_session_name (RSdpMsg * msg,
 {
   if (R_UNLIKELY (msg == NULL)) return R_SDP_INVAL;
 
-  r_free (msg->name);
-  msg->name = r_strdup_size (name, size);
-  return R_SDP_OK;
+  return r_sdp_set_str (&msg->name, name, size);
 }
 
 RSdpResult
@@ -512,9 +603,7 @@ r_sdp_msg_set_session_info (RSdpMsg * msg,
 {
   if (R_UNLIKELY (msg == NULL)) return R_SDP_INVAL;
 
-  r_free (msg->info);
-  msg->info = r_strdup_size (info, size);
-  return R_SDP_OK;
+  return r_sdp_set_str (&msg->info, info, size);
 }
 
 RSdpResult
@@ -540,12 +629,10 @@ r_sdp_msg_add_email (RSdpMsg * msg, const rchar * email, rssize size)
   if (R_UNLIKELY (size == 0)) return R_SDP_INVAL;
   if (R_UNLIKELY (email[0] == 0)) return R_SDP_INVAL;
 
-  if ((e = r_strdup_size (email, size)) != NULL) {
-    r_ptr_array_add (msg->email, e, r_free);
-    return R_SDP_OK;
-  }
+  if (R_UNLIKELY ((e = r_strdup_size (email, size)) == NULL))
+    return R_SDP_OOM;
 
-  return R_SDP_OOM;
+  return r_sdp_array_take (&msg->email, e, r_free);
 }
 
 RSdpResult
@@ -558,12 +645,10 @@ r_sdp_msg_add_phone (RSdpMsg * msg, const rchar * phone, rssize size)
   if (R_UNLIKELY (size == 0)) return R_SDP_INVAL;
   if (R_UNLIKELY (phone[0] == 0)) return R_SDP_INVAL;
 
-  if ((p = r_strdup_size (phone, size)) != NULL) {
-    r_ptr_array_add (msg->phone, p, r_free);
-    return R_SDP_OK;
-  }
+  if (R_UNLIKELY ((p = r_strdup_size (phone, size)) == NULL))
+    return R_SDP_OOM;
 
-  return R_SDP_OOM;
+  return r_sdp_array_take (&msg->phone, p, r_free);
 }
 
 RSdpResult
@@ -588,15 +673,8 @@ r_sdp_msg_set_connection_full (RSdpMsg * msg,
   if (R_UNLIKELY (msg == NULL)) return R_SDP_INVAL;
   if (R_UNLIKELY (addr == NULL)) return R_SDP_INVAL;
 
-  r_free (msg->conn.nettype);
-  msg->conn.nettype = r_strdup_size (nettype, ntsize);
-  r_free (msg->conn.addrtype);
-  msg->conn.addrtype = r_strdup_size (addrtype, atsize);
-  r_free (msg->conn.addr);
-  msg->conn.addr = r_strdup_size (addr, asize);
-  msg->conn.addrcount = addrcount;
-  msg->conn.ttl = ttl;
-  return R_SDP_OK;
+  return r_sdp_conn_set (&msg->conn, nettype, ntsize, addrtype, atsize, addr, asize,
+      ttl, addrcount);
 }
 
 static RSdpAttrib *
@@ -646,14 +724,13 @@ r_sdp_msg_add_bandwidth (RSdpMsg * msg,
   if (R_UNLIKELY (bw == NULL))
     return R_SDP_OOM;
 
-  r_ptr_array_add (msg->bw, bw, r_free);
-  return R_SDP_OK;
+  return r_sdp_array_take (&msg->bw, bw, r_free);
 }
 
 static void
 r_sdp_time_free (rpointer data)
 {
-  r_ptr_array_unref (((RSdpTime *)data)->repeat);
+  r_ptr_array_clear (&((RSdpTime *)data)->repeat);
   r_free (data);
 }
 
@@ -668,13 +745,9 @@ r_sdp_msg_add_time (RSdpMsg * msg, ruint64 start, ruint64 stop)
 
   t->start = start;
   t->stop = stop;
-  if (R_UNLIKELY ((t->repeat = r_ptr_array_new ()) == NULL)) {
-    r_free (t);
-    return R_SDP_OOM;
-  }
-  r_ptr_array_add (msg->time, t, r_sdp_time_free);
+  r_ptr_array_init (&t->repeat);
 
-  return R_SDP_OK;
+  return r_sdp_array_take (&msg->time, t, r_sdp_time_free);
 }
 
 RSdpResult
@@ -685,7 +758,7 @@ r_sdp_msg_add_time_repeat (RSdpMsg * msg, rsize timeidx,
   rchar * dup;
 
   if (R_UNLIKELY (msg == NULL || repeat == NULL)) return R_SDP_INVAL;
-  if (R_UNLIKELY (timeidx >= r_ptr_array_size (msg->time))) return R_SDP_INVAL;
+  if (R_UNLIKELY (timeidx >= r_ptr_array_size (&msg->time))) return R_SDP_INVAL;
 
   if (size < 0)
     dup = r_strdup (repeat);
@@ -694,9 +767,8 @@ r_sdp_msg_add_time_repeat (RSdpMsg * msg, rsize timeidx,
   if (R_UNLIKELY (dup == NULL))
     return R_SDP_OOM;
 
-  t = r_ptr_array_get (msg->time, timeidx);
-  r_ptr_array_add (t->repeat, dup, r_free);
-  return R_SDP_OK;
+  t = r_ptr_array_get (&msg->time, timeidx);
+  return r_sdp_array_take (&t->repeat, dup, r_free);
 }
 
 RSdpResult
@@ -710,8 +782,7 @@ r_sdp_msg_add_time_zone (RSdpMsg * msg, ruint64 time, rint64 offset)
 
   z->time = time;
   z->offset = offset;
-  r_ptr_array_add (msg->zone, z, r_free);
-  return R_SDP_OK;
+  return r_sdp_array_take (&msg->zone, z, r_free);
 }
 
 RSdpResult
@@ -749,207 +820,79 @@ r_sdp_msg_add_attribute (RSdpMsg * msg,
   if (R_UNLIKELY ((a = r_sdp_attrib_new (key, ksize, value, vsize)) == NULL))
     return R_SDP_OOM;
 
-  r_ptr_array_add (msg->attrib, a, r_free);
-  return R_SDP_OK;
+  return r_sdp_array_take (&msg->attrib, a, r_free);
 }
 
-static void
-_r_sdp_aggreagate_bundle (rpointer data, rpointer user)
+static const RSdpAttrib *
+r_sdp_media_find_attribute (const RSdpMedia * media, const rchar * key, rssize ksize)
 {
-  rchar * mid;
-
-  if ((mid = r_sdp_media_get_mid (data)) != NULL) {
-    r_string_append_printf (user, " %s", mid);
-    r_free (mid);
-  }
-}
-
-static void
-r_sdp_msg_update_bundle (RSdpMsg * msg)
-{
-  RSdpAttrib * a;
-  RString * str = r_string_new_sized (64);
-  rchar * val;
-
-  r_string_append (str, "BUNDLE");
-  r_ptr_array_foreach (msg->media, _r_sdp_aggreagate_bundle, str);
-  val = r_string_free_keep (str);
-
-  if ((a = r_sdp_attrib_new (R_STR_WITH_SIZE_ARGS ("group"), val, -1)) != NULL) {
-    if (msg->bundle != NULL) {
-      r_ptr_array_update_idx (msg->attrib,
-          r_ptr_array_find (msg->attrib, msg->bundle), a, r_free);
-    } else {
-      r_ptr_array_add (msg->attrib, a, r_free);
-    }
-    msg->bundle = a;
-  }
-
-  r_free (val);
-}
-
-RSdpResult
-r_sdp_msg_add_media (RSdpMsg * msg, RSdpMedia * media)
-{
-  if (R_UNLIKELY (msg == NULL)) return R_SDP_INVAL;
-  if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
-
-  r_ptr_array_add (msg->media, r_sdp_media_ref (media), r_sdp_media_unref);
-  if (msg->jsep)
-    r_sdp_msg_update_bundle (msg);
-
-  return R_SDP_OK;
-}
-
-
-
-static void
-r_sdp_media_free (RSdpMedia * media)
-{
-  r_free (media->type);
-  r_free (media->proto);
-  r_ptr_array_unref (media->fmt);
-  r_free (media->info);
-  r_ptr_array_unref (media->conn);
-  r_ptr_array_unref (media->bw);
-  r_free (media->key);
-  r_ptr_array_unref (media->attrib);
-  r_free (media);
-}
-
-RSdpMedia *
-r_sdp_media_new (void)
-{
-  RSdpMedia * ret;
-
-  if ((ret = r_mem_new0 (RSdpMedia)) != NULL) {
-    r_ref_init (ret, r_sdp_media_free);
-    ret->fmt = r_ptr_array_new ();
-    ret->conn = r_ptr_array_new ();
-    ret->bw = r_ptr_array_new ();
-    ret->attrib = r_ptr_array_new ();
-  }
-
-  return ret;
-}
-
-RSdpMedia *
-r_sdp_media_new_jsep_dtls (const rchar * type, rssize tsize,
-    const rchar * mid, rssize msize, RSdpMediaDirection md)
-{
-  RSdpMedia * ret;
-
-  if ((ret = r_sdp_media_new_full (type, tsize, 9, 1, "UDP/TLS/RTP/SAVPF", -1)) != NULL) {
-    r_ptr_array_add (ret->conn, r_mem_new0 (RSdpConn), r_free);
-    r_sdp_media_add_attribute (ret, R_STR_WITH_SIZE_ARGS ("rtcp"),
-        R_STR_WITH_SIZE_ARGS ("9 IN IP4 0.0.0.0"));
-    r_sdp_media_add_attribute (ret, R_STR_WITH_SIZE_ARGS ("mid"), mid, msize);
-    r_sdp_media_add_attribute (ret, R_STR_WITH_SIZE_ARGS ("rtcp-mux"), NULL, 0);
-    switch (md) {
-      case R_SDP_MD_INACTIVE:
-          r_sdp_media_add_attribute (ret, R_STR_WITH_SIZE_ARGS ("inactive"), NULL, 0);
-        break;
-      case R_SDP_MD_SENDONLY:
-          r_sdp_media_add_attribute (ret, R_STR_WITH_SIZE_ARGS ("sendonly"), NULL, 0);
-        break;
-      case R_SDP_MD_RECVONLY:
-          r_sdp_media_add_attribute (ret, R_STR_WITH_SIZE_ARGS ("recvonly"), NULL, 0);
-        break;
-      case R_SDP_MD_SENDRECV:
-          r_sdp_media_add_attribute (ret, R_STR_WITH_SIZE_ARGS ("sendrecv"), NULL, 0);
-        break;
-      default:
-        r_assert_not_reached ();
-    }
-  }
-
-  return ret;
-}
-
-RSdpMedia *
-r_sdp_media_new_full (const rchar * type, rssize tsize,
-    ruint port, ruint portcount, const rchar * proto, rssize psize)
-{
-  RSdpMedia * ret;
-
-  if ((ret = r_sdp_media_new ()) != NULL) {
-    ret->type = r_strdup_size (type, tsize);
-    ret->port = port;
-    ret->portcount = portcount;
-    ret->proto = r_strdup_size (proto, psize);
-  }
-
-  return ret;
-}
-
-rchar *
-r_sdp_media_get_attribute (const RSdpMedia * media,
-    const rchar * key, rssize ksize)
-{
-  const RSdpAttrib * a;
   rsize i;
 
-  if (ksize < 0) ksize = r_strlen (key);
-
-  for (i = 0; i < r_ptr_array_size (media->attrib); i++) {
-    a = r_ptr_array_get (media->attrib, i);
+  for (i = 0; i < r_ptr_array_size (&media->attrib); i++) {
+    const RSdpAttrib * a = r_ptr_array_get_const (&media->attrib, i);
 
     if (r_str_kv_is_key (&a->kv, key, ksize))
-      return r_str_kv_dup_value (&a->kv);
+      return a;
   }
 
   return NULL;
 }
 
-RSdpResult
-r_sdp_media_add_rtp_fmt (RSdpMedia * media,
-    RRTPPayloadType pt, const rchar * enc, rssize esize,
-    ruint rate, ruint params)
+static void
+_r_sdp_aggreagate_bundle (rpointer data, rpointer user)
 {
-  rchar * fmt;
+  const RSdpAttrib * mid;
 
-  if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
-  if (R_UNLIKELY (pt > R_RTP_PT_DYNAMIC_LAST)) return R_SDP_INVAL;
+  if ((mid = r_sdp_media_find_attribute (data, R_STR_WITH_SIZE_ARGS ("mid"))) != NULL &&
+      mid->kv.val.str != NULL)
+    r_sdp_writer_add (user, " %.*s", (int) mid->kv.val.size, mid->kv.val.str);
+}
 
-  if (R_UNLIKELY ((fmt = r_strprintf ("%"RUINT8_FMT, (ruint8)pt)) == NULL))
+static RSdpResult
+r_sdp_msg_update_bundle (RSdpMsg * msg)
+{
+  RSdpWriter w = { NULL, FALSE };
+  RSdpAttrib * a = NULL;
+  rchar * val;
+
+  if (R_UNLIKELY ((w.str = r_string_new_sized (64)) == NULL))
     return R_SDP_OOM;
 
-  if (enc != NULL) {
-    rchar * v;
+  r_sdp_writer_add (&w, "BUNDLE");
+  r_sdp_writer_add_all (&w, &msg->media, _r_sdp_aggreagate_bundle);
+  val = r_string_free_keep (w.str);
+  if (R_LIKELY (!w.oom))
+    a = r_sdp_attrib_new (R_STR_WITH_SIZE_ARGS ("group"), val, -1);
+  r_free (val);
+  if (R_UNLIKELY (a == NULL))
+    return R_SDP_OOM;
 
-    if (esize < 0)
-      esize = (rssize)r_strlen (enc);
-    if (params > 1)
-      v = r_strprintf ("%s %.*s/%u/%u", fmt, (int)esize, enc, rate, params);
-    else
-      v = r_strprintf ("%s %.*s/%u", fmt, (int)esize, enc, rate);
-
-    if (R_UNLIKELY (v == NULL)) {
-      r_free (fmt);
-      return R_SDP_OOM;
-    }
-
-    r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtpmap"), v, -1);
-    r_free (v);
+  if (msg->bundle != NULL) {
+    r_ptr_array_update_idx (&msg->attrib,
+        r_ptr_array_find (&msg->attrib, msg->bundle), a, r_free);
+  } else if (R_UNLIKELY (r_sdp_array_take (&msg->attrib, a, r_free) != R_SDP_OK)) {
+    return R_SDP_OOM;
   }
+  msg->bundle = a;
 
-  r_ptr_array_add (media->fmt, fmt, r_free);
   return R_SDP_OK;
 }
 
 RSdpResult
-r_sdp_media_add_fmt (RSdpMedia * media, const rchar * fmt, rssize size)
+r_sdp_msg_add_media (RSdpMsg * msg, RSdpMedia * media)
 {
-  rchar * dup;
+  RSdpResult ret;
 
+  if (R_UNLIKELY (msg == NULL)) return R_SDP_INVAL;
   if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
-  if (R_UNLIKELY (fmt == NULL)) return R_SDP_INVAL;
 
-  if (R_UNLIKELY ((dup = r_strdup_size (fmt, size)) == NULL))
-    return R_SDP_OOM;
+  if ((ret = r_sdp_array_take (&msg->media,
+          r_sdp_media_ref (media), r_sdp_media_unref)) == R_SDP_OK && msg->jsep) {
+    if (R_UNLIKELY ((ret = r_sdp_msg_update_bundle (msg)) != R_SDP_OK))
+      r_ptr_array_remove_idx (&msg->media, r_ptr_array_size (&msg->media) - 1);
+  }
 
-  r_ptr_array_add (media->fmt, dup, r_free);
-  return R_SDP_OK;
+  return ret;
 }
 
 static void
@@ -963,6 +906,160 @@ r_sdp_conn_free (rpointer data)
   r_free (data);
 }
 
+static void
+r_sdp_media_free (RSdpMedia * media)
+{
+  r_free (media->type);
+  r_free (media->proto);
+  r_ptr_array_clear (&media->fmt);
+  r_free (media->info);
+  r_ptr_array_clear (&media->conn);
+  r_ptr_array_clear (&media->bw);
+  r_free (media->key);
+  r_ptr_array_clear (&media->attrib);
+  r_free (media);
+}
+
+RSdpMedia *
+r_sdp_media_new (void)
+{
+  RSdpMedia * ret;
+
+  if ((ret = r_mem_new0 (RSdpMedia)) != NULL) {
+    r_ref_init (ret, r_sdp_media_free);
+    r_ptr_array_init (&ret->fmt);
+    r_ptr_array_init (&ret->conn);
+    r_ptr_array_init (&ret->bw);
+    r_ptr_array_init (&ret->attrib);
+  }
+
+  return ret;
+}
+
+RSdpMedia *
+r_sdp_media_new_jsep_dtls (const rchar * type, rssize tsize,
+    const rchar * mid, rssize msize, RSdpMediaDirection md)
+{
+  RSdpMedia * ret;
+  RSdpConn * conn;
+  const rchar * dir;
+
+  switch (md) {
+    case R_SDP_MD_INACTIVE:
+      dir = "inactive";
+      break;
+    case R_SDP_MD_SENDONLY:
+      dir = "sendonly";
+      break;
+    case R_SDP_MD_RECVONLY:
+      dir = "recvonly";
+      break;
+    case R_SDP_MD_SENDRECV:
+      dir = "sendrecv";
+      break;
+    default:
+      r_assert_not_reached ();
+      return NULL;
+  }
+
+  if (R_UNLIKELY ((ret = r_sdp_media_new_full (type, tsize, 9, 1,
+            "UDP/TLS/RTP/SAVPF", -1)) == NULL))
+    return NULL;
+
+  if (R_UNLIKELY ((conn = r_mem_new0 (RSdpConn)) == NULL ||
+        r_sdp_array_take (&ret->conn, conn, r_sdp_conn_free) != R_SDP_OK ||
+        r_sdp_media_add_attribute (ret, R_STR_WITH_SIZE_ARGS ("rtcp"),
+          R_STR_WITH_SIZE_ARGS ("9 IN IP4 0.0.0.0")) != R_SDP_OK ||
+        r_sdp_media_add_attribute (ret, R_STR_WITH_SIZE_ARGS ("mid"), mid, msize) != R_SDP_OK ||
+        r_sdp_media_add_attribute (ret, R_STR_WITH_SIZE_ARGS ("rtcp-mux"), NULL, 0) != R_SDP_OK ||
+        r_sdp_media_add_attribute (ret, dir, -1, NULL, 0) != R_SDP_OK)) {
+    r_sdp_media_unref (ret);
+    ret = NULL;
+  }
+
+  return ret;
+}
+
+RSdpMedia *
+r_sdp_media_new_full (const rchar * type, rssize tsize,
+    ruint port, ruint portcount, const rchar * proto, rssize psize)
+{
+  RSdpMedia * ret;
+
+  if ((ret = r_sdp_media_new ()) != NULL) {
+    ret->port = port;
+    ret->portcount = portcount;
+    if (R_UNLIKELY (r_sdp_set_str (&ret->type, type, tsize) != R_SDP_OK ||
+          r_sdp_set_str (&ret->proto, proto, psize) != R_SDP_OK)) {
+      r_sdp_media_unref (ret);
+      ret = NULL;
+    }
+  }
+
+  return ret;
+}
+
+rchar *
+r_sdp_media_get_attribute (const RSdpMedia * media,
+    const rchar * key, rssize ksize)
+{
+  const RSdpAttrib * a = r_sdp_media_find_attribute (media, key, ksize);
+
+  return a != NULL ? r_str_kv_dup_value (&a->kv) : NULL;
+}
+
+RSdpResult
+r_sdp_media_add_rtp_fmt (RSdpMedia * media,
+    RRTPPayloadType pt, const rchar * enc, rssize esize,
+    ruint rate, ruint params)
+{
+  RSdpResult ret;
+  rchar * fmt, * v = NULL;
+
+  if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
+  if (R_UNLIKELY (pt > R_RTP_PT_DYNAMIC_LAST)) return R_SDP_INVAL;
+
+  if (R_UNLIKELY ((fmt = r_strprintf ("%"RUINT8_FMT, (ruint8)pt)) == NULL))
+    return R_SDP_OOM;
+
+  if (enc != NULL) {
+    if (esize < 0)
+      esize = (rssize)r_strlen (enc);
+    if (params > 1)
+      v = r_strprintf ("%s %.*s/%u/%u", fmt, (int)esize, enc, rate, params);
+    else
+      v = r_strprintf ("%s %.*s/%u", fmt, (int)esize, enc, rate);
+
+    if (R_UNLIKELY (v == NULL)) {
+      r_free (fmt);
+      return R_SDP_OOM;
+    }
+  }
+
+  if ((ret = r_sdp_array_take (&media->fmt, fmt, r_free)) == R_SDP_OK && v != NULL) {
+    if (R_UNLIKELY ((ret = r_sdp_media_add_attribute (media,
+              R_STR_WITH_SIZE_ARGS ("rtpmap"), v, -1)) != R_SDP_OK))
+      r_ptr_array_remove_idx (&media->fmt, r_ptr_array_size (&media->fmt) - 1);
+  }
+  r_free (v);
+
+  return ret;
+}
+
+RSdpResult
+r_sdp_media_add_fmt (RSdpMedia * media, const rchar * fmt, rssize size)
+{
+  rchar * dup;
+
+  if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
+  if (R_UNLIKELY (fmt == NULL)) return R_SDP_INVAL;
+
+  if (R_UNLIKELY ((dup = r_strdup_size (fmt, size)) == NULL))
+    return R_SDP_OOM;
+
+  return r_sdp_array_take (&media->fmt, dup, r_free);
+}
+
 RSdpResult
 r_sdp_media_add_connection_addr (RSdpMedia * media,
     RSocketAddress * addr, ruint ttl, ruint addrcount)
@@ -971,6 +1068,7 @@ r_sdp_media_add_connection_addr (RSdpMedia * media,
   const rchar * addrtype;
   rchar * addrstr;
 
+  if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
   if (R_UNLIKELY (addr == NULL)) return R_SDP_INVAL;
 
   switch (r_socket_address_get_family (addr)) {
@@ -985,6 +1083,9 @@ r_sdp_media_add_connection_addr (RSdpMedia * media,
     default:
       return R_SDP_INVAL;
   }
+
+  if (R_UNLIKELY (addrstr == NULL))
+    return R_SDP_OOM;
 
   ret = r_sdp_media_add_connection_full (media, R_STR_WITH_SIZE_ARGS ("IN"),
       addrtype, -1, addrstr, -1, ttl, addrcount);
@@ -1004,17 +1105,16 @@ r_sdp_media_add_connection_full (RSdpMedia * media,
   if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
   if (R_UNLIKELY (addr == NULL)) return R_SDP_INVAL;
 
-  if (R_UNLIKELY ((conn = r_mem_new (RSdpConn)) == NULL))
+  if (R_UNLIKELY ((conn = r_mem_new0 (RSdpConn)) == NULL))
     return R_SDP_OOM;
 
-  conn->nettype = r_strdup_size (nettype, ntsize);
-  conn->addrtype = r_strdup_size (addrtype, atsize);
-  conn->addr = r_strdup_size (addr, asize);
-  conn->addrcount = addrcount;
-  conn->ttl = ttl;
+  if (R_UNLIKELY (r_sdp_conn_set (conn, nettype, ntsize, addrtype, atsize, addr, asize,
+          ttl, addrcount) != R_SDP_OK)) {
+    r_free (conn);
+    return R_SDP_OOM;
+  }
 
-  r_ptr_array_add (media->conn, conn, r_sdp_conn_free);
-  return R_SDP_OK;
+  return r_sdp_array_take (&media->conn, conn, r_sdp_conn_free);
 }
 
 RSdpResult
@@ -1023,9 +1123,7 @@ r_sdp_media_set_media_info (RSdpMedia * media,
 {
   if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
 
-  r_free (media->info);
-  media->info = r_strdup_size (info, size);
-  return R_SDP_OK;
+  return r_sdp_set_str (&media->info, info, size);
 }
 
 RSdpResult
@@ -1046,8 +1144,7 @@ r_sdp_media_add_bandwidth (RSdpMedia * media,
   if (R_UNLIKELY (bw == NULL))
     return R_SDP_OOM;
 
-  r_ptr_array_add (media->bw, bw, r_free);
-  return R_SDP_OK;
+  return r_sdp_array_take (&media->bw, bw, r_free);
 }
 
 RSdpResult
@@ -1085,8 +1182,7 @@ r_sdp_media_add_attribute (RSdpMedia * media,
   if (R_UNLIKELY ((a = r_sdp_attrib_new (key, ksize, value, vsize)) == NULL))
     return R_SDP_OOM;
 
-  r_ptr_array_add (media->attrib, a, r_free);
-  return R_SDP_OK;
+  return r_sdp_array_take (&media->attrib, a, r_free);
 }
 
 RSdpResult
@@ -1107,7 +1203,10 @@ r_sdp_media_add_pt_specific_attribute (RSdpMedia * media, RRTPPayloadType pt,
   if (vsize < 0) vsize = r_strlen (value);
   if (R_UNLIKELY (vsize == 0)) return R_SDP_INVAL;
 
-  val = r_strprintf ("%"RUINT8_FMT" %.*s", (ruint8)pt, (int)vsize, value);
+  if (R_UNLIKELY ((val = r_strprintf ("%"RUINT8_FMT" %.*s",
+            (ruint8)pt, (int)vsize, value)) == NULL))
+    return R_SDP_OOM;
+
   ret = r_sdp_media_add_attribute (media, key, ksize, val, -1);
   r_free (val);
 
@@ -1134,6 +1233,8 @@ r_sdp_media_add_source_specific_attribute (RSdpMedia * media,
   } else {
     val = r_strprintf ("%"RUINT32_FMT" %.*s", ssrc, (int)ksize, key);
   }
+  if (R_UNLIKELY (val == NULL))
+    return R_SDP_OOM;
 
   ret = r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("ssrc"), val, -1);
   r_free (val);
@@ -1147,6 +1248,7 @@ r_sdp_media_add_jsep_msid (RSdpMedia * media, ruint32 ssrc,
 {
   RSdpResult ret;
   rchar * val;
+  rsize count;
 
   if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
   if (R_UNLIKELY (ssrc == 0)) return R_SDP_INVAL;
@@ -1156,6 +1258,7 @@ r_sdp_media_add_jsep_msid (RSdpMedia * media, ruint32 ssrc,
   if (vsize < 0) vsize = r_strlen (msidval);
   if (asize < 0) asize = r_strlen (msidappdata);
 
+  count = r_ptr_array_size (&media->attrib);
   if ((val = r_strprintf ("%.*s %.*s", (int)vsize, msidval, (int)asize, msidappdata)) != NULL) {
     ret = r_sdp_media_add_source_specific_attribute (media, ssrc,
         R_STR_WITH_SIZE_ARGS ("msid"), val, -1);
@@ -1167,6 +1270,8 @@ r_sdp_media_add_jsep_msid (RSdpMedia * media, ruint32 ssrc,
     if (ret == R_SDP_OK)
       ret = r_sdp_media_add_source_specific_attribute (media, ssrc,
           R_STR_WITH_SIZE_ARGS ("label"), msidappdata, asize);
+    if (R_UNLIKELY (ret != R_SDP_OK))
+      r_ptr_array_remove_range (&media->attrib, count, -1);
   } else {
     ret = R_SDP_OOM;
   }
@@ -1184,7 +1289,9 @@ r_sdp_media_add_ice_credentials (RSdpMedia * media,
 
   if ((ret = r_sdp_media_add_attribute (media,
           R_STR_WITH_SIZE_ARGS ("ice-ufrag"), ufrag, usize)) == R_SDP_OK) {
-    ret = r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("ice-pwd"), pwd, psize);
+    if (R_UNLIKELY ((ret = r_sdp_media_add_attribute (media,
+              R_STR_WITH_SIZE_ARGS ("ice-pwd"), pwd, psize)) != R_SDP_OK))
+      r_ptr_array_remove_idx (&media->attrib, r_ptr_array_size (&media->attrib) - 1);
   }
 
   return ret;
@@ -1199,8 +1306,8 @@ r_sdp_media_add_ice_candidate_raw (RSdpMedia * media,
     const rchar * raddr, rssize rasize, ruint16 rport,
     const rchar * extension, rssize esize)
 {
+  RSdpWriter w = { NULL, FALSE };
   RSdpResult ret;
-  RString * str;
   rchar * val;
 
   if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
@@ -1214,27 +1321,24 @@ r_sdp_media_add_ice_candidate_raw (RSdpMedia * media,
   if (R_UNLIKELY (addr == NULL || asize == 0)) return R_SDP_INVAL;
   if (R_UNLIKELY (type == NULL || typesize == 0)) return R_SDP_INVAL;
 
-  if (R_UNLIKELY ((str = r_string_new_sized (128)) == NULL))
+  if (R_UNLIKELY ((w.str = r_string_new_sized (128)) == NULL))
     return R_SDP_OOM;
 
-  r_string_append_printf (str,
+  r_sdp_writer_add (&w,
       "%.*s %u %.*s %"RUINT64_FMT" %.*s %"RUINT16_FMT" typ %.*s",
       (int)fsize, foundation, componentid, (int)transize, transport, pri,
       (int)asize, addr, port, (int)typesize, type);
   if (raddr != NULL && rasize > 0)
-    r_string_append_printf (str, " raddr %.*s", (int)rasize, raddr);
+    r_sdp_writer_add (&w, " raddr %.*s", (int)rasize, raddr);
   if (rport > 0)
-    r_string_append_printf (str, " %"RUINT16_FMT, rport);
+    r_sdp_writer_add (&w, " %"RUINT16_FMT, rport);
   if (extension != NULL && esize > 0)
-    r_string_append_printf (str, " %.*s", (int)esize, extension);
+    r_sdp_writer_add (&w, " %.*s", (int)esize, extension);
 
-  if ((val = r_string_free_keep (str)) != NULL) {
-    ret = r_sdp_media_add_attribute (media,
-        R_STR_WITH_SIZE_ARGS ("candidate"), val, -1);
-    r_free (val);
-  } else {
-    ret = R_SDP_OOM;
-  }
+  val = r_string_free_keep (w.str);
+  ret = R_LIKELY (!w.oom) ? r_sdp_media_add_attribute (media,
+      R_STR_WITH_SIZE_ARGS ("candidate"), val, -1) : R_SDP_OOM;
+  r_free (val);
 
   return ret;
 }
@@ -1252,18 +1356,6 @@ r_sdp_media_add_ice_candidate (RSdpMedia * media,
   ruint16 port, rport;
 
   if (R_UNLIKELY (addr == NULL)) return R_SDP_INVAL;
-  switch (r_socket_address_get_family (addr)) {
-    case R_SOCKET_FAMILY_IPV4:
-      _addr = r_socket_address_ipv4_to_str (addr, FALSE);
-      port = r_socket_address_ipv4_get_port (addr);
-      break;
-    case R_SOCKET_FAMILY_IPV6:
-      _addr = r_socket_address_ipv6_to_str (addr, FALSE);
-      port = r_socket_address_ipv6_get_port (addr);
-      break;
-    default:
-      return R_SDP_INVAL;
-  }
 
   switch (type) {
     case R_SDP_ICE_TYPE_HOST:
@@ -1277,6 +1369,19 @@ r_sdp_media_add_ice_candidate (RSdpMedia * media,
       break;
     case R_SDP_ICE_TYPE_RELAY:
       _type = "relay";
+      break;
+    default:
+      return R_SDP_INVAL;
+  }
+
+  switch (r_socket_address_get_family (addr)) {
+    case R_SOCKET_FAMILY_IPV4:
+      _addr = r_socket_address_ipv4_to_str (addr, FALSE);
+      port = r_socket_address_ipv4_get_port (addr);
+      break;
+    case R_SOCKET_FAMILY_IPV6:
+      _addr = r_socket_address_ipv6_to_str (addr, FALSE);
+      port = r_socket_address_ipv6_get_port (addr);
       break;
     default:
       return R_SDP_INVAL;
@@ -1301,9 +1406,13 @@ r_sdp_media_add_ice_candidate (RSdpMedia * media,
     rport = 0;
   }
 
-  ret = r_sdp_media_add_ice_candidate_raw (media, foundation, fsize, componentid,
-      transport, tsize, pri, _addr, -1, port, _type, -1, _raddr, -1, rport,
-      extension, esize);
+  if (R_LIKELY (_addr != NULL && (raddr == NULL || _raddr != NULL))) {
+    ret = r_sdp_media_add_ice_candidate_raw (media, foundation, fsize, componentid,
+        transport, tsize, pri, _addr, -1, port, _type, -1, _raddr, -1, rport,
+        extension, esize);
+  } else {
+    ret = R_SDP_OOM;
+  }
 
   r_free (_addr);
   r_free (_raddr);
@@ -1347,7 +1456,9 @@ r_sdp_media_add_dtls_setup (RSdpMedia * media, RSdpConnRole role,
 
   if ((ret = r_sdp_media_add_attribute (media,
           R_STR_WITH_SIZE_ARGS ("fingerprint"), val, -1)) == R_SDP_OK) {
-    ret = r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("setup"), strrole, -1);
+    if (R_UNLIKELY ((ret = r_sdp_media_add_attribute (media,
+              R_STR_WITH_SIZE_ARGS ("setup"), strrole, -1)) != R_SDP_OK))
+      r_ptr_array_remove_idx (&media->attrib, r_ptr_array_size (&media->attrib) - 1);
   }
   r_free (val);
 

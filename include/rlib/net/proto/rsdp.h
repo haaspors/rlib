@@ -49,7 +49,8 @@
  * Two complementary sides share the @ref RSdpResult status codes. The
  * builder grows a reference-counted @ref RSdpMsg (and its @ref RSdpMedia
  * sections) with the @c r_sdp_msg_* / @c r_sdp_media_* setters, then
- * serialises it with @ref r_sdp_msg_to_buffer. The parser maps an
+ * serialises it with @ref r_sdp_msg_to_buffer. A call that returns
+ * @ref R_SDP_OOM has changed nothing, so it can be made again. The parser maps an
  * @c RBuffer of received SDP onto an @ref RSdpBuf with
  * @ref r_sdp_buffer_map — every field stays in place as an @c RStrChunk
  * pointing into the mapped buffer, read through the @c r_sdp_buf_*
@@ -128,14 +129,17 @@ typedef struct RSdpMedia RSdpMedia;
 R_API RSdpMsg * r_sdp_msg_new (void) R_ATTR_MALLOC;
 /** @brief Allocate an SDP message pre-filled for WebRTC / JSEP with the given session id / version. */
 R_API RSdpMsg * r_sdp_msg_new_jsep (ruint64 sessid, ruint sessver) R_ATTR_MALLOC;
-/** @brief Allocate a mutable SDP message copied from a parsed @ref RSdpBuf. */
+/**
+ * @brief Allocate a mutable SDP message copied from a parsed @ref RSdpBuf.
+ * @return The message, without what isn't valid in @p buf, or @c NULL when out of memory.
+ */
 R_API RSdpMsg * r_sdp_msg_new_from_sdp_buffer (const RSdpBuf * buf) R_ATTR_MALLOC;
 /** @brief Increase the reference count of @p msg. */
 #define r_sdp_msg_ref     r_ref_ref
 /** @brief Decrease the reference count of @p msg, freeing it at zero. */
 #define r_sdp_msg_unref   r_ref_unref
 
-/** @brief Serialise @p msg into a newly allocated @c RBuffer. */
+/** @brief Serialise @p msg into a newly allocated @c RBuffer, or @c NULL when out of memory. */
 R_API RBuffer * r_sdp_msg_to_buffer (const RSdpMsg * msg);
 
 /** @brief Set the protocol version ("v="). */
