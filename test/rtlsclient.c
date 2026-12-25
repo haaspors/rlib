@@ -11659,6 +11659,30 @@ RTEST_LOOP_F (rtlsclient, tls13_client_bad_key_share, RTEST_FAST, 0, R_N_ELEMENT
 }
 RTEST_END;
 
+/* The renegotiation_info of a first handshake is empty (RFC 5746 3.4). */
+RTEST_LOOP_F (rtlsclient, tls12_server_renegotiation_info, RTEST_FAST, 0, R_N_ELEMENTS (r_test_on_off))
+{
+  static const ruint8 empty[] = { 0xff, 0x01, 0x00, 0x01, 0x00 }, more[] = { 0xaa };
+  rboolean malformed = r_test_on_off[__i];
+  RBuffer * sh = r_test_tls_first_server_record (fixture, R_TLS_VERSION_TLS_1_2);
+  ruint8 rec[1024], * p;
+  rsize size = r_buffer_extract (sh, 0, rec, -1);
+
+  r_buffer_unref (sh);
+  r_assert_cmpptr ((p = r_mem_scan_data (rec, size, empty, sizeof (empty))), !=, NULL);
+  p[4] = 1;
+  if (!malformed) {
+    r_assert_cmpuint (size, <, sizeof (rec));
+    size = r_test_tls_server_hello_add_ext (rec, size, more, sizeof (more));
+    r_memmove (p + 6, p + 5, size - 1 - (rsize) (p + 5 - rec));
+    p[3] = 2;
+    p[5] = 0xaa;
+  }
+  r_assert_cmpptr ((sh = r_buffer_new_dup (rec, size)), !=, NULL);
+  r_test_tls_client_refuses (fixture, sh, malformed ? R_TLS_ALERT_TYPE_DECODE_ERROR : R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+}
+RTEST_END;
+
 /* The length of a connection ID is more than there is. */
 RTEST_LOOP_F (rtlsclient, dtls13_malformed_connection_id, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
 {

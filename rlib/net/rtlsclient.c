@@ -2745,6 +2745,13 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
   for (r = r_tls_hello_msg_extension_first (&hello, &ext); r == R_TLS_ERROR_OK;
       r = r_tls_hello_msg_extension_next (&hello, &ext)) {
     switch (ext.type) {
+      case R_TLS_EXT_TYPE_RENEGOTIATION_INFO:
+        /* Empty for the first handshake of a connection (RFC 5746 3.4). */
+        if (ext.len < 1 || ext.data[0] != ext.len - 1)
+          return R_TLS_ERROR_CORRUPT_RECORD;
+        if (ext.data[0] != 0)
+          return R_TLS_ERROR_HANDSHAKE_FAILURE;
+        break;
       case R_TLS_EXT_TYPE_SERVER_NAME:
         if (ext.len != 0)
           return R_TLS_ERROR_CORRUPT_RECORD;
