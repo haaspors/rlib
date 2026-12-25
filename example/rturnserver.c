@@ -325,7 +325,7 @@ turn_handle_refresh (TurnServer * srv, rconstpointer msg, RSocketAddress * from)
   }
   if (r_stun_attr_tlv_first (msg, &tlv)) {
     do {
-      if (tlv.type == R_STUN_ATTR_TYPE_LIFETIME && tlv.len >= 4)
+      if (tlv.type == R_STUN_ATTR_TYPE_LIFETIME && tlv.len == 4)
         lifetime = r_stun_attr_tlv_parse_lifetime (msg, &tlv);
     } while (r_stun_attr_tlv_next (msg, &tlv));
   }

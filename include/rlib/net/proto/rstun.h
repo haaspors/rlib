@@ -315,10 +315,16 @@ R_API RSocketAddress * r_stun_attr_tlv_parse_xor_address (rconstpointer buf, con
 R_API ruint8 r_stun_attr_tlv_parse_requested_transport_protocol (rconstpointer buf, const RStunAttrTLV * tlv);
 /** @brief Parse an ERROR-CODE attribute's numeric code. */
 R_API ruint r_stun_attr_tlv_parse_error_code (rconstpointer buf, const RStunAttrTLV * tlv);
-/** @brief Parse a LIFETIME attribute (seconds). */
-#define r_stun_attr_tlv_parse_lifetime(buf, tlv) RUINT32_FROM_BE (*(ruint32 *)((tlv)->value))
-/** @brief Parse a PRIORITY attribute (ICE candidate priority). */
-#define r_stun_attr_tlv_parse_priority(buf, tlv) RUINT32_FROM_BE (*(ruint32 *)((tlv)->value))
+/**
+ * @brief Parse a LIFETIME attribute (seconds).
+ *
+ * 0 when the attribute doesn't have the four bytes of one. A lifetime of 0 is also what
+ * ends an allocation (RFC 8656 7.2), so look at the length of @p tlv to tell them apart.
+ */
+R_API ruint32 r_stun_attr_tlv_parse_lifetime (rconstpointer buf, const RStunAttrTLV * tlv);
+/** @brief Parse a PRIORITY attribute (ICE candidate priority), 0 when it doesn't have
+ * the four bytes of one. */
+R_API ruint32 r_stun_attr_tlv_parse_priority (rconstpointer buf, const RStunAttrTLV * tlv);
 
 /** @brief Verify a short-term-credential MESSAGE-INTEGRITY against @p key. */
 R_API rboolean r_stun_msg_check_integrity_short_cred (rconstpointer buf,
@@ -326,9 +332,9 @@ R_API rboolean r_stun_msg_check_integrity_short_cred (rconstpointer buf,
 /** @brief Compute the FINGERPRINT (CRC-32 XOR @ref R_STUN_FINGERPRINT_XOR) over @p buf. */
 R_API ruint32 r_stun_msg_calc_fingerprint (rconstpointer buf,
     const RStunAttrTLV * tlv);
-/** @brief @c TRUE if the FINGERPRINT attribute @p tlv matches the computed value. */
-#define r_stun_msg_check_fingerprint(buf, tlv)                                \
-  (r_stun_msg_calc_fingerprint (buf, tlv) == RUINT32_FROM_BE (*(ruint32 *)((tlv)->value)))
+/** @brief @c TRUE if @p tlv is a FINGERPRINT attribute that matches the computed value. */
+R_API rboolean r_stun_msg_check_fingerprint (rconstpointer buf,
+    const RStunAttrTLV * tlv);
 /** @} */
 
 R_END_DECLS
