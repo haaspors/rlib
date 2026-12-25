@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "needs.h"
 
 RTEST (rbitset, stack, RTEST_FAST)
 {
@@ -740,7 +741,7 @@ RTEST (rbitset, set_from_human_readable, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST (rbitset, set_from_human_readable_file, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rbitset, set_from_human_readable_file, RTEST_FAST | RTEST_SYSTEM)
 {
   RBitset * a;
   int i;

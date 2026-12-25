@@ -1,4 +1,5 @@
 #include <rlib/rev.h>
+#include "needs.h"
 
 RTEST (rresolve, sync_error_translation, RTEST_FAST | RTEST_SYSTEM)
 {
@@ -63,7 +64,7 @@ resolved_addr_cb (rpointer data, RResolvedAddr * addr, RResolveResult res)
   *((const RResolvedAddr **)data) = addr;
 }
 
-RTEST (revresolve, addr_host, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (revresolve, addr_host, RTEST_FAST | RTEST_SYSTEM)
 {
   RClock * clock;
   REvLoop * loop;

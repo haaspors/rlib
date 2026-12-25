@@ -1,5 +1,6 @@
 #include <rlib/rlib.h>
 #include <rlib/ros.h>
+#include "needs.h"
 
 #define TESTPREFIX    "rfiletest"
 
@@ -16,7 +17,7 @@ RTEST (rfile, open, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-RTEST (rfile, new_tmp, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rfile, new_tmp, RTEST_FAST | RTEST_SYSTEM)
 {
   rchar * tmp, * base;
   RFile * file;
@@ -34,7 +35,7 @@ RTEST (rfile, new_tmp, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-RTEST (rfile, write_seek_read, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rfile, write_seek_read, RTEST_FAST | RTEST_SYSTEM)
 {
   static const rchar testdata[] = "foobarbadger";
   rchar buffer[256];
@@ -57,7 +58,7 @@ RTEST (rfile, write_seek_read, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-RTEST (rfile, write_read_all, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rfile, write_read_all, RTEST_FAST | RTEST_SYSTEM)
 {
   rchar * file;
   ruint8 * out;
@@ -79,7 +80,7 @@ RTEST (rfile, write_read_all, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-RTEST (rfile, read_number, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rfile, read_number, RTEST_FAST | RTEST_SYSTEM)
 {
   rchar * file;
   rchar tmp[256];

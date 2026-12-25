@@ -1,6 +1,7 @@
 #include <rlib/rnet.h>
 #include <rlib/rev.h>
 #include <rlib/rcrypto.h>
+#include "needs.h"
 
 #include "rtlstestcerts.h"
 #include "rsa1024cert.h"
@@ -285,7 +286,7 @@ RTEST_END;
 
 /* The target is derived from the request URI (host:port) and resolved on the
  * loop; 127.0.0.1 resolves numerically without touching DNS. */
-RTEST (rhttpclient, request_get_uri, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclient, request_get_uri, RTEST_FAST | RTEST_SYSTEM)
 {
   REvLoop * loop;
   RClock * clock;
@@ -992,7 +993,7 @@ RTEST (rhttpclientsync, private_loop, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST (rhttpclientsync, request, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclientsync, request, RTEST_FAST | RTEST_SYSTEM)
 {
   RSocket * listen;
   RSocketAddress * addr;
@@ -1040,7 +1041,7 @@ RTEST (rhttpclientsync, request, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 /* The blocking client derives and resolves the target from the request URI. */
-RTEST (rhttpclientsync, request_uri, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclientsync, request_uri, RTEST_FAST | RTEST_SYSTEM)
 {
   RSocket * listen;
   RSocketAddress * addr;
@@ -1208,7 +1209,7 @@ r_test_ka_request (RHttpClientSync * sync, const RSocketAddress * addr)
 }
 
 /* Two requests to one destination reuse a single pooled connection. */
-RTEST (rhttpclientsync, keepalive_reuse, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclientsync, keepalive_reuse, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestKaServer s = { NULL, 2, FALSE, 0, 0, FALSE };
   RThread * thread;
@@ -1235,7 +1236,7 @@ RTEST_END;
 
 /* A chunked (Transfer-Encoding) response is self-delimited, so its connection
  * is pooled and reused like a Content-Length one. */
-RTEST (rhttpclientsync, keepalive_reuse_chunked, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclientsync, keepalive_reuse_chunked, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestKaServer s = { NULL, 2, FALSE, 0, 0, TRUE };   /* chunked replies */
   RThread * thread;
@@ -1261,7 +1262,7 @@ RTEST (rhttpclientsync, keepalive_reuse_chunked, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 /* With keep-alive disabled each request opens (and closes) its own connection. */
-RTEST (rhttpclientsync, keepalive_disabled, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclientsync, keepalive_disabled, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestKaServer s = { NULL, 2, FALSE, 0, 0, FALSE };
   RThread * thread;
@@ -1290,7 +1291,7 @@ RTEST (rhttpclientsync, keepalive_disabled, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 /* That goes for a connection from before it was, too. */
-RTEST (rhttpclientsync, keepalive_disabled_later, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclientsync, keepalive_disabled_later, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestKaServer s = { NULL, 2, FALSE, 0, 0, FALSE };
   RThread * thread;
@@ -1317,7 +1318,7 @@ RTEST_END;
 
 /* When a pooled connection has been closed by the peer, the next request
  * transparently reconnects and still succeeds. */
-RTEST (rhttpclientsync, keepalive_retry_stale, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclientsync, keepalive_retry_stale, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestKaServer s = { NULL, 2, TRUE, 0, 0, FALSE };   /* close after each response */
   RThread * thread;
@@ -1464,7 +1465,7 @@ r_test_http_sync_send (RHttpClientSync * sync, RHttpRequest * req, RSocketAddres
 
 /* With one's own loop, which isn't run between the requests, and with a blocking client,
  * to an address and to the one of the URI. */
-RTEST_LOOP (rhttpclient, second_request, RTEST_FAST | RTEST_SYSTEM, 0, 3 * R_N_ELEMENTS (r_test_http_second))
+THREADS_RTEST_LOOP (rhttpclient, second_request, RTEST_FAST | RTEST_SYSTEM, 0, 3 * R_N_ELEMENTS (r_test_http_second))
 {
   rsize i = __i / 3, n;
   RTestHttpScript s = { NULL, NULL, r_test_http_second[i].turns, r_test_http_second[i].count, 0, 0 };
@@ -1532,7 +1533,7 @@ RTEST_LOOP (rhttpclient, second_request, RTEST_FAST | RTEST_SYSTEM, 0, 3 * R_N_E
 RTEST_END;
 
 /* The time that passes between two requests counts, although the loop doesn't run. */
-RTEST (rhttpclientsync, keepalive_idle_timeout, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclientsync, keepalive_idle_timeout, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestKaServer s = { NULL, 2, FALSE, 0, 0, FALSE };
   RThread * thread;
@@ -1561,7 +1562,7 @@ RTEST_END;
 
 /* An idle pooled connection is evicted once its timeout elapses, so a later
  * request opens a fresh connection. */
-RTEST (rhttpclient, keepalive_idle_timeout, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclient, keepalive_idle_timeout, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestKaServer s = { NULL, 2, FALSE, 0, 0, FALSE };
   RThread * thread;
@@ -1754,7 +1755,7 @@ RTEST (rhttpclient, request_timeout_reused, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 /* The resolver may be done long after that, and finds no request then. */
-RTEST (rhttpclient, request_timeout_resolving, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclient, request_timeout_resolving, RTEST_FAST | RTEST_SYSTEM)
 {
   REvLoop * loop;
   RClock * clock;
@@ -1826,7 +1827,7 @@ RTEST (rhttpclientsync, request_timeout, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 /* The resolver has the request until it is done, and the client waits for that. */
-RTEST (rhttpclientsync, request_timeout_resolving, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclientsync, request_timeout_resolving, RTEST_FAST | RTEST_SYSTEM)
 {
   RHttpClientSync * sync;
   RHttpRequest * req;
@@ -2666,7 +2667,7 @@ r_test_http_mtls_server_run (rpointer data)
   return NULL;
 }
 
-RTEST (rhttpclientsync, https_client_cert, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclientsync, https_client_cert, RTEST_FAST | RTEST_SYSTEM)
 {
   static const RTestHttpCert client_cert = R_TEST_HTTP_CERT_CLIENT;
   RTestHttpMtlsServer s;
@@ -2714,7 +2715,7 @@ static const struct { ruint bits; RHttpClientResult result; } r_test_https_sync_
   { 2049, R_HTTP_CLIENT_TLS_FAILED }, { 2048, R_HTTP_CLIENT_OK }
 };
 
-RTEST (rhttpclientsync, https_min_rsa_bits, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpclientsync, https_min_rsa_bits, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestHttpMtlsServer s;
   REvLoop * loop;
@@ -3174,7 +3175,7 @@ static const struct {
 
 /* A blocking client has a loop of its own, that nobody else can run. It ends the session
  * before it returns, unless it keeps the connection, which goes when the client does. */
-RTEST_LOOP (rhttpclientsync, https_close_notify, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_sync_endings))
+THREADS_RTEST_LOOP (rhttpclientsync, https_close_notify, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_sync_endings))
 {
   RTestHttpTLSServer s;
   REvLoop * loop;

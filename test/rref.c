@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "needs.h"
 
 typedef struct {
   RRef ref;
@@ -114,7 +115,7 @@ weak_ref_unref_loop (rpointer data)
   return NULL;
 }
 
-RTEST_STRESS (rref, ref_unref_stress, RTEST_FAST)
+THREADS_RTEST_STRESS (rref, ref_unref_stress, RTEST_FAST)
 {
   RTestRef * ref;
   RThread * t[4];
@@ -136,7 +137,7 @@ RTEST_STRESS (rref, ref_unref_stress, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST_STRESS (rref, weak_stress, RTEST_FAST)
+THREADS_RTEST_STRESS (rref, weak_stress, RTEST_FAST)
 {
   RTestRef * ref;
   RThread * tref[2];

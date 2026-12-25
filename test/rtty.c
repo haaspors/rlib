@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "needs.h"
 
 typedef struct {
   rchar buf[256];
@@ -82,7 +83,7 @@ tty_print_loop (rpointer data)
   return NULL;
 }
 
-RTEST (rtty, override_concurrent, RTEST_FAST)
+THREADS_RTEST (rtty, override_concurrent, RTEST_FAST)
 {
   RThread * t[3];
   RPrintFunc oldf = NULL;

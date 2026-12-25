@@ -1,6 +1,7 @@
 #include <rlib/rlib.h>
+#include "needs.h"
 
-RTEST (rmemfile, read, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rmemfile, read, RTEST_FAST | RTEST_SYSTEM)
 {
   static const rchar testdata[] = "foobarfoobar";
   RMemFile * f, * f1;

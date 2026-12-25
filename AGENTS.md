@@ -120,6 +120,8 @@ RTEST_END;
 
 - Prefix a test with `SKIP_` (temporarily disabled),
   `HEAVY_` (correct but too slow for per-PR CI) or `BROKEN_` (known failing).
+- Mark a test that needs threads, files or sockets with the macros of `test/needs.h`,
+  as rlib can be built without them (`-Denable_threads=false`, ...).
 - Use the typed asserts (`r_assert_cmpuint`, ...) so failures print both values.
 - Tests that need the network or privileged ports must degrade cleanly on CI runners,
   and on non-root Android.

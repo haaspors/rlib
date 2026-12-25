@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "needs.h"
 
 RTEST (rsystemclock, system, RTEST_FAST | RTEST_SYSTEM)
 {
@@ -77,7 +78,7 @@ update_time_func (rpointer data)
   return NULL;
 }
 
-RTEST (rtestclock, wait_no_update, RTEST_FAST)
+THREADS_RTEST (rtestclock, wait_no_update, RTEST_FAST)
 {
   RClock * clock;
   RThread * thread;
