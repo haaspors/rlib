@@ -6530,6 +6530,68 @@ RTEST_LOOP_F (rtlsclient, dtls_lost_records, RTEST_FAST, 0, R_N_ELEMENTS (r_test
 }
 RTEST_END;
 
+/* Anyone can send an ACK in the clear, so a ClientHello or a HelloRetryRequest that is lost
+ * is sent again all the same. */
+RTEST_LOOP_F (rtlsclient, dtls13_forged_ack, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const RDtls13RecordNumber nums[] = { { 0, 0 }, { 0, 1 }, { 0, 2 }, { 0, 3 } };
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + sizeof (ruint16) + R_N_ELEMENTS (nums) * 16] = {
+    R_TLS_CONTENT_TYPE_ACK, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 9 };
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * q = server ? &fixture->srv_out : &fixture->cli_out;
+  rsize size;
+
+  r_test_dtls_start_handshake (fixture, 1);
+  if (server)
+    r_test_tls_relay (fixture, TRUE);
+  r_assert_cmpuint (r_queue_size (q), ==, 1);
+  r_queue_clear (q, r_buffer_unref);
+
+  r_assert_cmpint (r_dtls13_write_ack (rec + R_DTLS_RECORD_HDR_SIZE, sizeof (rec) - R_DTLS_RECORD_HDR_SIZE,
+        &size, nums, R_N_ELEMENTS (nums)), ==, R_TLS_ERROR_OK);
+  r_store_be16 (rec + R_DTLS_RECORD_HDR_SIZE - 2, (ruint16) size);
+  r_test_tls_deliver (fixture, server, rec, sizeof (rec));
+  r_test_tls_wait (fixture, 2 * R_SECOND);
+  r_assert_cmpuint (r_queue_size (q), ==, 1);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* Each time that a flight is sent again the wait for an answer is twice as long, up to a
+ * minute, and after eight times that is that (RFC 6347 4.2.4.1, RFC 9147 5.8.2). */
+RTEST_LOOP_F (rtlsclient, dtls_retransmit_backoff, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const ruint8 waits[] = { 1, 2, 4, 8, 16, 32, 60, 60 };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_dtls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  RQueue * q = server ? &fixture->srv_out : &fixture->cli_out;
+  rboolean * error = server ? &fixture->srv_error : &fixture->cli_error;
+  rsize i, flight;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  if (server)
+    r_test_tls_relay (fixture, TRUE);
+  r_assert_cmpuint ((flight = r_queue_size (q)), >, 0);
+
+  for (i = 0; i < R_N_ELEMENTS (waits); i++) {
+    r_queue_clear (q, r_buffer_unref);
+    r_test_tls_wait (fixture, waits[i] * R_SECOND - R_MSECOND);
+    r_assert_cmpuint (r_queue_size (q), ==, 0);
+    r_test_tls_wait (fixture, R_MSECOND);
+    r_assert_cmpuint (r_queue_size (q), ==, flight);
+  }
+  r_test_tls_wait (fixture, 60 * R_SECOND - R_MSECOND);
+  r_assert (!*error);
+  r_test_tls_wait (fixture, R_MSECOND);
+  r_assert (*error);
+  r_assert_cmpuint (r_queue_size (q), ==, flight);
+}
+RTEST_END;
+
 /* An end that sends its flight once more hasn't got the answer to it, so that is sent
  * again right away, in records of their own (RFC 6347 4.2.4). It takes the last message to
  * tell, and without keys there is an end to it. */
@@ -11087,6 +11149,53 @@ r_test_tls13_peer_next (RTestTls13Peer * peer, RQueue * q, RTLS13RecordKeys * wk
   r_assert_cmpint (r_tls_parser_parse_handshake_peek_type (parser, &type), ==, R_TLS_ERROR_OK);
   return type;
 }
+
+/* Acknowledge @count records of an epoch from @first on. */
+static void
+r_test_tls13_peer_send_ack (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTestTls13Peer * peer, ruint64 epoch, rsize first, rsize count)
+{
+  RDtls13RecordNumber nums[8];
+  ruint8 body[sizeof (ruint16) + R_N_ELEMENTS (nums) * 16];
+  rsize i, size;
+
+  r_assert_cmpuint (count, <=, R_N_ELEMENTS (nums));
+  for (i = 0; i < count; i++) {
+    nums[i].epoch = epoch;
+    nums[i].seq = first + i;
+  }
+  r_assert_cmpint (r_dtls13_write_ack (body, sizeof (body), &size, nums, count), ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_send_content (fixture, peer, R_TLS_CONTENT_TYPE_ACK, body, size);
+}
+
+/* An ACK is for the record with that number in that epoch, and no other (RFC 9147 7). It is
+ * the Finished of the client here, and a KeyUpdate of the server. */
+RTEST_LOOP_F (rtlsclient, dtls13_ack_epoch, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * q = server ? &fixture->srv_out : &fixture->cli_out;
+  ruint64 epoch = server ? 3 : 2, i;
+  RTestTls13Peer peer;
+
+  r_test_tls13_peer_open (fixture, &peer, R_TLS_VERSION_DTLS_1_3, server);
+  if (server)
+    r_assert (r_tls_server_key_update (fixture->server, FALSE));
+  for (i = 0; i <= 4; i++) {
+    if (i != epoch)
+      r_test_tls13_peer_send_ack (fixture, &peer, i, 0, 8);
+  }
+  r_test_tls13_peer_send_ack (fixture, &peer, (RUINT64_CONSTANT (1) << 32) | epoch, 0, 8);
+  r_queue_clear (q, r_buffer_unref);
+  r_test_tls_wait (fixture, 2 * R_SECOND);
+  r_assert_cmpuint (r_queue_size (q), ==, 1);
+
+  r_test_tls13_peer_send_ack (fixture, &peer, epoch, 0, 8);
+  r_queue_clear (q, r_buffer_unref);
+  r_test_tls_wait (fixture, 70 * R_SECOND);
+  r_assert_cmpuint (r_queue_size (q), ==, 0);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
 
 /* Each request for a certificate after the handshake goes on from the client's Finished,
  * as if there were no other (RFC 8446, section 4.4). */
