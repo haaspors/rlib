@@ -517,15 +517,18 @@ r_dh_priv_key_get_x (const RCryptoKey * key, rmpint * x)
   return !r_mpint_isoom (x);
 }
 
-/* RFC 2631 section 2.1.5: y^q mod p is 1 for a y in the subgroup of order q. */
-static rboolean
-r_dh_public_is_in_subgroup (const rmpint * p, const rmpint * q, const rmpint * y)
+/* RFC 2631 section 2.1.5: y^q mod p is 1 for a y in the subgroup of order q.
+ * With any other the secret would be one of the few in a small subgroup, and
+ * tell the peer x modulo its order. */
+static RCryptoResult
+r_dh_check_subgroup (const rmpint * p, const rmpint * q, const rmpint * y)
 {
+  RCryptoResult ret = R_CRYPTO_ERROR;
   rmpint v;
-  rboolean ret;
 
   r_mpint_init (&v);
-  ret = r_mpint_expmod (&v, y, q, p) && r_mpint_cmp_i32 (&v, 1) == 0;
+  if (r_mpint_expmod (&v, y, q, p))
+    ret = r_mpint_cmp_i32 (&v, 1) == 0 ? R_CRYPTO_OK : R_CRYPTO_INVAL;
   r_mpint_clear (&v);
 
   return ret;
@@ -579,10 +582,9 @@ r_dh_compute_shared (const RCryptoKey * priv, const RCryptoKey * peer_pub,
   } else if (priv->backend == NULL) {
     ret = R_CRYPTO_NOT_AVAILABLE;
   } else if (!r_mpint_iszero (&me->pub.q) &&
-      !r_dh_public_is_in_subgroup (&me->pub.p, &me->pub.q, &peer->y)) {
-    /* The secret would be one of the few in a small subgroup, and tell
-     * the peer x modulo its order. */
-    ret = R_CRYPTO_INVAL;
+      (ret = r_dh_check_subgroup (&me->pub.p, &me->pub.q, &peer->y)) != R_CRYPTO_OK) {
+    r_mpint_clear (&p_1);
+    return ret;
   } else if ((ret = R_DH_KEY_OPS (priv)->derive (priv->state, &peer->y, out, pbytes)) == R_CRYPTO_OK) {
     /* A peer y of small order outside a safe-prime group gives a shared
      * secret of 1 or p-1, which carries no secret at all. */
