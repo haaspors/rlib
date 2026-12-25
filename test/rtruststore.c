@@ -388,6 +388,96 @@ RTEST_LOOP (rtruststore, weak_issuer_key, RTEST_FAST, 0, R_N_ELEMENTS (r_test_we
 }
 RTEST_END;
 
+/* Certificates signed with old digests, from the same issuers. sha1_self is self-signed, and
+ * cross_root_weak is what cross_weak issued for the key of cross_root. */
+static const rchar cross_md5_leaf_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBfTCB56ADAgECAgEIMA0GCSqGSIb3DQEBBAUAMBQxEjAQBgNVBAMMCXJsaWIg\n"
+  "d2VhazAgFw0xNTAxMDEwMDAwMDBaGA8yMTI1MDEwMTAwMDAwMFowFDESMBAGA1UE\n"
+  "AwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdecqpheGKFV1\n"
+  "SBctF4QM96aukTS7GcdaulbIV5WuSoKm3JvDaq1PdtrvpqeBZyy9dh7SdB5U98+Q\n"
+  "hdY8wxRYlaMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggrBgEFBQcDATAN\n"
+  "BgkqhkiG9w0BAQQFAAOBgQBmwvEBVloKm3cureQMnLx3JvFCUsvkaX0wacpUlOxk\n"
+  "xEwU5O9n/F6JLRezLlmZvWYWngnZI7AeptwEu2ikB/ty+51kQ8fN+7TNCKNvDAh2\n"
+  "Yh1RT8+CeHDwMQ3pGSCmLbRQ5OEITylqFmyHkSnq9/ulU/gzwz6PPJygE8z96n6l\n"
+  "Dw==\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar cross_sha1_leaf_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBfTCB56ADAgECAgEJMA0GCSqGSIb3DQEBBQUAMBQxEjAQBgNVBAMMCXJsaWIg\n"
+  "d2VhazAgFw0xNTAxMDEwMDAwMDBaGA8yMTI1MDEwMTAwMDAwMFowFDESMBAGA1UE\n"
+  "AwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdecqpheGKFV1\n"
+  "SBctF4QM96aukTS7GcdaulbIV5WuSoKm3JvDaq1PdtrvpqeBZyy9dh7SdB5U98+Q\n"
+  "hdY8wxRYlaMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggrBgEFBQcDATAN\n"
+  "BgkqhkiG9w0BAQUFAAOBgQBnsJ1kcqVsjprvwBBxH64zk8nZoUou6Hu8duv31tjz\n"
+  "Mmme0EGS9ZsBT0uYo5CrZabCLxdiD4tp5RVCjBpxMrvHuHjaD86fcFEn2m0agkZY\n"
+  "snhX+y6Tcok/P3O4088JKfiHGobzqYN14vQ366MOzOewo/MfexaqRTNooNn8OSCp\n"
+  "8Q==\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar cross_inter_sha1_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBOzCB4qADAgECAgEKMAkGByqGSM49BAEwFDESMBAGA1UEAwwJcmxpYiByb290\n"
+  "MCAXDTE1MDEwMTAwMDAwMFoYDzIxMjUwMTAxMDAwMDAwWjAVMRMwEQYDVQQDDApy\n"
+  "bGliIGludGVyMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVCYBMG2G5EyHGS+b\n"
+  "hTZ3TUjL1/ht8/le/Mc2L4BhLCou0fvRzKy/DxHMsPHygfMgtXRGVtP8ASpQwU4l\n"
+  "qW/j66MjMCEwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAgQwCQYHKoZI\n"
+  "zj0EAQNJADBGAiEA+eE/A4cfxrG9bqikwhELeFi8LqQmEIB7qtkdjxs+YwoCIQCH\n"
+  "Q17Cu9vLOwKyWrUM+sJB/DetN3y6ileZ80iSSba+vw==\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar cross_root_weak_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBezCB5aADAgECAgELMA0GCSqGSIb3DQEBCwUAMBQxEjAQBgNVBAMMCXJsaWIg\n"
+  "d2VhazAgFw0xNTAxMDEwMDAwMDBaGA8yMTI1MDEwMTAwMDAwMFowFDESMBAGA1UE\n"
+  "AwwJcmxpYiByb290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE9huv9mu9r+Ze\n"
+  "vbPlvD+3WqFqfUlADKKHabNiPPz/Xym2GnuzwfBVqoAUmGZ66OcDMsHFKOtHwhKG\n"
+  "cHIb+10T7aMjMCEwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAgQwDQYJ\n"
+  "KoZIhvcNAQELBQADgYEAarayiNPWWDnYHrukfmf0bjsJBwULoRtqx+rVURMkAU55\n"
+  "FSsJxGeSf/pf1Frr0ggYnwzxdH20w8gGLfgqIFCiKYTn15pM3zFUhY0COFnGgsnV\n"
+  "KYwqVgBJaCj+fDSbtAWCgjDaq/vvvBffaVuomNABt/vfMrq2j82jxmfKI+83NDk=\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar sha1_self_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBTjCB9qADAgECAhQk2EU72GAzUgQPlhH+9JyrhlrQQDAJBgcqhkjOPQQBMBQx\n"
+  "EjAQBgNVBAMMCWxvY2FsaG9zdDAgFw0xNTAxMDEwMDAwMDBaGA8yMTI1MDEwMTAw\n"
+  "MDAwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\n"
+  "AQcDQgAEdecqpheGKFV1SBctF4QM96aukTS7GcdaulbIV5WuSoKm3JvDaq1Pdtrv\n"
+  "pqeBZyy9dh7SdB5U98+QhdY8wxRYlaMlMCMwDAYDVR0TAQH/BAIwADATBgNVHSUE\n"
+  "DDAKBggrBgEFBQcDATAJBgcqhkjOPQQBA0gAMEUCIBoANQteLtf/yitdRQx1DACb\n"
+  "eIB72u/Xj8EyqxI5RR1FAiEAgy4Iau/DEN1fQ2f+ha2YlR+iGoaQ+7W+f1+ZA6kE\n"
+  "6S0=\n"
+  "-----END CERTIFICATE-----\n";
+
+static const struct {
+  const rchar * anchor, * chain[4];
+  RTrustResult expected;
+} r_test_weak_signatures[] = {
+  { cross_weak_pem, { cross_md5_leaf_pem }, R_TRUST_WEAK_SIGNATURE },
+  { cross_weak_pem, { cross_sha1_leaf_pem }, R_TRUST_WEAK_SIGNATURE },
+  { cross_root_pem, { cross_sha1_leaf_pem, cross_weak_pem }, R_TRUST_WEAK_SIGNATURE },
+  { cross_root_pem, { cross_leaf_pem, cross_inter_sha1_pem }, R_TRUST_WEAK_SIGNATURE },
+  { cross_root_pem, { cross_leaf_pem, cross_inter_sha1_pem, cross_inter_root_pem }, R_TRUST_OK },
+  /* Both have the same issuer. */
+  { cross_weak_pem, { cross_leaf_pem, cross_inter_sha1_pem, cross_inter_root_pem, cross_root_weak_pem }, R_TRUST_OK },
+  { cross_weak_pem, { cross_leaf_pem, cross_inter_sha1_pem, cross_root_weak_pem }, R_TRUST_WEAK_SIGNATURE },
+  /* It is trusted as it is, whoever signed it. */
+  { cross_inter_sha1_pem, { cross_leaf_pem }, R_TRUST_OK },
+  { sha1_self_pem, { sha1_self_pem }, R_TRUST_OK },
+  /* No issuer to blame. */
+  { cross_root_pem, { cross_sha1_leaf_pem }, R_TRUST_UNTRUSTED },
+};
+
+RTEST_LOOP (rtruststore, weak_signature, RTEST_FAST, 0, R_N_ELEMENTS (r_test_weak_signatures))
+{
+  RTrustStore * store = r_test_store_with (r_test_weak_signatures[__i].anchor);
+
+  r_assert (r_trust_store_set_min_rsa_bits (store, 1024));
+  r_assert_cmpint (r_test_verify_chain (store, RTEST_NOW, R_X509_EXT_KEY_USAGE_SERVER_AUTH,
+        r_test_weak_signatures[__i].chain, R_N_ELEMENTS (r_test_weak_signatures[__i].chain)),
+      ==, r_test_weak_signatures[__i].expected);
+  r_trust_store_unref (store);
+}
+RTEST_END;
+
 RTEST (rtruststore, min_rsa_bits, RTEST_FAST)
 {
   RTrustStore * store = r_test_store_with (NULL), * pinned;
