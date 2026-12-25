@@ -13208,6 +13208,27 @@ RTEST_LOOP_F (rtlsclient, dtls_late_hello_verify_request, RTEST_FAST, 0, R_N_ELE
 }
 RTEST_END;
 
+/* A server that goes on asking for another cookie doesn't keep the handshake from timing out. */
+RTEST_LOOP_F (rtlsclient, dtls_hello_verify_request_without_end, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions))
+{
+  ruint8 cookie[] = { 0, 1, 2, 3 };
+  rsize i, answered = 0;
+
+  r_buffer_unref (r_test_tls_client_hello (fixture, r_test_dtls_versions[__i]));
+  for (i = 0; i < 100 && !fixture->cli_error; i++) {
+    cookie[0]++;
+    r_test_dtls_hello_verify (fixture, i, 0, cookie, sizeof (cookie), 0);
+    answered += r_queue_size (&fixture->cli_out);
+    r_queue_clear (&fixture->cli_out, r_buffer_unref);
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+    r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  }
+  r_assert_cmpuint (answered, >, 2);
+  r_assert_cmpuint (answered, <=, 8);
+  r_assert (fixture->cli_error && r_tls_client_get_timed_out (fixture->client));
+}
+RTEST_END;
+
 /* In 1.2 only the whole of the server's flight answers the ClientHello, which is what asks for
  * the rest of it. A client that offers 1.3 too has to see from the ServerHello that it is
  * 1.2. */
