@@ -191,28 +191,29 @@ if sizeof_void_p == sizeof_int
   rconf.set('RINTPTR_MODIFIER', '""')
   rconf.set('RINTPTR_FMT', '"i"')
   rconf.set('RUINTPTR_FMT', '"u"')
-  rconf.set('RINTMAX_TYPE', 'int')
-  rconf.set('RINTMAX_MODIFIER', '""')
-  rconf.set('RINTMAX_FMT', '"i"')
-  rconf.set('RUINTMAX_FMT', '"u"')
-  rconf.set('RLIB_UINTMAX_TYPE', 'RUINT')
-  rconf.set('RLIB_INTMAX_TYPE', 'RINT')
 elif sizeof_void_p == sizeof_long
   rconf.set('RINTPTR_TYPE', 'long')
   rconf.set('RINTPTR_MODIFIER', '"l"')
   rconf.set('RINTPTR_FMT', '"li"')
   rconf.set('RUINTPTR_FMT', '"lu"')
+elif sizeof_void_p == sizeof_longlong
+  rconf.set('RINTPTR_TYPE', 'long long')
+  rconf.set('RINTPTR_MODIFIER', '"ll"')
+  rconf.set('RINTPTR_FMT', '"lli"')
+  rconf.set('RUINTPTR_FMT', '"llu"')
+else
+  error('No ptr value type found')
+endif
+
+# 64 bits everywhere: what is compared in an assertion goes through it.
+if sizeof_long == 8
   rconf.set('RINTMAX_TYPE', 'long')
   rconf.set('RINTMAX_MODIFIER', '"l"')
   rconf.set('RINTMAX_FMT', '"li"')
   rconf.set('RUINTMAX_FMT', '"lu"')
   rconf.set('RLIB_UINTMAX_TYPE', 'RULONG')
   rconf.set('RLIB_INTMAX_TYPE', 'RLONG')
-elif sizeof_void_p == sizeof_longlong
-  rconf.set('RINTPTR_TYPE', 'long long')
-  rconf.set('RINTPTR_MODIFIER', '"ll"')
-  rconf.set('RINTPTR_FMT', '"lli"')
-  rconf.set('RUINTPTR_FMT', '"llu"')
+elif sizeof_longlong == 8
   rconf.set('RINTMAX_TYPE', 'long long')
   rconf.set('RINTMAX_MODIFIER', '"ll"')
   rconf.set('RINTMAX_FMT', '"lli"')
@@ -220,13 +221,13 @@ elif sizeof_void_p == sizeof_longlong
   rconf.set('RLIB_UINTMAX_TYPE', 'RUINT64')
   rconf.set('RLIB_INTMAX_TYPE', 'RINT64')
 else
-  error('No ptr value type found')
+  error('No 64-bit type found')
 endif
 
 rconf.set('RLIB_SIZEOF_VOID_P', sizeof_void_p)
 rconf.set('RLIB_SIZEOF_INT', sizeof_int)
 rconf.set('RLIB_SIZEOF_LONG', sizeof_long)
-rconf.set('RLIB_SIZEOF_INTMAX', sizeof_void_p)
+rconf.set('RLIB_SIZEOF_INTMAX', 8)
 rconf.set('RLIB_SIZEOF_SIZE_T', sizeof_size_t)
 
 # LIBS
