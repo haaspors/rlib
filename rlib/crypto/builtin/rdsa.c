@@ -135,6 +135,8 @@ r_dsa_builtin_sign (rconstpointer state, RPrng * prng,
   r_mpint_init (&r);
   r_mpint_init (&s);
   r_dsa_hash_to_mpint (&z, pk->q, hash, hashsize);
+  if (r_mpint_isoom (&z))
+    goto cleanup;
 
   /* z is loop-invariant - it depends only on the hash input, not on
    * k - so the FE / Mont lift happens once outside the retry. */
@@ -291,11 +293,12 @@ r_dsa_builtin_verify (rconstpointer state, const ruint8 * hash, rsize hashsize,
  * primes through; for DSA we need p with p-1 divisible by q to give
  * a group of exact order q, so a single non-prime slipping through
  * breaks the math (g^q !≡ 1 mod p). */
-static rboolean
+static RMpintPrimeTest
 r_dsa_strong_isprime (const rmpint * p, RPrng * prng)
 {
-  return r_mpint_isprime_t (p, 8) > R_MPINT_NON_PRIME &&
-      r_mpint_prime_miller_rabin_full (p, prng) > R_MPINT_NON_PRIME;
+  RMpintPrimeTest ret = r_mpint_isprime_t (p, 8);
+
+  return ret > R_MPINT_NON_PRIME ? r_mpint_prime_miller_rabin_full (p, prng) : ret;
 }
 
 static rboolean
@@ -305,6 +308,7 @@ r_dsa_gen_prime_p (rmpint * p, const rmpint * q, rsize L, RPrng * prng)
   rsize N = r_mpint_bits_used (q);
   rsize mbytes;
   ruint8 * mbuf;
+  RMpintPrimeTest test;
 
   if (L <= N)
     return FALSE;
@@ -326,10 +330,12 @@ r_dsa_gen_prime_p (rmpint * p, const rmpint * q, rsize L, RPrng * prng)
      * the cut and we move on to the expensive primality test. */
     if (r_mpint_bits_used (p) != L)
       continue;
-    if (r_dsa_strong_isprime (p, prng)) {
+    if ((test = r_dsa_strong_isprime (p, prng)) > R_MPINT_NON_PRIME) {
       r_mpint_clear (&m);
       return TRUE;
     }
+    if (test < R_MPINT_NON_PRIME)
+      break;
   }
 
   r_mpint_clear (&m);
@@ -361,7 +367,8 @@ r_dsa_gen_generator (rmpint * g, const rmpint * p, const rmpint * q,
     if (!r_prng_fill (prng, hbuf, pbytes))
       break;
     r_mpint_set_binary (&h, hbuf, pbytes);
-    r_mpint_mod (&h, &h, p);
+    if (!r_mpint_mod (&h, &h, p))
+      break;
     if (r_mpint_cmp_i32 (&h, 2) < 0)
       continue;
     if (!r_mpint_expmod (g, &h, &e, p))
@@ -393,14 +400,17 @@ r_dsa_builtin_generate (rsize L, rsize N, RPrng * prng, const RDsaKeyGen * k)
   rsize xbytes;
   ruint8 * xbuf;
   rboolean ok;
+  RMpintPrimeTest test;
 
   /* gen_prime uses the lenient small-witness sieve only; re-test with
    * random witnesses to catch the rare crafted-or-unlucky composite. */
   for (;;) {
     if (!r_mpint_gen_prime (k->q, N, prng))
       return FALSE;
-    if (r_dsa_strong_isprime (k->q, prng))
+    if ((test = r_dsa_strong_isprime (k->q, prng)) > R_MPINT_NON_PRIME)
       break;
+    if (test < R_MPINT_NON_PRIME)
+      return FALSE;
   }
   if (!r_dsa_gen_prime_p (k->p, k->q, L, prng))
     return FALSE;
