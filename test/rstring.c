@@ -275,3 +275,43 @@ RTEST (rstring, check_for_null, RTEST_FAST)
   r_string_free (str);
 }
 RTEST_END;
+
+static rpointer
+r_test_string_oom_realloc (rpointer ptr, rsize size)
+{
+  (void) ptr;
+  (void) size;
+  return NULL;
+}
+
+RTEST (rstring, oom, RTEST_FAST)
+{
+  static const rchar tail[] = "0123456789012345678901234567890123456789012345678901234567890123456789";
+  RString * str = r_string_new ("foobar");
+  rsize size = r_string_alloc_size (str);
+  RMemVTable saved, hook;
+  rsize ret[5];
+
+  r_mem_get_vtable (&saved);
+  hook = saved;
+  hook.realloc = r_test_string_oom_realloc;
+  r_mem_set_vtable (&hook);
+  ret[0] = r_string_reset (str, tail);
+  ret[1] = r_string_append (str, tail);
+  ret[2] = r_string_prepend (str, tail);
+  ret[3] = r_string_insert (str, 3, tail);
+  ret[4] = r_string_overwrite (str, 3, tail);
+  r_mem_set_vtable (&saved);
+
+  r_assert_cmpuint (ret[0], ==, 0);
+  r_assert_cmpuint (ret[1], ==, 0);
+  r_assert_cmpuint (ret[2], ==, 0);
+  r_assert_cmpuint (ret[3], ==, 0);
+  r_assert_cmpuint (ret[4], ==, 0);
+  r_assert_cmpuint (r_string_alloc_size (str), ==, size);
+  r_assert_cmpuint (r_string_length (str), ==, 6);
+  r_assert_cmpint (r_string_cmp_cstr (str, "foobar"), ==, 0);
+
+  r_string_free (str);
+}
+RTEST_END;

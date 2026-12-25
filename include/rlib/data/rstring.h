@@ -48,6 +48,7 @@
  * Most mutating functions return the number of bytes they added or
  * removed (@c r_string_reset and @c r_string_erase instead return the
  * resulting length); a @c 0 return signals failure or a no-op.
+ * When there is no memory for the string to grow, it keeps what it has.
  */
 
 R_BEGIN_DECLS
