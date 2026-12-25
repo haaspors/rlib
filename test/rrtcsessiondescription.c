@@ -1398,6 +1398,142 @@ RTEST (rrtcsessiondescription, sdp_parse_without_mid, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  const rchar * sdp;
+  rsize size;
+  ruint oommax;
+} r_test_rtc_from_sdp_oom[] = {
+  { R_STR_WITH_SIZE_ARGS (sdp_rlib_webrtc), 1 },
+  { R_STR_WITH_SIZE_ARGS (sdp_rlib_webrtc), RUINT_MAX },
+  { R_STR_WITH_SIZE_ARGS (sdp_other_lines), 1 },
+  { R_STR_WITH_SIZE_ARGS (sdp_other_lines), RUINT_MAX },
+  { R_STR_WITH_SIZE_ARGS (sdp_chrome_webrtc_offer_audio_only), 1 },
+  { R_STR_WITH_SIZE_ARGS (sdp_chrome_webrtc_offer_av), 1 },
+};
+
+/* A description that there isn't memory for is none, rather than one with parts
+ * missing. */
+RTEST_LOOP (rrtcsessiondescription, from_sdp_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_from_sdp_oom))
+{
+  RRtcSessionDescription * sd;
+  RRtcError err;
+  RBuffer * buf, * expected, * out;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (r_test_rtc_from_sdp_oom[__i].sdp,
+          r_test_rtc_from_sdp_oom[__i].size)), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_assert_cmpptr ((expected = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+  r_rtc_session_description_unref (sd);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_rtc_from_sdp_oom[__i].oommax;
+  do {
+    r_test_oom_arm (n++);
+    sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (err, ==, sd != NULL ? R_RTC_OK : R_RTC_OOM);
+    if (sd != NULL) {
+      r_assert_cmpptr ((out = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+      r_assert_cmpint (r_buffer_cmp (out, 0, expected, 0, r_buffer_get_size (expected)), ==, 0);
+      r_buffer_unref (out);
+      r_rtc_session_description_unref (sd);
+    }
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpptr (sd, !=, NULL);
+
+  r_buffer_unref (expected);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+static RRtcError
+r_test_rtc_set_originator (RRtcSessionDescription * sd, RRtcTransportInfo * trans, RSocketAddress * addr)
+{
+  (void) trans;
+  return r_rtc_session_description_set_originator_addr (sd, "joe", -1, "42", -1, 7, addr);
+}
+
+static RRtcError
+r_test_rtc_set_connection (RRtcSessionDescription * sd, RRtcTransportInfo * trans, RSocketAddress * addr)
+{
+  (void) trans;
+  return r_rtc_session_description_set_connection_addr (sd, addr);
+}
+
+static RRtcError
+r_test_rtc_set_session_name (RRtcSessionDescription * sd, RRtcTransportInfo * trans, RSocketAddress * addr)
+{
+  (void) trans;
+  (void) addr;
+  return r_rtc_session_description_set_session_name (sd, "another name", -1);
+}
+
+static RRtcError
+r_test_rtc_set_ice (RRtcSessionDescription * sd, RRtcTransportInfo * trans, RSocketAddress * addr)
+{
+  (void) sd;
+  (void) addr;
+  return r_rtc_transport_set_ice_parameters (trans, "ufrag", -1, "another password of ice", -1, FALSE);
+}
+
+static RRtcError
+r_test_rtc_set_dtls (RRtcSessionDescription * sd, RRtcTransportInfo * trans, RSocketAddress * addr)
+{
+  (void) sd;
+  (void) addr;
+  return r_rtc_transport_set_dtls_parameters (trans, R_RTC_ROLE_SERVER, R_MSG_DIGEST_TYPE_SHA1, "AA:BB", -1);
+}
+
+static RRtcError (* const r_test_rtc_setters[]) (RRtcSessionDescription *, RRtcTransportInfo *, RSocketAddress *) = {
+  r_test_rtc_set_originator, r_test_rtc_set_connection, r_test_rtc_set_session_name,
+  r_test_rtc_set_ice, r_test_rtc_set_dtls
+};
+
+/* What can't be replaced as a whole stays as it was. */
+RTEST_LOOP (rrtcsessiondescription, set_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_setters))
+{
+  RRtcSessionDescription * sd;
+  RRtcTransportInfo * trans;
+  RSocketAddress * addr;
+  RRtcError err, ret;
+  RBuffer * buf, * before, * after;
+  const rchar * conn;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_from_string ("192.0.2.77", 0)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (sdp_other_lines))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_assert_cmpptr ((trans = r_rtc_session_description_get_transport (sd, "video")), !=, NULL);
+  r_assert_cmpptr ((before = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+  conn = sd->conn_addr;
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_test_oom_arm (n++);
+    ret = r_test_rtc_setters[__i] (sd, trans, addr);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ret, ==, failed > 0 ? R_RTC_OOM : R_RTC_OK);
+    if (failed > 0) {
+      r_assert_cmpptr (sd->conn_addr, ==, conn);
+      r_assert_cmpptr ((after = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+      r_assert_cmpuint (r_buffer_get_size (after), ==, r_buffer_get_size (before));
+      r_assert_cmpint (r_buffer_cmp (after, 0, before, 0, r_buffer_get_size (before)), ==, 0);
+      r_buffer_unref (after);
+    }
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 1);
+
+  r_buffer_unref (before);
+  r_buffer_unref (buf);
+  r_socket_address_unref (addr);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
 /* The transport of the second one is let go of, as the first has the name. */
 RTEST (rrtcsessiondescription, sdp_parse_same_mid_twice, RTEST_FAST)
 {
