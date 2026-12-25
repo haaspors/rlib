@@ -73,7 +73,8 @@ r_pem_priv_key_label (const RCryptoKey * key)
 /* Build PKCS#8 PrivateKeyInfo for a DH key:
  *   SEQUENCE {
  *     INTEGER version,
- *     AlgorithmIdentifier { dhKeyAgreement, DHParameter { p, g } },
+ *     AlgorithmIdentifier { dhKeyAgreement, DHParameter { p, g } } or
+ *       { dhpublicnumber, DomainParameters { p, g, q } },
  *     OCTET STRING containing INTEGER x
  *   } */
 static ruint8 *
@@ -83,23 +84,28 @@ r_pem_encode_dh_priv_pkcs8 (const RCryptoKey * key, rsize * outsize)
   const ruint8 octet = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_PRIMITIVE, R_ASN1_ID_OCTET_STRING);
   RAsn1BinEncoder * enc;
   ruint8 * ret = NULL;
-  rmpint p, g, x;
+  rmpint p, g, q, x;
+  rboolean x942;
 
   if ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)) == NULL)
     return NULL;
 
   r_mpint_init (&p);
   r_mpint_init (&g);
+  r_mpint_init (&q);
   r_mpint_init_secure (&x);
+  x942 = r_dh_pub_key_get_q (key, &q);
   if (r_dh_pub_key_get_p (key, &p) && r_dh_pub_key_get_g (key, &g) &&
       r_dh_priv_key_get_x (key, &x) &&
       r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
       r_asn1_bin_encoder_add_integer_i32 (enc, 0) == R_ASN1_ENCODER_OK &&
       r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
-      r_asn1_bin_encoder_add_oid_rawsz (enc, R_RSA_OID_DH_KEY_AGREEMENT) == R_ASN1_ENCODER_OK &&
+      (x942 ? r_asn1_bin_encoder_add_oid_rawsz (enc, R_X9_42_OID_DH_PUBLIC_NUMBER) :
+       r_asn1_bin_encoder_add_oid_rawsz (enc, R_RSA_OID_DH_KEY_AGREEMENT)) == R_ASN1_ENCODER_OK &&
       r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
       r_asn1_bin_encoder_add_integer_mpint (enc, &p) == R_ASN1_ENCODER_OK &&
       r_asn1_bin_encoder_add_integer_mpint (enc, &g) == R_ASN1_ENCODER_OK &&
+      (!x942 || r_asn1_bin_encoder_add_integer_mpint (enc, &q) == R_ASN1_ENCODER_OK) &&
       r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK &&
       r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK &&
       r_asn1_bin_encoder_begin_constructed (enc, octet, 0) == R_ASN1_ENCODER_OK &&
@@ -110,6 +116,7 @@ r_pem_encode_dh_priv_pkcs8 (const RCryptoKey * key, rsize * outsize)
 
   r_mpint_clear (&p);
   r_mpint_clear (&g);
+  r_mpint_clear (&q);
   r_mpint_clear (&x);
   r_asn1_bin_encoder_unref (enc);
   return ret;

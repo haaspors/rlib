@@ -252,6 +252,9 @@ R_API rboolean r_asn1_oid_has_dot_prefix (const ruint32 * oid, rsize oidlen,
 #define R_X9CM_OID_DSA                          R_X9CM_OID"\x04\x01"
 #define R_X9CM_OID_DSA_WITH_SHA1                R_X9CM_OID"\x04\x03"
 
+/* dhpublicnumber */
+#define R_X9_42_OID_DH_PUBLIC_NUMBER            R_ANSI_X9_42_OID"\x02\x01"
+
 #define R_X500_OID_ID_AT                        R_ASN1_OID_ISOITU_DS"\x04"
 #define R_X509_OID_ID_CE                        R_ASN1_OID_ISOITU_DS"\x1d"
 #define R_X509_OID_ID_PKIX                      R_ASN1_OID_ISO_ID_ORG"\x06\x01\x05\x05\x07"

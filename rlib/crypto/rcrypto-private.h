@@ -105,9 +105,13 @@ R_API_HIDDEN void r_crypto_key_destroy (RCryptoKey * key);
  * Returns NULL unless x is in [1, q-1]. */
 R_API_HIDDEN RCryptoKey * r_dsa_priv_key_new_from_x (const rmpint * p,
     const rmpint * q, const rmpint * g, const rmpint * x);
-/* The same for DH. Returns NULL unless x is in [1, p-2], and y in [2, p-2]. */
+/* The same for DH. Returns NULL unless x is in [1, p-2], and y in [2, p-2].
+ * With the q of an X9.42 key, x has to be in [1, q-1]. */
 R_API_HIDDEN RCryptoKey * r_dh_priv_key_new_from_x (const rmpint * p,
-    const rmpint * g, const rmpint * x);
+    const rmpint * g, const rmpint * q, const rmpint * x);
+/* An X9.42 public key. Returns NULL unless q is in [2, p-1]. */
+R_API_HIDDEN RCryptoKey * r_dh_pub_key_new_with_q (const rmpint * p,
+    const rmpint * g, const rmpint * q, const rmpint * y);
 R_API_HIDDEN void r_crypto_cert_destroy (RCryptoCert * cert);
 
 /* Whether the crypto backend can do this. OpenSSL's configuration may leave
