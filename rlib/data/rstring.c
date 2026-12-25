@@ -111,11 +111,13 @@ static rboolean
 r_string_ensure_size (RString * str, rsize size)
 {
   if (size > str->size) {
-    str->size += (size - str->size) | R_STRING_ALLOC_MASK;
-    if ((str->cstr = r_realloc (str->cstr, str->size)) == NULL) {
-      str->len = str->size = 0;
+    rsize nsize = str->size + ((size - str->size) | R_STRING_ALLOC_MASK);
+    rchar * cstr;
+
+    if (R_UNLIKELY ((cstr = r_realloc (str->cstr, nsize)) == NULL))
       return FALSE;
-    }
+    str->cstr = cstr;
+    str->size = nsize;
   }
   return TRUE;
 }
