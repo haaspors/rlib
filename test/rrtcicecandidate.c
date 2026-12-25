@@ -220,3 +220,25 @@ RTEST (rrtcicecandidate, ipv6, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrtcicecandidate, new_from_sdp_whitespace, RTEST_FAST)
+{
+  RRtcIceCandidate * cand;
+  RSocketAddress * addr;
+  rchar * tmp;
+
+  /* The value ends where it is said to, whatever follows it in the buffer. */
+  r_assert_cmpptr ((cand = r_rtc_ice_candidate_new_from_sdp_attrib_value (
+          "foo 2 udp 100 127.0.0.1 1337 typ relay raddr 8.8.8.8 rport 65427", 62)), !=, NULL);
+  r_assert_cmpptr ((addr = r_rtc_ice_candidate_get_raddr (cand)), !=, NULL);
+  r_assert_cmpstr ((tmp = r_socket_address_to_str (addr)), ==, "8.8.8.8:654"); r_free (tmp);
+  r_socket_address_unref (addr);
+  r_rtc_ice_candidate_unref (cand);
+
+  /* The extension is read however many spaces are ahead of it. */
+  r_assert_cmpptr ((cand = r_rtc_ice_candidate_new_from_sdp_attrib_value (
+          R_STR_WITH_SIZE_ARGS ("foo 1 udp 100 127.0.0.1 1337 typ host  generation 0"))), !=, NULL);
+  r_assert_cmpuint (r_rtc_ice_candidate_ext_count (cand), ==, 1);
+  r_assert_cmpstr ((tmp = r_str_kv_dup_key (r_rtc_ice_candidate_get_ext (cand, 0))), ==, "generation"); r_free (tmp);
+  r_rtc_ice_candidate_unref (cand);
+}
+RTEST_END;

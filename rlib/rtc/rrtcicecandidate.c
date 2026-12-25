@@ -177,7 +177,7 @@ r_rtc_ice_candidate_new_from_sdp_attrib_value (const rchar * value, rssize size)
         if (r_str_kv_parse_multiple (&kv, rnext, RPOINTER_TO_SIZE (end - rnext),
             R_STR_WITH_SIZE_ARGS (" "), R_STR_WITH_SIZE_ARGS (" "), &rnext) == R_STR_PARSE_OK &&
             r_str_chunk_casecmp (&kv.key, R_STR_WITH_SIZE_ARGS ("rport")) == 0) {
-          ruint16 rport = r_str_to_uint16 (kv.val.str, NULL, 10, NULL);
+          ruint16 rport = r_str_to_uint16_size (kv.val.str, kv.val.size, NULL, 10, NULL);
           if ((ret->raddr = r_socket_address_ipv4_new_from_string (ip,
                   rport)) == NULL)
             ret->raddr = r_socket_address_ipv6_new_from_string (ip, rport);
@@ -187,10 +187,16 @@ r_rtc_ice_candidate_new_from_sdp_attrib_value (const rchar * value, rssize size)
       }
 
       /* Parse extensions */
-      while (r_str_kv_parse_multiple (&kv, next, RPOINTER_TO_SIZE (end - next),
-            R_STR_WITH_SIZE_ARGS (" "), R_STR_WITH_SIZE_ARGS (" "), &next) == R_STR_PARSE_OK) {
+      while (next < end) {
         RStrKV * extkv;
 
+        if (*next == ' ') {
+          next++;
+          continue;
+        }
+        if (r_str_kv_parse_multiple (&kv, next, RPOINTER_TO_SIZE (end - next),
+              R_STR_WITH_SIZE_ARGS (" "), R_STR_WITH_SIZE_ARGS (" "), &next) != R_STR_PARSE_OK)
+          break;
         if ((extkv = r_rtc_ice_ext_new (kv.key.str, kv.key.size,
                 kv.val.str, kv.val.size)) != NULL)
           r_ptr_array_add (&ret->extensions, extkv, r_free);
