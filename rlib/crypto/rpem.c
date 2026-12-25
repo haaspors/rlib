@@ -59,7 +59,7 @@
 /* Pick the PEM block label that matches what r_crypto_key_to_asn1 emits
  * for this key. RSA / DSA private exports are already in the
  * "<algo>PrivateKey" raw SEQUENCE shape the matching BEGIN labels expect;
- * DH gets wrapped in PKCS#8 below and lands under the generic label. */
+ * the rest is PKCS#8, which DH gets wrapped in below, under the generic label. */
 static const rchar *
 r_pem_priv_key_label (const RCryptoKey * key)
 {
@@ -69,7 +69,12 @@ r_pem_priv_key_label (const RCryptoKey * key)
   switch (r_crypto_key_get_algo (key)) {
     case R_CRYPTO_ALGO_RSA: return r_rsa_key_get_pss (key) != NULL ? R_PEM_PRIVKEY : R_PEM_RSAPRIVKEY;
     case R_CRYPTO_ALGO_DSA: return R_PEM_DSAPRIVKEY;
-    case R_CRYPTO_ALGO_DH:  return R_PEM_PRIVKEY;
+    case R_CRYPTO_ALGO_DH:
+    case R_CRYPTO_ALGO_ECDSA:
+    case R_CRYPTO_ALGO_ECDH:
+    case R_CRYPTO_ALGO_ED25519:
+    case R_CRYPTO_ALGO_ED448:
+                            return R_PEM_PRIVKEY;
     default:                return NULL;
   }
 }

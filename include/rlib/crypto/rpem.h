@@ -231,11 +231,11 @@ R_API rboolean r_pem_write_public_key (const RCryptoKey * key,
 /**
  * @brief Emit @p key as a private-key PEM block into a freshly allocated string.
  *
- * | Key                          | Label |
- * | ---------------------------- | ----- |
- * | RSA                          | <tt>RSA PRIVATE KEY</tt> |
- * | RSA for RSASSA-PSS alone, DH | <tt>PRIVATE KEY</tt> (PKCS#8) |
- * | DSA                          | <tt>DSA PRIVATE KEY</tt> |
+ * | Key                                                        | Label |
+ * | ---------------------------------------------------------- | ----- |
+ * | RSA                                                        | <tt>RSA PRIVATE KEY</tt> |
+ * | DSA                                                        | <tt>DSA PRIVATE KEY</tt> |
+ * | RSA for RSASSA-PSS alone, DH, ECDSA, ECDH, Ed25519, Ed448  | <tt>PRIVATE KEY</tt> (PKCS#8) |
  *
  * @return @c NULL for any other key, and for a public key.
  */
