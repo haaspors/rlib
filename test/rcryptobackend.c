@@ -3,6 +3,7 @@
 #include <rlib/rcrypto.h>
 
 #ifdef R_CRYPTO_BACKEND_OPENSSL
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #endif
 
@@ -127,6 +128,160 @@ RTEST (rcryptobackend, verify_with_refused_key, RTEST_FAST)
 RTEST_END;
 
 #ifdef R_CRYPTO_BACKEND_OPENSSL
+static rsize g__test_ossl_allocs, g__test_ossl_alloc_fails;
+
+static void *
+r_test_ossl_malloc (size_t size, const char * file, int line)
+{
+  (void) file;
+  (void) line;
+  return ++g__test_ossl_allocs == g__test_ossl_alloc_fails ? NULL : r_malloc (size);
+}
+
+/* Doesn't fail: OpenSSL 3.5 adds no error when a realloc () that isn't its own does. */
+static void *
+r_test_ossl_realloc (void * ptr, size_t size, const char * file, int line)
+{
+  (void) file;
+  (void) line;
+  return r_realloc (ptr, size);
+}
+
+static void
+r_test_ossl_free (void * ptr, const char * file, int line)
+{
+  (void) file;
+  (void) line;
+  r_free (ptr);
+}
+
+/* Agree on a secret, or sign and verify with those keys that can. */
+static RCryptoResult
+r_test_ossl_op (rsize op, RPrng * prng, const RCryptoKey * a, const RCryptoKey * b,
+    ruint8 * sig, rsize * sigsize)
+{
+  static const ruint8 hash[32] = { 1, 2, 3 };
+  ruint8 out[256];
+  rsize size = sizeof (out);
+
+  switch (op) {
+    case 0:
+      return r_xdh_compute_shared (a, b, out, &size);
+    case 1:
+      return r_ecdh_compute_shared (a, b, out, &size);
+    case 2:
+      return r_dh_compute_shared (a, b, out, &size);
+    case 3:
+      *sigsize = R_ED25519_SIG_SIZE;
+      return r_ed25519_sign (a, hash, sizeof (hash), sig, sigsize);
+    case 4:
+      return r_ed25519_verify (b, hash, sizeof (hash), sig, *sigsize);
+    case 5:
+    case 7:
+      *sigsize = 256;
+      return r_crypto_key_sign (a, prng, R_MSG_DIGEST_TYPE_SHA256, hash, sizeof (hash), sig, sigsize);
+    default:
+      return r_crypto_key_verify (a, R_MSG_DIGEST_TYPE_SHA256, hash, sizeof (hash), sig, *sigsize);
+  }
+}
+
+/* Running out of memory is neither the peer's fault nor a bad signature. */
+RTEST (rcryptobackend, allocation_fails, RTEST_FAST)
+{
+  static const ruint8 d[] = { 42 };
+  RCryptoKey * keys[9][2] = { { NULL } };
+  RPrng * prng;
+  REcurve curve;
+  const ruint8 * u;
+  ruint8 sig[256], ecp[65], in[128] = { 0, 1 }, out[128];
+  rmpint m, e, x;
+  rsize i, n, size, sigsize;
+  rboolean used;
+  RCryptoResult ret;
+
+  /* Only possible before the first allocation, so not when tests share a process. */
+  if (CRYPTO_set_mem_functions (r_test_ossl_malloc, r_test_ossl_realloc, r_test_ossl_free) != 1)
+    return;
+
+  r_assert_cmpptr ((keys[0][0] = r_xdh_priv_key_new_gen (R_ECURVE_ID_X25519, NULL)), !=, NULL);
+  r_assert (r_xdh_key_get_pub_u (keys[0][0], &u, &n));
+  r_assert_cmpptr ((keys[0][1] = r_xdh_pub_key_new (R_ECURVE_ID_X25519, u, n)), !=, NULL);
+  r_assert_cmpptr ((keys[1][0] = r_ecdh_priv_key_new_gen (R_ECURVE_ID_SECP256R1, NULL)), !=, NULL);
+  r_assert (r_ecurve_init (&curve, R_ECURVE_ID_SECP256R1));
+  n = sizeof (ecp);
+  r_assert (r_ecurve_point_to_uncompressed (&curve.G, &curve, ecp, &n));
+  r_ecurve_clear (&curve);
+  r_assert_cmpptr ((keys[1][1] = r_ecdh_pub_key_new (R_ECURVE_ID_SECP256R1, ecp, n)), !=, NULL);
+  r_assert_cmpptr ((keys[2][0] = r_dh_priv_key_new_gen_named (R_DH_GROUP_FFDHE_2048, NULL)), !=, NULL);
+  keys[2][1] = r_crypto_key_ref (keys[2][0]);
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((keys[3][0] = r_ed25519_priv_key_new_gen (prng)), !=, NULL);
+  r_assert (r_ed25519_key_get_pub (keys[3][0], &u, &n));
+  r_assert_cmpptr ((keys[3][1] = r_ed25519_pub_key_new (u, n)), !=, NULL);
+  r_assert_cmpptr ((keys[5][0] = r_ecdsa_priv_key_new (R_ECURVE_ID_SECP256R1, NULL, 0, d, sizeof (d))), !=, NULL);
+  r_assert_cmpptr ((keys[7][0] = r_rsa_priv_key_new_gen (1024, 0x10001, prng)), !=, NULL);
+  keys[4][0] = r_crypto_key_ref (keys[3][0]);
+  keys[4][1] = r_crypto_key_ref (keys[3][1]);
+  keys[6][0] = r_crypto_key_ref (keys[5][0]);
+  keys[8][0] = r_crypto_key_ref (keys[7][0]);
+
+  for (i = 0; i < R_N_ELEMENTS (keys); i++) {
+    /* What is allocated only once is there after this. */
+    r_assert_cmpint (r_test_ossl_op (i, prng, keys[i][0], keys[i][1], sig, &sigsize), ==, R_CRYPTO_OK);
+
+    for (n = 1; ; n++) {
+      g__test_ossl_allocs = 0;
+      g__test_ossl_alloc_fails = n;
+      ret = r_test_ossl_op (i, prng, keys[i][0], keys[i][1], sig, &sigsize);
+      g__test_ossl_alloc_fails = 0;
+      if (g__test_ossl_allocs < n)
+        break;
+      if (ret != R_CRYPTO_OK)
+        r_assert_cmpint (ret, ==, R_CRYPTO_ERROR);
+    }
+    r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    r_assert_cmpuint (n, >, 1);
+  }
+
+  /* Making a key tries the private exponent. If that can't be done there is no telling that the
+   * key is good, so it isn't used. */
+  r_mpint_init (&m);
+  r_mpint_init (&e);
+  r_mpint_init (&x);
+  r_assert (r_rsa_pub_key_get_n (keys[7][0], &m) && r_rsa_pub_key_get_e (keys[7][0], &e) &&
+      r_rsa_priv_key_get_d (keys[7][0], &x));
+  r_mpint_add_i32 (&x, &x, 2);
+  for (n = 1, used = FALSE; !used; n++) {
+    RCryptoKey * key;
+
+    g__test_ossl_allocs = 0;
+    g__test_ossl_alloc_fails = n;
+    key = r_rsa_priv_key_new (&m, &e, &x);
+    g__test_ossl_alloc_fails = 0;
+    used = g__test_ossl_allocs < n;
+    r_assert_cmpptr (key, !=, NULL);
+    size = sizeof (out);
+    /* Some allocations can be done without. */
+    if ((ret = r_rsa_raw_decrypt (key, in, sizeof (in), out, &size)) != R_CRYPTO_DECRYPT_FAILED) {
+      r_assert_cmpint (ret, ==, R_CRYPTO_NOT_AVAILABLE);
+      r_assert (!used);
+    }
+    r_crypto_key_unref (key);
+  }
+  r_mpint_clear (&m);
+  r_mpint_clear (&e);
+  r_mpint_clear (&x);
+
+  for (i = 0; i < R_N_ELEMENTS (keys); i++) {
+    r_crypto_key_unref (keys[i][0]);
+    if (keys[i][1] != NULL)
+      r_crypto_key_unref (keys[i][1]);
+  }
+  r_prng_unref (prng);
+  r_assert_cmpuint (ERR_peek_error (), ==, 0);
+}
+RTEST_END;
+
 /* Failures that are an expected outcome must not leave errors on the
  * calling thread's OpenSSL error queue. */
 RTEST (rcryptobackend, error_queue, RTEST_FAST)

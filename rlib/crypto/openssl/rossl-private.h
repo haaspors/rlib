@@ -35,6 +35,10 @@
  * Digest updates fail only on misuse and stay unbracketed. */
 #define r_ossl_err_discard()  r_ossl_err_discard_from (R_STRFUNC)
 R_API_HIDDEN void r_ossl_err_discard_from (const rchar * func);
+/* The same for an operation with a result: gives ret, but R_CRYPTO_ERROR for a
+ * failure that was a failed allocation, and nothing about the input. */
+#define r_ossl_err_result(ret)  r_ossl_err_result_from (R_STRFUNC, ret)
+R_API_HIDDEN RCryptoResult r_ossl_err_result_from (const rchar * func, RCryptoResult ret);
 
 /* Key values come from parsed keys, so they may be large: the byte buffers
  * live on the heap, not the stack. Negative values have no meaning here. */
