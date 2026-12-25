@@ -11464,6 +11464,40 @@ RTEST_LOOP_F (rtlsclient, tls13_early_data_version, RTEST_FAST, 0, R_N_ELEMENTS 
 }
 RTEST_END;
 
+/* A server that doesn't take the ticket has no keys for the early data (RFC 8446 4.2.10). */
+RTEST_LOOP_F (rtlsclient, tls13_client_early_data_without_ticket, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions))
+{
+  static const ruint8 early[] = { '0', 'r', 't', 't' }, ee[] = { 0x00, 0x2a, 0x00, 0x00 };
+  RTLSVersion version = r_test_tls13_versions[__i];
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+  RTestTls13Peer peer;
+  RBuffer * ch, * buf;
+
+  fixture->early_data_size = 0x4000;
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  session = r_test_tls13_session (fixture, version, keys);
+  r_assert_cmpint (r_tls_client_set_session (fixture->client, session), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (early, sizeof (early))), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_early_data (fixture->client, buf), ==, R_TLS_ERROR_OK);
+  r_buffer_unref (buf);
+
+  ch = r_test_tls13_peer_start (fixture, &peer, version);
+  r_assert (!r_queue_is_empty (&fixture->cli_out));     /* the early data */
+  peer.ee = ee;
+  peer.eesize = sizeof (ee);
+  r_test_tls13_peer_answer (fixture, &peer, ch);
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+  r_assert (!r_tls_client_get_early_data_accepted (fixture->client));
+
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
 static const struct { const rchar * first, * second; } r_test_tls13_early_alpn[] = {
   { NULL, NULL }, { "h2", "h2" }, { "h2", "http/1.1" }, { "h2", NULL }, { NULL, "h2" },
 };
