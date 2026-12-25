@@ -259,6 +259,37 @@ RTEST (red25519, verify_rejects_malleable_S, RTEST_FAST)
 }
 RTEST_END;
 
+/* RFC 8032 5.1.3: what is and isn't a point on the curve */
+static const struct {
+  const rchar * pub;
+  rboolean ok;
+} ed25519_point_test_data[] = {
+  { "0300000000000000000000000000000000000000000000000000000000000000", TRUE }, /* y = 3 */
+  { "0300000000000000000000000000000000000000000000000000000000000080", TRUE }, /* y = 3, the other x */
+  { "0200000000000000000000000000000000000000000000000000000000000000", FALSE }, /* y = 2 is not on the curve */
+  { "0200000000000000000000000000000000000000000000000000000000000080", FALSE },
+  { "0100000000000000000000000000000000000000000000000000000000000000", TRUE }, /* y = 1, so x = 0 */
+  { "0100000000000000000000000000000000000000000000000000000000000080", FALSE }, /* x = 0 has no sign */
+  { "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", TRUE }, /* y = -1, so x = 0 */
+  { "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", FALSE },
+  { "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", FALSE }, /* y isn't below p */
+  { "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", FALSE },
+  { "f0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", FALSE },
+};
+
+RTEST_LOOP (red25519, pub_key_is_a_point, RTEST_FAST, 0, R_N_ELEMENTS (ed25519_point_test_data))
+{
+  RCryptoKey * key;
+  ruint8 pub[32];
+
+  r_assert_cmpuint (r_str_hex_to_binary (ed25519_point_test_data[__i].pub, pub, sizeof (pub)), ==, sizeof (pub));
+  key = r_ed25519_pub_key_new (pub, sizeof (pub));
+  r_assert_cmpuint (key != NULL, ==, ed25519_point_test_data[__i].ok);
+  if (key != NULL)
+    r_crypto_key_unref (key);
+}
+RTEST_END;
+
 RTEST (red25519, ctor_rejects_bad_inputs, RTEST_FAST)
 {
   ruint8 bad[32] = { 0 };
