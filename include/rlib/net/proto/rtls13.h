@@ -199,6 +199,13 @@ R_API rboolean r_tls13_record_unprotect (const RCryptoCipher * cipher,
 /** @brief Maximum DTLS 1.3 sequence-number length on the wire, in bytes. */
 #define R_DTLS13_SN_MAX           2
 
+/** @brief Records that a key protects at most, 2^24.5 as for AES-GCM (RFC 8446, section 5.5). */
+#define R_TLS13_KEY_RECORDS_MAX   RUINT64_CONSTANT (23726566)
+/** @brief Records that may fail to authenticate with a key of DTLS 1.3 (RFC 9147, section 4.5.3). */
+#define R_TLS13_KEY_FAILURES_MAX  (RUINT64_CONSTANT (1) << 36)
+/** @brief Lowest that either can be set to, as a KeyUpdate takes records of its own. */
+#define R_TLS13_KEY_LIMIT_LOWEST  16
+
 /** @name DTLS 1.3 epochs (RFC 9147, section 6.1)
  *  The epoch identifies the keys a record is protected under; each maps to one
  *  traffic secret of the 1.3 key schedule.
@@ -328,9 +335,10 @@ typedef struct {
   rsize sn_keylen;                    /**< @brief @ref sn_key length; 0 marks the non-DTLS path. */
   ruint64 replay_max;                 /**< @brief Highest accepted record seq (anti-replay). */
   ruint64 replay_bitmap;              /**< @brief Sliding-window bitmap; bit i = replay_max - i seen. */
+  ruint64 failed;                     /**< @brief Records that failed to authenticate (DTLS 1.3). */
 } RTLS13RecordKeys;
 /** @brief Static initialiser for an empty @ref RTLS13RecordKeys. */
-#define R_TLS13_RECORD_KEYS_INIT    { NULL, { 0, }, 0, 0, 0, { 0, }, 0, 0, 0 }
+#define R_TLS13_RECORD_KEYS_INIT    { NULL, { 0, }, 0, 0, 0, { 0, }, 0, 0, 0, 0 }
 
 /**
  * @brief Fold a handshake message into the 1.3 transcript (RFC 9147, 5.2).

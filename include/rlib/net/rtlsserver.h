@@ -132,8 +132,8 @@ typedef void (*RTLSClosedCb) (rpointer ctx, rpointer session);
  * Fired during the handshake once the ClientHello has been parsed, with the
  * @c server_name (SNI) host the client requested (@c NULL if it sent none).
  * @p session is the @ref RTLSServer; the callback may call
- * @ref r_tls_server_set_cert, @ref r_tls_server_set_client_cert_mode and
- * @ref r_tls_server_set_min_rsa_bits on it to configure this connection for the
+ * @ref r_tls_server_set_cert, @ref r_tls_server_set_client_cert_mode,
+ * @ref r_tls_server_set_min_rsa_bits and @ref r_tls_server_set_key_limits on it to configure this connection for the
  * named host. Return @ref R_TLS_ERROR_OK to
  * proceed, or an error to abort the handshake. May be @c NULL.
  *
@@ -472,6 +472,37 @@ R_API RTLSError r_tls_server_set_ocsp_response (RTLSServer * server,
  */
 R_API RTLSError r_tls_server_set_sct_list (RTLSServer * server,
     const ruint8 * der, rsize len);
+/**
+ * @brief Set how much a key of TLS 1.3 or DTLS 1.3 is used at most.
+ *
+ * What a cipher promises holds only for so many records (RFC 8446, section 5.5, and
+ * RFC 9147, section 4.5.3). Halfway to either limit the session gets new keys on its own,
+ * as with @ref r_tls_server_key_update. The limits themselves only matter if the peer
+ * doesn't go along with that, and the defaults are the highest there are.
+ *
+ * | Limit       | Default                       | Halfway                        | At the limit |
+ * | ----------- | ----------------------------- | ------------------------------ | ------------ |
+ * | @p records  | @ref R_TLS13_KEY_RECORDS_MAX  | We send a @c KeyUpdate.        | @ref r_tls_server_send_appdata refuses, until the peer has acknowledged the @c KeyUpdate. Only for DTLS, as TLS has the new key at once. |
+ * | @p failures | @ref R_TLS13_KEY_FAILURES_MAX | We also ask the peer for one.  | One more ends the session with a @c bad_record_mac alert. Only for DTLS, as TLS ends it with the first. |
+ *
+ * Anyone who can send to a DTLS session can make records fail to authenticate, so with few
+ * @p failures they can also end it. With few @p records there are many KeyUpdates, and some
+ * peers end a session that has more than a few in a second. Before 1.3 there is no way to get
+ * new keys, and neither limit applies.
+ *
+ * In DTLS one call of @ref r_tls_server_send_appdata uses the same key for all of its data, so
+ * what takes as many records as the limit is always refused: the @c KeyUpdate is one too.
+ *
+ * @param server   The server. Must be called before the handshake starts, or in an
+ *                 @ref RTLSServerNameCb.
+ * @param records  Records that we protect with a key, from @ref R_TLS13_KEY_LIMIT_LOWEST
+ *                 to @ref R_TLS13_KEY_RECORDS_MAX.
+ * @param failures Records from the peer that fail to authenticate with a key, from
+ *                 @ref R_TLS13_KEY_LIMIT_LOWEST to @ref R_TLS13_KEY_FAILURES_MAX.
+ * @return @c R_TLS_ERROR_OK, @c R_TLS_ERROR_INVAL, or @c R_TLS_ERROR_WRONG_STATE.
+ */
+R_API RTLSError r_tls_server_set_key_limits (RTLSServer * server,
+    ruint64 records, ruint64 failures);
 /** @brief Override the server-random (testing / determinism). */
 R_API RTLSError r_tls_server_set_random (RTLSServer * server,
     const ruint8 servrandom[R_TLS_HELLO_RANDOM_BYTES]);
@@ -498,6 +529,10 @@ R_API rboolean r_tls_server_incoming_data (RTLSServer * server, RBuffer * buffer
  *
  * The data goes out in as many records as it takes, so there is no limit to the
  * size of @p buffer. For DTLS each of them is a datagram.
+ *
+ * @return @c FALSE if the session isn't established or is closed, or the data couldn't be
+ *  encrypted. DTLS 1.3 also refuses data once the key has been used as much as it can be,
+ *  see @ref r_tls_server_set_key_limits.
  */
 R_API rboolean r_tls_server_send_appdata (RTLSServer * server, RBuffer * buffer);
 /**
@@ -511,6 +546,9 @@ R_API rboolean r_tls_server_send_appdata (RTLSServer * server, RBuffer * buffer)
  * Over DTLS the @c KeyUpdate is sent again until the peer has acknowledged it, and
  * only then is the new key used. There can be only one at a time (RFC 9147,
  * section 8).
+ *
+ * The session also does this on its own before a key has been used too much, see
+ * @ref r_tls_server_set_key_limits.
  *
  * @param server              An established TLS 1.3 server.
  * @param request_peer_update Ask the peer to rekey its sending direction.

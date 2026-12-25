@@ -290,6 +290,36 @@ R_API RTLSError r_tls_client_set_version_range (RTLSClient * client,
  */
 R_API RTLSError r_tls_client_set_min_rsa_bits (RTLSClient * client,
     ruint bits);
+/**
+ * @brief Set how much a key of TLS 1.3 or DTLS 1.3 is used at most.
+ *
+ * What a cipher promises holds only for so many records (RFC 8446, section 5.5, and
+ * RFC 9147, section 4.5.3). Halfway to either limit the session gets new keys on its own,
+ * as with @ref r_tls_client_key_update. The limits themselves only matter if the peer
+ * doesn't go along with that, and the defaults are the highest there are.
+ *
+ * | Limit       | Default                       | Halfway                        | At the limit |
+ * | ----------- | ----------------------------- | ------------------------------ | ------------ |
+ * | @p records  | @ref R_TLS13_KEY_RECORDS_MAX  | We send a @c KeyUpdate.        | @ref r_tls_client_send_appdata refuses, until the peer has acknowledged the @c KeyUpdate. Only for DTLS, as TLS has the new key at once. |
+ * | @p failures | @ref R_TLS13_KEY_FAILURES_MAX | We also ask the peer for one.  | One more ends the session with a @c bad_record_mac alert. Only for DTLS, as TLS ends it with the first. |
+ *
+ * Anyone who can send to a DTLS session can make records fail to authenticate, so with few
+ * @p failures they can also end it. With few @p records there are many KeyUpdates, and some
+ * peers end a session that has more than a few in a second. Before 1.3 there is no way to get
+ * new keys, and neither limit applies.
+ *
+ * In DTLS one call of @ref r_tls_client_send_appdata uses the same key for all of its data, so
+ * what takes as many records as the limit is always refused: the @c KeyUpdate is one too.
+ *
+ * @param client   The client. Must be called before @ref r_tls_client_start.
+ * @param records  Records that we protect with a key, from @ref R_TLS13_KEY_LIMIT_LOWEST
+ *                 to @ref R_TLS13_KEY_RECORDS_MAX.
+ * @param failures Records from the peer that fail to authenticate with a key, from
+ *                 @ref R_TLS13_KEY_LIMIT_LOWEST to @ref R_TLS13_KEY_FAILURES_MAX.
+ * @return @c R_TLS_ERROR_OK, @c R_TLS_ERROR_INVAL, or @c R_TLS_ERROR_WRONG_STATE.
+ */
+R_API RTLSError r_tls_client_set_key_limits (RTLSClient * client,
+    ruint64 records, ruint64 failures);
 /** @brief Override the client-random (testing / determinism). */
 R_API RTLSError r_tls_client_set_random (RTLSClient * client,
     const ruint8 clirandom[R_TLS_HELLO_RANDOM_BYTES]);
@@ -331,7 +361,8 @@ R_API RTLSClientSession * r_tls_client_get_session (const RTLSClient * client);
  * the session does not permit it, or @p buffer exceeds the ticket's
  * @c max_early_data_size), the client transparently resends @p buffer as
  * ordinary application data once the handshake completes, so the payload is
- * delivered either way. Must be called before @ref r_tls_client_start; the
+ * delivered either way, unless @ref r_tls_client_set_key_limits is so low for DTLS that it
+ * can't take @p buffer at all. Must be called before @ref r_tls_client_start; the
  * client takes a reference on @p buffer. Pass @c NULL to clear.
  *
  * @warning 0-RTT data is not forward secret and may be replayed; only use it for
@@ -386,6 +417,10 @@ R_API rboolean r_tls_client_incoming_data (RTLSClient * client, RBuffer * buffer
  *
  * The data goes out in as many records as it takes, so there is no limit to the
  * size of @p buffer. For DTLS each of them is a datagram.
+ *
+ * @return @c FALSE if the session isn't established or is closed, or the data couldn't be
+ *  encrypted. DTLS 1.3 also refuses data once the key has been used as much as it can be,
+ *  see @ref r_tls_client_set_key_limits.
  */
 R_API rboolean r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer);
 /**
@@ -399,6 +434,9 @@ R_API rboolean r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer)
  * Over DTLS the @c KeyUpdate is sent again until the peer has acknowledged it, and
  * only then is the new key used. There can be only one at a time (RFC 9147,
  * section 8).
+ *
+ * The session also does this on its own before a key has been used too much, see
+ * @ref r_tls_client_set_key_limits.
  *
  * @param client              An established TLS 1.3 client.
  * @param request_peer_update Ask the peer to rekey its sending direction.

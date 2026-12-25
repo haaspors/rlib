@@ -174,6 +174,8 @@ struct RTLSServer {
   RTLS13RecordKeys rk_write_prev;       /* previous write epoch, to send a flight again */
   rboolean ku_pending;                  /* DTLS, our KeyUpdate isn't acknowledged yet */
   rboolean ku_due;                      /* the peer has asked for one in the meantime */
+  rboolean ku_asked;                    /* the peer has been asked for new keys in place of rk_read */
+  ruint64 key_records, key_failures;    /* how much a key is used at most */
   const RCryptoCipherInfo * cs13_cipher;/* AEAD for the 1.3 suite */
   RTLSCipherSuite cs13_suite;           /* 0x1301 / 0x1302 / 0x1303 */
   RMsgDigestType cs13_hash;             /* SHA-256 / SHA-384 */
@@ -342,6 +344,8 @@ r_tls_server_new (const RTLSCallbacks * cb, rpointer userdata, RDestroyNotify no
     ret->min_version = R_TLS_VERSION_TLS_1_2;
     ret->max_version = R_TLS_VERSION_TLS_1_3;
     ret->min_rsa_bits = R_TLS_MIN_RSA_BITS_DEFAULT;
+    ret->key_records = R_TLS13_KEY_RECORDS_MAX;
+    ret->key_failures = R_TLS13_KEY_FAILURES_MAX;
     ret->dtls_srtp_profile = R_SRTP_CS_NONE;
   }
 
@@ -439,6 +443,20 @@ r_tls_server_set_min_rsa_bits (RTLSServer * server, ruint bits)
   if (R_UNLIKELY (bits < R_TLS_MIN_RSA_BITS_LOWEST)) return R_TLS_ERROR_INVAL;
 
   server->min_rsa_bits = bits;
+  return R_TLS_ERROR_OK;
+}
+
+RTLSError
+r_tls_server_set_key_limits (RTLSServer * server, ruint64 records, ruint64 failures)
+{
+  if (R_UNLIKELY (server == NULL)) return R_TLS_ERROR_INVAL;
+  if (R_UNLIKELY (server->state > R_TLS_SERVER_HELLO)) return R_TLS_ERROR_WRONG_STATE;
+  if (R_UNLIKELY (records < R_TLS13_KEY_LIMIT_LOWEST || records > R_TLS13_KEY_RECORDS_MAX ||
+        failures < R_TLS13_KEY_LIMIT_LOWEST || failures > R_TLS13_KEY_FAILURES_MAX))
+    return R_TLS_ERROR_INVAL;
+
+  server->key_records = records;
+  server->key_failures = failures;
   return R_TLS_ERROR_OK;
 }
 
@@ -2624,7 +2642,7 @@ r_tls_server_protect_record13_with (RTLSServer * server, RTLS13RecordKeys * keys
     if (ok) {
       r_buffer_set_size (rec, reclen);
       if (r_queue_push (&server->qsend, rec) != NULL) {
-keys->seq++;
+        keys->seq++;
         rec = NULL;   /* queue owns it now */
         ret = R_TLS_ERROR_OK;
       } else {
@@ -2768,6 +2786,8 @@ r_tls_server_install_keys13 (RTLSServer * server, RTLS13RecordKeys * rk,
     r_crypto_cipher_unref (rk->cipher);
     rk->cipher = NULL;
   }
+  if (rk == &server->rk_read)
+    server->ku_asked = FALSE;
   /* DTLS 1.3 keys additionally carry the epoch and a sequence-number key. */
   if (server->dtls13)
     return r_dtls13_traffic_keys (server->cs13_hash, secret, server->cs13_cipher,
@@ -3164,7 +3184,7 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
    * key and any per-host cipher preference (the preferred_cipher_suites callback,
    * which sees the SNI from here on) drive suite selection. state is still
    * R_TLS_SERVER_HELLO, so the callback may call r_tls_server_set_cert /
-   * _set_client_cert_mode / _set_min_rsa_bits. A callback error aborts the handshake. */
+   * _set_client_cert_mode / _set_min_rsa_bits / _set_key_limits. A callback error aborts the handshake. */
   r_tls_server_parse_sni (server);
   if (server->server_name_cb != NULL) {
     RTLSError snierr = server->server_name_cb (server->userdata, server->sni, server);
@@ -4334,6 +4354,35 @@ r_tls_server_finish_key_update13 (RTLSServer * server)
   }
 }
 
+/* Get new keys in place of those that have been used half as much as they can be, with @n
+ * records about to go out (RFC 8446 5.5, RFC 9147 4.5.3). FALSE if our own can't take them:
+ * in DTLS the new ones aren't there until the peer has acknowledged the KeyUpdate. */
+static rboolean
+r_tls_server_renew_keys13 (RTLSServer * server, rsize n)
+{
+  rboolean ask = !server->ku_asked && server->rk_read.failed >= server->key_failures / 2;
+
+  if ((ask || server->rk_write.seq + n > server->key_records / 2) &&
+      r_tls_server_send_key_update13 (server, ask) == R_TLS_ERROR_OK && ask)
+    server->ku_asked = TRUE;
+  return server->rk_write.seq + n <= server->key_records;
+}
+
+/* Count a record that isn't from the peer, or was changed on the way. Every one is an
+ * attempt to forge one, so there is an end to those with the same key (RFC 9147 4.5.3). */
+static void
+r_tls_server_count_failure13 (RTLSServer * server, RTLS13RecordKeys * rk)
+{
+  if (++rk->failed <= server->key_failures)
+    return;
+  if (rk == &server->rk_read) {
+    r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
+  } else {
+    r_crypto_cipher_unref (rk->cipher);
+    rk->cipher = NULL;
+  }
+}
+
 /* Drop what the peer has got from the flight, and send again what it lacks. */
 static void
 r_tls_server_recv_ack13 (RTLSServer * server, const RTLSParser * parser)
@@ -5092,6 +5141,8 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
           /* DTLS silently discards records that fail to deprotect (RFC 9147 4.5.2);
            * a corrupted or injected datagram must not affect the connection. */
           R_LOG_TRACE ("DTLS 1.3 record unprotect returned: %d (dropped)", err);
+          if (err == R_TLS_ERROR_INVALID_MAC)
+            r_tls_server_count_failure13 (server, rk);
           err = R_TLS_ERROR_OK;
           continue;
         }
@@ -5316,6 +5367,8 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
       server->inbuf = NULL;
     }
   }
+  if (server->tls13 && server->state == R_TLS_SERVER_APPDATA)
+    r_tls_server_renew_keys13 (server, 1);
   r_tls_server_send_out (server);
   r_tls_server_replay_deferred (server, oldstate);
 
@@ -5372,31 +5425,32 @@ r_tls_server_send_appdata (RTLSServer * server, RBuffer * buffer)
 {
   RMemMapInfo in = R_MEM_MAP_INFO_INIT;
   RTLSError ret;
+  rsize max, off = 0;
 
   if (R_UNLIKELY (server == NULL || buffer == NULL)) return FALSE;
   /* Application data may only flow once the handshake has finished. */
   if (R_UNLIKELY (server->state != R_TLS_SERVER_APPDATA || server->self_closed)) return FALSE;
   if (R_UNLIKELY (!r_buffer_map (buffer, &in, R_MEM_MAP_READ))) return FALSE;
 
-  if (server->tls13) {
-    ret = r_tls_server_protect_record13 (server,
-        R_TLS_CONTENT_TYPE_APPLICATION_DATA, in.data, in.size);
-  } else {
-    rsize off = 0;
+  max = r_tls_server_record_max (server);
+  do {
+    rsize chunk = MIN (in.size - off, max);
 
-    do {
-      rsize chunk = MIN (in.size - off, r_tls_server_record_max (server));
+    if (!server->tls13)
       ret = r_tls_server_send_appdata_one (server, in.data + off, chunk);
-      off += chunk;
-    } while (ret == R_TLS_ERROR_OK && off < in.size);
-  }
+    /* DTLS gets no new keys on the way, so these have to do for all that is left. */
+    else if (r_tls_server_renew_keys13 (server, server->dtls13 ? (in.size - off - chunk + max - 1) / max + 1 : 1))
+      ret = r_tls_server_protect_record13_one (server, R_TLS_CONTENT_TYPE_APPLICATION_DATA,
+          in.data + off, chunk);
+    else
+      ret = R_TLS_ERROR_WRONG_STATE;
+    off += chunk;
+  } while (ret == R_TLS_ERROR_OK && off < in.size);
   r_buffer_unmap (buffer, &in);
 
-  if (ret != R_TLS_ERROR_OK)
-    return FALSE;
-
+  /* There can be a KeyUpdate to send even if the data has to wait for it. */
   r_tls_server_send_out (server);
-  return TRUE;
+  return ret == R_TLS_ERROR_OK;
 }
 
 rboolean
