@@ -122,11 +122,19 @@ R_API rsize r_buffer_get_offset (const RBuffer * buffer);
  *  @{ */
 /** @brief Number of @c RMem segments in @p buffer. */
 R_API ruint r_buffer_mem_count (const RBuffer * buffer);
-/** @brief Insert @p mem at segment position @p idx. */
+/**
+ * @brief Insert @p mem at segment position @p idx.
+ *
+ * A buffer holds a limited number of segments. When there is no room for more,
+ * some of those next to @p idx are copied into one. The larger ones are left as
+ * they are, so N bytes can be added in small parts by copying N log N.
+ *
+ * @return @c FALSE, with @p buffer unchanged, when out of memory.
+ */
 R_API rboolean r_buffer_mem_insert (RBuffer * buffer, RMem * mem, ruint idx);
-/** @brief Prepend @p mem as the new first segment. */
+/** @brief Prepend @p mem as the new first segment; see @ref r_buffer_mem_insert. */
 R_API rboolean r_buffer_mem_prepend (RBuffer * buffer, RMem * mem);
-/** @brief Append @p mem as the new last segment. */
+/** @brief Append @p mem as the new last segment; see @ref r_buffer_mem_insert. */
 R_API rboolean r_buffer_mem_append (RBuffer * buffer, RMem * mem);
 /**
  * @brief Replace @p mem_count segments starting at @p idx with @p mem.
@@ -171,8 +179,8 @@ R_API rboolean r_buffer_append_view (RBuffer * buffer, RBuffer * from,
  * @brief Merge a @c NULL-terminated list of buffers; takes ownership
  * of every input.
  *
- * The segments are moved without copying, or copied into one when there are
- * too many of them.
+ * The segments are moved without copying, or some of them copied into one when
+ * there are too many.
  *
  * @return The merged buffer, or @c NULL when out of memory. The inputs are
  *         released in that case too.

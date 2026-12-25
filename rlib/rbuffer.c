@@ -22,6 +22,7 @@
 #include <rlib/rmem.h>
 
 #define R_BUFFER_MAX_MEM    32
+#define R_BUFFER_MIN_MERGE  (R_BUFFER_MAX_MEM / 4)
 
 struct RBuffer {
   RRef ref;
@@ -258,43 +259,68 @@ r_buffer_mem_count (const RBuffer * buffer)
   return buffer->mem_count;
 }
 
+/* How many of @count segments to leave as they are when there are too many, from the
+ * end that nothing is added at: each that is larger than all those after it. Then
+ * bytes are only copied into a segment at least twice as large as the one they were
+ * in, so that adding over and over doesn't take quadratic time. */
+static ruint
+r_buffer_mem_keep_count (RMem * const * mem, ruint count, rboolean at_end)
+{
+  const ruint most = MIN (count, R_BUFFER_MAX_MEM) - R_BUFFER_MIN_MERGE;
+  rsize size = 0;
+  ruint i;
+
+  for (i = 0; i < count; i++)
+    size += mem[i]->size;
+  for (i = 0; i < most; i++) {
+    const rsize cur = mem[at_end ? i : count - 1 - i]->size;
+
+    if (cur <= size - cur)
+      break;
+    size -= cur;
+  }
+
+  return i;
+}
+
+/* Merge segments on the side of @idx that has more of them, if there is no slot left.
+ * @idx is moved along. */
+static rboolean
+r_buffer_mem_make_room (RBuffer * buffer, ruint * idx)
+{
+  RMem * merged;
+  ruint first, count;
+  rboolean before, ret;
+
+  if (R_LIKELY (buffer->mem_count < R_BUFFER_MAX_MEM))
+    return TRUE;
+
+  if ((before = *idx > buffer->mem_count - *idx)) {
+    first = r_buffer_mem_keep_count (buffer->mem, *idx, TRUE);
+    count = *idx - first;
+  } else {
+    first = *idx;
+    count = buffer->mem_count - first;
+    count -= r_buffer_mem_keep_count (&buffer->mem[first], count, FALSE);
+  }
+
+  if ((merged = r_mem_merge_array (NULL, &buffer->mem[first], count)) == NULL)
+    return FALSE;
+  if ((ret = r_buffer_mem_replace_range (buffer, first, (int)count, merged)) && before)
+    *idx = first + 1;
+  r_mem_unref (merged);
+  return ret;
+}
+
 rboolean
 r_buffer_mem_insert (RBuffer * buffer, RMem * mem, ruint idx)
 {
   if (R_UNLIKELY (buffer == NULL)) return FALSE;
   if (R_UNLIKELY (mem == NULL)) return FALSE;
 
-  if (idx >= buffer->mem_count)
-    return r_buffer_mem_append (buffer, mem);
-
-  if (R_UNLIKELY (buffer->mem_count >= R_BUFFER_MAX_MEM)) {
-    /* Collapse the larger run on one side of idx into a single mem so
-     * the bytes around the insertion point keep their order and a batch
-     * of slots is freed for subsequent inserts. */
-    RMem * merged;
-    ruint i;
-    ruint prefix = idx;
-    ruint suffix = buffer->mem_count - idx;
-
-    if (prefix > suffix) {
-      if ((merged = r_mem_merge_array (NULL, &buffer->mem[0], prefix)) == NULL)
-        return FALSE;
-      for (i = 0; i < prefix; i++)
-        r_mem_unref (buffer->mem[i]);
-      buffer->mem[0] = merged;
-      r_memmove (&buffer->mem[1], &buffer->mem[prefix],
-          sizeof (RMem *) * suffix);
-      buffer->mem_count -= prefix - 1;
-      idx = 1;
-    } else {
-      if ((merged = r_mem_merge_array (NULL, &buffer->mem[idx], suffix)) == NULL)
-        return FALSE;
-      for (i = idx; i < buffer->mem_count; i++)
-        r_mem_unref (buffer->mem[i]);
-      buffer->mem[idx] = merged;
-      buffer->mem_count = idx + 1;
-    }
-  }
+  idx = MIN (idx, buffer->mem_count);
+  if (R_UNLIKELY (!r_buffer_mem_make_room (buffer, &idx)))
+    return FALSE;
 
   r_memmove (&buffer->mem[idx+1], &buffer->mem[idx],
       sizeof (RMem *) * (buffer->mem_count++ - idx));
@@ -311,20 +337,7 @@ r_buffer_mem_prepend (RBuffer * buffer, RMem * mem)
 rboolean
 r_buffer_mem_append (RBuffer * buffer, RMem * mem)
 {
-  if (R_UNLIKELY (buffer == NULL)) return FALSE;
-  if (R_UNLIKELY (mem == NULL)) return FALSE;
-  if (R_UNLIKELY (buffer->mem_count >= R_BUFFER_MAX_MEM)) {
-    RMem * newmem;
-
-    if ((newmem = r_mem_merge_array (NULL, buffer->mem, buffer->mem_count)) == NULL)
-      return FALSE;
-
-    r_buffer_mem_clear (buffer);
-    buffer->mem[buffer->mem_count++] = newmem;
-  }
-
-  buffer->mem[buffer->mem_count++] = r_mem_ref (mem);
-  return TRUE;
+  return r_buffer_mem_insert (buffer, mem, RUINT_MAX);
 }
 
 rboolean
@@ -528,11 +541,14 @@ r_buffer_merge_takev (RBuffer * a, va_list args)
         from->mem_count = 0;
       } else {
         RMem * mems[2 * R_BUFFER_MAX_MEM], * mem;
+        const ruint count = a->mem_count + from->mem_count;
+        ruint i, keep;
 
         r_memcpy (&mems[           0], a->mem,    a->mem_count * sizeof (RMem *));
         r_memcpy (&mems[a->mem_count], from->mem, from->mem_count * sizeof (RMem *));
 
-        if ((mem = r_mem_merge_array (NULL, mems, a->mem_count + from->mem_count)) == NULL) {
+        keep = r_buffer_mem_keep_count (mems, count, TRUE);
+        if ((mem = r_mem_merge_array (NULL, &mems[keep], count - keep)) == NULL) {
           do {
             r_buffer_unref (from);
           } while ((from = va_arg (args, RBuffer *)) != NULL);
@@ -540,8 +556,12 @@ r_buffer_merge_takev (RBuffer * a, va_list args)
           return NULL;
         }
 
+        for (i = 0; i < keep; i++)
+          r_mem_ref (mems[i]);
         r_buffer_mem_clear (a);
-        a->mem[a->mem_count++] = mem;
+        r_memcpy (a->mem, mems, keep * sizeof (RMem *));
+        a->mem[keep] = mem;
+        a->mem_count = keep + 1;
       }
 
       r_buffer_unref (from);
