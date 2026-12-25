@@ -273,13 +273,18 @@ r_trust_store_add_cert (RTrustStore * base, RCryptoCert * cert)
   if (R_UNLIKELY (cert == NULL))
     return FALSE;
 
-  return r_ptr_array_add (store->anchors, r_crypto_cert_ref (cert),
-      r_crypto_cert_unref) != R_PTR_ARRAY_INVALID_IDX;
+  if (r_ptr_array_add (store->anchors, r_crypto_cert_ref (cert),
+        r_crypto_cert_unref) == R_PTR_ARRAY_INVALID_IDX) {
+    r_crypto_cert_unref (cert);
+    return FALSE;
+  }
+  return TRUE;
 }
 
 rssize
 r_trust_store_add_pem (RTrustStore * base, const rchar * pem, rssize size)
 {
+  const ruint failures = r_mem_failures ();
   RPemParser * parser;
   RPemBlock * block;
   rssize added = 0;
@@ -302,7 +307,7 @@ r_trust_store_add_pem (RTrustStore * base, const rchar * pem, rssize size)
   }
 
   r_pem_parser_unref (parser);
-  return added;
+  return r_mem_failures () == failures ? added : -1;
 }
 
 rssize
@@ -800,6 +805,7 @@ r_trust_store_new_system (void)
 #elif defined (R_OS_ANDROID)
   return r_trust_system_new_android ();
 #elif defined (R_OS_UNIX)
+  const ruint failures = r_mem_failures ();
   RTrustStore * store;
   const rchar * env;
   rssize added = 0;
@@ -819,7 +825,8 @@ r_trust_store_new_system (void)
       added = r_trust_store_add_dir (store, g__r_trust_system_dirs[i]);
   }
 
-  if (added <= 0) {
+  /* Some may be missing if there was no memory for something on the way. */
+  if (added <= 0 || r_mem_failures () != failures) {
     r_trust_store_unref (store);
     return NULL;
   }
