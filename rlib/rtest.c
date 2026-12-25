@@ -1351,18 +1351,20 @@ r_test_run_tests_full (const RTest * tests, rsize count, RTestRunFlag flags, FIL
                 ret->runs[cur].test->skip, &runresclr, f);
 
             if (ret->runs[cur].test->type & R_TEST_FLAG_LOOP) {
-              r_print ("%s%-9s%s[%s%"R_TIME_FORMAT"%s] %s/%s/%s/%"RSIZE_FMT"%s [pid: %d, exit: %d]\n",
+              r_fprintf (f, "%s%-9s%s[%s%"R_TIME_FORMAT"%s] %s/%s/%s/%"RSIZE_FMT"%s [pid: %d, exit: %d]\n",
                   runresclr, runres, _RESET_CLR,
                   _TIME_CLR, R_TIME_ARGS (ret->runs[cur].end - ret->runs[cur].start), _RESET_CLR,
                   runresclr, ret->runs[cur].test->suite, ret->runs[cur].test->name, ret->runs[cur].__i, _RESET_CLR,
                   ret->runs[cur].pid, ret->runs[cur].exitcode);
             } else {
-              r_print ("%s%-9s%s[%s%"R_TIME_FORMAT"%s] %s/%s/%s%s [pid: %d, exit: %d]\n",
+              r_fprintf (f, "%s%-9s%s[%s%"R_TIME_FORMAT"%s] %s/%s/%s%s [pid: %d, exit: %d]\n",
                   runresclr, runres, _RESET_CLR,
                   _TIME_CLR, R_TIME_ARGS (ret->runs[cur].end - ret->runs[cur].start), _RESET_CLR,
                   runresclr, ret->runs[cur].test->suite, ret->runs[cur].test->name, _RESET_CLR,
                   ret->runs[cur].pid, ret->runs[cur].exitcode);
             }
+            /* The next test would inherit what is still buffered. */
+            fflush (f);
           }
         } else {
           ret->runs[cur].start = ret->runs[cur].end = r_time_get_ts_monotonic ();
