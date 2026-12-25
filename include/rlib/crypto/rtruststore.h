@@ -102,12 +102,17 @@ R_API RTrustStore * r_trust_store_new_certs (void) R_ATTR_MALLOC;
 R_API rboolean r_trust_store_add_cert (RTrustStore * store, RCryptoCert * cert);
 /**
  * @brief Add every @c CERTIFICATE block found in a PEM buffer as an anchor.
+ *
+ * A block that isn't a valid certificate is skipped. When it runs out of memory some
+ * of the certificates may have been added.
+ *
  * @return The number of certificates added, or @c -1 on error.
  */
 R_API rssize r_trust_store_add_pem (RTrustStore * store, const rchar * pem, rssize size);
 /**
  * @brief Add every @c CERTIFICATE block in a PEM file (a CA bundle) as an anchor.
- * @return The number of certificates added, or @c -1 if the file can't be read.
+ * @return The number of certificates added, or @c -1 if the file can't be read, or as
+ *         for @ref r_trust_store_add_pem.
  */
 R_API rssize r_trust_store_add_pem_file (RTrustStore * store, const rchar * filename);
 
@@ -150,7 +155,8 @@ R_API ruint r_trust_store_get_min_rsa_bits (const RTrustStore * store);
  * be added to it.
  *
  * @return A store the caller must unref, or @c NULL if no system trust source
- *         was found (or, on Android, no JavaVM has been registered).
+ *         was found (or, on Android, no JavaVM has been registered), or there is
+ *         no memory for all of it.
  */
 R_API RTrustStore * r_trust_store_new_system (void) R_ATTR_MALLOC;
 

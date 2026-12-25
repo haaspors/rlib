@@ -1,5 +1,6 @@
 #include <rlib/rcrypto.h>
 #include "needs.h"
+#include "oomhook.h"
 
 #include "rtlstestcerts.h"
 #include "rsa1024cert.h"
@@ -617,6 +618,48 @@ RTEST (rtruststore, add_pem_bundle_counts, RTEST_FAST)
 }
 RTEST_END;
 
+/* An anchor that is missing isn't kept quiet. */
+RTEST_LOOP (rtruststore, add_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  RTrustStore * store;
+  RCryptoCert * cert;
+  rchar * bundle;
+  rssize added;
+  rboolean ok;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((cert = cert_of (rtest_root_pem)), !=, NULL);
+  r_assert_cmpptr ((bundle = r_strprintf ("%s%s", rtest_root_pem, rtest_inter_pem)), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  do {
+    r_assert_cmpptr ((store = r_trust_store_new_certs ()), !=, NULL);
+    r_test_oom_arm (n);
+    ok = r_trust_store_add_cert (store, cert);
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert (ok);
+    r_assert_cmpint (r_test_verify (store, RTEST_NOW, R_X509_EXT_KEY_USAGE_SERVER_AUTH,
+          rtest_leaf_root_pem, NULL, NULL), ==, ok ? R_TRUST_OK : R_TRUST_UNTRUSTED);
+    r_trust_store_unref (store);
+    r_assert_cmpuint (r_ref_refcount (cert), ==, 1);
+
+    r_assert_cmpptr ((store = r_trust_store_new_certs ()), !=, NULL);
+    r_test_oom_arm (n);
+    added = r_trust_store_add_pem (store, bundle, -1);
+    r_assert_cmpint (added, ==, (r_test_oom_disarm () > 0 ? -1 : 2));
+    failed += added < 0;
+    r_trust_store_unref (store);
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_crypto_cert_unref (cert);
+  r_free (bundle);
+}
+RTEST_END;
+
 /* The file-based system trust backend covers Unix platforms without a native
  * verifier; Windows (CryptoAPI) and Darwin (Security framework) delegate to the
  * OS instead and are exercised by system_native_untrusted below. */
@@ -649,6 +692,46 @@ FILES_RTEST (rtruststore, system_env_file, RTEST_FAST | RTEST_SYSTEM)
 
   r_unsetenv ("SSL_CERT_FILE");
   r_free (bundle);
+}
+RTEST_END;
+
+/* It has all of the bundle, or there is none. */
+FILES_RTEST (rtruststore, system_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTrustStore * store;
+  rchar * path, * pem;
+  ruint n = 0, failed;
+  rsize i;
+
+  r_assert_cmpptr ((path = r_fs_path_new_tmpfile ()), !=, NULL);
+  r_assert_cmpptr ((pem = r_strprintf ("%s%s", rtest_inter_pem, rtest_root_pem)), !=, NULL);
+  r_assert (r_file_write_all (path, pem, r_strlen (pem)));
+  r_unsetenv ("SSL_CERT_DIR");
+  r_assert (r_setenv ("SSL_CERT_FILE", path, TRUE));
+
+  r_test_oom_install ();
+  for (i = 0; i < R_N_ELEMENTS (r_test_oom_maxes); i++) {
+    r_test_oom_max = r_test_oom_maxes[i];
+    n = 0;
+    do {
+      r_test_oom_arm (n);
+      store = r_trust_store_new_system ();
+      failed = r_test_oom_disarm ();
+      if (failed == 0)
+        r_assert_cmpptr (store, !=, NULL);
+      if (store != NULL) {
+        r_assert_cmpint (r_test_verify (store, RTEST_NOW, R_X509_EXT_KEY_USAGE_SERVER_AUTH,
+              rtest_leaf_root_pem, NULL, NULL), ==, R_TRUST_OK);
+        r_trust_store_unref (store);
+      }
+      n += 1 + n / 16;
+    } while (failed > 0);
+  }
+  r_test_oom_uninstall ();
+
+  r_unsetenv ("SSL_CERT_FILE");
+  r_free (pem);
+  r_free (path);
 }
 RTEST_END;
 
