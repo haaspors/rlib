@@ -383,8 +383,21 @@ R_API RCryptoResult r_rsa_oaep_decrypt_full (const RCryptoKey * key,
  * danger is on the decrypt side - see the security note on
  * @ref r_rsa_pkcs1v1_5_decrypt.
  *
- * @note @p prng supplies the padding. The OpenSSL crypto backend draws
- * it from its own generator and ignores @p prng.
+ * @param key Public or private RSA key.
+ * @param prng Cryptographically secure PRNG for the padding.
+ * @param data Message; may alias @p out.
+ * @param size Length of @p data, at most <tt>k - 11</tt> for a modulus of
+ * @c k bytes.
+ * @param out Destination for the ciphertext.
+ * @param outsize In: capacity of @p out, at least the modulus length;
+ * out: bytes written.
+ *
+ * @retval R_CRYPTO_WRONG_SIZE The message is too long for the key.
+ * @retval R_CRYPTO_BUFFER_TOO_SMALL @p out can't hold the ciphertext.
+ * @retval R_CRYPTO_NOT_AVAILABLE The crypto backend doesn't support the key.
+ *
+ * @note The OpenSSL crypto backend draws the padding from its own generator
+ * and ignores @p prng.
  */
 R_API RCryptoResult r_rsa_pkcs1v1_5_encrypt (const RCryptoKey * key, RPrng * prng,
     rconstpointer data, rsize size, ruint8 * out, rsize * outsize);

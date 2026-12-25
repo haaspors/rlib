@@ -864,8 +864,10 @@ r_rsa_pkcs1v1_5_encrypt (const RCryptoKey * key, RPrng * prng,
   if (R_UNLIKELY (out == NULL || outsize == NULL)) return R_CRYPTO_INVAL;
 
   k = r_rsa_modulus_size ((const RRsaPubKey *)key);
-  if (k < 11 || size > k - 11 || *outsize < k)
+  if (k < 11 || size > k - 11)
     return R_CRYPTO_WRONG_SIZE;
+  if (*outsize < k)
+    return R_CRYPTO_BUFFER_TOO_SMALL;
   if (key->backend == NULL)
     return R_CRYPTO_NOT_AVAILABLE;
 
