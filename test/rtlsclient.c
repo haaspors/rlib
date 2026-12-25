@@ -4233,6 +4233,50 @@ RTEST_LOOP_F (rtlsclient, dtls12_forged_record, RTEST_FAST, 0, R_N_ELEMENTS (r_t
 }
 RTEST_END;
 
+/* What can't be part of a handshake, and records of an epoch that has no keys. */
+static const struct { ruint16 epoch; RTestTlsForged forged; } r_test_dtls_strays[] = {
+  { 0, { R_TLS_CONTENT_TYPE_HEARTBEAT, { 1, 0, 1, 'x' }, 4 } },
+  { 0, { R_TLS_CONTENT_TYPE_APPLICATION_DATA, { 'x' }, 1 } },
+  { 0, { (RTLSContentType) 99, { 'x' }, 1 } },
+  { 5, { R_TLS_CONTENT_TYPE_HANDSHAKE, { R_TLS_HANDSHAKE_TYPE_SERVER_HELLO, 0, 0, 1, 0 }, 5 } },
+  { 5, { R_TLS_CONTENT_TYPE_ALERT, { R_TLS_ALERT_LEVEL_FATAL, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE }, 2 } },
+};
+
+/* A handshake over DTLS goes on when such a record comes ahead of any of its own. */
+RTEST_LOOP_F (rtlsclient, dtls_stray_record_in_handshake, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions) * R_N_ELEMENTS (r_test_on_off) * R_N_ELEMENTS (r_test_dtls_strays))
+{
+  rsize left = __i, i = 0;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_dtls_versions);
+  RBuffer * buf;
+
+  if (R_TEST_PICK (&left, r_test_on_off))
+    r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server,
+          R_TLS_SUPPORTED_GROUP_X25519), ==, R_TLS_ERROR_OK);     /* for a HelloRetryRequest in 1.3 */
+
+  r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server, R_TLS_CLIENT_CERT_MODE_REQUEST), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_test_tls_deliver_buffer (fixture, TRUE, buf);
+  r_buffer_unref (buf);
+
+  while (!r_queue_is_empty (&fixture->srv_out) || !r_queue_is_empty (&fixture->cli_out)) {
+    rboolean server = r_test_tls_ends[i];
+
+    while ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)) != NULL) {
+      r_test_tls_forge (fixture, server, version, r_test_dtls_strays[left].epoch, &r_test_dtls_strays[left].forged);
+      r_assert (!fixture->srv_error && !fixture->cli_error);
+      r_test_tls_deliver_buffer (fixture, server, buf);
+      r_buffer_unref (buf);
+    }
+    i = (i + 1) % R_N_ELEMENTS (r_test_tls_ends);
+  }
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
 /* A DTLS record has no place in a TLS session, nor the other way around. */
 RTEST_LOOP_F (rtlsclient, tls_forged_record_of_other_transport, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_tls_forged))
 {
