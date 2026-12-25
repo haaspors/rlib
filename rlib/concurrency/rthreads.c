@@ -764,6 +764,7 @@ r_thread_new_full (const rchar * name,
       R_LOG_ERROR ("Error when creating new thread %u - %s with cpuset: [%s]",
           err, r_strerror (err, errbuf, sizeof (errbuf)), str);
       r_free (str);
+      ret->joined = TRUE;   /* there is nothing to detach */
       r_thread_unref (ret);
       r_thread_unref (ret);
       ret = NULL;
