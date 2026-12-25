@@ -165,8 +165,7 @@ struct RTLSServer {
 
   /* DTLS flight retransmission (RFC 6347 4.2.4, RFC 9147 5.8) + ACKs (RFC 9147 7). */
   RDtlsRtx rtx;                         /* flight retransmission state */
-  RDtls13RecordNumber rx_acks[R_DTLS13_ACK_MAX]; /* received handshake records to ACK */
-  ruint rx_nacks;
+  RDtls13AckList rx_acks;               /* received handshake records to ACK */
 
   RTLS13Schedule sched13;               /* 1-RTT key schedule */
   RTLS13RecordKeys rk_write, rk_read;   /* installed 1.3 record keys */
@@ -4783,16 +4782,19 @@ static void
 r_tls_server_send_ack13 (RTLSServer * server)
 {
   ruint8 body[sizeof (ruint16) + R_DTLS13_ACK_MAX * 16];
-  rsize bodylen = 0, i, n, max = (r_tls_server_record_max (server) - sizeof (ruint16)) / 16;
+  RDtls13AckList * acks = &server->rx_acks;
+  rsize bodylen = 0, i, n, max = r_dtls13_ack_list_fit (acks, r_tls_server_record_max (server), server->dtls13_hs_frag);
 
-  if (server->rx_nacks == 0)
-    return;
-  for (i = 0; i < server->rx_nacks; i += n) {
-    n = MIN (server->rx_nacks - i, max);
-    if (r_dtls13_write_ack (body, sizeof (body), &bodylen, server->rx_acks + i, n) == R_TLS_ERROR_OK)
+  for (i = 0; i < acks->count; i += n) {
+    n = MIN (acks->count - i, max);
+    if (r_dtls13_write_ack (body, sizeof (body), &bodylen, acks->nums + i, n) == R_TLS_ERROR_OK)
       r_tls_server_protect_record13 (server, R_TLS_CONTENT_TYPE_ACK, body, bodylen);
   }
-  server->rx_nacks = 0;
+  /* What comes after the handshake is no flight, and acknowledged once (RFC 9147 7). */
+  if (server->state < R_TLS_SERVER_APPDATA)
+    r_dtls13_ack_list_sent (acks);
+  else
+    acks->count = 0;
 }
 
 /* Once we read with 1.3 keys a record that isn't protected can come from anyone. Only a
@@ -4898,11 +4900,8 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
       (r_ptr_array_size (&server->rtx.flight) > 0 ? epoch >= R_DTLS13_EPOCH_HANDSHAKE : progressed))
     r_dtls_rtx_progress (&server->rtx, server->loop);
   /* Remember the record number for the ACK we may send once processing settles. */
-  if (server->rk_read.cipher != NULL && server->rx_nacks < R_DTLS13_ACK_MAX) {
-    server->rx_acks[server->rx_nacks].epoch = epoch;
-    server->rx_acks[server->rx_nacks].seq = parser->seqno;
-    server->rx_nacks++;
-  }
+  if (server->rk_read.cipher != NULL)
+    r_dtls13_ack_list_add (&server->rx_acks, epoch, parser->seqno);
 
   /* What comes after a ChangeCipherSpec has to come under the keys, so it isn't here yet. */
   while (server->state != R_TLS_SERVER_CHANGE_CIPHER &&
