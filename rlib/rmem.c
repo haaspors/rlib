@@ -17,7 +17,9 @@
  */
 
 #include "config.h"
+#include "rlib-private.h"
 #include <rlib/rmem.h>
+#include <rlib/concurrency/rthreads.h>
 #include <string.h>
 #if defined (HAVE_WINDOWS_H)
 #include <windows.h>
@@ -25,6 +27,27 @@
 
 static const RMemVTable r_memsysvtable  = { malloc, calloc, realloc, free };
 static RMemVTable r_memvtable           = { malloc, calloc, realloc, free };
+static RTss r_memfailures               = R_TSS_INIT (NULL);
+
+ruint
+r_mem_failures (void)
+{
+  return RPOINTER_TO_UINT (r_tss_get (&r_memfailures));
+}
+
+void
+r_mem_failed (void)
+{
+  r_tss_set (&r_memfailures, RUINT_TO_POINTER (r_mem_failures () + 1));
+}
+
+static inline rpointer
+r_mem_check (rpointer ptr, rsize size)
+{
+  if (R_UNLIKELY (ptr == NULL && size > 0))
+    r_mem_failed ();
+  return ptr;
+}
 
 void
 r_free (rpointer ptr)
@@ -35,41 +58,25 @@ r_free (rpointer ptr)
 rpointer
 r_malloc (rsize size)
 {
-  rpointer ret;
-
-  ret = r_memvtable.malloc (size);
-
-  return ret;
+  return r_mem_check (r_memvtable.malloc (size), size);
 }
 
 rpointer
 r_malloc0 (rsize size)
 {
-  rpointer ret;
-
-  ret = r_memvtable.calloc (1, size);
-
-  return ret;
+  return r_mem_check (r_memvtable.calloc (1, size), size);
 }
 
 rpointer
 r_calloc (rsize count, rsize size)
 {
-  rpointer ret;
-
-  ret = r_memvtable.calloc (count, size);
-
-  return ret;
+  return r_mem_check (r_memvtable.calloc (count, size), count > 0 ? size : 0);
 }
 
 rpointer
 r_realloc (rpointer ptr, rsize size)
 {
-  rpointer ret;
-
-  ret = r_memvtable.realloc (ptr, size);
-
-  return ret;
+  return r_mem_check (r_memvtable.realloc (ptr, size), size);
 }
 
 void

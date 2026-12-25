@@ -74,12 +74,13 @@ r_dsa_pub_key_has_values (const RDsaPubKey * pub)
 }
 
 /* Attach the backend once the key's fields are final; priv is NULL for a
- * public key. Returns FALSE for a key rlib itself rejects; a public key
- * without domain parameters is kept, without a backend. */
+ * public key. Returns FALSE for a key rlib itself rejects, or has no memory
+ * for; a public key without domain parameters is kept, without a backend. */
 static rboolean
 r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
 {
   const RDsaOps * ops = r_dsa_ops ();
+  const ruint failures = r_mem_failures ();
   RDsaKeyParams params = { &pub->p, &pub->q, &pub->g, &pub->y,
     priv != NULL ? &priv->x : NULL };
 
@@ -93,7 +94,7 @@ r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
       !r_crypto_key_backend_init (&pub->key, &ops->base) ||
       !ops->setup (pub->key.state, &params))
     r_crypto_key_destroy (&pub->key);
-  return TRUE;
+  return r_mem_failures () == failures;
 }
 
 static void
@@ -316,6 +317,7 @@ RCryptoKey *
 r_dsa_pub_key_new_full (const rmpint * p, const rmpint * q,
     const rmpint * g, const rmpint * y)
 {
+  const ruint failures = r_mem_failures ();
   RDsaPubKey * ret;
 
   if (y != NULL) {
@@ -338,7 +340,7 @@ r_dsa_pub_key_new_full (const rmpint * p, const rmpint * q,
     ret = NULL;
   }
 
-  return (RCryptoKey *)ret;
+  return r_crypto_key_unless_oom ((RCryptoKey *)ret, failures);
 }
 
 RCryptoKey *
@@ -346,6 +348,7 @@ r_dsa_pub_key_new_binary (rconstpointer p, rsize psize,
     rconstpointer q, rsize qsize, rconstpointer g, rsize gsize,
     rconstpointer y, rsize ysize)
 {
+  const ruint failures = r_mem_failures ();
   RDsaPubKey * ret;
 
   if (p != NULL && psize > 0 && q != NULL && qsize > 0 &&
@@ -366,7 +369,7 @@ r_dsa_pub_key_new_binary (rconstpointer p, rsize psize,
     ret = NULL;
   }
 
-  return (RCryptoKey *)ret;
+  return r_crypto_key_unless_oom ((RCryptoKey *)ret, failures);
 }
 
 RCryptoKey *

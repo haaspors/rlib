@@ -269,7 +269,7 @@ RTEST (rcryptobackend, allocation_fails, RTEST_FAST)
   }
 
   /* Making a key tries the private exponent. If that can't be done there is no telling that the
-   * key is good, so it isn't used. */
+   * key is good, so there is none. */
   r_mpint_init (&m);
   r_mpint_init (&e);
   r_mpint_init (&x);
@@ -284,14 +284,13 @@ RTEST (rcryptobackend, allocation_fails, RTEST_FAST)
     key = r_rsa_priv_key_new (&m, &e, &x);
     g__test_ossl_alloc_fails = 0;
     used = g__test_ossl_allocs < n;
-    r_assert_cmpptr (key, !=, NULL);
-    size = sizeof (out);
+    r_assert (key != NULL || !used);
     /* Some allocations can be done without. */
-    if ((ret = r_rsa_raw_decrypt (key, in, sizeof (in), out, &size)) != R_CRYPTO_DECRYPT_FAILED) {
-      r_assert_cmpint (ret, ==, R_CRYPTO_NOT_AVAILABLE);
-      r_assert (!used);
+    if (key != NULL) {
+      size = sizeof (out);
+      r_assert_cmpint (r_rsa_raw_decrypt (key, in, sizeof (in), out, &size), ==, R_CRYPTO_DECRYPT_FAILED);
+      r_crypto_key_unref (key);
     }
-    r_crypto_key_unref (key);
   }
   r_mpint_clear (&m);
   r_mpint_clear (&e);

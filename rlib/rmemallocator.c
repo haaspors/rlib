@@ -252,6 +252,7 @@ void
 r_mem_allocator_init (void)
 {
   r_mem_allocator_register (&g__r_mem_allocator_system);
+  r_mem_failures ();    /* get the place for the count while there is memory */
 }
 
 void
