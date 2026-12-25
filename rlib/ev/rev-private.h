@@ -87,7 +87,10 @@ typedef struct {
 static inline REvIOCBNode * r_ev_iocb_queue_push (REvIOCBQueue * q,
     REvIOCB cb, rpointer data, RDestroyNotify datanotify, REvIOEvents events)
 {
-  REvIOCBNode * n = r_mem_new (REvIOCBNode);
+  REvIOCBNode * n;
+
+  if (R_UNLIKELY ((n = r_mem_new (REvIOCBNode)) == NULL))
+    return NULL;
   n->cb = cb;
   n->data = data;
   n->datanotify = datanotify;

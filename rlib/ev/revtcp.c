@@ -1457,8 +1457,14 @@ r_ev_tcp_recv_start (REvTCP * evtcp,
     evtcp->iocp_recv_held_err = r_ev_tcp_iocp_post_recv (evtcp);
   if (evtcp->iocp_recv_held == NULL && evtcp->iocp_recv_held_err == R_SOCKET_OK)
     return TRUE;
-  return r_ev_loop_add_callback (evtcp->evio.loop, FALSE,
-      r_ev_tcp_iocp_recv_resume, r_ev_tcp_ref (evtcp), r_ev_tcp_unref);
+  if (r_ev_loop_add_callback (evtcp->evio.loop, FALSE,
+      r_ev_tcp_iocp_recv_resume, r_ev_tcp_ref (evtcp), r_ev_tcp_unref))
+    return TRUE;
+  evtcp->iocp_recv_active = FALSE;
+  evtcp->recv = NULL;
+  evtcp->recv_datanotify = NULL;
+  r_ev_tcp_unref (evtcp);
+  return FALSE;
 #else
   if ((evtcp->recv_iocb_ctx = r_ev_io_start (&evtcp->evio, R_EV_IO_READABLE,
       r_ev_tcp_recv_ready, data, datanotify))) {
@@ -1562,11 +1568,11 @@ r_ev_tcp_send (REvTCP * evtcp, RBuffer * buf,
     ctx->done = done;
     ctx->data = data;
     ctx->datanotify = datanotify;
-    r_queue_push (&evtcp->qsend, ctx);
+    ret = r_queue_push (&evtcp->qsend, ctx) != NULL;
 
     R_LOG_TRACE ("loop %p evio "R_EV_IO_FORMAT" buf %p",
         evtcp->evio.loop, R_EV_IO_ARGS (evtcp), buf);
-    if (r_queue_size (&evtcp->qsend) == 1) {
+    if (ret && r_queue_size (&evtcp->qsend) == 1) {
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
       /* Post the head; subsequent sends drain in order as each completes. The
        * error handler hears of a failure from the loop, as on other platforms. */
@@ -1577,6 +1583,14 @@ r_ev_tcp_send (REvTCP * evtcp, RBuffer * buf,
       ret = r_ev_loop_add_callback (evtcp->evio.loop, TRUE,
           r_ev_tcp_send_iocb_ev, r_ev_tcp_ref (evtcp), r_ev_tcp_unref);
 #endif
+      if (R_UNLIKELY (!ret)) {
+        r_queue_pop (&evtcp->qsend);
+        r_ev_tcp_unref (evtcp);
+      }
+    }
+    if (R_UNLIKELY (!ret)) {
+      ctx->datanotify = NULL;   /* the data stays with the caller */
+      r_ev_tcp_send_ctx_free (ctx);
     }
   }
 

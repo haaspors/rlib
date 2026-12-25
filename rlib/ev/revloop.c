@@ -1334,12 +1334,16 @@ r_ev_io_start (REvIO * evio, REvIOEvents events, REvIOCB io_cb,
 
   R_LOG_TRACE ("loop %p start evio "R_EV_IO_FORMAT" %4x + %x",
       evio->loop, R_EV_IO_ARGS (evio), evio->events, events);
-  ret = r_ev_iocb_queue_push (&evio->iocbq, io_cb, data, datanotify, events);
-  if (!R_EV_IO_IS_CHANGING (evio) && (evio->events & events) != events)
-    evio->chglnk = r_queue_push (&evio->loop->chg, evio);
-
-  if (!R_EV_IO_IS_ACTIVE (evio) && !R_EV_IO_IS_INTERNAL (evio))
-    evio->alnk = r_queue_push (&evio->loop->active, evio);
+  if (R_UNLIKELY ((ret = r_ev_iocb_queue_push (&evio->iocbq,
+            io_cb, data, datanotify, events)) == NULL))
+    return NULL;
+  if ((!R_EV_IO_IS_CHANGING (evio) && (evio->events & events) != events &&
+        (evio->chglnk = r_queue_push (&evio->loop->chg, evio)) == NULL) ||
+      (!R_EV_IO_IS_ACTIVE (evio) && !R_EV_IO_IS_INTERNAL (evio) &&
+        (evio->alnk = r_queue_push (&evio->loop->active, evio)) == NULL)) {
+    r_ev_iocb_queue_remove (&evio->iocbq, ret);
+    return NULL;
+  }
 
   return ret;
 }

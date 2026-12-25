@@ -1315,6 +1315,67 @@ RTEST (revtcp, close_releases_failed_sends, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 #endif
 
+static RMemVTable r_test_tcp_mem;
+static ruint r_test_tcp_mallocs;   /* before one fails */
+
+static rpointer
+r_test_tcp_malloc (rsize size)
+{
+  if (r_test_tcp_mallocs == 0)
+    return NULL;
+  r_test_tcp_mallocs--;
+  return r_test_tcp_mem.malloc (size);
+}
+
+/* What there is no memory to do leaves its data with the caller, and works later. */
+RTEST (revtcp, out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RMemVTable hook;
+  RBuffer * buf;
+  RTestRecvCount rc = { 0, FALSE };
+  ruint8 in[8];
+  rsize n;
+  ruint released = 0, i;
+  rboolean ok;
+
+  r_test_conn_init (&c);
+  r_assert_cmpptr ((buf = r_buffer_new_dup ("foo", 3)), !=, NULL);
+  r_mem_get_vtable (&r_test_tcp_mem);
+  hook = r_test_tcp_mem;
+  hook.malloc = r_test_tcp_malloc;
+
+  for (i = 0, ok = FALSE; !ok; i++) {
+    r_test_tcp_mallocs = i;
+    r_mem_set_vtable (&hook);
+    ok = r_ev_tcp_send (c.conn, buf, NULL, &released, count_released);
+    r_mem_set_vtable (&r_test_tcp_mem);
+    r_assert_cmpuint (released, ==, 0);
+  }
+  r_assert_cmpuint (i, >, 1);
+  for (i = 0, ok = FALSE; !ok; i++) {
+    r_test_tcp_mallocs = i;
+    r_mem_set_vtable (&hook);
+    ok = r_ev_tcp_recv_start (c.conn, NULL, data_count_eos, &rc, NULL);
+    r_mem_set_vtable (&r_test_tcp_mem);
+    /* Windows needs the buffer at once, and tells in the callback. */
+    r_test_conn_run (&c, 4);
+    if (rc.eos)
+      ok = rc.eos = FALSE;
+  }
+
+  r_assert_cmpint (r_socket_send (c.peer, (const ruint8 *) "foobar", 6, &n), ==, R_SOCKET_OK);
+  while (rc.bytes < 6 || released == 0)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (released, ==, 1);
+  r_assert_cmpint (r_socket_receive (c.peer, in, sizeof (in), &n), ==, R_SOCKET_OK);
+  r_assert_cmpuint (n, ==, 3);
+
+  r_buffer_unref (buf);
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+
 RTEST (revtcp, recv_start_after_close, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestConn c;
