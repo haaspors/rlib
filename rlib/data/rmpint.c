@@ -553,20 +553,23 @@ r_mpint_gen_prime_full (rmpint * mpi, rsize bits, rboolean safe, RPrng * prng)
         }
       } else {
         rmpint r, y;
+        rboolean more;
 
         tmp[size - 1] |= 3;
         r_mpint_set_binary (mpi, tmp, size);
         r_mpint_init (&r);
         r_mpint_init (&y);
 
-        r_mpint_mod_i32 (&r, mpi, 3);
+        /* Unless it is 2 modulo 3, either it or the half of it is divisible by 3, and so
+         * are all that follow. */
+        more = r_mpint_mod_i32 (&r, mpi, 3);
         if (r_mpint_iszero (&r))
           r_mpint_add_i32 (mpi, mpi, 8);
-        else if (r_mpint_cmp_i32 (&r, 1))
+        else if (r_mpint_cmp_i32 (&r, 1) == 0)
           r_mpint_add_i32 (mpi, mpi, 4);
 
         r_mpint_shr (&y, mpi, 1);
-        while (TRUE) {
+        while (more) {
           RMpintPrimeTest t;
           if ((t = r_mpint_isprime_t (mpi, 0)) > R_MPINT_NON_PRIME &&
               (t = r_mpint_isprime_t (&y, 0)) > R_MPINT_NON_PRIME &&
