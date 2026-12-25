@@ -775,3 +775,63 @@ RTEST_LOOP (revudp, send_blocked, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_
 }
 RTEST_END;
 #endif
+
+static RMemVTable r_test_udp_mem;
+static ruint r_test_udp_mallocs;   /* before one fails */
+
+static rpointer
+r_test_udp_malloc (rsize size)
+{
+  if (r_test_udp_mallocs == 0)
+    return NULL;
+  r_test_udp_mallocs--;
+  return r_test_udp_mem.malloc (size);
+}
+
+static void
+r_test_udp_count_released (rpointer data)
+{
+  (*(ruint *)data)++;
+}
+
+/* A datagram that there is no memory to queue leaves its data with the caller. */
+RTEST (revudp, send_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  REvUDP * evudp;
+  RSocketAddress * addr;
+  RMemVTable hook;
+  RBuffer * buf;
+  ruint released = 0, i;
+  rboolean ok;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((evudp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_ev_udp_bind (evudp, addr, FALSE));
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_udp_get_local_address (evudp)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_dup ("foo", 3)), !=, NULL);
+
+  r_mem_get_vtable (&r_test_udp_mem);
+  hook = r_test_udp_mem;
+  hook.malloc = r_test_udp_malloc;
+  for (i = 0, ok = FALSE; !ok; i++) {
+    r_test_udp_mallocs = i;
+    r_mem_set_vtable (&hook);
+    ok = r_ev_udp_send (evudp, buf, addr, NULL, &released, r_test_udp_count_released);
+    r_mem_set_vtable (&r_test_udp_mem);
+    r_assert_cmpuint (released, ==, 0);
+  }
+  r_assert_cmpuint (i, >, 1);
+  while (released == 0)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (released, ==, 1);
+
+  r_buffer_unref (buf);
+  r_socket_address_unref (addr);
+  r_ev_udp_unref (evudp);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;

@@ -646,8 +646,14 @@ r_ev_udp_recv_start (REvUDP * evudp,
     }
     evudp->iocp_recv_bounced = res;
   }
-  return r_ev_loop_add_callback (evudp->evio.loop, FALSE,
-      r_ev_udp_iocp_recv_resume, r_ev_udp_ref (evudp), r_ev_udp_unref);
+  if (r_ev_loop_add_callback (evudp->evio.loop, FALSE,
+      r_ev_udp_iocp_recv_resume, r_ev_udp_ref (evudp), r_ev_udp_unref))
+    return TRUE;
+  evudp->iocp_recv_active = FALSE;
+  evudp->recv = NULL;
+  evudp->recv_datanotify = NULL;
+  r_ev_udp_unref (evudp);
+  return FALSE;
 #else
   if ((evudp->recv_iocb_ctx = r_ev_io_start (&evudp->evio, R_EV_IO_READABLE,
       r_ev_udp_recv_ready, data, datanotify))) {
@@ -710,9 +716,9 @@ r_ev_udp_send (REvUDP * evudp, RBuffer * buf,
     ctx->done = done;
     ctx->data = data;
     ctx->datanotify = datanotify;
-    r_queue_push (&evudp->qsend, ctx);
+    ret = r_queue_push (&evudp->qsend, ctx) != NULL;
 
-    if (r_queue_size (&evudp->qsend) == 1) {
+    if (ret && r_queue_size (&evudp->qsend) == 1) {
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
       /* An unassociated (send-only) socket sends synchronously -- it delivers a
        * loopback datagram like a plain socket. A receiving socket is associated
@@ -727,6 +733,15 @@ r_ev_udp_send (REvUDP * evudp, RBuffer * buf,
       ret = r_ev_loop_add_callback (evudp->evio.loop, TRUE,
           r_ev_udp_send_iocb_ev, r_ev_udp_ref (evudp), r_ev_udp_unref);
 #endif
+      if (R_UNLIKELY (!ret)) {
+        r_queue_pop (&evudp->qsend);
+        r_ev_udp_unref (evudp);
+      }
+    }
+    if (R_UNLIKELY (!ret)) {
+      ctx->datanotify = NULL;   /* the data stays with the caller */
+      r_ev_udp_send_ctx_clear (ctx);
+      r_free (ctx);
     }
   }
 
