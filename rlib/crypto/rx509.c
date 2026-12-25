@@ -71,8 +71,8 @@ typedef struct {
   rboolean ca;
   rboolean haspathLen;              /* pathLenConstraint present in basicConstraints */
   rint32 pathLen;
-  rint32 requireExplicitPolicy;
-  rint32 inhibitPolicyMapping;
+  rint32 requireExplicitPolicy;     /* policyConstraints, or -1 */
+  rint32 inhibitPolicyMapping;      /* policyConstraints, or -1 */
 
   RPtrArray * sans;                 /* RX509GeneralName *: subjectAltName */
   RPtrArray * authorityCertIssuer;  /* RX509GeneralName *: AKI [1] */
@@ -340,6 +340,41 @@ r_crypto_x509_basic_constraints (RCryptoX509Cert * cert,
   return TRUE;
 }
 
+/* The content of a SkipCerts, INTEGER (0..MAX). A value that doesn't fit is more certificates
+ * than there are, as is the largest that does. */
+static rboolean
+r_crypto_x509_parse_skip_certs (const RAsn1BinTLV * tlv, rint32 * value)
+{
+  rint32 v = 0;
+  rsize i;
+
+  if (tlv->len == 0 || (tlv->value[0] & 0x80) != 0 ||
+      (tlv->len > 1 && tlv->value[0] == 0 && (tlv->value[1] & 0x80) == 0))
+    return FALSE;
+
+  if (tlv->len <= sizeof (v)) {
+    for (i = 0; i < tlv->len; i++)
+      v = (v << 8) | tlv->value[i];
+  } else {
+    v = RINT32_MAX;
+  }
+
+  *value = v;
+  return TRUE;
+}
+
+/* [tag] IMPLICIT SkipCerts, which may be absent. */
+static rboolean
+r_crypto_x509_read_skip_certs (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, ruint8 tag, rint32 * value)
+{
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | tag))
+    return TRUE;
+  if (!r_crypto_x509_parse_skip_certs (tlv, value))
+    return FALSE;
+  r_asn1_bin_decoder_next (dec, tlv);
+  return TRUE;
+}
+
 static rboolean
 r_crypto_x509_policy_constraints (RCryptoX509Cert * cert,
     RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean critical)
@@ -348,18 +383,16 @@ r_crypto_x509_policy_constraints (RCryptoX509Cert * cert,
 
   (void) critical;
 
+  /* PolicyConstraints ::= SEQUENCE { requireExplicitPolicy [0] SkipCerts OPTIONAL,
+   * inhibitPolicyMapping [1] SkipCerts OPTIONAL } */
+  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
+    return FALSE;
   if ((st = r_asn1_bin_decoder_into (dec, tlv)) != R_ASN1_DECODER_OK)
     return st == R_ASN1_DECODER_EOC;
-  if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | 0)) {
-    if (r_asn1_bin_tlv_parse_integer_i32 (tlv, &cert->requireExplicitPolicy) != R_ASN1_DECODER_OK)
-      return FALSE;
-    r_asn1_bin_decoder_next (dec, tlv);
-  }
-  if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | 1)) {
-    if (r_asn1_bin_tlv_parse_integer_i32 (tlv, &cert->inhibitPolicyMapping) != R_ASN1_DECODER_OK)
-      return FALSE;
-    r_asn1_bin_decoder_next (dec, tlv);
-  }
+  if (!r_crypto_x509_read_skip_certs (dec, tlv, 0, &cert->requireExplicitPolicy) ||
+      !r_crypto_x509_read_skip_certs (dec, tlv, 1, &cert->inhibitPolicyMapping) ||
+      tlv->start != NULL)
+    return FALSE;
   r_asn1_bin_decoder_out (dec, tlv);
 
   return TRUE;
@@ -1205,13 +1238,28 @@ r_crypto_x509_write_ext_authority_key_id (const RCryptoX509Cert * cert,
 }
 
 static rboolean
+r_crypto_x509_write_skip_certs (RAsn1BinEncoder * enc, ruint8 tag, rint32 value)
+{
+  ruint8 buf[sizeof (rint32)];
+  ruint i, n;
+
+  if (value < 0)
+    return TRUE;
+  /* The top bit is the sign */
+  for (n = 1; n < sizeof (buf) && (value >> (n * 8 - 1)) != 0; n++);
+  for (i = 0; i < n; i++)
+    buf[i] = (ruint8)(value >> ((n - 1 - i) * 8));
+  return r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_CONTEXT | tag, buf, n) == R_ASN1_ENCODER_OK;
+}
+
+static rboolean
 r_crypto_x509_write_ext_policy_constraints (const RCryptoX509Cert * cert,
     RAsn1BinEncoder * enc)
 {
   const ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
   rboolean ret = FALSE;
 
-  if (cert->requireExplicitPolicy == 0 && cert->inhibitPolicyMapping == 0)
+  if (cert->requireExplicitPolicy < 0 && cert->inhibitPolicyMapping < 0)
     return TRUE;
 
   /* Mark critical */
@@ -1219,25 +1267,11 @@ r_crypto_x509_write_ext_policy_constraints (const RCryptoX509Cert * cert,
     if (r_asn1_bin_encoder_add_oid_rawsz (enc, R_ID_CE_OID_POLICY_CONSTRAINTS) == R_ASN1_ENCODER_OK &&
         r_asn1_bin_encoder_add_boolean (enc, TRUE) == R_ASN1_ENCODER_OK) {
       if (r_asn1_bin_encoder_begin_octet_string (enc, 0) == R_ASN1_ENCODER_OK) {
-        if (cert->requireExplicitPolicy != 0) {
-          if (r_asn1_bin_encoder_begin_constructed (enc,
-                R_ASN1_ID (R_ASN1_ID_CONTEXT, R_ASN1_ID_CONSTRUCTED, 0),
-                0) == R_ASN1_ENCODER_OK) {
-            r_asn1_bin_encoder_add_integer_i32 (enc, cert->requireExplicitPolicy);
-            r_asn1_bin_encoder_end_constructed (enc);
-          }
+        if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
+          ret = r_crypto_x509_write_skip_certs (enc, 0, cert->requireExplicitPolicy) &&
+              r_crypto_x509_write_skip_certs (enc, 1, cert->inhibitPolicyMapping);
+          r_asn1_bin_encoder_end_constructed (enc);
         }
-
-        if (cert->inhibitPolicyMapping != 0) {
-          if (r_asn1_bin_encoder_begin_constructed (enc,
-                R_ASN1_ID (R_ASN1_ID_CONTEXT, R_ASN1_ID_CONSTRUCTED, 1),
-                0) == R_ASN1_ENCODER_OK) {
-            r_asn1_bin_encoder_add_integer_i32 (enc, cert->inhibitPolicyMapping);
-            r_asn1_bin_encoder_end_constructed (enc);
-          }
-        }
-
-        ret = TRUE;
         r_asn1_bin_encoder_end_octet_string (enc);
       }
     }
@@ -1563,6 +1597,7 @@ r_crypto_x509_cert_new_from_buffer (RBuffer * buf)
     RMemMapInfo info = R_MEM_MAP_INFO_INIT;
     r_ref_init (ret, r_crypto_x509_cert_free);
     ret->cert.export = r_crypto_x509_cert_export;
+    ret->requireExplicitPolicy = ret->inhibitPolicyMapping = -1;
 
     if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
       if ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, info.data, info.size)) != NULL) {
