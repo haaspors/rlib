@@ -177,6 +177,8 @@ struct RTLSClient {
   rsize offered_ngroups;
   RTLSSignatureScheme offered_schemes[R_TLS_SIGN_SCHEMES_MAX]; /* and signature_algorithms */
   ruint16 offered_nschemes;
+  ruint16 offered_exts[24];             /* and the types of its extensions */
+  rsize offered_nexts;
   RTLSSupportedGroup ks_group;          /* offered key_share group */
   ruint8 flight13_step;                 /* sub-step within the encrypted flight */
   rboolean cert_requested13;            /* and it had a CertificateRequest */
@@ -1017,37 +1019,31 @@ r_tls_client_write_hs_ext_alpn (const RTLSClient * client, ruint8 * ptr)
   return (ruint16) off;
 }
 
-/* Match the server's ALPN response (a ProtocolNameList carrying the single
- * selected protocol) against our offered list, recording the selection. The
- * pointer is kept inside our owned list so the getter stays valid; a protocol
- * we did not offer is ignored (leaving no selection). */
-static void
-r_tls_client_alpn_apply_selection (RTLSClient * client,
-    const ruint8 * data, ruint16 len)
+/* Match the server's ALPN response, a ProtocolNameList with just the selected
+ * protocol, against our offered list. The pointer is kept inside our owned list
+ * so the getter stays valid. */
+static RTLSError
+r_tls_client_apply_alpn (RTLSClient * client, const RTLSHelloExt * ext)
 {
   const ruint8 * name;
-  ruint16 listlen;
   ruint8 nlen;
   rsize i;
 
-  if (len < sizeof (ruint16) + 1)
-    return;
-  listlen = r_load_be16 (data);
-  if (listlen < 1 || (rsize) listlen + sizeof (ruint16) > len)
-    return;
-  nlen = data[sizeof (ruint16)];
-  name = data + sizeof (ruint16) + 1;
-  if (nlen == 0 || (rsize) nlen + 1 > listlen)
-    return;
+  if (ext->len < sizeof (ruint16) + 2 || r_load_be16 (ext->data) != ext->len - sizeof (ruint16) ||
+      (nlen = ext->data[sizeof (ruint16)]) == 0 || nlen != ext->len - sizeof (ruint16) - 1)
+    return R_TLS_ERROR_CORRUPT_RECORD;
+  name = ext->data + sizeof (ruint16) + 1;
 
   for (i = 0; i < client->alpn_count; i++) {
     if (r_strlen (client->alpn_protocols[i]) == nlen &&
         r_memcmp (client->alpn_protocols[i], name, nlen) == 0) {
       client->alpn_selected = client->alpn_protocols[i];
       client->alpn_selected_len = nlen;
-      return;
+      return R_TLS_ERROR_OK;
     }
   }
+
+  return R_TLS_ERROR_ILLEGAL_PARAMETER;
 }
 
 static ruint16
@@ -1203,6 +1199,73 @@ r_tls_client_write_hs_ext_post_handshake_auth (ruint8 * ptr)
   return 4;
 }
 
+/* The extensions of the 1.3 messages that answer a ClientHello (RFC 8446 4.2). */
+static const ruint16 r_tls_client_hrr_exts[] = {
+  R_TLS_EXT_TYPE_SUPPORTED_VERSIONS, R_TLS_EXT_TYPE_KEY_SHARE, R_TLS_EXT_TYPE_COOKIE
+};
+static const ruint16 r_tls_client_server_hello13_exts[] = {
+  R_TLS_EXT_TYPE_SUPPORTED_VERSIONS, R_TLS_EXT_TYPE_KEY_SHARE, R_TLS_EXT_TYPE_PRE_SHARED_KEY,
+  R_TLS_EXT_TYPE_CONNECTION_ID
+};
+static const ruint16 r_tls_client_ee_exts[] = {
+  R_TLS_EXT_TYPE_SERVER_NAME, R_TLS_EXT_TYPE_SUPPORTED_GROUPS, R_TLS_EXT_TYPE_USE_SRTP,
+  R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION, R_TLS_EXT_TYPE_RECORD_SIZE_LIMIT,
+  R_TLS_EXT_TYPE_EARLY_DATA
+};
+static const ruint16 r_tls_client_cert13_exts[] = {
+  R_TLS_EXT_TYPE_STATUS_REQUEST, R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP
+};
+
+static rboolean
+r_tls_client_has_ext (const ruint16 * types, rsize count, ruint16 type)
+{
+  rsize i;
+
+  for (i = 0; i < count && types[i] != type; i++);
+  return i < count;
+}
+
+/* The server can only answer extensions that the ClientHello has, except for a cookie. In
+ * 1.3, which has the @count of @types, each has its place too. */
+static RTLSError
+r_tls_client_check_exts (const RTLSClient * client, const RTLSHelloMsg * msg,
+    const ruint16 * types, rsize count)
+{
+  RTLSHelloExt ext;
+  RTLSError r;
+
+  for (r = r_tls_hello_msg_extension_first (msg, &ext); r == R_TLS_ERROR_OK;
+      r = r_tls_hello_msg_extension_next (msg, &ext)) {
+    rboolean fits = types == NULL || r_tls_client_has_ext (types, count, ext.type);
+
+    if (!r_tls_client_has_ext (client->offered_exts, client->offered_nexts, ext.type) &&
+        (ext.type != R_TLS_EXT_TYPE_COOKIE || !fits))
+      return R_TLS_ERROR_UNSUPPORTED_EXTENSION;
+    if (!fits)
+      return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  }
+
+  return R_TLS_ERROR_OK;
+}
+
+/* Each certificate in the message can have an answer. */
+static RTLSError
+r_tls_client_check_certificate13_exts (const RTLSClient * client, const RTLSParser * parser)
+{
+  RTLSCertificate entry = R_TLS_CERTIFICATE_INIT;
+  RTLSHelloMsg msg;
+  RTLSError err;
+
+  while ((err = r_tls_parser_parse_certificate13_next (parser, &entry)) == R_TLS_ERROR_OK) {
+    msg.ext = entry.ext;
+    msg.extlen = entry.extlen;
+    if ((err = r_tls_client_check_exts (client, &msg, r_tls_client_cert13_exts,
+            R_N_ELEMENTS (r_tls_client_cert13_exts))) != R_TLS_ERROR_OK)
+      return err;
+  }
+  return err == R_TLS_ERROR_EOB ? R_TLS_ERROR_OK : err;
+}
+
 /* The server's answer to use_srtp has to be the one profile that is offered,
  * and without an MKI as none is offered (RFC 5764 4.1.1 and 4.1.3). */
 static RTLSError
@@ -1220,8 +1283,6 @@ r_tls_client_apply_use_srtp (RTLSClient * client, const RTLSHelloExt * ext)
 static RTLSError
 r_tls_client_apply_record_size_limit (RTLSClient * client, const RTLSHelloExt * ext)
 {
-  if (client->record_size_limit == 0)
-    return R_TLS_ERROR_OK;
   if (R_UNLIKELY (ext->len != sizeof (ruint16)))
     return R_TLS_ERROR_CORRUPT_RECORD;
   if (R_UNLIKELY (r_load_be16 (ext->data) < 64))
@@ -1242,33 +1303,37 @@ r_tls_client_take_ocsp_response (RTLSClient * client, const ruint8 * data, rsize
 /* Extract the per-entry extensions carried in a leaf CertificateEntry
  * (RFC 8446 4.4.2.1): a stapled OCSP response (status_request,
  * CertificateStatus{ status_type=ocsp(1); OCSPResponse }) and/or Signed
- * Certificate Timestamps (signed_certificate_timestamp, RFC 6962). Stores copies
- * of the ones the client asked for. */
-static void
-r_tls_client_apply_cert_exts (RTLSClient * client,
-    const ruint8 * ext, ruint16 extlen)
+ * Certificate Timestamps (signed_certificate_timestamp, RFC 6962). */
+static RTLSError
+r_tls_client_apply_cert_exts (RTLSClient * client, const RTLSCertificate * leaf)
 {
-  const ruint8 * p = ext, * end = ext + extlen;
+  RTLSHelloMsg msg;
+  RTLSHelloExt ext;
+  RTLSError r;
 
-  while (p + 4 <= end) {
-    ruint16 etype = r_load_be16 (p);
-    ruint16 elen = r_load_be16 (p + 2);
-    p += 4;
-    if (p + elen > end)
-      return;
-    if (client->request_ocsp && etype == R_TLS_EXT_TYPE_STATUS_REQUEST &&
-        elen >= 4 && p[0] == 1 /* ocsp */) {
-      rsize rlen = ((rsize) p[1] << 16) | ((rsize) p[2] << 8) | p[3];
-      if (4 + rlen <= (rsize) elen && rlen > 0)
-        r_tls_client_take_ocsp_response (client, p + 4, rlen);
-    } else if (client->request_sct &&
-        etype == R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP && elen > 0) {
+  msg.ext = leaf->ext;
+  msg.extlen = leaf->extlen;
+  for (r = r_tls_hello_msg_extension_first (&msg, &ext); r == R_TLS_ERROR_OK;
+      r = r_tls_hello_msg_extension_next (&msg, &ext)) {
+    if (ext.type == R_TLS_EXT_TYPE_STATUS_REQUEST) {
+      rsize rlen;
+
+      if (ext.len <= 4 || ext.data[0] != 1 /* ocsp */)
+        return R_TLS_ERROR_CORRUPT_RECORD;
+      rlen = ((rsize) ext.data[1] << 16) | ((rsize) ext.data[2] << 8) | ext.data[3];
+      if (rlen != (rsize) ext.len - 4)
+        return R_TLS_ERROR_CORRUPT_RECORD;
+      r_tls_client_take_ocsp_response (client, ext.data + 4, rlen);
+    } else if (ext.type == R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP) {
+      if (ext.len <= sizeof (ruint16) || r_load_be16 (ext.data) != ext.len - sizeof (ruint16))
+        return R_TLS_ERROR_CORRUPT_RECORD;
       r_free (client->sct_list);
-      client->sct_list = r_memdup (p, elen);
-      client->sct_len = (client->sct_list != NULL) ? elen : 0;
+      client->sct_list = r_memdup (ext.data, ext.len);
+      client->sct_len = (client->sct_list != NULL) ? ext.len : 0;
     }
-    p += elen;
   }
+
+  return R_TLS_ERROR_OK;
 }
 
 /* pre_shared_key offer with a single identity and a zeroed binder placeholder
@@ -1482,7 +1547,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
   if (r_buffer_map (buf, &info, R_MEM_MAP_WRITE)) {
     ruint8 * ptr, * psk_binder_ptr = NULL;
     rsize hssize, size = 0;
-    ruint16 extsize;
+    ruint16 extsize, off;
     ruint8 hdrsize, psk_binderlen = 0;
 
     if (dtls) {
@@ -1576,6 +1641,10 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
       if (dtls)
         extsize += r_tls_client_write_hs_ext_use_srtp (ptr + 2 + extsize);
     }
+    client->offered_nexts = 0;
+    for (off = 0; off < extsize && client->offered_nexts < R_N_ELEMENTS (client->offered_exts);
+        off += (ruint16) (R_TLS_HELLO_EXT_HDR_SIZE + r_load_be16 (ptr + 2 + off + 2)))
+      client->offered_exts[client->offered_nexts++] = r_load_be16 (ptr + 2 + off);
     r_store_be16 (ptr, extsize);
     ptr += extsize + 2;
 
@@ -1961,9 +2030,9 @@ static RTLSError
 r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hello)
 {
   RTLSHelloExt ext, sv = R_TLS_HELLO_EXT_INIT, ks = R_TLS_HELLO_EXT_INIT;
-  RTLSHelloExt psk = R_TLS_HELLO_EXT_INIT;
+  RTLSHelloExt psk = R_TLS_HELLO_EXT_INIT, cid = R_TLS_HELLO_EXT_INIT;
   RTLSKeyShareEntry entry = R_TLS_KEY_SHARE_ENTRY_INIT;
-  rboolean have_sv = FALSE, have_ks = FALSE, have_psk = FALSE;
+  rboolean have_sv = FALSE, have_ks = FALSE, have_psk = FALSE, have_cid = FALSE;
   RTLSCipherSuite cs;
   RTLSError r;
 
@@ -1972,20 +2041,7 @@ r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hell
     if (ext.type == R_TLS_EXT_TYPE_SUPPORTED_VERSIONS) { sv = ext; have_sv = TRUE; }
     else if (ext.type == R_TLS_EXT_TYPE_KEY_SHARE) { ks = ext; have_ks = TRUE; }
     else if (ext.type == R_TLS_EXT_TYPE_PRE_SHARED_KEY) { psk = ext; have_psk = TRUE; }
-    else if (ext.type == R_TLS_EXT_TYPE_CONNECTION_ID && client->cid_offered) {
-      /* The server agreed to Connection IDs and told us the CID to tag records
-       * to it with (RFC 9146). */
-      ruint8 clen = 0;
-      const ruint8 * c = r_tls_hello_ext_connection_id (&ext, &clen);
-      if (c == NULL)
-        return R_TLS_ERROR_CORRUPT_RECORD;
-      if (clen > R_DTLS13_CID_MAX)
-        return R_TLS_ERROR_ILLEGAL_PARAMETER;
-      if (clen > 0)
-        r_memcpy (client->cid_tx, c, clen);
-      client->cid_txlen = clen;
-      client->cid_negotiated = TRUE;
-    }
+    else if (ext.type == R_TLS_EXT_TYPE_CONNECTION_ID) { cid = ext; have_cid = TRUE; }
   }
   /* The server confirms 1.3 in supported_versions: TLS 1.3 over a stream, or
    * DTLS 1.3 (0xfefc) when we offered DTLS. */
@@ -1997,10 +2053,28 @@ r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hell
     if (!have_sv || selver != want)
       return R_TLS_ERROR_NOT_NEEDED;
   }
+  if ((r = r_tls_client_check_exts (client, hello, r_tls_client_server_hello13_exts,
+          R_N_ELEMENTS (r_tls_client_server_hello13_exts))) != R_TLS_ERROR_OK)
+    return r;
+
+  if (have_cid) {
+    /* The server agreed to Connection IDs and told us the CID to tag records
+     * to it with (RFC 9146). */
+    ruint8 clen = 0;
+    const ruint8 * c = r_tls_hello_ext_connection_id (&cid, &clen);
+    if (c == NULL)
+      return R_TLS_ERROR_CORRUPT_RECORD;
+    if (clen > R_DTLS13_CID_MAX)
+      return R_TLS_ERROR_ILLEGAL_PARAMETER;
+    if (clen > 0)
+      r_memcpy (client->cid_tx, c, clen);
+    client->cid_txlen = clen;
+    client->cid_negotiated = TRUE;
+  }
 
   /* The server accepts resumption by echoing pre_shared_key with the identity
    * it selected; it must be one we offered (we offer a single identity, 0). */
-  if (have_psk && client->psk13_offered) {
+  if (have_psk) {
     if (psk.len != sizeof (ruint16) || r_load_be16 (psk.data) != 0)
       return R_TLS_ERROR_HANDSHAKE_FAILURE;
     client->resumed13 = TRUE;
@@ -2129,6 +2203,9 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
         (r_tls_version_is_dtls (client->version) ? R_TLS_VERSION_DTLS_1_3
                                                  : R_TLS_VERSION_TLS_1_3))
     return R_TLS_ERROR_VERSION;
+  if ((r = r_tls_client_check_exts (client, hello, r_tls_client_hrr_exts,
+          R_N_ELEMENTS (r_tls_client_hrr_exts))) != R_TLS_ERROR_OK)
+    return r;
   /* Without either, the second ClientHello would be the same (RFC 8446 4.1.4). */
   if (!have_ks && !have_ck)
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
@@ -2159,7 +2236,7 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
   if (have_ck) {
     ruint16 clen;
     const ruint8 * c = r_tls_hello_ext_cookie (&ck, &clen);
-    if (c == NULL || clen == 0)
+    if (c == NULL || clen == 0 || clen != ck.len - sizeof (ruint16) || clen != r_load_be16 (ck.data))
       return R_TLS_ERROR_CORRUPT_RECORD;
     if (clen > sizeof (client->cookie))
       return R_TLS_ERROR_HANDSHAKE_FAILURE;
@@ -2352,24 +2429,32 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
 
       if (type != R_TLS_HANDSHAKE_TYPE_ENCRYPTED_EXTENSIONS)
         return R_TLS_ERROR_WRONG_TYPE;
-      if ((err = r_tls_parser_parse_encrypted_extensions (parser, &ee)) != R_TLS_ERROR_OK)
+      if ((err = r_tls_parser_parse_encrypted_extensions (parser, &ee)) != R_TLS_ERROR_OK ||
+          (err = r_tls_client_check_exts (client, &ee, r_tls_client_ee_exts,
+              R_N_ELEMENTS (r_tls_client_ee_exts))) != R_TLS_ERROR_OK)
         return err;
       for (err = r_tls_hello_msg_extension_first (&ee, &ext); err == R_TLS_ERROR_OK;
           err = r_tls_hello_msg_extension_next (&ee, &ext)) {
         switch (ext.type) {
+          case R_TLS_EXT_TYPE_SERVER_NAME:
+            if (ext.len != 0)
+              return R_TLS_ERROR_CORRUPT_RECORD;
+            break;
           case R_TLS_EXT_TYPE_EARLY_DATA:
-            client->early13_accepted = client->early13_sent;
+            if (ext.len != 0)
+              return R_TLS_ERROR_CORRUPT_RECORD;
+            client->early13_accepted = TRUE;
             break;
           case R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION:
-            r_tls_client_alpn_apply_selection (client, ext.data, ext.len);
+            if ((err = r_tls_client_apply_alpn (client, &ext)) != R_TLS_ERROR_OK)
+              return err;
             break;
           case R_TLS_EXT_TYPE_RECORD_SIZE_LIMIT:
             if ((err = r_tls_client_apply_record_size_limit (client, &ext)) != R_TLS_ERROR_OK)
               return err;
             break;
           case R_TLS_EXT_TYPE_USE_SRTP:
-            if (client->dtls13 &&
-                (err = r_tls_client_apply_use_srtp (client, &ext)) != R_TLS_ERROR_OK)
+            if ((err = r_tls_client_apply_use_srtp (client, &ext)) != R_TLS_ERROR_OK)
               return err;
             break;
           default:
@@ -2416,7 +2501,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
       }
       if (type != R_TLS_HANDSHAKE_TYPE_CERTIFICATE)
         return R_TLS_ERROR_WRONG_TYPE;
-      if ((err = r_tls_parser_parse_certificate_chain (parser, TRUE, &leaf, chain, &n)) != R_TLS_ERROR_OK)
+      if ((err = r_tls_client_check_certificate13_exts (client, parser)) != R_TLS_ERROR_OK ||
+          (err = r_tls_parser_parse_certificate_chain (parser, TRUE, &leaf, chain, &n)) != R_TLS_ERROR_OK)
         return err;
       if (n == 0)                         /* RFC 8446 4.4.2.4 */
         return R_TLS_ERROR_CORRUPT_RECORD;
@@ -2425,9 +2511,7 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
         err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
       else {
         client->peer_cert = r_crypto_cert_ref (chain[0]);
-        if ((client->request_ocsp || client->request_sct) && leaf.extlen > 0)
-          r_tls_client_apply_cert_exts (client, leaf.ext, leaf.extlen);
-        err = R_TLS_ERROR_OK;
+        err = r_tls_client_apply_cert_exts (client, &leaf);
       }
       for (i = 0; i < n; i++)
         r_crypto_cert_unref (chain[i]);
@@ -2596,6 +2680,8 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
     return R_TLS_ERROR_VERSION;
   if (hello.cslen != sizeof (ruint16))
     return R_TLS_ERROR_CORRUPT_RECORD;
+  if ((r = r_tls_client_check_exts (client, &hello, NULL, 0)) != R_TLS_ERROR_OK)
+    return r;
 
   /* A 1.3 suite may have been offered too, but not for this version. */
   cs = (RTLSCipherSuite) r_load_be16 (hello.cs);
@@ -2627,23 +2713,33 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
   for (r = r_tls_hello_msg_extension_first (&hello, &ext); r == R_TLS_ERROR_OK;
       r = r_tls_hello_msg_extension_next (&hello, &ext)) {
     switch (ext.type) {
+      case R_TLS_EXT_TYPE_SERVER_NAME:
+        if (ext.len != 0)
+          return R_TLS_ERROR_CORRUPT_RECORD;
+        break;
       case R_TLS_EXT_TYPE_EXTENDED_MASTER_SECRET:
+        if (ext.len != 0)
+          return R_TLS_ERROR_CORRUPT_RECORD;
         client->support_ext_master_secret = TRUE;
         break;
       case R_TLS_EXT_TYPE_ENCRYPT_THEN_MAC:
+        if (ext.len != 0)
+          return R_TLS_ERROR_CORRUPT_RECORD;
         if (client->csinfo->cipher->mode == R_CRYPTO_CIPHER_MODE_CBC)
           client->encrypt_then_mac = TRUE;
         break;
       case R_TLS_EXT_TYPE_USE_SRTP:
-        if (r_tls_version_is_dtls (client->version) &&
-            (r = r_tls_client_apply_use_srtp (client, &ext)) != R_TLS_ERROR_OK)
+        if ((r = r_tls_client_apply_use_srtp (client, &ext)) != R_TLS_ERROR_OK)
           return r;
         break;
       case R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION:
-        r_tls_client_alpn_apply_selection (client, ext.data, ext.len);
+        if ((r = r_tls_client_apply_alpn (client, &ext)) != R_TLS_ERROR_OK)
+          return r;
         break;
       case R_TLS_EXT_TYPE_STATUS_REQUEST:
-        client->ocsp_expected = client->request_ocsp;
+        if (ext.len != 0)
+          return R_TLS_ERROR_CORRUPT_RECORD;
+        client->ocsp_expected = TRUE;
         break;
       case R_TLS_EXT_TYPE_RECORD_SIZE_LIMIT:
         if ((r = r_tls_client_apply_record_size_limit (client, &ext)) != R_TLS_ERROR_OK)
