@@ -151,6 +151,19 @@ static const struct { const rchar * oid, * value, * name; } r_test_x500_attribut
   { "0603550403",               "1e020061",   "CN=#1e020061" },
   { "0603550403",               "0c03610062", "CN=#0c03610062" },
   { "0603550403",               "0c03233061", "CN=\\#0a" },
+  /* The characters that are escaped, wherever they are, or at the start and the end */
+  { "0603550403",               "0c05612c4f3d62",           "CN=a\\,O=b" },
+  { "0603550403",               "0c08222b2c3b3c3e5c3d",     "CN=\\\"\\+\\,\\;\\<\\>\\\\=" },
+  { "0603550403",               "0c0720206120622020",       "CN=\\  a b \\ " },
+  { "0603550403",               "0c0120",                   "CN=\\ " },
+  { "0603550403",               "0c03612362",               "CN=a#b" },
+  { "0603550403",               "0c02c3a9",                 "CN=\xc3\xa9" },
+  /* Not UTF-8, which the name is */
+  { "0603550403",               "0c0261ff",                 "CN=#0c0261ff" },
+  { "0603550403",               "1601e9",                   "CN=#1601e9" },
+  /* Tags that only look like that of a string */
+  { "0603550403",               "930161",                   "CN=#930161" },
+  { "0603550403",               "2c030c0161",               "CN=#2c030c0161" },
 };
 
 RTEST_LOOP (rasn1der, x500_distinguished_name_attribute, RTEST_FAST, 0, R_N_ELEMENTS (r_test_x500_attributes))
@@ -1127,6 +1140,8 @@ RTEST_LOOP (rasn1der, x500_distinguished_name_empty, RTEST_FAST, 0, R_N_ELEMENTS
         0x31, 0x00 }, 18, NULL },
     /* An empty AttributeTypeAndValue */
     { { 0x30, 0x06, 0x30, 0x04, 0x31, 0x02, 0x30, 0x00 }, 8, NULL },
+    /* An empty name before something that is too long */
+    { { 0x30, 0x04, 0x30, 0x00, 0x02, 0x7f }, 6, NULL },
   };
   ruint i;
 
@@ -1151,6 +1166,7 @@ RTEST_LOOP (rasn1der, x500_distinguished_name_empty, RTEST_FAST, 0, R_N_ELEMENTS
       r_free (dn);
     } else {
       r_assert (!R_ASN1_DECODER_STATUS_SUCCESS (ret));
+      r_assert_cmpptr (dn, ==, NULL);
     }
     r_asn1_bin_decoder_unref (dec);
   }
@@ -1333,5 +1349,64 @@ RTEST_LOOP (rasn1der, parse_oid_to_dot_out_of_memory, RTEST_FAST, 0, R_N_ELEMENT
   r_free (dot);
   r_asn1_bin_decoder_unref (dec);
   r_test_oom_uninstall ();
+}
+RTEST_END;
+
+/* Whatever a name has that isn't in its string makes it look like another one, so that is an
+ * error. */
+static const struct { const rchar * der, * name; rboolean ber; } r_test_x500_names[] = {
+  /* All attributes of a relative distinguished name, and all of these */
+  { "3023310b30090603550406130255533114300806035504030c01613008060355040a0c0162", "CN=a+O=b,C=US", FALSE },
+  { "301f311d300806035504030c01613008060355040a0c0162300706022a030c0163", "CN=a+O=b+1.2.3=#0c0163", FALSE },
+  { "3010310e300c06035504030c05612b4f3d62", "CN=a\\+O=b", FALSE },
+  /* What isn't one, first or after another */
+  { "30163008060355040a0c0162310a300806035504030c0161", NULL, FALSE },
+  { "3016310a300806035504030c01613008060355040a0c0162", NULL, FALSE },
+  { "3022310a300806035504030c01613008060355040a0c0162310a3008060355040a0c0162", NULL, FALSE },
+  { "300f310a300806035504030c0161020101", NULL, FALSE },
+  { "3018310a300806035504030c0161b10a3008060355040a0c0162", NULL, FALSE },
+  /* Attributes: a SET, none, no value, something after the value, a type that isn't an OID */
+  { "30163114300806035504030c01613108060355040a0c0162", NULL, FALSE },
+  { "300e310c300806035504030c01613000", NULL, FALSE },
+  { "3009310730050603550403", NULL, FALSE },
+  { "3015310a300806035504030c016131073005060355040a", NULL, FALSE },
+  { "3021310a300806035504030c016131073005060355040a310a3008060355040a0c0162", NULL, FALSE },
+  { "300f310d300b06035504030c01610c0162", NULL, FALSE },
+  { "300a310830060c01610c0162", NULL, FALSE },
+  /* A name that is a SET, or has another class */
+  { "310c310a300806035504030c0161", NULL, FALSE },
+  { "b00c310a300806035504030c0161", NULL, FALSE },
+  /* Indefinite lengths, which only BER has */
+  { "30803180308006035504030c016100003008060355040a0c01620000310b30090603550406130255530000", "C=US,CN=a+O=b", TRUE },
+  { "308031803080060355040324800401610000000000000000", "CN=#24800401610000", TRUE },
+  { "3010310e300c060355040324800401620000", "CN=#24800401620000", TRUE },
+  { "3080318030800603550403000000000000", NULL, TRUE },
+  { "3080310a300806035504030c0161318000000000", NULL, TRUE },
+};
+
+RTEST_LOOP (rasn1der, x500_distinguished_name_whole, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_x500_names) * R_N_ELEMENTS (r_test_asn1_rules))
+{
+  const RAsn1EncodingRules rules = r_test_asn1_rules[__i % R_N_ELEMENTS (r_test_asn1_rules)];
+  const rsize idx = __i / R_N_ELEMENTS (r_test_asn1_rules);
+  const rchar * expected = r_test_x500_names[idx].name;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RAsn1DecoderStatus ret;
+  ruint8 * der;
+  rsize size;
+  rchar * dn = NULL;
+
+  if (r_test_x500_names[idx].ber && rules != R_ASN1_BER)
+    expected = NULL;
+
+  r_assert_cmpptr ((der = r_str_hex_mem (r_test_x500_names[idx].der, &size)), !=, NULL);
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new_with_data (rules, der, size)), !=, NULL);
+  if ((ret = r_asn1_bin_decoder_next (dec, &tlv)) == R_ASN1_DECODER_OK)
+    ret = r_asn1_bin_tlv_parse_distinguished_name (dec, &tlv, &dn);
+  r_assert_cmpint (R_ASN1_DECODER_STATUS_SUCCESS (ret), ==, expected != NULL);
+  r_assert_cmpstr (dn, ==, expected);
+  r_free (dn);
+  r_asn1_bin_decoder_unref (dec);
 }
 RTEST_END;

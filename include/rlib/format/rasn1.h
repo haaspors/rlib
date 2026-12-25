@@ -301,11 +301,24 @@ R_API RAsn1DecoderStatus r_asn1_bin_decoder_into (RAsn1BinDecoder * dec, RAsn1Bi
 R_API RAsn1DecoderStatus r_asn1_bin_decoder_out (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv);
 
 /**
- * @brief Decode an X.500 distinguished name into a comma-separated
- * string (e.g. @c "CN=foo,O=Acme,C=US").
+ * @brief Decode an X.500 distinguished name into the string that RFC 4514 has for it
+ * (e.g. @c "CN=foo,O=Acme,C=US").
  *
- * An attribute type without a short name is written as its OID, and a value that isn't text
- * as @c # with the hex of its encoding (RFC 4514 section 2.4), e.g. @c "1.2.3=#0c0161".
+ * The last relative distinguished name comes first. The attributes of one that has
+ * several are separated by a @c +, in the order they have. An attribute type without a
+ * short name is written as its OID, and the value then, or one that isn't text, as @c #
+ * with the hex of its encoding, e.g. @c "1.2.3=#0c0161".
+ *
+ * In other values a backslash comes before each of @c " @c + @c , @c ; @c < @c > and
+ * @c \, a space or @c # at the start and a space at the end (section 2.4), so
+ * @c "O=Acme\, Inc." is one attribute. Different names have different strings, but the
+ * type that the text of a value has, e.g. @c UTF8String or @c PrintableString, doesn't show.
+ *
+ * @param dec  The decoder.
+ * @param tlv  The name, and what follows it afterwards.
+ * @param name Out: the string, which the caller frees with @c r_free, or @c NULL on error.
+ * @return As @ref r_asn1_bin_decoder_next, or an error if any part of the name isn't as it
+ *         should be.
  */
 R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_distinguished_name (RAsn1BinDecoder * dec,
     RAsn1BinTLV * tlv, rchar ** name);
