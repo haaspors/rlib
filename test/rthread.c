@@ -1,5 +1,8 @@
 #include <rlib/rlib.h>
 #include <rlib/ros.h>
+#ifdef R_OS_LINUX
+#include <sys/resource.h>
+#endif
 
 #ifdef RLIB_HAVE_THREADS
 RTEST_FIXTURE_STRUCT (rthread)
@@ -62,6 +65,33 @@ RTEST_F (rthread, new_join, RTEST_FAST)
   r_thread_unref (t);
 }
 RTEST_END;
+
+#ifdef R_OS_LINUX
+static rpointer
+rthread_test_nothing (rpointer data)
+{
+  return data;
+}
+
+RTEST (rthread, new_fails, RTEST_FAST)
+{
+  struct rlimit lim, old;
+  RThread * t;
+
+  r_assert_cmpint (getrlimit (RLIMIT_NPROC, &old), ==, 0);
+  lim = old;
+  lim.rlim_cur = 0;
+  r_assert_cmpint (setrlimit (RLIMIT_NPROC, &lim), ==, 0);
+  t = r_thread_new ("rthread-test", rthread_test_nothing, NULL);
+  r_assert_cmpint (setrlimit (RLIMIT_NPROC, &old), ==, 0);
+
+  if (t != NULL) {    /* the limit doesn't hold for root */
+    r_thread_join (t);
+    r_thread_unref (t);
+  }
+}
+RTEST_END;
+#endif
 
 RTEST_F (rthread, new_with_affinity, RTEST_FAST | RTEST_SYSTEM)
 {
