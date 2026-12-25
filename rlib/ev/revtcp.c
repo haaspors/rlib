@@ -132,6 +132,7 @@ struct REvTCP {
   REvIOCPOp iocp_send;
   RMemMapInfo iocp_send_map;
   REvTCPSendCtx * iocp_send_ctx; /* in flight: the queue head, or its own if aborted */
+  RCBList * iocp_fail_link;    /* so that telling of a failed send can't fail */
 
   REvIOCPOp iocp_connect;
   rpointer connect_data;       /* user data for the connected callback */
@@ -167,6 +168,8 @@ r_ev_tcp_free (REvTCP * evtcp)
     }
     r_free (evtcp->iocp_accept);
   }
+  if (evtcp->iocp_fail_link != NULL)
+    r_cblist_free1 (evtcp->iocp_fail_link);
   /* The recv user data outlived every op that referenced it (each held a
    * ref); release it now that the socket is gone. */
   if (evtcp->recv_datanotify != NULL)
@@ -228,9 +231,14 @@ r_ev_tcp_new_with_socket (RSocket * socket, REvLoop * loop)
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
     /* Bind the socket to the loop's completion port so its overlapped ops
      * complete on this loop. */
-    ok = ok && r_ev_loop_iocp_associate (loop, (RIOHandle) socket->handle);
+    ok = ok && (ret->iocp_fail_link = r_cblist_alloc (NULL, NULL, NULL)) != NULL &&
+      r_ev_loop_iocp_associate (loop, (RIOHandle) socket->handle);
 #endif
     if (R_UNLIKELY (!ok)) {
+#if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
+      if (ret->iocp_fail_link != NULL)
+        r_cblist_free1 (ret->iocp_fail_link);
+#endif
       if (ret->finish_link != NULL)
         r_cblist_free1 (ret->finish_link);
       r_ev_io_clear (&ret->evio);
@@ -512,7 +520,7 @@ static void
 r_ev_tcp_iocp_send_fail (REvTCP * evtcp, RSocketStatus res)
 {
   evtcp->send_failed = TRUE;
-  r_ev_loop_add_cb_after (evtcp->evio.loop, r_ev_tcp_iocp_send_error,
+  r_ev_loop_add_link_after (evtcp->evio.loop, &evtcp->iocp_fail_link, r_ev_tcp_iocp_send_error,
       r_ev_tcp_ref (evtcp), r_ev_tcp_unref, RINT_TO_POINTER (res), NULL);
 }
 
@@ -992,8 +1000,6 @@ r_ev_tcp_accept (REvTCP * evtcp, RSocketStatus * res)
   return ret;
 }
 
-static void r_ev_tcp_io_stop_after (rpointer data, rpointer ctx);
-
 /* Readiness (reactor) backends only; the completion backend connects via
  * ConnectEx and never installs this watcher. */
 #if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
@@ -1003,13 +1009,13 @@ r_ev_tcp_connected_cb (rpointer data, REvIOEvents events, REvIO * evio)
   REvTCP * evtcp = (REvTCP *)evio;
 
   if (events & (R_EV_IO_WRITABLE | R_EV_IO_ERROR)) {
-    /* Make sure stop is called as part of after callbacks */
-    r_ev_loop_add_cb_after (evio->loop, r_ev_tcp_io_stop_after,
-        r_ev_tcp_ref (evtcp), r_ev_tcp_unref, evtcp->connect_iocb_ctx, NULL);
-    evtcp->connect_iocb_ctx = NULL;
+    rpointer ctx = evtcp->connect_iocb_ctx;
 
+    evtcp->connect_iocb_ctx = NULL;
     R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT, evio->loop, R_EV_IO_ARGS (evio));
     evtcp->connected (data, evtcp, r_socket_get_error (evtcp->socket));
+    /* Not before that, as it lets go of the data. */
+    r_ev_io_stop (evio, ctx);
   }
 }
 #endif
@@ -1208,19 +1214,21 @@ r_ev_tcp_buffer_alloc_default (rpointer data, REvTCP * evtcp)
  * status for a socket error. With an error handler installed an error
  * is reported through it; otherwise (and always on a clean close) the
  * recv callback is invoked with a NULL buffer. The notified callback
- * may close and even unref evtcp; the ref taken for the deferred stop
- * keeps it alive across the call. */
+ * may close and even unref evtcp. */
 static void
 r_ev_tcp_recv_teardown (REvTCP * evtcp, RSocketStatus res)
 {
-  r_ev_loop_add_cb_after (evtcp->evio.loop, r_ev_tcp_io_stop_after,
-      r_ev_tcp_ref (evtcp), r_ev_tcp_unref, evtcp->recv_iocb_ctx, NULL);
-  evtcp->recv_iocb_ctx = NULL;
+  rpointer ctx = evtcp->recv_iocb_ctx;
 
+  r_ev_tcp_ref (evtcp);
+  evtcp->recv_iocb_ctx = NULL;
   if (res != R_SOCKET_OK && evtcp->error != NULL)
     evtcp->error (evtcp->error_data, evtcp, res);
   else
     evtcp->recv (evtcp->recv_data, NULL, evtcp);
+  /* Not before that, as it lets go of the data. */
+  r_ev_io_stop (&evtcp->evio, ctx);
+  r_ev_tcp_unref (evtcp);
 }
 
 static void
@@ -1303,12 +1311,6 @@ static void r_ev_tcp_send_ready (rpointer data, REvIOEvents events, REvIO * evio
 static void r_ev_tcp_send_iocb_ev (rpointer data, REvLoop * loop);
 #endif
 
-static void
-r_ev_tcp_io_stop_after (rpointer data, rpointer ctx)
-{
-  r_ev_io_stop (data, ctx);
-}
-
 static RSocketStatus
 r_ev_tcp_send_rest (REvTCP * evtcp, REvTCPSendCtx * ctx)
 {
@@ -1362,11 +1364,7 @@ r_ev_tcp_send_iocb (REvTCP * evtcp)
        * released when the socket is closed / freed. */
       R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" res %d",
           evtcp->evio.loop, R_EV_IO_ARGS (evtcp), res);
-      if (evtcp->send_iocb_ctx != NULL) {
-        r_ev_loop_add_cb_after (evtcp->evio.loop, r_ev_tcp_io_stop_after,
-            r_ev_tcp_ref (evtcp), r_ev_tcp_unref, evtcp->send_iocb_ctx, NULL);
-        evtcp->send_iocb_ctx = NULL;
-      }
+      r_ev_tcp_stop_iocb (evtcp, &evtcp->send_iocb_ctx);
       evtcp->send_failed = TRUE;
       r_ev_tcp_recv_rest (evtcp);
       if (evtcp->error != NULL && !(evtcp->evio.flags & R_EV_IO_CLOSED))

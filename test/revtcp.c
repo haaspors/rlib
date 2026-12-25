@@ -1068,6 +1068,7 @@ static const struct {
   { r_ev_tcp_abort, FALSE },
   { r_ev_tcp_abort, TRUE },
   { r_ev_tcp_close, FALSE },
+  { r_ev_tcp_close, TRUE },
 };
 
 /* A connection that is closed when there is no memory left is closed nevertheless. */
@@ -1143,6 +1144,92 @@ RTEST (revtcp, recv_stop_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 #endif
+
+typedef struct {
+  RTestRecvCount rc;
+  ruint connected;
+  ruint notified;
+} RTestTcpEnd;
+
+static void
+r_test_tcp_end_notify (rpointer data)
+{
+  ((RTestTcpEnd *) data)->notified++;
+}
+
+/* What ends lets go of its data, and leaves no reference behind. */
+RTEST (revtcp, recv_end_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestTcpEnd end = { { 0, FALSE }, 0, 0 };
+
+  r_test_oom_install ();
+  r_test_conn_init (&c);
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, data_count_eos, &end, r_test_tcp_end_notify));
+  r_test_conn_run (&c, 4);
+  r_assert_cmpint (r_socket_shutdown (c.peer, FALSE, TRUE), ==, R_SOCKET_OK);
+
+  r_test_oom_arm (0);
+  while (!end.rc.eos)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  r_test_oom_disarm ();
+  r_assert_cmpuint (r_ref_refcount (c.conn), ==, 1);
+
+  r_test_conn_clear (&c);
+  r_assert_cmpuint (end.notified, ==, 1);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+static void
+r_test_tcp_end_connected (rpointer data, REvTCP * evtcp, int status)
+{
+  (void) evtcp;
+  r_assert_cmpint (status, ==, R_SOCKET_OK);
+  ((RTestTcpEnd *) data)->connected++;
+}
+
+RTEST (revtcp, connect_end_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  REvTCP * evtcp;
+  RSocket * listener;
+  RSocketAddress * addr;
+  RTestTcpEnd end = { { 0, FALSE }, 0, 0 };
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((listener = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (listener, addr, TRUE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpint (r_socket_listen (listener), ==, R_SOCKET_OK);
+  r_assert_cmpptr ((addr = r_socket_get_local_address (listener)), !=, NULL);
+  r_assert_cmpptr ((evtcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (evtcp, addr, r_test_tcp_end_connected, &end,
+        r_test_tcp_end_notify), ==, R_SOCKET_WOULD_BLOCK);
+
+  r_test_oom_arm (0);
+  while (end.connected == 0)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_test_oom_disarm ();
+  r_assert_cmpuint (end.notified, ==, 1);
+  r_assert_cmpuint (r_ref_refcount (evtcp), ==, 1);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+
+  r_ev_tcp_abort (evtcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (evtcp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (end.connected, ==, 1);
+  r_socket_address_unref (addr);
+  r_socket_close (listener);
+  r_socket_unref (listener);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
 
 static void
 send_next (rpointer data, RBuffer * buf, REvTCP * evtcp)

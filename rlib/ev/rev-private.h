@@ -43,10 +43,8 @@ R_API_HIDDEN R_LOG_CATEGORY_DEFINE_EXTERN (revlogcat);
 /* A loop that never becomes the default one. */
 R_API_HIDDEN REvLoop * r_ev_loop_new_private (RClock * clock, RTaskQueue * tq) R_ATTR_MALLOC;
 
-R_API_HIDDEN void r_ev_loop_add_cb_after (REvLoop * loop, RFunc func,
-    rpointer data, RDestroyNotify datanotify, rpointer user, RDestroyNotify usernotify);
-/* The same with a link from r_cblist_alloc, for what has to happen even when there is no
- * memory left by then. Takes the link and sets it to NULL. */
+/* Calls back after the I/O of this iteration, even when there is no memory left by then, as
+ * the link comes from r_cblist_alloc beforehand. Takes the link and sets it to NULL. */
 R_API_HIDDEN void r_ev_loop_add_link_after (REvLoop * loop, RCBList ** link, RFunc func,
     rpointer data, RDestroyNotify datanotify, rpointer user, RDestroyNotify usernotify);
 
