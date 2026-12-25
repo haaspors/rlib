@@ -56,6 +56,28 @@ r_crypto_key_destroy (RCryptoKey * key)
   key->state = NULL;
 }
 
+rboolean
+r_crypto_keygen_prng_ref (RPrng ** prng)
+{
+#ifdef R_CRYPTO_BACKEND_OPENSSL
+  *prng = NULL;
+  return TRUE;
+#else
+  if (*prng != NULL)
+    r_prng_ref (*prng);
+  else
+    *prng = r_prng_new_crypto ();
+  return *prng != NULL;
+#endif
+}
+
+void
+r_crypto_keygen_prng_unref (RPrng * prng)
+{
+  if (prng != NULL)
+    r_prng_unref (prng);
+}
+
 RCryptoKeyType
 r_crypto_key_get_type (const RCryptoKey * key)
 {

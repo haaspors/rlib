@@ -761,13 +761,9 @@ r_ecdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
   if (!r_ecurve_init (&params, curve))
     return NULL;
 
-  if (prng == NULL) {
-    if ((prng = r_prng_new_crypto ()) == NULL) {
-      r_ecurve_clear (&params);
-      return NULL;
-    }
-  } else {
-    r_prng_ref (prng);
+  if (!r_crypto_keygen_prng_ref (&prng)) {
+    r_ecurve_clear (&params);
+    return NULL;
   }
 
   /* d carries the private scalar; mark it secure so the buffer it
@@ -819,7 +815,7 @@ r_ecdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
   ret->pub.key.algo = &g_ecdh_priv_key_info;
   ret->pub.key.bits = (ruint) (dbytes * 8);
 
-  r_prng_unref (prng);
+  r_crypto_keygen_prng_unref (prng);
   r_ecc_key_setup (&ret->pub, R_CRYPTO_ALGO_ECDH, &ret->d);
   return (RCryptoKey *) ret;
 
@@ -832,7 +828,7 @@ fail:
   r_ecurve_point_clear (&Q);
   r_mpint_clear (&d);
   r_ecurve_clear (&params);
-  r_prng_unref (prng);
+  r_crypto_keygen_prng_unref (prng);
   return NULL;
 }
 

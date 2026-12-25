@@ -173,11 +173,7 @@ r_xdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
 
   if ((coord_bytes = r_xdh_coord_bytes_for (curve)) == 0) return NULL;
 
-  if (prng == NULL) {
-    if ((prng = r_prng_new_crypto ()) == NULL) return NULL;
-  } else {
-    r_prng_ref (prng);
-  }
+  if (!r_crypto_keygen_prng_ref (&prng)) return NULL;
 
   /* The public value is computed on the clamped scalar, so storing the
    * unclamped random bytes still gives the right key. */
@@ -186,7 +182,7 @@ r_xdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
     key = r_xdh_priv_key_new (curve, pub_u, coord_bytes, scalar, coord_bytes);
 
   r_memclear_secure (scalar, sizeof (scalar));
-  r_prng_unref (prng);
+  r_crypto_keygen_prng_unref (prng);
   return key;
 }
 

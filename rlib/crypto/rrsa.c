@@ -503,9 +503,7 @@ r_rsa_priv_key_new_gen (rsize bits, ruint64 e, RPrng * prng)
   r_mpint_init_secure (&ret->qp);
   ret->pub.padding = R_RSA_PADDING_PKCS1_V15;
 
-  if (prng != NULL) {
-    r_prng_ref (prng);
-  } else if ((prng = r_prng_new_crypto ()) == NULL) {
+  if (!r_crypto_keygen_prng_ref (&prng)) {
     r_crypto_key_unref ((RCryptoKey *)ret);
     return NULL;
   }
@@ -523,7 +521,7 @@ r_rsa_priv_key_new_gen (rsize bits, ruint64 e, RPrng * prng)
     ret = NULL;
   }
 
-  r_prng_unref (prng);
+  r_crypto_keygen_prng_unref (prng);
   return (RCryptoKey *)ret;
 }
 

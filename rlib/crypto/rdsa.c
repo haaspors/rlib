@@ -458,9 +458,7 @@ r_dsa_priv_key_new_gen (rsize L, rsize N, RPrng * prng)
   r_mpint_init (&ret->pub.y);
   r_mpint_init_secure (&ret->x);
 
-  if (prng != NULL) {
-    r_prng_ref (prng);
-  } else if ((prng = r_prng_new_crypto ()) == NULL) {
+  if (!r_crypto_keygen_prng_ref (&prng)) {
     r_crypto_key_unref ((RCryptoKey *) ret);
     return NULL;
   }
@@ -477,11 +475,11 @@ r_dsa_priv_key_new_gen (rsize L, rsize N, RPrng * prng)
   if (!r_dsa_key_setup (&ret->pub, ret))
     goto fail;
 
-  r_prng_unref (prng);
+  r_crypto_keygen_prng_unref (prng);
   return (RCryptoKey *) ret;
 
 fail:
-  r_prng_unref (prng);
+  r_crypto_keygen_prng_unref (prng);
   r_crypto_key_unref ((RCryptoKey *) ret);
   return NULL;
 }

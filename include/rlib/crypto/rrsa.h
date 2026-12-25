@@ -175,10 +175,10 @@ R_API RCryptoKey * r_rsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1Bin
  *
  * @param bits  Modulus size in bits, at least 128.
  * @param e     Public exponent (typically 65537), odd and at least 3.
- * @param prng  Randomness source used for prime sampling; must be
- *              cryptographically secure — use @ref r_prng_new_crypto,
- *              not @ref r_prng_new_kiss / @ref r_prng_new_mt. May be
- *              ignored by the crypto backend.
+ * @param prng  Randomness source used for prime sampling, or @c NULL for a
+ *              fresh @ref r_prng_new_crypto. Any PRNG you supply must be
+ *              cryptographically secure, not @ref r_prng_new_kiss /
+ *              @ref r_prng_new_mt. May be ignored by the crypto backend.
  * @return New @ref RCryptoKey carrying the full CRT representation,
  *         or @c NULL on failure, including when the crypto backend
  *         refuses @p bits or @p e (OpenSSL takes at least 512 bits).
