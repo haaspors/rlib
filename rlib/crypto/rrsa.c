@@ -193,7 +193,7 @@ r_rsa_pub_key_init (RCryptoKey * key, ruint bits)
 {
   static const RCryptoAlgoInfo rsa_pub_key_info = {
     R_CRYPTO_ALGO_RSA, R_RSA_STR,
-    r_rsa_encrypt, r_rsa_decrypt, NULL, r_rsa_verify, r_rsa_pub_key_export,
+    r_rsa_encrypt, r_rsa_decrypt, NULL, r_rsa_verify, r_rsa_pub_key_export, r_rsa_pub_key_export
   };
 
   r_ref_init (key, r_rsa_pub_key_free);
@@ -283,7 +283,7 @@ r_rsa_priv_key_init (RCryptoKey * key, ruint bits)
 {
   static const RCryptoAlgoInfo rsa_priv_key_info = {
     R_CRYPTO_ALGO_RSA, R_RSA_STR,
-    r_rsa_encrypt, r_rsa_decrypt, r_rsa_sign, r_rsa_verify, r_rsa_priv_key_export
+    r_rsa_encrypt, r_rsa_decrypt, r_rsa_sign, r_rsa_verify, r_rsa_priv_key_export, r_rsa_pub_key_export
   };
 
   r_ref_init (key, r_rsa_priv_key_free);

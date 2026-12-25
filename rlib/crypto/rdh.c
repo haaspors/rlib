@@ -149,7 +149,7 @@ r_dh_pub_key_init (RCryptoKey * key, ruint bits)
 {
   static const RCryptoAlgoInfo dh_pub_key_info = {
     R_CRYPTO_ALGO_DH, R_DH_STR,
-    NULL, NULL, NULL, NULL, r_dh_pub_key_export
+    NULL, NULL, NULL, NULL, r_dh_pub_key_export, r_dh_pub_key_export
   };
 
   r_ref_init (key, r_dh_pub_key_free);
@@ -202,7 +202,7 @@ r_dh_priv_key_setup (RCryptoKey * key, ruint bits)
 
   static const RCryptoAlgoInfo dh_priv_key_info = {
     R_CRYPTO_ALGO_DH, R_DH_STR,
-    NULL, NULL, NULL, NULL, r_dh_priv_key_export
+    NULL, NULL, NULL, NULL, r_dh_priv_key_export, r_dh_pub_key_export
   };
 
   r_ref_init (key, r_dh_priv_key_free);

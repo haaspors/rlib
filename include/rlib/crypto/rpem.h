@@ -237,7 +237,7 @@ R_API rboolean r_pem_write_public_key (const RCryptoKey * key,
  * | RSA for RSASSA-PSS alone, DH | <tt>PRIVATE KEY</tt> (PKCS#8) |
  * | DSA                          | <tt>DSA PRIVATE KEY</tt> |
  *
- * @return @c NULL for any other key.
+ * @return @c NULL for any other key, and for a public key.
  */
 R_API rchar * r_pem_write_private_key_dup (const RCryptoKey * key,
     rsize linesize, rsize * out);

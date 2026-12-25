@@ -109,11 +109,11 @@ static RCryptoResult r_ecdh_priv_key_export (const RCryptoKey * key,
  * pick up the same table without duplicating the definition. */
 static const RCryptoAlgoInfo g_ecdsa_priv_key_info = {
   R_CRYPTO_ALGO_ECDSA, R_ECDSA_STR,
-  NULL, NULL, r_ecdsa_sign, r_ecdsa_verify, r_ecdsa_priv_key_export
+  NULL, NULL, r_ecdsa_sign, r_ecdsa_verify, r_ecdsa_priv_key_export, r_ecdsa_pub_key_export
 };
 static const RCryptoAlgoInfo g_ecdh_priv_key_info = {
   R_CRYPTO_ALGO_ECDH, R_ECDH_STR,
-  NULL, NULL, NULL, NULL, r_ecdh_priv_key_export
+  NULL, NULL, NULL, NULL, r_ecdh_priv_key_export, r_ecdh_pub_key_export
 };
 
 static void
@@ -159,7 +159,7 @@ r_ecdsa_pub_key_init (RCryptoKey * key, ruint bits)
 {
   static const RCryptoAlgoInfo ecdsa_pub_key_info = {
     R_CRYPTO_ALGO_ECDSA, R_ECDSA_STR,
-    NULL, NULL, NULL, r_ecdsa_verify, r_ecdsa_pub_key_export
+    NULL, NULL, NULL, r_ecdsa_verify, r_ecdsa_pub_key_export, r_ecdsa_pub_key_export
   };
 
   r_ref_init (key, r_ecc_pub_key_free);
@@ -199,7 +199,7 @@ r_ecdh_pub_key_init (RCryptoKey * key, ruint bits)
 {
   static const RCryptoAlgoInfo ecdh_pub_key_info = {
     R_CRYPTO_ALGO_ECDH, R_ECDH_STR,
-    NULL, NULL, NULL, NULL, r_ecdh_pub_key_export
+    NULL, NULL, NULL, NULL, r_ecdh_pub_key_export, r_ecdh_pub_key_export
   };
 
   r_ref_init (key, r_ecc_pub_key_free);
@@ -666,6 +666,14 @@ r_ecc_priv_key_new_full (REcurveID curve, RCryptoAlgorithm algo,
 
   if (!r_ecc_priv_key_load_scalar (ret, curve, scalar, scalarsize, is_ecdh))
     goto fail;
+
+  if (ret->pub.ecp == NULL && ret->pub.has_math) {
+    /* What a key that came without its public point is written with. */
+    ret->pub.ecpsize = 1 + 2 * ret->pub.curve.coord_bytes;
+    if ((ret->pub.ecp = r_malloc (ret->pub.ecpsize)) == NULL ||
+        !r_ecurve_point_to_uncompressed (&ret->pub.Q, &ret->pub.curve, ret->pub.ecp, &ret->pub.ecpsize))
+      goto fail;
+  }
 
   if ((ret->scalar = r_memdup (scalar, scalarsize)) == NULL)
     goto fail;

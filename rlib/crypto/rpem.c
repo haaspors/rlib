@@ -63,6 +63,9 @@
 static const rchar *
 r_pem_priv_key_label (const RCryptoKey * key)
 {
+  if (r_crypto_key_get_type (key) != R_CRYPTO_PRIVATE_KEY)
+    return NULL;
+
   switch (r_crypto_key_get_algo (key)) {
     case R_CRYPTO_ALGO_RSA: return r_rsa_key_get_pss (key) != NULL ? R_PEM_PRIVKEY : R_PEM_RSAPRIVKEY;
     case R_CRYPTO_ALGO_DSA: return R_PEM_DSAPRIVKEY;
@@ -955,7 +958,8 @@ r_pem_write_public_key (const RCryptoKey * key,
 
   p = data;
 
-  if (r_crypto_key_to_asn1 (key, enc) == R_CRYPTO_OK) {
+  if (key->algo->export_public != NULL &&
+      key->algo->export_public (key, enc) == R_CRYPTO_OK) {
     ruint8 * asn1buf;
     rsize asn1bufsize;
 

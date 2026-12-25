@@ -1450,6 +1450,13 @@ static const rchar pem_ec_p256_pkcs8[] =
   "E0gKjCC8vQ5s8wzAZZucsoER8yShRANCAAQOqBZfSIoQYPr4uX9Y4gY3JmxmZGya\n"
   "6JgmCzqvDbfOffP/3sj3F0/hk1OE18EWbsHBQePKozLCnHh/fM0PYZZZ\n"
   "-----END PRIVATE KEY-----\n";
+/* openssl pkey -pubout */
+static const rchar pem_ec_p256_spki[] =
+  "-----BEGIN PUBLIC KEY-----\n"
+  "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDqgWX0iKEGD6+Ll/WOIGNyZsZmRs\n"
+  "muiYJgs6rw23zn3z/97I9xdP4ZNThNfBFm7BwUHjyqMywpx4f3zND2GWWQ==\n"
+  "-----END PUBLIC KEY-----\n";
+
 
 RTEST (rcryptopem, ec_p256_pkcs8_private_key, RTEST_FAST)
 {
@@ -1737,6 +1744,36 @@ RTEST (rcryptopem, exported_ec_privkey_wiped, RTEST_FAST)
 }
 RTEST_END;
 
+/* A private key and the SubjectPublicKeyInfo of its public side. */
+static const struct { const rchar * priv, * pub; } r_test_pem_public_sides[] = {
+  { pem_rsa_privkey, pem_rsa_pubkey },
+  { pem_dsa_pkcs8, pem_dsa_pkcs8_pub },
+  { pem_dh_pkcs8, pem_dh_pkcs8_pub },
+  { pem_dh_x942, pem_dh_x942_pub },
+  { pem_rsa_pss_any, pem_rsa_pss_any_pub },
+  { pem_ec_p256_pkcs8, pem_ec_p256_spki },
+};
+
+RTEST_LOOP (rcryptopem, public_side_of_privkey, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_public_sides))
+{
+  RCryptoKey * key, * pub;
+  rchar * pem, * expected;
+
+  r_assert_cmpptr ((key = r_pem_parse_key_from_data (r_test_pem_public_sides[__i].priv, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((pub = r_pem_parse_key_from_data (r_test_pem_public_sides[__i].pub, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_crypto_key_get_type (key), ==, R_CRYPTO_PRIVATE_KEY);
+  r_assert_cmpint (r_crypto_key_get_type (pub), ==, R_CRYPTO_PUBLIC_KEY);
+
+  r_assert_cmpptr ((expected = r_pem_write_public_key_dup (pub, 64, NULL)), !=, NULL);
+  r_assert_cmpptr ((pem = r_pem_write_public_key_dup (key, 64, NULL)), !=, NULL);
+  r_assert_cmpstr (pem, ==, expected);
+  r_free (pem);
+  r_free (expected);
+  r_crypto_key_unref (key);
+  r_crypto_key_unref (pub);
+}
+RTEST_END;
+
 RTEST (rcryptopem, rsa_privkey_writer_roundtrip, RTEST_FAST)
 {
   /* Build a 1024-bit RSA private key, write it as PEM, parse it back,
@@ -1876,19 +1913,14 @@ RTEST (rcryptopem, privkey_writer_rejects_pub_only, RTEST_FAST)
    * cleanly rather than emit a bogus PEM. */
   rmpint n, e;
   RCryptoKey * pub;
-  rchar * pem;
+  rchar pem[512];
 
   r_mpint_init_str (&n, "0xC0FFEF", NULL, 16);
   r_mpint_init_str (&e, "65537", NULL, 10);
   r_assert_cmpptr ((pub = r_rsa_pub_key_new (&n, &e)), !=, NULL);
 
-  /* RSA pub key export does succeed (it just produces SubjectPublicKey-
-   * Info), so the failure mode here is really "the resulting PEM block
-   * round-trips to a private key", which we don't assert directly — we
-   * just check the writer doesn't crash on a pub key. The strict shape
-   * check belongs in the caller. */
-  pem = r_pem_write_private_key_dup (pub, 64, NULL);
-  r_free (pem);
+  r_assert_cmpptr (r_pem_write_private_key_dup (pub, 64, NULL), ==, NULL);
+  r_assert (!r_pem_write_private_key (pub, pem, sizeof (pem), 64, NULL));
 
   r_crypto_key_unref (pub);
   r_mpint_clear (&n);
