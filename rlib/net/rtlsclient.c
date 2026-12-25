@@ -4079,7 +4079,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
    * early data, as they are older than those of what it is for (RFC 9147 7). */
   if (!done && r_queue_size (&client->qsend) > queued)
     client->rx_nacks = 0;
-  else if (client->rk_write.epoch > 1 && (!progressed || done))
+  else if (client->rk_write.epoch > 1 && (!progressed || done) && client->state != R_TLS_CLIENT_CLOSED)
     r_tls_client_send_ack13 (client);
   return R_TLS_ERROR_OK;
 }
