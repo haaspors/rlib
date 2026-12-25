@@ -125,6 +125,7 @@ struct _RSRTPEktRx {
   RSRTPEktRx * next;
   ruint16 spi;
   ruint16 epoch;
+  rboolean keyed;                         /* whether a key of epoch is installed */
 };
 
 typedef struct {
@@ -518,8 +519,10 @@ static void
 r_srtp_ctx_free (RSRTPCtx * ctx)
 {
   r_list_destroy_full (ctx->crypto_filter, (RDestroyNotify) r_srtp_crypto_ctx_free);
-  r_hash_table_unref (ctx->crypto_ssrc);
-  r_hash_table_unref (ctx->streams);
+  if (ctx->crypto_ssrc != NULL)
+    r_hash_table_unref (ctx->crypto_ssrc);
+  if (ctx->streams != NULL)
+    r_hash_table_unref (ctx->streams);
   r_free (ctx->hdrext_ids);
   if (ctx->ekt != NULL)
     r_srtp_ekt_free (ctx->ekt);
@@ -542,6 +545,10 @@ r_srtp_ctx_new (void)
     ret->hdrext_ids = NULL;
     ret->ekt = NULL;
     ret->has_mki = FALSE;
+    if (R_UNLIKELY (ret->crypto_ssrc == NULL || ret->streams == NULL)) {
+      r_srtp_ctx_free (ret);
+      return NULL;
+    }
   }
 
   R_LOG_DEBUG ("ctx %p", ret);
@@ -577,6 +584,27 @@ r_srtp_crypto_ctx_new (const RSRTPCipherSuiteInfo * info, ruint32 ssrc,
   return cctx;
 }
 
+/* Takes the context, also when there is no memory to keep it. */
+static RSRTPError
+r_srtp_take_crypto_ctx (RSRTPCtx * ctx, RSRTPCryptoCtx * cctx)
+{
+  if (R_UNLIKELY (cctx == NULL)) return R_SRTP_ERROR_OOM;
+
+  if (cctx->filter != 0) {
+    RList * lst = r_list_prepend (ctx->crypto_filter, cctx);
+    if (R_LIKELY (lst != ctx->crypto_filter)) {
+      ctx->crypto_filter = lst;
+      return R_SRTP_ERROR_OK;
+    }
+  } else if (R_LIKELY (r_hash_table_insert (ctx->crypto_ssrc,
+          RUINT_TO_POINTER (cctx->ssrc), cctx) == R_HASH_TABLE_OK)) {
+    return R_SRTP_ERROR_OK;
+  }
+
+  r_srtp_crypto_ctx_free (cctx);
+  return R_SRTP_ERROR_OOM;
+}
+
 /* Find the context created for @p id: an ssrc (per-SSRC context) or an exact
  * filter value. Used by the MKI key-management entry points. */
 static RSRTPCryptoCtx *
@@ -603,7 +631,7 @@ r_srtp_add_crypto_context_for_ssrc (RSRTPCtx * ctx,
     ruint32 ssrc, RSRTPCipherSuite cs, const ruint8 * key)
 {
   const RSRTPCipherSuiteInfo * info;
-  RSRTPCryptoCtx * cctx;
+  RSRTPError ret;
 
   if (R_UNLIKELY (ctx == NULL)) return R_SRTP_ERROR_INVAL;
   if (R_UNLIKELY (key == NULL)) return R_SRTP_ERROR_INVAL;
@@ -613,13 +641,11 @@ r_srtp_add_crypto_context_for_ssrc (RSRTPCtx * ctx,
           RUINT_TO_POINTER (ssrc)) == R_HASH_TABLE_OK))
     return R_SRTP_ERROR_CRYPTO_CTX_EXISTS;
 
-  if ((cctx = r_srtp_crypto_ctx_new (info, ssrc, 0, 0, key, key, NULL)) != NULL) {
-    r_hash_table_insert (ctx->crypto_ssrc, RUINT_TO_POINTER (ssrc), cctx);
+  if ((ret = r_srtp_take_crypto_ctx (ctx, r_srtp_crypto_ctx_new (info,
+            ssrc, 0, 0, key, key, NULL))) == R_SRTP_ERROR_OK)
     R_LOG_TRACE ("ctx: %p ssrc: 0x%.8x crypto: %s", ctx, ssrc, info->str);
-    return R_SRTP_ERROR_OK;
-  }
 
-  return R_SRTP_ERROR_OOM;
+  return ret;
 }
 
 RSRTPError
@@ -628,18 +654,19 @@ r_srtp_update_crypto_context_for_ssrc (RSRTPCtx * ctx,
 {
   const RSRTPCipherSuiteInfo * info;
   RSRTPCryptoCtx * cctx;
+  RSRTPError ret;
   RSRTPStream * stream;
 
   if (R_UNLIKELY (ctx == NULL || key == NULL)) return R_SRTP_ERROR_INVAL;
   if (R_UNLIKELY ((info = r_srtp_cipher_suite_get_info (cs)) == NULL))
     return R_SRTP_ERROR_INVAL;
-  if (R_UNLIKELY ((cctx = r_srtp_crypto_ctx_new (info, ssrc, 0, 0,
-            key, key, NULL)) == NULL))
-    return R_SRTP_ERROR_OOM;
+  /* This frees the old context, if any, which a live stream still points at. */
+  cctx = r_srtp_crypto_ctx_new (info, ssrc, 0, 0, key, key, NULL);
+  if (R_UNLIKELY ((ret = r_srtp_take_crypto_ctx (ctx, cctx)) != R_SRTP_ERROR_OK))
+    return ret;
 
-  /* Re-point any live stream at the new context in place (dropping it would
-   * lose the SRTP index and the EKT sender epoch) BEFORE freeing the old
-   * context, so stream->cctx never dangles. */
+  /* Re-point that stream at the new context in place, as dropping it would
+   * lose the SRTP index and the EKT sender epoch. */
   stream = r_hash_table_lookup (ctx->streams, RUINT_TO_POINTER (ssrc));
   if (stream != NULL) {
     stream->cctx = cctx;
@@ -652,8 +679,6 @@ r_srtp_update_crypto_context_for_ssrc (RSRTPCtx * ctx,
       stream->ekt_tx_key = cctx->sendkey;
     }
   }
-  r_hash_table_remove (ctx->crypto_ssrc, RUINT_TO_POINTER (ssrc));
-  r_hash_table_insert (ctx->crypto_ssrc, RUINT_TO_POINTER (ssrc), cctx);
 
   R_LOG_TRACE ("ctx: %p ssrc: 0x%.8x rekeyed crypto: %s", ctx, ssrc, info->str);
   return R_SRTP_ERROR_OK;
@@ -672,7 +697,7 @@ r_srtp_add_crypto_context_with_filter_dual (RSRTPCtx * ctx,
     const ruint8 * recvkey, const ruint8 * sendkey)
 {
   const RSRTPCipherSuiteInfo * info;
-  RSRTPCryptoCtx * cctx;
+  RSRTPError ret;
 
   if (R_UNLIKELY (ctx == NULL)) return R_SRTP_ERROR_INVAL;
   if (R_UNLIKELY (filter == 0)) return R_SRTP_ERROR_INVAL;
@@ -680,14 +705,11 @@ r_srtp_add_crypto_context_with_filter_dual (RSRTPCtx * ctx,
   if (R_UNLIKELY ((info = r_srtp_cipher_suite_get_info (cs)) == NULL))
     return R_SRTP_ERROR_INVAL;
 
-  if ((cctx = r_srtp_crypto_ctx_new (info, 0, filter, 0,
-          recvkey, sendkey, NULL)) != NULL) {
-    ctx->crypto_filter = r_list_prepend (ctx->crypto_filter, cctx);
+  if ((ret = r_srtp_take_crypto_ctx (ctx, r_srtp_crypto_ctx_new (info,
+            0, filter, 0, recvkey, sendkey, NULL))) == R_SRTP_ERROR_OK)
     R_LOG_TRACE ("ctx: %p filter: 0x%.8x crypto: %s", ctx, filter, info->str);
-    return R_SRTP_ERROR_OK;
-  }
 
-  return R_SRTP_ERROR_OOM;
+  return ret;
 }
 
 RSRTPError
@@ -696,7 +718,7 @@ r_srtp_add_crypto_context_for_ssrc_with_mki (RSRTPCtx * ctx,
     const ruint8 * recvkey, const ruint8 * sendkey, const ruint8 * mki)
 {
   const RSRTPCipherSuiteInfo * info;
-  RSRTPCryptoCtx * cctx;
+  RSRTPError ret;
 
   if (R_UNLIKELY (ctx == NULL)) return R_SRTP_ERROR_INVAL;
   if (R_UNLIKELY (recvkey == NULL || sendkey == NULL || mki == NULL))
@@ -711,16 +733,14 @@ r_srtp_add_crypto_context_for_ssrc_with_mki (RSRTPCtx * ctx,
           RUINT_TO_POINTER (ssrc)) == R_HASH_TABLE_OK))
     return R_SRTP_ERROR_CRYPTO_CTX_EXISTS;
 
-  if ((cctx = r_srtp_crypto_ctx_new (info, ssrc, 0, mkisize,
-          recvkey, sendkey, mki)) != NULL) {
+  if ((ret = r_srtp_take_crypto_ctx (ctx, r_srtp_crypto_ctx_new (info,
+            ssrc, 0, mkisize, recvkey, sendkey, mki))) == R_SRTP_ERROR_OK) {
     ctx->has_mki = TRUE;
-    r_hash_table_insert (ctx->crypto_ssrc, RUINT_TO_POINTER (ssrc), cctx);
     R_LOG_TRACE ("ctx: %p ssrc: 0x%.8x crypto: %s mki: %u bytes",
         ctx, ssrc, info->str, mkisize);
-    return R_SRTP_ERROR_OK;
   }
 
-  return R_SRTP_ERROR_OOM;
+  return ret;
 }
 
 RSRTPError
@@ -729,7 +749,7 @@ r_srtp_add_crypto_context_with_filter_with_mki (RSRTPCtx * ctx,
     const ruint8 * recvkey, const ruint8 * sendkey, const ruint8 * mki)
 {
   const RSRTPCipherSuiteInfo * info;
-  RSRTPCryptoCtx * cctx;
+  RSRTPError ret;
 
   if (R_UNLIKELY (ctx == NULL)) return R_SRTP_ERROR_INVAL;
   if (R_UNLIKELY (filter == 0)) return R_SRTP_ERROR_INVAL;
@@ -742,16 +762,14 @@ r_srtp_add_crypto_context_with_filter_with_mki (RSRTPCtx * ctx,
   if (R_UNLIKELY ((info = r_srtp_cipher_suite_get_info (cs)) == NULL))
     return R_SRTP_ERROR_INVAL;
 
-  if ((cctx = r_srtp_crypto_ctx_new (info, 0, filter, mkisize,
-          recvkey, sendkey, mki)) != NULL) {
+  if ((ret = r_srtp_take_crypto_ctx (ctx, r_srtp_crypto_ctx_new (info,
+            0, filter, mkisize, recvkey, sendkey, mki))) == R_SRTP_ERROR_OK) {
     ctx->has_mki = TRUE;
-    ctx->crypto_filter = r_list_prepend (ctx->crypto_filter, cctx);
     R_LOG_TRACE ("ctx: %p filter: 0x%.8x crypto: %s mki: %u bytes",
         ctx, filter, info->str, mkisize);
-    return R_SRTP_ERROR_OK;
   }
 
-  return R_SRTP_ERROR_OOM;
+  return ret;
 }
 
 RSRTPError
@@ -847,11 +865,15 @@ r_srtp_add_ekt_key (RSRTPCtx * ctx, ruint16 spi, RSRTPEktCipher cipher,
     return R_SRTP_ERROR_OOM;
 
   if (ctx->ekt == NULL) {
-    if (R_UNLIKELY ((ctx->ekt = r_mem_new0 (RSRTPEkt)) == NULL)) {
+    RSRTPEkt * ekt;
+
+    if (R_UNLIKELY ((ekt = r_mem_new0 (RSRTPEkt)) == NULL ||
+          (ekt->rx = r_hash_table_new_full (NULL, NULL, NULL, r_srtp_ekt_rx_free)) == NULL)) {
+      r_free (ekt);
       r_crypto_cipher_unref (kek);
       return R_SRTP_ERROR_OOM;
     }
-    ctx->ekt->rx = r_hash_table_new_full (NULL, NULL, NULL, r_srtp_ekt_rx_free);
+    ctx->ekt = ekt;
   }
   if (R_UNLIKELY (r_srtp_ekt_find_key (ctx->ekt, spi) != NULL)) {
     r_crypto_cipher_unref (kek);
@@ -955,8 +977,25 @@ r_srtp_lookup_crypto_ctx (RSRTPCtx * ctx, ruint32 ssrc)
   return ret;
 }
 
+/* Replaces the stream of @p ssrc, if any. There is none that isn't kept: each packet would
+ * start over at rollover count 0, with no replay window. */
 static RSRTPStream *
-r_srtp_get_stream (RSRTPCtx * ctx, ruint32 ssrc, RSRTPDirection dir)
+r_srtp_add_stream (RSRTPCtx * ctx, ruint32 ssrc, const RSRTPCryptoCtx * cctx,
+    RSRTPDirection dir)
+{
+  RSRTPStream * ret;
+
+  if ((ret = r_srtp_stream_new (ssrc, cctx, dir, ctx->hdrext_ids != NULL)) != NULL &&
+      R_UNLIKELY (r_hash_table_insert (ctx->streams, RUINT_TO_POINTER (ssrc), ret) != R_HASH_TABLE_OK)) {
+    r_srtp_stream_free (ret);
+    ret = NULL;
+  }
+
+  return ret;
+}
+
+static RSRTPStream *
+r_srtp_get_stream (RSRTPCtx * ctx, ruint32 ssrc, RSRTPDirection dir, RSRTPError * err)
 {
   RSRTPStream * ret;
   const RSRTPCryptoCtx * cctx;
@@ -964,11 +1003,10 @@ r_srtp_get_stream (RSRTPCtx * ctx, ruint32 ssrc, RSRTPDirection dir)
   if ((ret = r_hash_table_lookup (ctx->streams, RUINT_TO_POINTER (ssrc))) != NULL)
     return ret;
 
-  if ((cctx = r_srtp_lookup_crypto_ctx (ctx, ssrc)) != NULL) {
-    if ((ret = r_srtp_stream_new (ssrc, cctx, dir,
-            ctx->hdrext_ids != NULL)) != NULL)
-      r_hash_table_insert (ctx->streams, RUINT_TO_POINTER (ssrc), ret);
-  }
+  if ((cctx = r_srtp_lookup_crypto_ctx (ctx, ssrc)) == NULL)
+    *err = R_SRTP_ERROR_NO_CRYPTO_CTX;
+  else if (R_UNLIKELY ((ret = r_srtp_add_stream (ctx, ssrc, cctx, dir)) == NULL))
+    *err = R_SRTP_ERROR_OOM;
 
   return ret;
 }
@@ -1216,7 +1254,7 @@ r_srtp_ekt_build_full (const RSRTPEktKey * k, const ruint8 * mk, rsize keysize,
  * @p ssrc, replacing any prior context/stream, and seed the ROC (RFC 8870
  * 4.3.2). The per-SSRC receiver epoch state lives outside the stream, so it is
  * unaffected by this teardown. */
-static rboolean
+static RSRTPError
 r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
     const ruint8 * mk, rsize mklen, ruint32 roc)
 {
@@ -1225,28 +1263,27 @@ r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
   ruint8 blob[R_SRTP_EKT_MAX_MASTERKEY + R_SRTP_MAX_SALT_SIZE];
   RSRTPCryptoCtx * cctx;
   RSRTPStream * stream;
+  RSRTPError err;
 
   if (R_UNLIKELY (mklen != keysize))
-    return FALSE;
+    return R_SRTP_ERROR_INTERNAL;
 
   r_memcpy (blob, mk, keysize);
   r_memcpy (blob + keysize, k->salt, k->saltsize);
   cctx = r_srtp_crypto_ctx_new (info, ssrc, 0, 0, blob, blob, NULL);
   r_memclear (blob, sizeof (blob));
-  if (R_UNLIKELY (cctx == NULL))
-    return FALSE;
+  if (R_UNLIKELY ((err = r_srtp_take_crypto_ctx (ctx, cctx)) != R_SRTP_ERROR_OK))
+    return err;
 
-  /* Drop the stale stream (it points at the old context) before freeing that
-   * context, then install the new one and rebuild the stream from it. */
-  r_hash_table_remove (ctx->streams, RUINT_TO_POINTER (ssrc));
-  r_hash_table_remove (ctx->crypto_ssrc, RUINT_TO_POINTER (ssrc));
-  r_hash_table_insert (ctx->crypto_ssrc, RUINT_TO_POINTER (ssrc), cctx);
-
-  if ((stream = r_srtp_get_stream (ctx, ssrc, R_SRTP_DIRECTION_INBOUND)) != NULL)
-    stream->rtp.index = ((ruint64) roc) << 16;
+  /* The old stream points at the old context, which is gone. */
+  if (R_UNLIKELY ((stream = r_srtp_add_stream (ctx, ssrc, cctx, R_SRTP_DIRECTION_INBOUND)) == NULL)) {
+    r_hash_table_remove (ctx->streams, RUINT_TO_POINTER (ssrc));
+    return R_SRTP_ERROR_OOM;
+  }
+  stream->rtp.index = ((ruint64) roc) << 16;
 
   R_LOG_TRACE ("ctx: %p ekt installed key for ssrc 0x%.8x roc %u", ctx, ssrc, roc);
-  return TRUE;
+  return R_SRTP_ERROR_OK;
 }
 
 /* Process the EKT field trailing an inbound @p size-octet packet for @p ssrc,
@@ -1265,6 +1302,7 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
   rsize flen, ctlen, ptlen, mklen;
   ruint16 spi, epoch;
   ruint32 inner_ssrc, roc;
+  RSRTPError err;
 
   if (R_UNLIKELY (size < 1))
     return R_SRTP_ERROR_BAD_RTP_HDR;
@@ -1305,7 +1343,7 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
     if (rxnode->spi == spi)
       break;
   }
-  if (rxnode != NULL && epoch <= rxnode->epoch) {
+  if (rxnode != NULL && rxnode->keyed && epoch <= rxnode->epoch) {
     *fieldlen = flen;
     return R_SRTP_ERROR_OK;
   }
@@ -1327,32 +1365,33 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
     r_memclear (pt, sizeof (pt));
     return R_SRTP_ERROR_AUTH;
   }
-  if (R_UNLIKELY (!r_srtp_ekt_install (ctx, k, ssrc, pt + 1, mklen, roc))) {
-    r_memclear (pt, sizeof (pt));
-    return R_SRTP_ERROR_INTERNAL;
-  }
-  r_memclear (pt, sizeof (pt));
 
-  /* Record the epoch for this SPI, after installing: should the node alloc
-   * fail, the worst case is a redundant re-install of this same authenticated
-   * key on the next Full field -- recording before installing could instead
-   * mark an epoch seen whose key never installed, locking that key out. A new
-   * node links in after the head so the hash-table entry (the head pointer)
-   * stays valid without a re-insert. */
+  /* Have a node to record the epoch in before installing, as an older key could be
+   * replayed if it couldn't be. A new node links in after the head so that the
+   * hash-table entry (the head pointer) stays valid without a re-insert. */
   if (rxnode == NULL) {
-    if ((rxnode = r_mem_new (RSRTPEktRx)) != NULL) {
-      rxnode->spi = spi;
-      if (rxhead != NULL) {
-        rxnode->next = rxhead->next;
-        rxhead->next = rxnode;
-      } else {
-        rxnode->next = NULL;
-        r_hash_table_insert (ctx->ekt->rx, RUINT_TO_POINTER (ssrc), rxnode);
-      }
+    if (R_UNLIKELY ((rxnode = r_mem_new0 (RSRTPEktRx)) == NULL)) {
+      r_memclear (pt, sizeof (pt));
+      return R_SRTP_ERROR_OOM;
+    }
+    rxnode->spi = spi;
+    if (rxhead != NULL) {
+      rxnode->next = rxhead->next;
+      rxhead->next = rxnode;
+    } else if (R_UNLIKELY (r_hash_table_insert (ctx->ekt->rx,
+            RUINT_TO_POINTER (ssrc), rxnode) != R_HASH_TABLE_OK)) {
+      r_free (rxnode);
+      r_memclear (pt, sizeof (pt));
+      return R_SRTP_ERROR_OOM;
     }
   }
-  if (rxnode != NULL)
-    rxnode->epoch = epoch;
+
+  err = r_srtp_ekt_install (ctx, k, ssrc, pt + 1, mklen, roc);
+  r_memclear (pt, sizeof (pt));
+  if (R_UNLIKELY (err != R_SRTP_ERROR_OK))
+    return err;
+  rxnode->epoch = epoch;
+  rxnode->keyed = TRUE;
 
   *fieldlen = flen;
   return R_SRTP_ERROR_OK;
@@ -1374,7 +1413,7 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     RSRTPStream * stream;
 
     if ((stream = r_srtp_get_stream (ctx, r_rtp_buffer_get_ssrc (&rtp),
-            R_SRTP_DIRECTION_OUTBOUND)) != NULL) {
+            R_SRTP_DIRECTION_OUTBOUND, &err)) != NULL) {
       ruint64 idx;
 
       if (R_UNLIKELY (stream->dir != R_SRTP_DIRECTION_OUTBOUND)) {
@@ -1512,8 +1551,6 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           err = R_SRTP_ERROR_OOM;
         }
       }
-    } else {
-      err = R_SRTP_ERROR_NO_CRYPTO_CTX;
     }
 
 beach_map:
@@ -1579,7 +1616,7 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     RSRTPStream * stream;
 
     if ((stream = r_srtp_get_stream (ctx, r_rtp_buffer_get_ssrc (&rtp),
-            R_SRTP_DIRECTION_INBOUND)) != NULL) {
+            R_SRTP_DIRECTION_INBOUND, &err)) != NULL) {
       ruint64 idx;
 
       if (R_UNLIKELY (stream->dir != R_SRTP_DIRECTION_INBOUND)) {
@@ -1698,8 +1735,6 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 
         r_srtp_stream_rtp_replay_add (&stream->rtp, idx);
       }
-    } else {
-      err = R_SRTP_ERROR_NO_CRYPTO_CTX;
     }
 
 beach_map:
@@ -1742,7 +1777,7 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     }
 
     if ((stream = r_srtp_get_stream (ctx, r_rtcp_packet_get_ssrc (rtcppacket),
-            R_SRTP_DIRECTION_OUTBOUND)) != NULL) {
+            R_SRTP_DIRECTION_OUTBOUND, &err)) != NULL) {
       rsize tagsize, newsize, srtcplen, ektlen = 0;
       const RSRTPEktKey * ektkey = NULL;
       rboolean ekt_full = FALSE;
@@ -1863,8 +1898,6 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       } else {
         err = R_SRTP_ERROR_OOM;
       }
-    } else {
-      err = R_SRTP_ERROR_NO_CRYPTO_CTX;
     }
 
 beach_map:
@@ -1937,7 +1970,7 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     }
 
     if ((stream = r_srtp_get_stream (ctx, r_rtcp_packet_get_ssrc (rtcppacket),
-            R_SRTP_DIRECTION_INBOUND)) != NULL) {
+            R_SRTP_DIRECTION_INBOUND, &err)) != NULL) {
       rsize tagsize = stream->cctx->csinfo->srtp_tagbits / 8;
       const ruint8 * authtag;
       const ruint8 * srtpidx;
@@ -2058,8 +2091,6 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 
         r_srtp_stream_rtp_replay_add (&stream->rtcp, idx);
       }
-    } else {
-      err = R_SRTP_ERROR_NO_CRYPTO_CTX;
     }
 
 beach_map:

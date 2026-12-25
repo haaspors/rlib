@@ -1,6 +1,7 @@
 #include <rlib/rnet.h>
 #include <rlib/crypto/raes.h>
 #include <rlib/crypto/rhmac.h>
+#include "oomhook.h"
 
 #ifdef R_OS_LINUX
 #include <sys/mman.h>
@@ -1274,6 +1275,221 @@ RTEST (rsrtcp, ekt_roundtrip, RTEST_FAST)
   r_buffer_unref (buf);
   r_srtp_ctx_unref (enc);
   r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
+static RSRTPError
+r_test_srtp_add_ssrc (RSRTPCtx * ctx)
+{
+  return r_srtp_add_crypto_context_for_ssrc (ctx, ssrc,
+      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey);
+}
+
+static RSRTPError
+r_test_srtp_add_filter (RSRTPCtx * ctx)
+{
+  return r_srtp_add_crypto_context_with_filter (ctx, R_SRTP_FILTER_ANY,
+      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey);
+}
+
+static RSRTPError
+r_test_srtp_add_ssrc_with_mki (RSRTPCtx * ctx)
+{
+  return r_srtp_add_crypto_context_for_ssrc_with_mki (ctx, ssrc,
+      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, 2, masterkey, masterkey, mkiA);
+}
+
+static RSRTPError
+r_test_srtp_add_filter_with_mki (RSRTPCtx * ctx)
+{
+  return r_srtp_add_crypto_context_with_filter_with_mki (ctx, R_SRTP_FILTER_ANY,
+      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, 2, masterkey, masterkey, mkiA);
+}
+
+static RSRTPError
+r_test_srtp_update_ssrc (RSRTPCtx * ctx)
+{
+  return r_srtp_update_crypto_context_for_ssrc (ctx, ssrc,
+      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey);
+}
+
+static RSRTPError
+r_test_srtp_add_ekt (RSRTPCtx * ctx)
+{
+  return r_srtp_add_ekt_key (ctx, EKT_SPI, R_SRTP_EKT_CIPHER_AESKW_128, ektkek128,
+      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey + 16, 14);
+}
+
+static RSRTPError (* const r_test_srtp_adds[]) (RSRTPCtx *) = {
+  r_test_srtp_add_ssrc, r_test_srtp_add_filter, r_test_srtp_add_ssrc_with_mki,
+  r_test_srtp_add_filter_with_mki, r_test_srtp_update_ssrc, r_test_srtp_add_ekt
+};
+
+/* A key that there is no memory for isn't reported as added, and can be added later. */
+RTEST_LOOP (rsrtp, add_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srtp_adds))
+{
+  RSRTPCtx * ctx;
+  RSRTPError err;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
+    r_test_oom_arm (n++);
+    err = r_test_srtp_adds[__i] (ctx);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (err, ==, failed > 0 ? R_SRTP_ERROR_OOM : R_SRTP_ERROR_OK);
+    if (failed > 0)
+      r_assert_cmpint (r_test_srtp_adds[__i] (ctx), ==, R_SRTP_ERROR_OK);
+    r_srtp_ctx_unref (ctx);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 2);
+}
+RTEST_END;
+
+RTEST (rsrtp, new_out_of_memory, RTEST_FAST)
+{
+  RSRTPCtx * ctx;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_test_oom_arm (n++);
+    ctx = r_srtp_ctx_new ();
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ctx == NULL, ==, failed > 0);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_srtp_ctx_unref (ctx);
+}
+RTEST_END;
+
+/* The packets of a stream go on with the key it has. */
+RTEST (rsrtp, rekey_out_of_memory, RTEST_FAST)
+{
+  RSRTPCtx * ctx;
+  RBuffer * buf, * res;
+  RSRTPError err;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_rtp_opus, sizeof (pkt_rtp_opus))), !=, NULL);
+  r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_test_srtp_add_ssrc (ctx), ==, R_SRTP_ERROR_OK);
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_test_oom_arm (n++);
+    err = r_srtp_update_crypto_context_for_ssrc (ctx, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (err, ==, failed > 0 ? R_SRTP_ERROR_OOM : R_SRTP_ERROR_OK);
+    if (n == 1) {
+      r_assert_cmpptr ((res = r_srtp_encrypt_rtp (ctx, buf, &err)), !=, NULL);
+      r_assert_cmpbufmem (res, 0, -1, ==, pkt_srtp_aes_128_cm_opus, sizeof (pkt_srtp_aes_128_cm_opus));
+      r_buffer_unref (res);
+    }
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 1);
+
+  r_srtp_ctx_unref (ctx);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+static const struct {
+  RBuffer * (*encrypt) (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err);
+  RBuffer * (*decrypt) (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err);
+  const ruint8 * plain;
+  rsize size;
+  rboolean decrypts;      /* which of them there is no memory for */
+  rboolean ekt;
+} r_test_srtp_packets[] = {
+  { r_srtp_encrypt_rtp,  r_srtp_decrypt_rtp,  pkt_rtp_opus, sizeof (pkt_rtp_opus), FALSE, FALSE },
+  { r_srtp_encrypt_rtp,  r_srtp_decrypt_rtp,  pkt_rtp_opus, sizeof (pkt_rtp_opus), TRUE,  FALSE },
+  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes), FALSE, FALSE },
+  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes), TRUE,  FALSE },
+  { r_srtp_encrypt_rtp,  r_srtp_decrypt_rtp,  pkt_rtp_opus, sizeof (pkt_rtp_opus), FALSE, TRUE },
+  { r_srtp_encrypt_rtp,  r_srtp_decrypt_rtp,  pkt_rtp_opus, sizeof (pkt_rtp_opus), TRUE,  TRUE },
+  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes), FALSE, TRUE },
+  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes), TRUE,  TRUE },
+};
+
+/* The first packet of a stream is lost if there is no memory for it, but not the ones
+ * after it. */
+RTEST_LOOP (rsrtp, packet_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srtp_packets))
+{
+  const rboolean decrypts = r_test_srtp_packets[__i].decrypts;
+  const rsize size = r_test_srtp_packets[__i].size;
+  ruint8 raw[sizeof (pkt_rtp_opus)];
+  RSRTPCtx * enc, * dec;
+  RBuffer * plain, * srtp, * out;
+  RSRTPError err;
+  ruint i, n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+    r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+    if (r_test_srtp_packets[__i].ekt) {
+      ekt_setup (enc, dec);
+    } else {
+      r_assert_cmpint (r_test_srtp_add_ssrc (enc), ==, R_SRTP_ERROR_OK);
+      r_assert_cmpint (r_test_srtp_add_filter (dec), ==, R_SRTP_ERROR_OK);
+    }
+
+    r_memcpy (raw, r_test_srtp_packets[__i].plain, size);
+    for (failed = 0, i = 0; i < 2; i++) {
+      if (r_test_srtp_packets[__i].plain == pkt_rtp_opus)
+        raw[2] = (ruint8) (0x41 + i);       /* the sequence number */
+      r_assert_cmpptr ((plain = r_buffer_new_dup (raw, size)), !=, NULL);
+
+      if (i == 0 && !decrypts)
+        r_test_oom_arm (n++);
+      srtp = r_test_srtp_packets[__i].encrypt (enc, plain, &err);
+      if (i == 0 && !decrypts) {
+        failed = r_test_oom_disarm ();
+        r_assert_cmpint (srtp == NULL, ==, failed > 0);
+      } else {
+        r_assert_cmpptr (srtp, !=, NULL);
+      }
+
+      if (srtp != NULL) {
+        if (i == 0 && decrypts)
+          r_test_oom_arm (n++);
+        out = r_test_srtp_packets[__i].decrypt (dec, srtp, &err);
+        if (i == 0 && decrypts) {
+          failed = r_test_oom_disarm ();
+          r_assert_cmpint (out == NULL, ==, failed > 0);
+        } else {
+          r_assert_cmpptr (out, !=, NULL);
+        }
+        if (out != NULL) {
+          r_assert_cmpbufmem (out, 0, -1, ==, raw, size);
+          r_buffer_unref (out);
+        }
+        r_buffer_unref (srtp);
+      }
+      if (i == 0 && failed > 0) {
+        r_assert_cmpint (err, !=, R_SRTP_ERROR_OK);
+        r_assert_cmpint (err, !=, R_SRTP_ERROR_NO_CRYPTO_CTX);
+      } else {
+        r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+      }
+      r_buffer_unref (plain);
+    }
+
+    r_srtp_ctx_unref (enc);
+    r_srtp_ctx_unref (dec);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 2);
 }
 RTEST_END;
 
