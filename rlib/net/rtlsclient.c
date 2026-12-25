@@ -3484,6 +3484,22 @@ r_tls_client_state_server_hello (RTLSClient * client, const RTLSParser * parser)
   return err;
 }
 
+static RTLSError r_tls_client_queue_appdata (RTLSClient * client, RBuffer * buffer);
+
+/* Send the 0-RTT payload as ordinary application data if the server hasn't taken it: it
+ * declined, the session never permitted it, or this is 1.2. That is ahead of all that
+ * handshake_done sends, but doesn't go out yet, as the answer can come from within out. */
+static void
+r_tls_client_finish_early_data (RTLSClient * client)
+{
+  if (client->early_data != NULL) {
+    if (!client->early13_accepted)
+      r_tls_client_queue_appdata (client, client->early_data);
+    r_buffer_unref (client->early_data);
+    client->early_data = NULL;
+  }
+}
+
 static RTLSError
 r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
 {
@@ -3504,15 +3520,7 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
         r_msg_digest_free (client->hshash);
         client->hshash = NULL;
       }
-      /* Deliver the 0-RTT payload as ordinary application data when the server
-       * did not accept it (declined 0-RTT, or the session never permitted it),
-       * so it is sent either way. */
-      if (client->early_data != NULL) {
-        if (!client->early13_accepted)
-          r_tls_client_send_appdata (client, client->early_data);
-        r_buffer_unref (client->early_data);
-        client->early_data = NULL;
-      }
+      r_tls_client_finish_early_data (client);
       if (client->cb.handshake_done != NULL)
         client->cb.handshake_done (client->userdata, client);
     } else if (err != R_TLS_ERROR_OK) {
@@ -3726,6 +3734,7 @@ r_tls_client_state_finished (RTLSClient * client, const RTLSParser * parser)
       client->rtx.capturing = FALSE;
       r_msg_digest_free (client->hshash);
       client->hshash = NULL;
+      r_tls_client_finish_early_data (client);
       if (client->cb.handshake_done != NULL)
         client->cb.handshake_done (client->userdata, client);
       break;
@@ -4577,16 +4586,15 @@ r_tls_client_send_appdata_one (RTLSClient * client, const ruint8 * data, rsize s
   return ret;
 }
 
-rboolean
-r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer)
+static RTLSError
+r_tls_client_queue_appdata (RTLSClient * client, RBuffer * buffer)
 {
   RMemMapInfo in = R_MEM_MAP_INFO_INIT;
   RTLSError ret;
   rsize max, off = 0;
 
-  if (R_UNLIKELY (client == NULL || buffer == NULL)) return FALSE;
-  if (R_UNLIKELY (client->state != R_TLS_CLIENT_APPDATA || client->self_closed)) return FALSE;
-  if (R_UNLIKELY (!r_buffer_map (buffer, &in, R_MEM_MAP_READ))) return FALSE;
+  if (R_UNLIKELY (!r_buffer_map (buffer, &in, R_MEM_MAP_READ)))
+    return R_TLS_ERROR_OOM;
 
   max = r_tls_client_record_max (client);
   do {
@@ -4603,7 +4611,18 @@ r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer)
     off += chunk;
   } while (ret == R_TLS_ERROR_OK && off < in.size);
   r_buffer_unmap (buffer, &in);
+  return ret;
+}
 
+rboolean
+r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer)
+{
+  RTLSError ret;
+
+  if (R_UNLIKELY (client == NULL || buffer == NULL)) return FALSE;
+  if (R_UNLIKELY (client->state != R_TLS_CLIENT_APPDATA || client->self_closed)) return FALSE;
+
+  ret = r_tls_client_queue_appdata (client, buffer);
   /* There can be a KeyUpdate to send even if the data has to wait for it. */
   r_tls_client_send_out (client);
   return ret == R_TLS_ERROR_OK;
