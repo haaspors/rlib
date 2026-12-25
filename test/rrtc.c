@@ -2,6 +2,7 @@
 #include <rlib/rcrypto.h>
 #include <rlib/rnet.h>
 #include "failprng.h"
+#include "oomhook.h"
 
 static const rchar pemcert[] =
   "-----BEGIN CERTIFICATE-----\r\n"
@@ -993,6 +994,60 @@ RTEST_F (rrtc, listener_dispatches_codec_pt_with_no_encoding, RTEST_FAST)
 
   while ((buf = r_queue_pop (&fixture->bob.rtp)) != NULL)
     r_buffer_unref (buf);
+}
+RTEST_END;
+
+static const ruint test_rtc_start_oommax[] = { 1, RUINT_MAX };
+
+/* A receiver or a sender that there is no memory for doesn't start, and can be started later.
+ * There are enough streams for the tables to grow. */
+RTEST_LOOP_F (rrtc, start_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (test_rtc_start_oommax))
+{
+  static const ruint8 rtp_last_ssrc[] = {
+    0x80, 0x60, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xe7, 0x00
+  };
+  RBuffer * buf;
+  RRtcRtpParameters * p;
+  RRtcError ret;
+  ruint32 i;
+  ruint n = 0, failed, started = 0;
+
+  r_assert_cmpptr ((p = r_rtc_rtp_parameters_new (R_STR_WITH_SIZE_ARGS ("audio"))), !=, NULL);
+  for (i = 960; i <= 999; i++)
+    r_assert_cmpint (r_rtc_rtp_parameters_add_encoding_simple (p, i, 96), ==, R_RTC_OK);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (rtp_last_ssrc, sizeof (rtp_last_ssrc))), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = test_rtc_start_oommax[__i];
+  do {
+    r_test_oom_arm (n++);
+    ret = r_rtc_rtp_sender_start (fixture->alice.send, p, fixture->loop);
+    failed = r_test_oom_disarm ();
+    r_assert (ret == R_RTC_OK || (ret == R_RTC_OOM && failed > 0));
+    r_assert_cmpint (r_rtc_rtp_sender_stop (fixture->alice.send), ==,
+        ret == R_RTC_OK ? R_RTC_OK : R_RTC_WRONG_STATE);
+  } while (failed > 0);
+  r_assert_cmpint (r_rtc_rtp_sender_start (fixture->alice.send, p, fixture->loop), ==, R_RTC_OK);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    ret = r_rtc_rtp_receiver_start (fixture->bob.recv, p, fixture->loop);
+    failed = r_test_oom_disarm ();
+    r_assert (ret == R_RTC_OK || (ret == R_RTC_OOM && failed > 0));
+    if (ret == R_RTC_OK)
+      started++;
+    r_assert_cmpint (r_rtc_rtp_sender_send (fixture->alice.send, buf), ==, R_RTC_OK);
+    r_assert_cmpuint (r_queue_size (&fixture->bob.rtp), ==, started);
+    r_assert_cmpint (r_rtc_rtp_receiver_stop (fixture->bob.recv), ==,
+        ret == R_RTC_OK ? R_RTC_OK : R_RTC_WRONG_STATE);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 1);
+
+  r_buffer_unref (buf);
+  r_rtc_rtp_parameters_unref (p);
+  r_assert_cmpint (r_rtc_rtp_sender_stop (fixture->alice.send), ==, R_RTC_OK);
 }
 RTEST_END;
 
