@@ -1117,3 +1117,37 @@ RTEST (rsdp, bandwidth_modifier_parsing, RTEST_FAST)
   r_buffer_unref (buf);
 }
 RTEST_END;
+
+RTEST (rsdp, media_port_count, RTEST_FAST)
+{
+  static const struct {
+    const rchar * sdp;
+    RSdpResult res;
+    ruint count;
+  } cases[] = {
+#define R_TEST_SDP_WITH_PORT(port) \
+  "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio " port " RTP/AVP 0\r\n"
+    { R_TEST_SDP_WITH_PORT ("49170"),     R_SDP_OK, 1 },
+    { R_TEST_SDP_WITH_PORT ("49170/2"),   R_SDP_OK, 2 },
+    { R_TEST_SDP_WITH_PORT ("49170/12"),  R_SDP_OK, 12 },
+    { R_TEST_SDP_WITH_PORT ("49170/"),    R_SDP_BAD_DATA, 0 },
+    { R_TEST_SDP_WITH_PORT ("49170/x"),   R_SDP_BAD_DATA, 0 },
+#undef R_TEST_SDP_WITH_PORT
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RSdpBuf sdp;
+    RBuffer * buf;
+
+    r_assert_cmpptr ((buf = r_buffer_new_dup (cases[i].sdp, r_strlen (cases[i].sdp))), !=, NULL);
+    r_assert_cmpint (r_sdp_buffer_map (&sdp, buf), ==, cases[i].res);
+    if (cases[i].res == R_SDP_OK) {
+      r_assert_cmpuint (r_sdp_buf_media_port (&sdp, 0), ==, 49170);
+      r_assert_cmpuint (r_sdp_buf_media_portcount (&sdp, 0), ==, cases[i].count);
+      r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
+    }
+    r_buffer_unref (buf);
+  }
+}
+RTEST_END;
