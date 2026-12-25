@@ -10818,6 +10818,165 @@ RTEST_LOOP_F (rtlsclient, record_size_limit_from_server_invalid, RTEST_FAST, 0, 
 }
 RTEST_END;
 
+#define R_TEST_TLS_EXT_UNKNOWN      0xfafa
+
+/* Give an extension of a ClientHello another type, which takes it away. */
+static void
+r_test_tls_client_hello_rename_ext (RBuffer * ch, ruint16 from, ruint16 to)
+{
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSHelloMsg hello;
+  RTLSHelloExt ext;
+  RTLSError err;
+  rsize offset;
+
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, ch), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
+  for (err = r_tls_hello_msg_extension_first (&hello, &ext); err == R_TLS_ERROR_OK && ext.type != from;
+      err = r_tls_hello_msg_extension_next (&hello, &ext));
+  r_assert_cmpint (err, ==, R_TLS_ERROR_OK);
+  offset = r_buffer_get_size (ch) - parser.fragment.size +
+      (rsize) (ext.start - (const ruint8 *) parser.fragment.data);
+  r_tls_parser_clear (&parser);
+
+  r_assert (r_buffer_map (ch, &info, R_MEM_MAP_WRITE));
+  r_store_be16 (info.data + offset, to);
+  r_assert (r_buffer_unmap (ch, &info));
+}
+
+static const ruint16 r_test_tls13_missing_exts[][2] = {
+  { R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS, R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS },
+  { R_TLS_EXT_TYPE_SUPPORTED_GROUPS, R_TLS_EXT_TYPE_SUPPORTED_GROUPS },
+  { R_TLS_EXT_TYPE_KEY_SHARE, R_TLS_EXT_TYPE_KEY_SHARE },
+  { R_TLS_EXT_TYPE_SUPPORTED_GROUPS, R_TLS_EXT_TYPE_KEY_SHARE },
+};
+
+typedef enum {
+  R_TEST_TLS13_NO_PSK,
+  R_TEST_TLS13_PSK,
+  R_TEST_TLS13_PSK_NO_MODES,
+} RTestTls13PskOffer;
+static const RTestTls13PskOffer r_test_tls13_psk_offers[] = { R_TEST_TLS13_NO_PSK, R_TEST_TLS13_PSK, R_TEST_TLS13_PSK_NO_MODES };
+
+/* A ClientHello for 1.3 lacks an extension that it has to have (RFC 8446, 9.2), be it the
+ * first or the second one. A pre_shared_key that isn't taken makes no difference to that,
+ * except that both of the extensions for the key exchange can be left out then. It has to
+ * have psk_key_exchange_modes with it. */
+RTEST_LOOP_F (rtlsclient, tls13_client_hello_missing_extension, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_on_off) * R_N_ELEMENTS (r_test_tls13_psk_offers) * R_N_ELEMENTS (r_test_tls13_missing_exts))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean retry = R_TEST_PICK (&left, r_test_on_off);
+  RTestTls13PskOffer psk = R_TEST_PICK (&left, r_test_tls13_psk_offers);
+  const ruint16 * missing = r_test_tls13_missing_exts[left];
+  RBuffer * ch;
+
+  r_assert_cmpint (r_tls_client_request_sct (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  if (retry) {
+    r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server,
+          R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
+  }
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  if (retry) {
+    r_tls_server_incoming_data (fixture->server, ch);
+    r_buffer_unref (ch);
+    r_assert_cmpptr ((ch = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_tls_client_incoming_data (fixture->client, ch);
+    r_buffer_unref (ch);
+    r_assert (!fixture->srv_error && !fixture->cli_error);
+    r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  }
+  r_test_tls_client_hello_rename_ext (ch, missing[0], R_TEST_TLS_EXT_UNKNOWN);
+  if (missing[1] != missing[0])
+    r_test_tls_client_hello_rename_ext (ch, missing[1], R_TEST_TLS_EXT_UNKNOWN);
+  if (psk != R_TEST_TLS13_NO_PSK)
+    r_test_tls_client_hello_rename_ext (ch, R_TLS_EXT_TYPE_PSK_KEY_EXCHANGE_MODES, R_TLS_EXT_TYPE_PRE_SHARED_KEY);
+  if (psk == R_TEST_TLS13_PSK)
+    r_test_tls_client_hello_rename_ext (ch, R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP, R_TLS_EXT_TYPE_PSK_KEY_EXCHANGE_MODES);
+  r_tls_server_incoming_data (fixture->server, ch);
+  r_buffer_unref (ch);
+
+  r_assert (fixture->srv_error);
+  r_assert_cmpint (fixture->srv_alert, ==, psk == R_TEST_TLS13_PSK && missing[1] != missing[0] ?
+      R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE : R_TLS_ALERT_TYPE_MISSING_EXTENSION);
+}
+RTEST_END;
+
+static const ruint16 r_test_tls13_missing_retry_exts[] = {
+  R_TLS_EXT_TYPE_SUPPORTED_VERSIONS,
+  R_TLS_EXT_TYPE_COOKIE,
+};
+
+/* A second ClientHello has to be for 1.3 too, and to have the cookie. */
+RTEST_LOOP_F (rtlsclient, tls13_retry_missing_extension, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_missing_retry_exts))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  RBuffer * ch, * hrr;
+
+  r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server, R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_tls_server_incoming_data (fixture->server, ch);
+  r_buffer_unref (ch);
+  r_assert_cmpptr ((hrr = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  r_tls_client_incoming_data (fixture->client, hrr);
+  r_buffer_unref (hrr);
+  r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_test_tls_client_hello_rename_ext (ch, r_test_tls13_missing_retry_exts[left], R_TEST_TLS_EXT_UNKNOWN);
+  r_tls_server_incoming_data (fixture->server, ch);
+  r_buffer_unref (ch);
+
+  r_assert (fixture->srv_error);
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_MISSING_EXTENSION);
+}
+RTEST_END;
+
+/* What the client has had from the server when it gets a CertificateRequest. */
+static const struct {
+  rboolean hello, finished;
+  ruint8 request[8];
+  rsize size;
+} r_test_tls13_missing_from_server[] = {
+  { FALSE, FALSE, { 0 }, 0 },       /* the ServerHello has no key_share */
+  { TRUE, FALSE, { 0x00, 0x00, 0x00 }, 3 },
+  { TRUE, FALSE, { 0x00, 0x00, 0x04, 0xfa, 0xfa, 0x00, 0x00 }, 7 },
+  { TRUE, TRUE, { 0x01, 0x17, 0x00, 0x00 }, 4 },
+  { TRUE, TRUE, { 0x01, 0x17, 0x00, 0x04, 0xfa, 0xfa, 0x00, 0x00 }, 8 },
+};
+
+/* A ServerHello has a key_share, and a CertificateRequest has signature_algorithms. */
+RTEST_LOOP_F (rtlsclient, tls13_server_message_missing_extension, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_missing_from_server))
+{
+  static const ruint8 random[R_TLS_HELLO_RANDOM_BYTES] = { 0x17 };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  RTestTls13Peer peer;
+  RBuffer * ch;
+
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  ch = r_test_tls13_peer_start (fixture, &peer, version);
+  if (r_test_tls13_missing_from_server[left].hello) {
+    r_test_tls13_peer_answer (fixture, &peer, ch);
+    if (r_test_tls13_missing_from_server[left].finished)
+      r_test_tls13_peer_finish (fixture, &peer);
+    r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST,
+        r_test_tls13_missing_from_server[left].request, r_test_tls13_missing_from_server[left].size);
+  } else {
+    r_test_tls13_peer_send_hello (fixture, &peer, random, NULL, 0);
+  }
+
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_MISSING_EXTENSION);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 static const ruint8 r_test_tls12_staple[] = { 1, 0, 0, 5, 0x30, 0x03, 0x0a, 0x01, 0x00 };
 static const ruint8 r_test_tls12_staple_empty[] = { 1, 0, 0, 0 };
 static const ruint8 r_test_tls12_staple_short[] = { 1, 0, 0, 6, 0x30, 0x03, 0x0a, 0x01, 0x00 };

@@ -2056,7 +2056,9 @@ r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hell
   client->cs13_hash = client->csinfo->prf;
 
   /* The server key_share must be on the group we offered. */
-  if (!have_ks || r_tls_hello_ext_key_share_server (&ks, &entry) != R_TLS_ERROR_OK)
+  if (!have_ks)
+    return R_TLS_ERROR_MISSING_EXTENSION;
+  if (r_tls_hello_ext_key_share_server (&ks, &entry) != R_TLS_ERROR_OK)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
   if (entry.group != client->ks_group)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
@@ -2425,8 +2427,9 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
 
         if ((err = r_tls_parser_parse_certificate_request13 (parser, &req)) != R_TLS_ERROR_OK)
           return err;
-        /* Only a post-handshake one has a context, and none is without the
-         * signature_algorithms (RFC 8446 4.3.2). */
+        if (req.signscheme == NULL)     /* mandatory, RFC 8446 4.3.2 */
+          return R_TLS_ERROR_MISSING_EXTENSION;
+        /* Only a post-handshake one has a context. */
         if (req.contextlen != 0 || req.signschemecount == 0)
           return R_TLS_ERROR_ILLEGAL_PARAMETER;
         client->cert_requested13 = TRUE;
@@ -3277,6 +3280,9 @@ r_tls_client_state_server_hello (RTLSClient * client, const RTLSParser * parser)
     case R_TLS_ERROR_ILLEGAL_PARAMETER:
       r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
       break;
+    case R_TLS_ERROR_MISSING_EXTENSION:
+      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_MISSING_EXTENSION);
+      break;
     case R_TLS_ERROR_HANDSHAKE_FAILURE:
       r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
       break;
@@ -3334,6 +3340,8 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
           R_TLS_ALERT_TYPE_DECODE_ERROR :
           (err == R_TLS_ERROR_WRONG_TYPE) ?
           R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE :
+          (err == R_TLS_ERROR_MISSING_EXTENSION) ?
+          R_TLS_ALERT_TYPE_MISSING_EXTENSION :
           (err == R_TLS_ERROR_ILLEGAL_PARAMETER) ?
           R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER : R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
     }
@@ -3759,6 +3767,10 @@ r_tls_client_recv_certificate_request13 (RTLSClient * client, const RTLSParser *
     /* The post-handshake context is server-chosen and non-empty (RFC 8446 4.6.2). */
     r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  }
+  if (req.signscheme == NULL) {
+    r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_MISSING_EXTENSION);
+    return R_TLS_ERROR_MISSING_EXTENSION;
   }
 
   /* Fold the CertificateRequest; our answering flight signs over it. */

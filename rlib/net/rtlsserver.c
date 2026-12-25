@@ -1943,6 +1943,34 @@ r_tls_server_choose_cipher_suite13 (RTLSServer * server)
   return R_TLS_CS_NONE;
 }
 
+/* What a ClientHello for 1.3 has to have (RFC 8446, 9.2). */
+static RTLSError
+r_tls_server_check_hello13 (const RTLSServer * server)
+{
+  RTLSHelloExt ext = R_TLS_HELLO_EXT_INIT;
+  rboolean groups = r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SUPPORTED_GROUPS, &ext);
+  rboolean complete;
+
+  if (r_tls_server_find_ext (server, R_TLS_EXT_TYPE_KEY_SHARE, &ext) != groups)
+    return R_TLS_ERROR_MISSING_EXTENSION;
+  if (r_tls_server_find_ext (server, R_TLS_EXT_TYPE_PRE_SHARED_KEY, &ext))
+    complete = r_tls_server_find_ext (server, R_TLS_EXT_TYPE_PSK_KEY_EXCHANGE_MODES, &ext);
+  else
+    complete = groups && r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS, &ext);
+  return complete ? R_TLS_ERROR_OK : R_TLS_ERROR_MISSING_EXTENSION;
+}
+
+/* Whether the certificate can be used for a client that doesn't resume. */
+static RTLSError
+r_tls_server_check_cv_scheme13 (const RTLSServer * server)
+{
+  RTLSHelloExt ext = R_TLS_HELLO_EXT_INIT;
+
+  if (!r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS, &ext))
+    return R_TLS_ERROR_MISSING_EXTENSION;
+  return server->cv_scheme != R_TLS_SIGN_SCHEME_NONE ? R_TLS_ERROR_OK : R_TLS_ERROR_HANDSHAKE_FAILURE;
+}
+
 /* Detect and negotiate TLS 1.3 from the parsed ClientHello. Returns
  * R_TLS_ERROR_NOT_NEEDED when 1.3 is not selected, so the caller falls through
  * to the <=1.2 negotiation; otherwise it commits to 1.3 (or fails). */
@@ -1963,6 +1991,9 @@ r_tls_server_nego_hello13 (RTLSServer * server)
   /* Committed to 1.3: this cut needs a server certificate (no PSK). */
   if (R_UNLIKELY (server->privkey == NULL || server->cert == NULL))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
+
+  if ((r = r_tls_server_check_hello13 (server)) != R_TLS_ERROR_OK)
+    return r;
 
   cs13 = r_tls_server_choose_cipher_suite13 (server);
   /* The 1.3 suites carry a table entry (key_exchange NULL, the AEAD cipher and
@@ -2043,9 +2074,9 @@ r_tls_server_nego_hello13 (RTLSServer * server)
     if (rr != R_TLS_ERROR_OK && rr != R_TLS_ERROR_NOT_NEEDED)
       return rr;
   }
-  if (server->cv_scheme == R_TLS_SIGN_SCHEME_NONE && !server->resumed13 &&
-      server->ks_peer_pub != NULL)
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  if (!server->resumed13 && server->ks_peer_pub != NULL &&
+      (r = r_tls_server_check_cv_scheme13 (server)) != R_TLS_ERROR_OK)
+    return r;
 
   /* A client that offered early_data we did not accept has already put its
    * 0-RTT records on the wire; they must be discarded rather than fed to the
@@ -2286,14 +2317,21 @@ r_tls_server_write_hrr (RTLSServer * server)
 static RTLSError
 r_tls_server_nego_hello13_retry (RTLSServer * server)
 {
-  RTLSHelloExt ck = R_TLS_HELLO_EXT_INIT;
+  RTLSHelloExt sv = R_TLS_HELLO_EXT_INIT, ck = R_TLS_HELLO_EXT_INIT;
   RTLSError r;
+
+  if (!r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SUPPORTED_VERSIONS, &sv))
+    return R_TLS_ERROR_MISSING_EXTENSION;
+  if (!r_tls_hello_ext_supported_versions_contains (&sv, server->version))
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  if ((r = r_tls_server_check_hello13 (server)) != R_TLS_ERROR_OK)
+    return r;
 
   if (server->cookielen > 0) {
     const ruint8 * cookie;
     ruint16 cookielen;
     if (!r_tls_server_find_ext (server, R_TLS_EXT_TYPE_COOKIE, &ck))
-      return R_TLS_ERROR_HANDSHAKE_FAILURE;
+      return R_TLS_ERROR_MISSING_EXTENSION;
     cookie = r_tls_hello_ext_cookie (&ck, &cookielen);
     if (cookie == NULL || cookielen != server->cookielen ||
         r_memcmp (cookie, server->cookie, cookielen) != 0)
@@ -2306,7 +2344,7 @@ r_tls_server_nego_hello13_retry (RTLSServer * server)
 
   if ((r = r_tls_server_try_resume13 (server)) != R_TLS_ERROR_NOT_NEEDED)
     return r;
-  return server->cv_scheme != R_TLS_SIGN_SCHEME_NONE ? R_TLS_ERROR_OK : R_TLS_ERROR_HANDSHAKE_FAILURE;
+  return r_tls_server_check_cv_scheme13 (server);
 }
 
 static RTLSError
@@ -3540,6 +3578,8 @@ r_tls_server_alert_for_error (RTLSError err)
       return R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER;
     case R_TLS_ERROR_NO_APPLICATION_PROTOCOL: /* no ALPN protocol in common */
       return R_TLS_ALERT_TYPE_NO_APPLICATION_PROTOCOL;
+    case R_TLS_ERROR_MISSING_EXTENSION:
+      return R_TLS_ALERT_TYPE_MISSING_EXTENSION;
     case R_TLS_ERROR_INAPPROPRIATE_FALLBACK:  /* RFC 7507 fallback SCSV */
       return R_TLS_ALERT_TYPE_INAPPROPRIATE_FALLBACK;
     case R_TLS_ERROR_HS_VERIFICATION_FAILED:  /* could not verify Finished */
