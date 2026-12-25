@@ -261,7 +261,7 @@ r_pe_parser_get_section_hdr_by_data_dir (RPeParser * parser, RPeDataDirEntry ent
   rva = dd[entry].vmaddr;
   for (i = 0; i < parser->imghdr->coff.nsect; i++) {
     RPeSectionHdr * sec = &parser->sectbl[i];
-    if (rva >= sec->vmaddr && rva < sec->vmaddr + sec->vmsize)
+    if (rva >= sec->vmaddr && rva - sec->vmaddr < sec->vmsize)
       return sec;
   }
 
