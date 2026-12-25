@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "rrtc-private.h"
+#include "../rstr-private.h"
 
 #include <rlib/rtc/rrtcrtpparameters.h>
 
@@ -85,7 +86,10 @@ r_rtc_rtp_codec_parameters_new (const rchar * name, rssize size,
   RRtcRtpCodecParameters * ret;
 
   if ((ret = r_mem_new (RRtcRtpCodecParameters)) != NULL) {
-    ret->name = r_strdup_size (name, size);
+    if (R_UNLIKELY ((ret->name = r_strdup_size (name, size)) == NULL && name != NULL)) {
+      r_free (ret);
+      return NULL;
+    }
     r_rtc_rtp_codec_parse_type_from_name (ret);
     ret->pt = pt;
     ret->rate = rate;
@@ -125,9 +129,11 @@ r_rtc_rtp_codec_parameters_clear (RRtcRtpCodecParameters * p)
 }
 
 static void
-_copy_str_array_cb (rpointer data, rpointer user)
+r_rtc_rtp_codec_parameters_free (rpointer data)
 {
-  r_ptr_array_add (user, r_strdup (data), r_free);
+  RRtcRtpCodecParameters * p = data;
+  r_rtc_rtp_codec_parameters_clear (p);
+  r_free (p);
 }
 
 RRtcRtpCodecParameters *
@@ -137,22 +143,28 @@ r_rtc_rtp_codec_parameters_dup (const RRtcRtpCodecParameters * p)
 
   if ((ret = r_rtc_rtp_codec_parameters_new (p->name, -1,
           p->pt, p->rate, p->channels)) != NULL) {
+    rsize i;
+    rboolean oom;
+
     ret->maxptime = p->maxptime;
     ret->ptime = p->ptime;
-    r_ptr_array_foreach ((RPtrArray *)&p->rtcpfb,
-        _copy_str_array_cb, &ret->rtcpfb);
     ret->fmtp = r_strdup (p->fmtp);
+    oom = ret->fmtp == NULL && p->fmtp != NULL;
+    for (i = 0; i < r_ptr_array_size (&p->rtcpfb) && !oom; i++) {
+      const rchar * src = r_ptr_array_get ((RPtrArray *)&p->rtcpfb, i);
+      rchar * fb = r_strdup (src);
+
+      oom = (fb == NULL && src != NULL) ||
+        r_rtc_array_take (&ret->rtcpfb, fb, r_free) != R_RTC_OK;
+    }
+
+    if (R_UNLIKELY (oom)) {
+      r_rtc_rtp_codec_parameters_free (ret);
+      ret = NULL;
+    }
   }
 
   return ret;
-}
-
-static void
-r_rtc_rtp_codec_parameters_free (rpointer data)
-{
-  RRtcRtpCodecParameters * p = data;
-  r_rtc_rtp_codec_parameters_clear (p);
-  r_free (p);
 }
 
 
@@ -162,7 +174,10 @@ r_rtc_rtp_hdrext_parameters_new (const rchar * uri, rssize size, ruint16 id)
   RRtcRtpHdrExtParameters * ret;
 
   if ((ret = r_mem_new (RRtcRtpHdrExtParameters)) != NULL) {
-    ret->uri = r_strdup_size (uri, size);
+    if (R_UNLIKELY ((ret->uri = r_strdup_size (uri, size)) == NULL && uri != NULL)) {
+      r_free (ret);
+      return NULL;
+    }
     ret->id = id;
     ret->prefencrypt = FALSE;
     r_ptr_array_init (&ret->params);
@@ -187,6 +202,14 @@ r_rtc_rtp_hdrext_parameters_clear (RRtcRtpHdrExtParameters * p)
   r_ptr_array_clear (&p->params);
 }
 
+static void
+r_rtc_rtp_hdrext_parameters_free (rpointer data)
+{
+  RRtcRtpHdrExtParameters * p = data;
+  r_rtc_rtp_hdrext_parameters_clear (p);
+  r_free (p);
+}
+
 RRtcRtpHdrExtParameters *
 r_rtc_rtp_hdrext_parameters_dup (const RRtcRtpHdrExtParameters * p)
 {
@@ -203,20 +226,15 @@ r_rtc_rtp_hdrext_parameters_dup (const RRtcRtpHdrExtParameters * p)
      * on either array leaves the underlying entries alone -- callers
      * remain responsible for the actual pointer lifetimes. */
     for (i = 0; i < r_ptr_array_size ((RPtrArray *) &p->params); i++) {
-      r_ptr_array_add (&ret->params,
-          r_ptr_array_get ((RPtrArray *) &p->params, i), NULL);
+      if (R_UNLIKELY (r_ptr_array_add (&ret->params,
+              r_ptr_array_get ((RPtrArray *) &p->params, i), NULL) == R_PTR_ARRAY_INVALID_IDX)) {
+        r_rtc_rtp_hdrext_parameters_free (ret);
+        return NULL;
+      }
     }
   }
 
   return ret;
-}
-
-static void
-r_rtc_rtp_hdrext_parameters_free (rpointer data)
-{
-  RRtcRtpHdrExtParameters * p = data;
-  r_rtc_rtp_hdrext_parameters_clear (p);
-  r_free (p);
 }
 
 
@@ -255,6 +273,10 @@ r_rtc_rtp_encoding_parameters_dup (const RRtcRtpEncodingParameters * p)
 
   if ((ret = r_memdup (p, sizeof (RRtcRtpEncodingParameters))) != NULL) {
     ret->fec.mechanism = r_strdup (p->fec.mechanism);
+    if (R_UNLIKELY (ret->fec.mechanism == NULL && p->fec.mechanism != NULL)) {
+      r_free (ret);
+      return NULL;
+    }
   }
 
   return ret;
@@ -299,7 +321,10 @@ r_rtc_rtp_parameters_new (const rchar * mid, rssize size)
     ret->ssrc = 0;
     ret->flags = R_RTC_RTCP_NONE;
 
-    ret->mid = r_strdup_size (mid, size);
+    if (R_UNLIKELY ((ret->mid = r_strdup_size (mid, size)) == NULL && mid != NULL)) {
+      r_rtc_rtp_parameters_unref (ret);
+      return NULL;
+    }
   }
 
   return ret;
@@ -309,11 +334,12 @@ RRtcError
 r_rtc_rtp_parameters_set_rtcp (RRtcRtpParameters * params,
     const rchar * cname, rssize size, ruint32 ssrc, RRtcRtcpFlags flags)
 {
+  const RStrReplace str = { &params->cname, cname, size };
+
   if (R_UNLIKELY (cname == NULL && ssrc != 0)) return R_RTC_INVAL;
   if (R_UNLIKELY (cname != NULL && ssrc == 0)) return R_RTC_INVAL;
 
-  r_free (params->cname);
-  params->cname = r_strdup_size (cname, size);
+  if (R_UNLIKELY (!r_str_replace_all (&str, 1))) return R_RTC_OOM;
   params->ssrc = ssrc;
   params->flags = flags;
   return R_RTC_OK;
@@ -325,8 +351,7 @@ r_rtc_rtp_parameters_take_codec (RRtcRtpParameters * params,
 {
   if (R_UNLIKELY (codec == NULL)) return R_RTC_INVAL;
 
-  r_ptr_array_add (&params->codecs, codec, r_rtc_rtp_codec_parameters_free);
-  return R_RTC_OK;
+  return r_rtc_array_take (&params->codecs, codec, r_rtc_rtp_codec_parameters_free);
 }
 
 RRtcError
@@ -335,8 +360,7 @@ r_rtc_rtp_parameters_take_encoding (RRtcRtpParameters * params,
 {
   if (R_UNLIKELY (encoding == NULL)) return R_RTC_INVAL;
 
-  r_ptr_array_add (&params->encodings, encoding, r_rtc_rtp_encoding_parameters_free);
-  return R_RTC_OK;
+  return r_rtc_array_take (&params->encodings, encoding, r_rtc_rtp_encoding_parameters_free);
 }
 
 RRtcError
@@ -345,8 +369,6 @@ r_rtc_rtp_parameters_take_hdrext (RRtcRtpParameters * params,
 {
   if (R_UNLIKELY (extension == NULL)) return R_RTC_INVAL;
 
-  r_ptr_array_add (&params->extensions, extension,
-      r_rtc_rtp_hdrext_parameters_free);
-  return R_RTC_OK;
+  return r_rtc_array_take (&params->extensions, extension, r_rtc_rtp_hdrext_parameters_free);
 }
 

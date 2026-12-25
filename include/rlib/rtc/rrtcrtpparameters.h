@@ -50,6 +50,10 @@
  * aggregated by the reference-counted @ref RRtcRtpParameters. Use the
  * @c r_rtc_rtp_parameters_add_* helpers to populate the arrays.
  *
+ * All of the @c take and @c add functions return @c R_RTC_OOM when there is no
+ * memory for the descriptor, which is released then, or @c R_RTC_INVAL when it
+ * is @c NULL.
+ *
  * @{
  */
 
@@ -205,7 +209,10 @@ R_API RRtcRtpParameters * r_rtc_rtp_parameters_new (const rchar * mid, rssize si
 /** @brief Return the encoding at index @c i (@ref RRtcRtpEncodingParameters). */
 #define r_rtc_rtp_parameters_get_encoding(p, i) ((RRtcRtpEncodingParameters *)r_ptr_array_get (&(p)->encodings, i))
 
-/** @brief Set the RTCP @p cname, @p ssrc and @p flags on @p params. */
+/**
+ * @brief Set the RTCP @p cname, @p ssrc and @p flags on @p params.
+ * @return @c R_RTC_OK, or @c R_RTC_OOM with @p params unchanged.
+ */
 R_API RRtcError r_rtc_rtp_parameters_set_rtcp (RRtcRtpParameters * params,
     const rchar * cname, rssize size, ruint32 ssrc, RRtcRtcpFlags flags);
 /** @brief Append @p codec to @p params, taking ownership. */
