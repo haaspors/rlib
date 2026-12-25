@@ -607,6 +607,21 @@ R_API RTLSError r_tls_parser_parse_certificate13_next (const RTLSParser * parser
  */
 R_API RTLSError r_tls_parser_parse_certificate13_context (const RTLSParser * parser,
     const ruint8 ** ctx, ruint8 * ctxlen);
+/**
+ * @brief Parse the current record as a CertificateStatus (RFC 6066, 8).
+ *
+ * TLS 1.2 staples an OCSP response with this message, right after the
+ * Certificate; TLS 1.3 has it in an extension of the certificate instead.
+ *
+ * @param parser   The parser holding the record.
+ * @param response Out: the DER @c OCSPResponse, inside the record buffer.
+ * @param size     Out: its length, never 0.
+ * @return @c R_TLS_ERROR_OK; @c R_TLS_ERROR_WRONG_TYPE if the message is not a
+ *  CertificateStatus; @c R_TLS_ERROR_CORRUPT_RECORD if it is malformed or not
+ *  for OCSP; @c R_TLS_ERROR_INVAL on a @c NULL argument.
+ */
+R_API RTLSError r_tls_parser_parse_certificate_status (const RTLSParser * parser,
+    const ruint8 ** response, rsize * size);
 /** @brief Parse the current record as a CertificateRequest into @p req. */
 R_API RTLSError r_tls_parser_parse_certificate_request (const RTLSParser * parser, RTLSCertReq * req);
 /**

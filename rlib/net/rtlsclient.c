@@ -128,6 +128,7 @@ struct RTLSClient {
   ruint16 peer_record_size_limit; /* server's echoed limit, caps our send; 0 = none */
 
   rboolean request_ocsp;          /* offer status_request in the ClientHello (RFC 6066) */
+  rboolean ocsp_expected;         /* a 1.2 server may send a CertificateStatus next */
   ruint8 * ocsp_response;         /* stapled OCSPResponse the server sent (owned), or NULL */
   rsize ocsp_len;
 
@@ -1214,6 +1215,14 @@ r_tls_client_apply_use_srtp (RTLSClient * client, const RTLSHelloExt * ext)
   return R_TLS_ERROR_OK;
 }
 
+static void
+r_tls_client_take_ocsp_response (RTLSClient * client, const ruint8 * data, rsize size)
+{
+  r_free (client->ocsp_response);
+  client->ocsp_response = r_memdup (data, size);
+  client->ocsp_len = (client->ocsp_response != NULL) ? size : 0;
+}
+
 /* Extract the per-entry extensions carried in a leaf CertificateEntry
  * (RFC 8446 4.4.2.1): a stapled OCSP response (status_request,
  * CertificateStatus{ status_type=ocsp(1); OCSPResponse }) and/or Signed
@@ -1234,11 +1243,8 @@ r_tls_client_apply_cert_exts (RTLSClient * client,
     if (client->request_ocsp && etype == R_TLS_EXT_TYPE_STATUS_REQUEST &&
         elen >= 4 && p[0] == 1 /* ocsp */) {
       rsize rlen = ((rsize) p[1] << 16) | ((rsize) p[2] << 8) | p[3];
-      if (4 + rlen <= (rsize) elen && rlen > 0) {
-        r_free (client->ocsp_response);
-        client->ocsp_response = r_memdup (p + 4, rlen);
-        client->ocsp_len = (client->ocsp_response != NULL) ? rlen : 0;
-      }
+      if (4 + rlen <= (rsize) elen && rlen > 0)
+        r_tls_client_take_ocsp_response (client, p + 4, rlen);
     } else if (client->request_sct &&
         etype == R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP && elen > 0) {
       r_free (client->sct_list);
@@ -1546,6 +1552,8 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
         extsize += r_tls_client_write_hs_ext_server_name (ptr + 2 + extsize, client->server_name);
       if (client->alpn_count > 0)
         extsize += r_tls_client_write_hs_ext_alpn (client, ptr + 2 + extsize);
+      if (client->request_ocsp)
+        extsize += r_tls_client_write_hs_ext_status_request (ptr + 2 + extsize);
       if (dtls)
         extsize += r_tls_client_write_hs_ext_use_srtp (ptr + 2 + extsize);
     }
@@ -2616,6 +2624,9 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
       case R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION:
         r_tls_client_alpn_apply_selection (client, ext.data, ext.len);
         break;
+      case R_TLS_EXT_TYPE_STATUS_REQUEST:
+        client->ocsp_expected = client->request_ocsp;
+        break;
       default:
         break;
     }
@@ -3402,10 +3413,23 @@ r_tls_client_state_server_hello_done (RTLSClient * client, const RTLSParser * pa
 {
   RTLSError err;
   RTLSHandshakeType type;
+  rboolean ocsp_expected = client->ocsp_expected;
 
+  client->ocsp_expected = FALSE;    /* only right after the Certificate */
   if ((err = r_tls_parser_parse_handshake_peek_type (parser, &type)) == R_TLS_ERROR_OK) {
     if (type == R_TLS_HANDSHAKE_TYPE_SERVER_HELLO_DONE) {
       err = R_TLS_ERROR_OK;
+    } else if (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_STATUS && ocsp_expected) {
+      const ruint8 * response;
+      rsize size;
+
+      if ((err = r_tls_parser_parse_certificate_status (parser, &response, &size)) != R_TLS_ERROR_OK) {
+        r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_DECODE_ERROR);
+        return err;
+      }
+      r_tls_client_take_ocsp_response (client, response, size);
+      r_tls_client_hs_fold (client, parser->fragment.data, parser->fragment.size);
+      return R_TLS_ERROR_OK;
     } else if (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST && !client->cert_requested) {
       RTLSCertReq req;
 

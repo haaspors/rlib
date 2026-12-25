@@ -10671,3 +10671,99 @@ RTEST_LOOP_F (rtlsclient, dtls13_many_lost_records, RTEST_FAST, 0, R_N_ELEMENTS 
   r_buffer_unref (app);
 }
 RTEST_END;
+
+static const ruint8 r_test_tls12_staple[] = { 1, 0, 0, 5, 0x30, 0x03, 0x0a, 0x01, 0x00 };
+static const ruint8 r_test_tls12_staple_empty[] = { 1, 0, 0, 0 };
+static const ruint8 r_test_tls12_staple_short[] = { 1, 0, 0, 6, 0x30, 0x03, 0x0a, 0x01, 0x00 };
+static const ruint8 r_test_tls12_staple_long[] = { 1, 0, 0, 4, 0x30, 0x03, 0x0a, 0x01, 0x00 };
+static const ruint8 r_test_tls12_staple_type[] = { 2, 0, 0, 5, 0x30, 0x03, 0x0a, 0x01, 0x00 };
+
+#define R_TEST_TLS12_STAPLE(name)   (name), sizeof (name)
+
+/* A server's 1.2 flight is changed to have a CertificateStatus (RFC 6066, 8). */
+static const struct {
+  rboolean request;       /* the client asks for one */
+  rboolean announce;      /* the ServerHello has the extension */
+  RTLSHandshakeType after;
+  ruint count;
+  const ruint8 * body;
+  rsize size;
+  RTLSAlertType alert;    /* a close_notify if there is none */
+} r_test_tls12_staples[] = {
+  { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple), R_TLS_ALERT_TYPE_CLOSE_NOTIFY },
+  { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 0, NULL, 0, R_TLS_ALERT_TYPE_CLOSE_NOTIFY },
+  { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 2, R_TEST_TLS12_STAPLE (r_test_tls12_staple), R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
+  { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_SERVER_KEY_EXCHANGE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple), R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
+  { TRUE, FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple), R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
+  { FALSE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple), R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
+  { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple_empty), R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple_short), R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple_long), R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple_type), R_TLS_ALERT_TYPE_DECODE_ERROR },
+};
+
+RTEST_LOOP_F (rtlsclient, tls12_ocsp_staple, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_staples))
+{
+  rboolean ok = r_test_tls12_staples[__i].alert == R_TLS_ALERT_TYPE_CLOSE_NOTIFY;
+  RBuffer * buf;
+  rsize size;
+
+  fixture->force_suite = R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256;
+  if (r_test_tls12_staples[__i].request)
+    r_assert_cmpint (r_tls_client_request_ocsp (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_tls_server_incoming_data (fixture->server, buf);
+  r_buffer_unref (buf);
+
+  while (!fixture->cli_error && (buf = r_queue_pop (&fixture->srv_out)) != NULL) {
+    ruint8 rec[4096];
+    RTLSHandshakeType type;
+    ruint i;
+
+    size = r_buffer_extract (buf, 0, rec, -1);
+    r_buffer_unref (buf);
+    r_assert_cmpuint (size, <, sizeof (rec) - 4);
+    r_assert_cmpuint (rec[0], ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
+    type = (RTLSHandshakeType) rec[5];
+
+    if (type == R_TLS_HANDSHAKE_TYPE_SERVER_HELLO && r_test_tls12_staples[__i].announce) {
+      const rsize exts = 5 + 4 + 2 + R_TLS_HELLO_RANDOM_BYTES + 1 + rec[5 + 4 + 2 + R_TLS_HELLO_RANDOM_BYTES] + 2 + 1;
+      r_store_be16 (rec + 3, r_load_be16 (rec + 3) + 4);
+      r_store_be16 (rec + 5 + 2, r_load_be16 (rec + 5 + 2) + 4);
+      r_store_be16 (rec + exts, r_load_be16 (rec + exts) + 4);
+      r_store_be16 (rec + size, (ruint16) R_TLS_EXT_TYPE_STATUS_REQUEST);
+      r_store_be16 (rec + size + 2, 0);
+      size += 4;
+    }
+    r_test_tls_deliver (fixture, FALSE, rec, size);
+
+    for (i = 0; type == r_test_tls12_staples[__i].after && i < r_test_tls12_staples[__i].count; i++) {
+      size = r_test_tls12_staples[__i].size;
+      rec[5] = R_TLS_HANDSHAKE_TYPE_CERTIFICATE_STATUS;
+      rec[6] = 0;
+      r_store_be16 (rec + 7, (ruint16) size);
+      r_store_be16 (rec + 3, (ruint16) (4 + size));
+      r_memcpy (rec + 9, r_test_tls12_staples[__i].body, size);
+      r_test_tls_deliver (fixture, FALSE, rec, 9 + size);
+    }
+  }
+
+  r_assert_cmpint (fixture->cli_error, ==, !ok);
+  if (ok) {
+    const ruint8 * got = r_tls_client_get_ocsp_response (fixture->client, &size);
+
+    /* The client has sent its own flight, whose first record is a ClientKeyExchange. */
+    r_assert_cmpptr ((buf = r_queue_peek (&fixture->cli_out)), !=, NULL);
+    r_assert_cmpint (r_buffer_memcmp (buf, 0, "\x16\x03\x03", 3), ==, 0);
+    if (r_test_tls12_staples[__i].count > 0)
+      r_assert_cmpmemsize (got, size, ==, r_test_tls12_staples[__i].body + 4, r_test_tls12_staples[__i].size - 4);
+    else
+      r_assert_cmpptr (got, ==, NULL);
+  } else {
+    r_assert_cmpint (fixture->cli_alert, ==, r_test_tls12_staples[__i].alert);
+  }
+}
+RTEST_END;
