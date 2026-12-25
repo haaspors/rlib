@@ -1653,7 +1653,8 @@ r_rtc_ice_turn_control_response (RRtcIceTurnAlloc * alloc, rconstpointer msg)
           code = r_stun_attr_tlv_parse_error_code (msg, &tlv);
           break;
         case R_STUN_ATTR_TYPE_NONCE:
-          nonce = r_strdup_size ((const rchar *) tlv.value, tlv.len);
+          if (nonce == NULL)
+            nonce = r_strdup_size ((const rchar *) tlv.value, tlv.len);
           break;
         default:
           break;
@@ -1767,7 +1768,8 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
       do {
         switch (tlv.type) {
           case R_STUN_ATTR_TYPE_XOR_RELAYED_ADDRESS:
-            relayed = r_stun_attr_tlv_parse_xor_address (msg, &tlv);
+            if (relayed == NULL)
+              relayed = r_stun_attr_tlv_parse_xor_address (msg, &tlv);
             break;
           case R_STUN_ATTR_TYPE_LIFETIME:
             if (tlv.len >= 4)
@@ -1777,10 +1779,12 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
             code = r_stun_attr_tlv_parse_error_code (msg, &tlv);
             break;
           case R_STUN_ATTR_TYPE_REALM:
-            realm = r_strdup_size ((const rchar *) tlv.value, tlv.len);
+            if (realm == NULL)
+              realm = r_strdup_size ((const rchar *) tlv.value, tlv.len);
             break;
           case R_STUN_ATTR_TYPE_NONCE:
-            nonce = r_strdup_size ((const rchar *) tlv.value, tlv.len);
+            if (nonce == NULL)
+              nonce = r_strdup_size ((const rchar *) tlv.value, tlv.len);
             break;
           default:
             break;
