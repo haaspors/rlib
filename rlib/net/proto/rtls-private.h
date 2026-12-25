@@ -283,10 +283,13 @@ R_API_HIDDEN void r_tls_hs_reassembler_clear (RTLSHsReassembler * r);
 R_API_HIDDEN ruint16 r_tls_sign_schemes (rboolean tls13,
     RTLSSignatureScheme schemes[R_TLS_SIGN_SCHEMES_MAX]);
 
-/* Add the certificate to the @n ones in @chain, or leave it out if it doesn't load. FALSE if
- * that is the first one: the next would be taken for the peer's own. */
-R_API_HIDDEN rboolean r_tls_certificate_append_to_chain (const RTLSCertificate * tlscert,
-    RCryptoCert ** chain, ruint * n);
+/* Load the certificates of a Certificate message, up to R_TLS_MAX_CHAIN of them. One that
+ * doesn't load is left out, but if it is the first that is an error: the next would be taken
+ * for the peer's own. @leaf is the entry of the first, unless the list is empty. Nothing is
+ * in @chain after an error. */
+#define R_TLS_MAX_CHAIN           16
+R_API_HIDDEN RTLSError r_tls_parser_parse_certificate_chain (const RTLSParser * parser,
+    rboolean tls13, RTLSCertificate * leaf, RCryptoCert ** chain, ruint * n);
 
 /* The scheme to sign with, of the @count that the peer has at @list: the usual one for the
  * key in @cert, or else the peer's first that fits it. R_TLS_SIGN_SCHEME_NONE if there is

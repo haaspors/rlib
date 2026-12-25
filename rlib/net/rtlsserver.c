@@ -3285,16 +3285,13 @@ static RTLSError
 r_tls_server_parse_client_certificate (RTLSServer * server,
     const RTLSParser * parser)
 {
-  RCryptoCert * chain[16];
-  RTLSCertificate tlscert = R_TLS_CERTIFICATE_INIT;
-  ruint n = 0, i;
-  RTLSError err = R_TLS_ERROR_OK;
+  RCryptoCert * chain[R_TLS_MAX_CHAIN];
+  RTLSCertificate leaf = R_TLS_CERTIFICATE_INIT;
+  ruint n, i;
+  RTLSError err;
 
-  while (n < R_N_ELEMENTS (chain) &&
-      r_tls_parser_parse_certificate_next (parser, &tlscert) == R_TLS_ERROR_OK) {
-    if (!r_tls_certificate_append_to_chain (&tlscert, chain, &n))
-      return R_TLS_ERROR_CORRUPT_CERTIFICATE;
-  }
+  if ((err = r_tls_parser_parse_certificate_chain (parser, FALSE, &leaf, chain, &n)) != R_TLS_ERROR_OK)
+    return err;
 
   if (n == 0) {
     /* TLS 1.2: a client with no suitable certificate sends an empty list rather
@@ -4373,25 +4370,20 @@ r_tls_server_request_post_handshake_auth (RTLSServer * server)
 static RTLSError
 r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser * parser)
 {
-  RCryptoCert * chain[16];
-  RTLSCertificate tlscert = R_TLS_CERTIFICATE_INIT;
+  RCryptoCert * chain[R_TLS_MAX_CHAIN];
+  RTLSCertificate leaf = R_TLS_CERTIFICATE_INIT;
   const ruint8 * ctx = NULL;
   ruint8 ctxlen = 0;
-  ruint n = 0, i;
-  RTLSError err = R_TLS_ERROR_OK;
+  ruint n, i;
+  RTLSError err;
 
   if (r_tls_parser_parse_certificate13_context (parser, &ctx, &ctxlen) != R_TLS_ERROR_OK ||
       ctxlen != server->auth13_ctxlen ||
       (ctxlen > 0 && r_memcmp (ctx, server->auth13_ctx, ctxlen) != 0))
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
 
-  if (r_tls_parser_parse_certificate13_first (parser, &tlscert) == R_TLS_ERROR_OK) {
-    do {
-      if (!r_tls_certificate_append_to_chain (&tlscert, chain, &n))
-        return R_TLS_ERROR_CORRUPT_CERTIFICATE;
-    } while (n < R_N_ELEMENTS (chain) &&
-        r_tls_parser_parse_certificate13_next (parser, &tlscert) == R_TLS_ERROR_OK);
-  }
+  if ((err = r_tls_parser_parse_certificate_chain (parser, TRUE, &leaf, chain, &n)) != R_TLS_ERROR_OK)
+    return err;
 
   if (n == 0) {
     if (server->client_cert_mode == R_TLS_CLIENT_CERT_MODE_REQUIRE)
