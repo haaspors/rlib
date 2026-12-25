@@ -50,9 +50,10 @@ R_API_HIDDEN rboolean r_tls_session_ticket_keys_open (RTLSSessionTicketKeys * ke
 /* 0-RTT anti-replay strike register (RFC 8446 8.1): record @id (a value unique
  * to a ClientHello -- its PSK binder) as an accepted 0-RTT attempt valid until
  * @expiry. Returns TRUE if @id was not already recorded (accept the early data),
- * FALSE if it is a replay or cannot be tracked. Entries past @now are reclaimed;
- * the register is bounded, evicting the soonest-to-expire entry when full. The
- * store is shared across servers, so this catches cross-connection replays. */
+ * FALSE if it is a replay or cannot be tracked, which includes that the register
+ * is full, or that one with the same @expiry or a later one was reclaimed. That
+ * happens to entries past @now. The store is shared across servers, so this
+ * catches cross-connection replays. */
 R_API_HIDDEN rboolean r_tls_session_ticket_keys_strike (RTLSSessionTicketKeys * keys,
     const ruint8 * id, rsize idlen, RClockTime now, RClockTime expiry);
 

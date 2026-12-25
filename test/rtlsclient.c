@@ -7500,6 +7500,185 @@ RTEST_F (rtlsclient, dtls13_early_data_stale_age_rejected, RTEST_FAST)
 }
 RTEST_END;
 
+/* The flight of a client that resumes session with early data. */
+static rsize
+r_test_tls_early_data_flight (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTLSClientSession * session, RBuffer ** flight, rsize max)
+{
+  static const ruint8 early[] = { 'G', 'E', 'T', ' ', '/' };
+  RBuffer * buf;
+  rsize n = 0;
+
+  r_tls_client_unref (fixture->client);
+  r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_session (fixture->client, session), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (early, sizeof (early))), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_early_data (fixture->client, buf), ==, R_TLS_ERROR_OK);
+  r_buffer_unref (buf);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  while ((buf = r_queue_pop (&fixture->cli_out)) != NULL) {
+    r_assert_cmpuint (n, <, max);
+    flight[n++] = buf;
+  }
+  r_assert_cmpuint (n, >=, 2);
+  return n;
+}
+
+/* Does a new server with these keys take the early data of the flight? */
+static rboolean
+r_test_tls_early_data_taken (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTLSSessionTicketKeys * keys, REvLoop * loop, RBuffer ** flight, rsize n)
+{
+  RTLSServer * srv = r_test_tls13_new_server (fixture, keys);
+  rboolean ret;
+  rsize i;
+
+  r_assert_cmpint (r_tls_server_set_max_early_data_size (srv, 0x4000), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (srv, loop, fixture->prng), ==, R_TLS_ERROR_OK);
+  for (i = 0; i < n; i++)
+    r_tls_server_incoming_data (srv, flight[i]);
+  ret = r_tls_server_get_early_data_accepted (srv);
+  r_tls_server_unref (srv);
+  r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  return ret;
+}
+
+/* A session of the fixture's server that early data can be sent with. */
+static RTLSClientSession *
+r_test_tls_early_data_session (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTLSSessionTicketKeys * keys)
+{
+  RTLSClientSession * session;
+
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, keys), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_max_early_data_size (fixture->server, 0x4000), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpptr ((session = r_tls_client_get_session (fixture->client)), !=, NULL);
+  return session;
+}
+
+/* RFC 8446 8.2: the server must know an accepted ClientHello for as long as its age is
+ * acceptable, which is longer when the client's clock is ahead. */
+RTEST_F (rtlsclient, dtls13_early_data_replay_clock_ahead, RTEST_FAST)
+{
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+  RClock * clock;
+  REvLoop * loop;
+  RBuffer * flight[8];
+  rsize i, n;
+  RClockTime start;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  session = r_test_tls_early_data_session (fixture, keys);
+
+  /* The clock of the server that resumes stays behind. */
+  start = r_clock_get_time (fixture->clock);
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert (r_test_clock_update_time (clock, start));
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert (r_test_clock_update_time (fixture->clock, start + 9 * R_SECOND));
+
+  n = r_test_tls_early_data_flight (fixture, session, flight, R_N_ELEMENTS (flight));
+  r_assert (r_test_tls_early_data_taken (fixture, keys, loop, flight, n));
+  for (i = 1; i <= 20; i++) {
+    r_assert (r_test_clock_update_time (clock, start + i * R_SECOND));
+    r_assert (!r_test_tls_early_data_taken (fixture, keys, loop, flight, n));
+  }
+
+  while (n > 0)
+    r_buffer_unref (flight[--n]);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
+/* Servers that share the keys, but don't read the clock at the same time. What the one in front
+ * no longer needs to know is still acceptable to the other. */
+RTEST_F (rtlsclient, dtls13_early_data_replay_clocks_apart, RTEST_FAST)
+{
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+  RClock * clock;
+  REvLoop * behind;
+  RBuffer * flight[8], * other[8];
+  rsize n, m;
+  RClockTime start;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  session = r_test_tls_early_data_session (fixture, keys);
+  start = r_clock_get_time (fixture->clock);
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert (r_test_clock_update_time (clock, start));
+  r_assert_cmpptr ((behind = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+
+  n = r_test_tls_early_data_flight (fixture, session, flight, R_N_ELEMENTS (flight));
+  r_assert (r_test_tls_early_data_taken (fixture, keys, behind, flight, n));
+
+  r_assert (r_test_clock_update_time (fixture->clock, start + 11 * R_SECOND));
+  m = r_test_tls_early_data_flight (fixture, session, other, R_N_ELEMENTS (other));
+  r_assert (r_test_tls_early_data_taken (fixture, keys, fixture->evloop, other, m));
+
+  r_assert (r_test_clock_update_time (clock, start + 9 * R_SECOND));
+  r_assert (!r_test_tls_early_data_taken (fixture, keys, behind, flight, n));
+
+  while (m > 0)
+    r_buffer_unref (other[--m]);
+  while (n > 0)
+    r_buffer_unref (flight[--n]);
+  r_ev_loop_unref (behind);
+  r_clock_unref (clock);
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
+/* However much early data the server takes meanwhile, a replay is still refused. */
+RTEST_STRESS_F (rtlsclient, dtls13_early_data_replay_after_many, RTEST_SLOW)
+{
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+  RBuffer * flight[8], * other[8];
+  rsize i, n, m;
+  rboolean full;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  session = r_test_tls_early_data_session (fixture, keys);
+
+  n = r_test_tls_early_data_flight (fixture, session, flight, R_N_ELEMENTS (flight));
+  r_assert (r_test_tls_early_data_taken (fixture, keys, fixture->evloop, flight, n));
+  for (i = 0, full = FALSE; !full; i++) {
+    r_assert_cmpuint (i, <, 300);
+    m = r_test_tls_early_data_flight (fixture, session, other, R_N_ELEMENTS (other));
+    full = !r_test_tls_early_data_taken (fixture, keys, fixture->evloop, other, m);
+    while (m > 0)
+      r_buffer_unref (other[--m]);
+  }
+  r_assert_cmpuint (i, >, 1);
+  r_assert (!r_test_tls_early_data_taken (fixture, keys, fixture->evloop, flight, n));
+
+  /* Later there is room again. */
+  r_assert (r_test_clock_update_time (fixture->clock, r_clock_get_time (fixture->clock) + 30 * R_SECOND));
+  m = r_test_tls_early_data_flight (fixture, session, other, R_N_ELEMENTS (other));
+  r_assert (r_test_tls_early_data_taken (fixture, keys, fixture->evloop, other, m));
+
+  while (m > 0)
+    r_buffer_unref (other[--m]);
+  while (n > 0)
+    r_buffer_unref (flight[--n]);
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
 /* DTLS 1.3 Connection ID (RFC 9146): both ends advertise a CID, so protected
  * records carry the peer's CID in the unified header. Verifies the wire framing
  * (C bit + CID bytes) and that a CID-tagged record still deprotects. */

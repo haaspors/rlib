@@ -1887,10 +1887,11 @@ r_tls_server_psk_binder (RTLSServer * server, const RTLSHelloExt * psk,
  * (RFC 8446 8.2). The client sends obfuscated_ticket_age = real_age_ms + age_add
  * (mod 2^32); recovering the real age and comparing it to the time elapsed since
  * we issued the ticket rejects a replayed ClientHello, whose age is fixed while
- * the elapsed time grows past the window. */
+ * the elapsed time grows past the window. That is from @until, which is later
+ * than a window from now when the client's clock is ahead. */
 static rboolean
 r_tls_server_early_data_fresh (ruint32 obfuscated_age, ruint32 age_add,
-    RClockTime issued, RClockTime now)
+    RClockTime issued, RClockTime now, RClockTime * until)
 {
   ruint32 reported_ms = obfuscated_age - age_add;   /* mod 2^32 wraps naturally */
   ruint64 elapsed_ms = (now - issued) / R_MSECOND;
@@ -1898,6 +1899,7 @@ r_tls_server_early_data_fresh (ruint32 obfuscated_age, ruint32 age_add,
   ruint64 diff = (elapsed_ms > reported_ms) ?
       elapsed_ms - reported_ms : (ruint64) reported_ms - elapsed_ms;
 
+  *until = issued + (reported_ms + window_ms + 1) * R_MSECOND;
   return diff <= window_ms;
 }
 
@@ -1984,11 +1986,12 @@ r_tls_server_try_resume13 (RTLSServer * server)
    * (RFC 8446 8). */
   {
     RTLSHelloExt ed = R_TLS_HELLO_EXT_INIT;
+    RClockTime until;
     if (server->max_early_data13 > 0 && !server->hrr_sent &&
         r_tls_server_find_ext (server, R_TLS_EXT_TYPE_EARLY_DATA, &ed) &&
-        r_tls_server_early_data_fresh (ident.age, age_add, issued, now) &&
+        r_tls_server_early_data_fresh (ident.age, age_add, issued, now, &until) &&
         r_tls_session_ticket_keys_strike (server->ticket_keys, binder, binderlen,
-            now, now + R_TLS13_EARLY_DATA_WINDOW))
+            now, until))
       server->early13_accepted = TRUE;
   }
   return R_TLS_ERROR_OK;
