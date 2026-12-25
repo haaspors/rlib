@@ -144,7 +144,7 @@ typedef enum {
   R_TLS_ALERT_TYPE_RECORD_OVERFLOW                      = 0x16, /* [RFC5246] */
   R_TLS_ALERT_TYPE_DECOMPRESSION_FAILURE                = 0x1e, /* [RFC5246] */
   R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE                    = 0x28, /* [RFC5246] */
-  R_TLS_ALERT_TYPE_NO_CERTIFICATE                       = 0x29, /* [RFC5246] */
+  R_TLS_ALERT_TYPE_NO_CERTIFICATE                       = 0x29, /* [RFC5246] never sent, only SSL 3.0 had it */
   R_TLS_ALERT_TYPE_BAD_CERTIFICATE                      = 0x2a, /* [RFC5246] */
   R_TLS_ALERT_TYPE_UNSUPPORTED_CERTIFICATE              = 0x2b, /* [RFC5246] */
   R_TLS_ALERT_TYPE_CERTIFICATE_REVOKED                  = 0x2c, /* [RFC5246] */
