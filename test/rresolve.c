@@ -1,4 +1,5 @@
 #include <rlib/rev.h>
+#include "oomhook.h"
 #include "needs.h"
 
 RTEST (rresolve, sync_error_translation, RTEST_FAST | RTEST_SYSTEM)
@@ -106,6 +107,57 @@ THREADS_RTEST (revresolve, addr_host, RTEST_FAST | RTEST_SYSTEM)
 
   r_ev_resolve_unref (resolve);
   r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+typedef struct {
+  RResolveResult res;
+  ruint called;
+  ruint notified;
+} RTestResolveOutcome;
+
+static void
+r_test_resolve_outcome_cb (rpointer data, RResolvedAddr * addr, RResolveResult res)
+{
+  RTestResolveOutcome * o = data;
+  (void) addr;
+  o->res = res;
+  o->called++;
+}
+
+static void
+r_test_resolve_outcome_notify (rpointer data)
+{
+  ((RTestResolveOutcome *)data)->notified++;
+}
+
+/* The data of a request that can't be started stays with the caller. */
+THREADS_RTEST (revresolve, out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  REvResolve * resolve;
+  RTestResolveOutcome o = { R_RESOLVE_IN_PROGRESS, 0, 0 };
+  ruint n = 0;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+
+  do {
+    r_test_oom_arm (n++);
+    resolve = r_ev_resolve_addr_new ("127.0.0.1", "80", 0, NULL,
+        loop, r_test_resolve_outcome_cb, &o, r_test_resolve_outcome_notify);
+    r_test_oom_disarm ();
+    r_assert_cmpuint (o.notified, ==, 0);
+  } while (resolve == NULL);
+  r_assert_cmpuint (n, >, 3);
+  r_ev_resolve_unref (resolve);
+
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (o.called, ==, 1);
+  r_assert_cmpuint (o.notified, ==, 1);
+  r_assert_cmpint (o.res, ==, R_RESOLVE_OK);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
 }
 RTEST_END;
 
