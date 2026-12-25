@@ -310,6 +310,43 @@ RTEST_LOOP (raes, ctr, RTEST_FAST, 0, R_N_ELEMENTS (CTR_test_data))
 RTEST_END;
 
 
+/* The whole block is the counter (SP 800-38A B.1), so a carry goes all the way up. */
+static const rchar * const ctr_carry_test_data[] = {
+  "000000000000000000000000000000ff",
+  "000102030405060708090a0bfffffffe",
+  "0001020304050607ffffffffffffffff",
+  "00ffffffffffffffffffffffffffffff",
+  "fffffffffffffffffffffffffffffffd",
+};
+
+RTEST_LOOP (raes, ctr_carry, RTEST_FAST, 0, R_N_ELEMENTS (ctr_carry_test_data))
+{
+  static const rchar key[] = "2b7e151628aed2a6abf7158809cf4f3c";
+  static const ruint8 zero[9 * R_AES_BLOCK_BYTES] = { 0 };
+  RCryptoCipher * ctr, * ecb;
+  ruint8 iv[R_AES_BLOCK_BYTES], count[R_AES_BLOCK_BYTES];
+  ruint8 out[sizeof (zero)], expect[sizeof (zero)];
+  rsize i, j;
+
+  r_assert_cmpptr ((ctr = r_cipher_aes_new_from_hex (R_CRYPTO_CIPHER_MODE_CTR, key)), !=, NULL);
+  r_assert_cmpptr ((ecb = r_cipher_aes_new_from_hex (R_CRYPTO_CIPHER_MODE_ECB, key)), !=, NULL);
+  r_assert_cmpuint (r_str_hex_to_binary (ctr_carry_test_data[__i], iv, sizeof (iv)), ==, sizeof (iv));
+
+  r_memcpy (count, iv, sizeof (count));
+  for (i = 0; i < sizeof (expect); i += R_AES_BLOCK_BYTES) {
+    r_assert (r_cipher_aes_ecb_encrypt_block (ecb, &expect[i], count));
+    for (j = sizeof (count); j > 0 && ++count[j - 1] == 0; j--);
+  }
+
+  r_assert_cmpint (r_cipher_aes_ctr_encrypt (ctr, out, sizeof (out), zero, iv, sizeof (iv)), ==, R_CRYPTO_CIPHER_OK);
+  r_assert_cmpmem (out, ==, expect, sizeof (expect));
+  r_assert_cmpmem (iv, ==, count, sizeof (count));
+
+  r_crypto_cipher_unref (ctr);
+  r_crypto_cipher_unref (ecb);
+}
+RTEST_END;
+
 RCryptoCipherTestData CFB_test_data[] = {
   /* NIST SP 800-38A, F.3.13 / F.3.15 / F.3.17 -- CFB128 (full-block feedback) */
   { 128, "2b7e151628aed2a6abf7158809cf4f3c", "000102030405060708090a0b0c0d0e0f",
@@ -444,6 +481,30 @@ static const RAesGcmTestData GCM_test_data[] = {
                  "1ba30b396a0aac973d58e091",
     .tag = "5bc94fbc3221a5db94fae95ae7121a47"
   },
+  { /* SP 800-38D test case 8 (AES-192, zero key, single-block zero plaintext) */
+    .keybits = 192,
+    .key = "00000000000000000000000000000000"
+           "0000000000000000",
+    .iv  = "000000000000000000000000",
+    .aad = "",
+    .plaintxt  = "00000000000000000000000000000000",
+    .ciphertxt = "98e7247c07f0fe411c267e4384b0f600",
+    .tag = "2ff58d80033927ab8ef4d4587514f0fb"
+  },
+  { /* SP 800-38D test case 10 (AES-192 with AAD + partial block) */
+    .keybits = 192,
+    .key = "feffe9928665731c6d6a8f9467308308"
+           "feffe9928665731c",
+    .iv  = "cafebabefacedbaddecaf888",
+    .aad = "feedfacedeadbeeffeedfacedeadbeefabaddad2",
+    .plaintxt  = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da"
+                 "2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525"
+                 "b16aedf5aa0de657ba637b39",
+    .ciphertxt = "3980ca0b3c00e841eb06fac4872a2757859e1ceaa6efd984"
+                 "628593b40ca1e19c7d773d00c144c525ac619d18c84a3f47"
+                 "18e2448b2fe324d9ccda2710",
+    .tag = "2519498e80f1478f37ba55bd6d27618c"
+  },
   { /* SP 800-38D test case 14 (AES-256, zero key, single-block zero plaintext) */
     .keybits = 256,
     .key = "00000000000000000000000000000000"
@@ -560,8 +621,8 @@ RTEST_LOOP (raes, gcm, RTEST_FAST, 0, R_N_ELEMENTS (GCM_test_data))
 }
 RTEST_END;
 
-/* AES-CCM vectors from RFC 3610 §8 (test packet vectors 1-2) and
- * NIST SP 800-38C Appendix C (examples 1-3). */
+/* AES-CCM vectors from RFC 3610 §8 (test packet vectors 1-2),
+ * NIST SP 800-38C Appendix C (examples 1-3) and Wycheproof (aes_ccm_test.json). */
 typedef struct {
   ruint16 keybits;
   const rchar * key;
@@ -599,7 +660,43 @@ static const RAesCcmTestData CCM_test_data[] = {
     .plaintxt  = "08090a0b0c0d0e0f101112131415161718191a1b1c1d1e",
     .ciphertxt = "588c979a61c663d2f066d0c2c0f989806d5f6b61dac384",
     .tag = "17e8d12cfdf926e0"
-  }
+  },
+  { /* Wycheproof 274: N=7, M=16 */
+    .keybits = 192,
+    .key = "095fa678a104e9c3d246304c5dddee045ddab3d79ea8a726",
+    .iv  = "febf6bf7dd16a7",
+    .aad = "6a4490ba9f61db88",
+    .plaintxt  = "d25ecfa877896030058dcacab3159cb3",
+    .ciphertxt = "f3578aca6d3ccbc916f5c1d71a45878e",
+    .tag = "8c732f4a571bf105c6ed1cef6fab2876"
+  },
+  { /* Wycheproof 394: N=12, M=4 */
+    .keybits = 192,
+    .key = "a7acdc89a86ada3190da954e029bd3d58e05bbee0272cc94",
+    .iv  = "4aca5938a88a698ec745b443",
+    .aad = "9cfcfd284ed35fa11104e52856fa3d08",
+    .plaintxt  = "64187387c7cf3b562063ab3545ca71aa",
+    .ciphertxt = "9702e5119a1b3a09e7c80e65e82bb8c8",
+    .tag = "4612d0bf"
+  },
+  { /* Wycheproof 340: N=13, M=16 */
+    .keybits = 256,
+    .key = "a6938b2e56d5dc55665956840ac690c8ac9ff421cc062fc34209f7715f2d526e",
+    .iv  = "ad37de72d3521546d5ff51462b",
+    .aad = "0a3809bc563c6675",
+    .plaintxt  = "9d286bcc115f10b2caa8c5d8daa91ec7",
+    .ciphertxt = "4ed4dbc8aa8cf6375021d15e43c1f6c3",
+    .tag = "bfba9c41ec63aa296b1446b888b6251c"
+  },
+  { /* Wycheproof 458: N=12, M=8 */
+    .keybits = 256,
+    .key = "7160434720504dce28845625a3423166d9b5025d975c6ee47299bb5bd677dbeb",
+    .iv  = "0296c95b44c17463434c7e19",
+    .aad = "19082bf57b6c4130eac58c0526a044ee",
+    .plaintxt  = "c66a48615b62d2d85ea82ee4d528a03a",
+    .ciphertxt = "8934ea7afb44fdca4027ed9bbb247358",
+    .tag = "b333f0e1383cf3e8"
+  },
 };
 
 RTEST_LOOP (raes, ccm, RTEST_FAST, 0, R_N_ELEMENTS (CCM_test_data))
@@ -729,63 +826,97 @@ RTEST (raes, mode_functions_require_matching_cipher, RTEST_FAST)
 }
 RTEST_END;
 
-/* RFC 3394 4.1: wrap 128 bits of key data with a 128-bit KEK. */
-RTEST (raes, key_wrap_rfc3394, RTEST_FAST)
+typedef struct {
+  const rchar * kek, * keydata, * wrapped;
+} RAesKeyWrapTestData;
+
+/* RFC 3394 4 */
+static const RAesKeyWrapTestData key_wrap_test_data[] = {
+  { "000102030405060708090A0B0C0D0E0F",
+    "00112233445566778899AABBCCDDEEFF",
+    "1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5" }, /* 4.1 */
+  { "000102030405060708090A0B0C0D0E0F1011121314151617",
+    "00112233445566778899AABBCCDDEEFF",
+    "96778B25AE6CA435F92B5B97C050AED2468AB8A17AD84E5D" }, /* 4.2 */
+  { "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+    "00112233445566778899AABBCCDDEEFF",
+    "64E8C3F9CE0F5BA263E9777905818A2A93C8191E7D6E8AE7" }, /* 4.3 */
+  { "000102030405060708090A0B0C0D0E0F1011121314151617",
+    "00112233445566778899AABBCCDDEEFF0001020304050607",
+    "031D33264E15D33268F24EC260743EDCE1C6C7DDEE725A936BA814915C6762D2" }, /* 4.4 */
+  { "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+    "00112233445566778899AABBCCDDEEFF0001020304050607",
+    "A8F9BC1612C68B3FF6E6F4FBE30E71E4769C8B80A32CB8958CD5D17D6B254DA1" }, /* 4.5 */
+  { "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+    "00112233445566778899AABBCCDDEEFF000102030405060708090A0B0C0D0E0F",
+    "28C9F404C4B810F4CBCCB35CFB87F8263F5786E2D80ED326CBC7F0E71A99F43BFB988B9B7A02DD21" }, /* 4.6 */
+};
+
+RTEST_LOOP (raes, key_wrap_rfc3394, RTEST_FAST, 0, R_N_ELEMENTS (key_wrap_test_data))
 {
-  static const rchar kek[] = "000102030405060708090A0B0C0D0E0F";
-  static const rchar keydata[] = "00112233445566778899AABBCCDDEEFF";
-  static const rchar wrapped[] = "1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5";
+  const RAesKeyWrapTestData * data = &key_wrap_test_data[__i];
   RCryptoCipher * cipher;
-  ruint8 pt[16], expect[24], out[24], back[16];
+  ruint8 * pt, * expect, out[40], back[32];
+  rsize size, wrapped;
 
-  r_assert_cmpuint (r_str_hex_to_binary (keydata, pt, sizeof (pt)), ==, sizeof (pt));
-  r_assert_cmpuint (r_str_hex_to_binary (wrapped, expect, sizeof (expect)), ==, sizeof (expect));
-  r_assert_cmpptr ((cipher = r_cipher_aes_new_from_hex (R_CRYPTO_CIPHER_MODE_ECB, kek)), !=, NULL);
+  r_assert_cmpptr ((pt = r_str_hex_mem (data->keydata, &size)), !=, NULL);
+  r_assert_cmpptr ((expect = r_str_hex_mem (data->wrapped, &wrapped)), !=, NULL);
+  r_assert_cmpuint (wrapped, ==, R_AES_KEY_WRAP_SIZE (size));
+  r_assert_cmpptr ((cipher = r_cipher_aes_new_from_hex (R_CRYPTO_CIPHER_MODE_ECB, data->kek)), !=, NULL);
 
-  r_assert (r_cipher_aes_key_wrap (cipher, out, pt, sizeof (pt)));
-  r_assert_cmpmem (out, ==, expect, sizeof (expect));
+  r_assert (r_cipher_aes_key_wrap (cipher, out, pt, size));
+  r_assert_cmpmem (out, ==, expect, wrapped);
 
-  r_assert (r_cipher_aes_key_unwrap (cipher, back, expect, sizeof (expect)));
-  r_assert_cmpmem (back, ==, pt, sizeof (pt));
+  r_assert (r_cipher_aes_key_unwrap (cipher, back, expect, wrapped));
+  r_assert_cmpmem (back, ==, pt, size);
 
   r_crypto_cipher_unref (cipher);
+  r_free (pt);
+  r_free (expect);
 }
 RTEST_END;
 
-/* RFC 5649 6: AES Key Wrap with Padding, 192-bit KEK. The 7-octet example
- * exercises the single-block (padded to one 64-bit block) path. */
-RTEST (raes, key_wrap_pad_rfc5649, RTEST_FAST)
+static const RAesKeyWrapTestData key_wrap_pad_test_data[] = {
+  /* RFC 5649 6 */
+  { "5840df6e29b02af1ab493b705bf16ea1ae8338f4dcc176a8",
+    "c37b7e6492584340bed12207808941155068f738",
+    "138bdeaa9b8fa7fc61f97742e72248ee5ae6ae5360d1ae6a5f54f373fa543b6a" },
+  { "5840df6e29b02af1ab493b705bf16ea1ae8338f4dcc176a8",
+    "466f7250617369",
+    "afbeb0f07dfbf5419200f2ccb50bb24f" },
+  /* Wycheproof aes_kwp_test.json 19 */
+  { "1abf4b7fa2bb62a78f09ddab04625dca",
+    "8571f282b18b64ec5e",
+    "6787816804b3127d0ca4073f1dba5c4d3db1ec9c227e6556" },
+  /* Wycheproof aes_kwp_test.json 179 */
+  { "1abf4b7fa2bb62a78f09ddab04625dcacdd9e551d1a69b6b162baa53d2700093",
+    "1723eb9d000916996a",
+    "db7e73da22219e1baac0f4e955c3db2b900b5d3078f94b59" },
+};
+
+RTEST_LOOP (raes, key_wrap_pad_rfc5649, RTEST_FAST, 0, R_N_ELEMENTS (key_wrap_pad_test_data))
 {
-  static const rchar kek[] = "5840df6e29b02af1ab493b705bf16ea1ae8338f4dcc176a8";
-  static const rchar pt1[] = "c37b7e6492584340bed12207808941155068f738";       /* 20 octets */
-  static const rchar ct1[] = "138bdeaa9b8fa7fc61f97742e72248ee5ae6ae5360d1ae6a5f54f373fa543b6a";
-  static const rchar pt2[] = "466f7250617369";                                 /* 7 octets */
-  static const rchar ct2[] = "afbeb0f07dfbf5419200f2ccb50bb24f";
+  const RAesKeyWrapTestData * data = &key_wrap_pad_test_data[__i];
   RCryptoCipher * cipher;
-  ruint8 p[20], expect[32], out[32], back[32];
-  rsize backsize;
+  ruint8 * pt, * expect, out[32], back[32];
+  rsize size, wrapped, backsize;
 
-  r_assert_cmpptr ((cipher = r_cipher_aes_new_from_hex (R_CRYPTO_CIPHER_MODE_ECB, kek)), !=, NULL);
+  r_assert_cmpptr ((pt = r_str_hex_mem (data->keydata, &size)), !=, NULL);
+  r_assert_cmpptr ((expect = r_str_hex_mem (data->wrapped, &wrapped)), !=, NULL);
+  r_assert_cmpuint (wrapped, ==, R_AES_KEY_WRAP_PAD_SIZE (size));
+  r_assert_cmpuint (wrapped, <=, sizeof (out));
+  r_assert_cmpptr ((cipher = r_cipher_aes_new_from_hex (R_CRYPTO_CIPHER_MODE_ECB, data->kek)), !=, NULL);
 
-  /* 20 octets -> 32 wrapped. */
-  r_assert_cmpuint (r_str_hex_to_binary (pt1, p, 20), ==, 20);
-  r_assert_cmpuint (r_str_hex_to_binary (ct1, expect, 32), ==, 32);
-  r_assert (r_cipher_aes_key_wrap_pad (cipher, out, p, 20));
-  r_assert_cmpmem (out, ==, expect, 32);
-  r_assert (r_cipher_aes_key_unwrap_pad (cipher, back, &backsize, expect, 32));
-  r_assert_cmpuint (backsize, ==, 20);
-  r_assert_cmpmem (back, ==, p, 20);
+  r_assert (r_cipher_aes_key_wrap_pad (cipher, out, pt, size));
+  r_assert_cmpmem (out, ==, expect, wrapped);
 
-  /* 7 octets -> 16 wrapped (single AES block). */
-  r_assert_cmpuint (r_str_hex_to_binary (pt2, p, 7), ==, 7);
-  r_assert_cmpuint (r_str_hex_to_binary (ct2, expect, 16), ==, 16);
-  r_assert (r_cipher_aes_key_wrap_pad (cipher, out, p, 7));
-  r_assert_cmpmem (out, ==, expect, 16);
-  r_assert (r_cipher_aes_key_unwrap_pad (cipher, back, &backsize, expect, 16));
-  r_assert_cmpuint (backsize, ==, 7);
-  r_assert_cmpmem (back, ==, p, 7);
+  r_assert (r_cipher_aes_key_unwrap_pad (cipher, back, &backsize, expect, wrapped));
+  r_assert_cmpuint (backsize, ==, size);
+  r_assert_cmpmem (back, ==, pt, size);
 
   r_crypto_cipher_unref (cipher);
+  r_free (pt);
+  r_free (expect);
 }
 RTEST_END;
 
