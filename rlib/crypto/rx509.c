@@ -605,6 +605,23 @@ r_crypto_x509_cert_store_serial (RCryptoX509Cert * cert, const RAsn1BinTLV * tlv
   cert->seriallen = (ruint8) n;
 }
 
+/* [tag] IMPLICIT BIT STRING, which may be absent. Only one of whole bytes is kept. */
+static rboolean
+r_crypto_x509_cert_read_unique_id (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, ruint8 tag, RX509Buf * id)
+{
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | tag))
+    return TRUE;
+  if (tlv->len == 0 || tlv->value[0] > 7)
+    return FALSE;
+  if (tlv->len > 1 && tlv->value[0] == 0) {
+    if ((id->value = r_memdup (tlv->value + 1, tlv->len - 1)) == NULL)
+      return FALSE;
+    id->size = tlv->len - 1;
+  }
+  r_asn1_bin_decoder_next (dec, tlv);
+  return TRUE;
+}
+
 static rboolean
 r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec)
 {
@@ -663,26 +680,9 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec)
         goto beach;
 
       if (cert->version > R_X509_VERSION_V1) {
-        if (R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 1)) {
-          if (r_asn1_bin_decoder_into (dec, &tlv) == R_ASN1_DECODER_OK) {
-            rsize bits;
-            if (r_asn1_bin_tlv_parse_bit_string_bits (&tlv, &bits) == R_ASN1_DECODER_OK && (bits % 8) == 0) {
-              cert->issuerUniqueID.value = r_memdup (r_asn1_bin_tlv_bit_string_value (&tlv), bits / 8);
-              cert->issuerUniqueID.size = bits / 8;
-            }
-            r_asn1_bin_decoder_out (dec, &tlv);
-          }
-        }
-        if (R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 2)) {
-          if (r_asn1_bin_decoder_into (dec, &tlv) == R_ASN1_DECODER_OK) {
-            rsize bits;
-            if (r_asn1_bin_tlv_parse_bit_string_bits (&tlv, &bits) == R_ASN1_DECODER_OK && (bits % 8) == 0) {
-              cert->subjectUniqueID.value = r_memdup (r_asn1_bin_tlv_bit_string_value (&tlv), bits / 8);
-              cert->subjectUniqueID.size = bits / 8;
-            }
-            r_asn1_bin_decoder_out (dec, &tlv);
-          }
-        }
+        if (!r_crypto_x509_cert_read_unique_id (dec, &tlv, 1, &cert->issuerUniqueID) ||
+            !r_crypto_x509_cert_read_unique_id (dec, &tlv, 2, &cert->subjectUniqueID))
+          goto beach;
         if (cert->version > R_X509_VERSION_V2) {
           if (R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 3)) {
             if (r_asn1_bin_decoder_into (dec, &tlv) == R_ASN1_DECODER_OK) {
@@ -1291,6 +1291,23 @@ r_crypto_x509_cert_write_signalgo (const RCryptoCert * cert, RAsn1BinEncoder * e
   return ret;
 }
 
+static rboolean
+r_crypto_x509_cert_write_unique_id (RAsn1BinEncoder * enc, ruint8 tag, const RX509Buf * id)
+{
+  RAsn1EncoderStatus st;
+  ruint8 * bits;
+
+  if (id->value == NULL)
+    return TRUE;
+  if ((bits = r_malloc (id->size + 1)) == NULL)
+    return FALSE;
+  bits[0] = 0;
+  r_memcpy (bits + 1, id->value, id->size);
+  st = r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_CONTEXT | tag, bits, id->size + 1);
+  r_free (bits);
+  return st == R_ASN1_ENCODER_OK;
+}
+
 static RCryptoResult
 r_crypto_x509_cert_export (const RCryptoCert * ccert, RAsn1BinEncoder * enc)
 {
@@ -1354,30 +1371,9 @@ r_crypto_x509_cert_export (const RCryptoCert * ccert, RAsn1BinEncoder * enc)
         ret = R_CRYPTO_ERROR;
 
       if (cert->version > R_X509_VERSION_V1) {
-        if (cert->issuerUniqueID.value != NULL) {
-          if (r_asn1_bin_encoder_begin_constructed (enc,
-                R_ASN1_ID (R_ASN1_ID_CONTEXT, R_ASN1_ID_CONSTRUCTED, 1),
-                0) == R_ASN1_ENCODER_OK) {
-            if (r_asn1_bin_encoder_add_bit_string_raw (enc,
-                cert->issuerUniqueID.value, cert->issuerUniqueID.size) == R_ASN1_ENCODER_OK)
-              ret = R_CRYPTO_OK;
-            r_asn1_bin_encoder_end_constructed (enc);
-          }
-          if (ret != R_CRYPTO_OK) goto beach;
-          else ret = R_CRYPTO_ERROR;
-        }
-        if (cert->subjectUniqueID.value != NULL) {
-          if (r_asn1_bin_encoder_begin_constructed (enc,
-                R_ASN1_ID (R_ASN1_ID_CONTEXT, R_ASN1_ID_CONSTRUCTED, 2),
-                0) == R_ASN1_ENCODER_OK) {
-            if (r_asn1_bin_encoder_add_bit_string_raw (enc,
-                cert->subjectUniqueID.value, cert->subjectUniqueID.size) == R_ASN1_ENCODER_OK)
-              ret = R_CRYPTO_OK;
-            r_asn1_bin_encoder_end_constructed (enc);
-          }
-          if (ret != R_CRYPTO_OK) goto beach;
-          else ret = R_CRYPTO_ERROR;
-        }
+        if (!r_crypto_x509_cert_write_unique_id (enc, 1, &cert->issuerUniqueID) ||
+            !r_crypto_x509_cert_write_unique_id (enc, 2, &cert->subjectUniqueID))
+          goto beach;
       }
       if (cert->version > R_X509_VERSION_V2) {
         /* extensions */

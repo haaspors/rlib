@@ -1540,6 +1540,58 @@ RTEST (rcryptocert, x509_extensions_in_public_key, RTEST_FAST)
 }
 RTEST_END;
 
+/* What follows the public key in hex, and the unique identifiers in there. Those have
+ * implicit tags. */
+static const struct { const rchar * hex, * issuer, * subject; rboolean loads, ca; } r_test_cert_unique_ids[] = {
+  { "810300aabb" "820200cc" R_TEST_CERT_CA_EXTENSION, "aabb", "cc", TRUE, TRUE },
+  { "810300aabb" R_TEST_CERT_CA_EXTENSION, "aabb", NULL, TRUE, TRUE },
+  { "820200cc", NULL, "cc", TRUE, FALSE },
+  /* Not whole bytes, and nothing. */
+  { "810204a0" "820100" R_TEST_CERT_CA_EXTENSION, NULL, NULL, TRUE, TRUE },
+  { "810208a0", NULL, NULL, FALSE, FALSE },
+  { "8100", NULL, NULL, FALSE, FALSE },
+};
+
+static void
+r_test_cert_assert_unique_ids (const RCryptoCert * cert, const rchar * issuer, const rchar * subject)
+{
+  const ruint8 * id;
+  rchar * hex;
+  rsize size;
+
+  hex = (id = r_crypto_x509_cert_issuer_unique_id (cert, &size)) != NULL ? r_str_mem_hex (id, size) : NULL;
+  r_assert_cmpstr (hex, ==, issuer);
+  r_free (hex);
+  hex = (id = r_crypto_x509_cert_subject_unique_id (cert, &size)) != NULL ? r_str_mem_hex (id, size) : NULL;
+  r_assert_cmpstr (hex, ==, subject);
+  r_free (hex);
+}
+
+RTEST_LOOP (rcryptocert, x509_unique_ids, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_unique_ids))
+{
+  RCryptoCert * cert = r_test_cert_new_with ("", "", r_test_cert_unique_ids[__i].hex);
+
+  r_assert_cmpint (cert != NULL, ==, r_test_cert_unique_ids[__i].loads);
+  if (cert != NULL) {
+    RAsn1BinEncoder * enc;
+    ruint8 * der;
+    rsize size;
+
+    r_assert_cmpint (r_crypto_x509_cert_is_ca (cert), ==, r_test_cert_unique_ids[__i].ca);
+    r_test_cert_assert_unique_ids (cert, r_test_cert_unique_ids[__i].issuer, r_test_cert_unique_ids[__i].subject);
+
+    r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+    r_assert_cmpint (r_crypto_cert_export (cert, enc), ==, R_CRYPTO_OK);
+    r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+    r_asn1_bin_encoder_unref (enc);
+    r_crypto_cert_unref (cert);
+    r_assert_cmpptr ((cert = r_crypto_x509_cert_new_take (der, size)), !=, NULL);
+    r_test_cert_assert_unique_ids (cert, r_test_cert_unique_ids[__i].issuer, r_test_cert_unique_ids[__i].subject);
+    r_crypto_cert_unref (cert);
+  }
+}
+RTEST_END;
+
 /* RSASSA-PSS needs an RSA key, and the padding set on a key doesn't matter. */
 RTEST (rcryptocert, x509_rsassa_pss_issuer_key, RTEST_FAST)
 {
