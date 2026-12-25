@@ -1541,7 +1541,8 @@ r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec, ruint64 epoch, ruint64 seq)
   fr->seq[0] = seq;
   fr->nseq = 1;
   fr->lost = FALSE;
-  r_ptr_array_add (&rtx->flight, fr, r_dtls_flight_rec_free);
+  if (r_ptr_array_add (&rtx->flight, fr, r_dtls_flight_rec_free) == R_PTR_ARRAY_INVALID_IDX)
+    r_dtls_flight_rec_free (fr);
   rtx->fresh = TRUE;
 }
 
@@ -1845,10 +1846,9 @@ r_dtls13_take_deferred (RQueue * deferred, ruint16 epoch, RQueue * ready)
 
   for (n = r_queue_size (deferred); n-- > 0; ) {
     rec = r_queue_pop (deferred);
-    if (r_dtls13_record_epoch_bits (rec) == (epoch & 0x03))
-      r_queue_push (ready, rec);
-    else
-      r_queue_push (deferred, rec);         /* still a future epoch */
+    /* Those of a future epoch go on waiting. */
+    if (r_queue_push (r_dtls13_record_epoch_bits (rec) == (epoch & 0x03) ? ready : deferred, rec) == NULL)
+      r_buffer_unref (rec);
   }
 }
 
