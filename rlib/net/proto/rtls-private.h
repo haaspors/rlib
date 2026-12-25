@@ -82,8 +82,10 @@ R_API_HIDDEN void r_dtls_rtx_capture_record (RDtlsRtx * rtx, RBuffer * rec);
 /* @rec went out once more, as record @seq. */
 R_API_HIDDEN void r_dtls_rtx_sent (RDtlsFlightRec * rec, ruint64 seq);
 /* Arm the retransmit timer for the captured flight, if not already armed. What is new in
- * the flight doesn't wait for as long as what has been lost before. */
-R_API_HIDDEN void r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop,
+ * the flight doesn't wait for as long as what has been lost before. If the handshake goes
+ * on with more from the peer (@more), there is one without a flight too: it can stop halfway,
+ * and what has come of its flight has confirmed ours. */
+R_API_HIDDEN void r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more,
     REvFunc fire, rpointer ep);
 /* The peer confirmed the flight: cancel the timer, drop the flight, reset backoff. */
 R_API_HIDDEN void r_dtls_rtx_cancel (RDtlsRtx * rtx, REvLoop * loop);
