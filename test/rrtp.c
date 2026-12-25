@@ -478,6 +478,35 @@ RTEST (rrtcp, sr_sender_only_wire, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrtcp, sr_after_other_packet, RTEST_FAST)
+{
+  /* Packets are only aligned to 32 bits. */
+  static const ruint8 pkt[] = {
+    0x80, 0xcb, 0x00, 0x00,                          /* PT=BYE, len=0 */
+    0x80, 0xc8, 0x00, 0x06,                          /* PT=SR, len=6 */
+    0x11, 0x22, 0x33, 0x44,
+    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+    0xde, 0xad, 0xbe, 0xef,
+    0x00, 0x00, 0x00, 0x64,
+    0x00, 0x00, 0x4e, 0x20
+  };
+  RBuffer * buf;
+  RRTCPBuffer rtcp = R_RTCP_BUFFER_INIT;
+  RRTCPPacket * packet;
+  RRTCPSenderInfo info;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt, sizeof (pkt))), !=, NULL);
+  r_assert (r_rtcp_buffer_map (&rtcp, buf, R_MEM_MAP_READ));
+  r_assert_cmpptr ((packet = r_rtcp_buffer_get_next_packet (&rtcp, NULL)), !=, NULL);
+  r_assert_cmpptr ((packet = r_rtcp_buffer_get_next_packet (&rtcp, packet)), !=, NULL);
+  r_assert (r_rtcp_packet_sr_get_sender_info (packet, &info));
+  r_assert_cmphex (info.ntptime, ==, 0x0102030405060708);
+  r_assert_cmphex (info.rtptime, ==, 0xdeadbeef);
+  r_assert (r_rtcp_buffer_unmap (&rtcp, buf));
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 RTEST (rrtcp, rr_two_blocks_wire, RTEST_FAST)
 {
   /* RR with two report blocks (RC=2): exercises the idx>0 block offsets. */
