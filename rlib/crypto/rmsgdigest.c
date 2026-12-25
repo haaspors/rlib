@@ -154,9 +154,8 @@ RMsgDigestType
 r_msg_digest_type_from_str (const rchar * str, rssize size)
 {
   RMsgDigestType i;
-  if (size < 0) size = r_strlen (str);
   for (i = 0; i < R_MSG_DIGEST_TYPE_COUNT; i++) {
-    if (r_strncasecmp (g__r_msg_digest_types[i].str, str, size) == 0)
+    if (r_strcasecmp_size (g__r_msg_digest_types[i].str, -1, str, size) == 0)
       return i;
   }
 

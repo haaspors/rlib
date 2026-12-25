@@ -33,6 +33,12 @@ RTEST (rmsgdigest, type_from_str, R_TEST_TYPE_FAST)
   r_assert_cmpint (r_msg_digest_type_from_str (R_STR_WITH_SIZE_ARGS ("sha-256")), ==, R_MSG_DIGEST_TYPE_SHA256);
   r_assert_cmpint (r_msg_digest_type_from_str (R_STR_WITH_SIZE_ARGS ("sha-384")), ==, R_MSG_DIGEST_TYPE_SHA384);
   r_assert_cmpint (r_msg_digest_type_from_str (R_STR_WITH_SIZE_ARGS ("sha-512")), ==, R_MSG_DIGEST_TYPE_SHA512);
+
+  r_assert_cmpint (r_msg_digest_type_from_str ("SHA-256", -1), ==, R_MSG_DIGEST_TYPE_SHA256);
+  /* Only the start of a name, or more than it */
+  r_assert_cmpint (r_msg_digest_type_from_str ("sha-2", -1), ==, R_MSG_DIGEST_TYPE_NONE);
+  r_assert_cmpint (r_msg_digest_type_from_str ("sha-2567", -1), ==, R_MSG_DIGEST_TYPE_NONE);
+  r_assert_cmpint (r_msg_digest_type_from_str ("", 0), ==, R_MSG_DIGEST_TYPE_NONE);
 }
 RTEST_END;
 
