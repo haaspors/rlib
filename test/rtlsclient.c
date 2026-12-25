@@ -10936,7 +10936,7 @@ typedef struct RTestTlsDirect {
   struct RTestTlsDirect * peer;
   rpointer session;
   rboolean server, direct;
-  ruint closed;
+  ruint closed, errors;
   RQueue out;
 } RTestTlsDirect;
 
@@ -10979,8 +10979,8 @@ RTEST_LOOP_F (rtlsclient, close_over_direct_transport, RTEST_FAST, 0, R_N_ELEMEN
   rsize left = __i;
   RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
   rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
-  RTestTlsDirect srv = { NULL, NULL, TRUE, FALSE, 0, R_QUEUE_INIT };
-  RTestTlsDirect cli = { &srv, NULL, FALSE, FALSE, 0, R_QUEUE_INIT };
+  RTestTlsDirect srv = { NULL, NULL, TRUE, FALSE, 0, 0, R_QUEUE_INIT };
+  RTestTlsDirect cli = { &srv, NULL, FALSE, FALSE, 0, 0, R_QUEUE_INIT };
   RTestTlsDirect * end;
   RCryptoCert * cert;
   RCryptoKey * pk;
@@ -12269,6 +12269,86 @@ r_test_tls_client_hello (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersio
   r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
   return ch;
 }
+
+static void
+r_test_tls_direct_error (rpointer ctx, RTLSAlertType alert, rpointer session)
+{
+  RTestTlsDirect * end = ctx;
+  (void) session;
+
+  r_assert_cmpint (alert, !=, R_TLS_ALERT_TYPE_ACCESS_DENIED);
+  end->errors++;
+}
+
+/* A peer that answers all it gets with an alert, straight away. */
+static rboolean
+r_test_tls_direct_out_alert (rpointer ctx, RBuffer * buf, rpointer session)
+{
+  RTestTlsDirect * end = ctx;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  ruint8 rec[32];
+  rsize size;
+  (void) session;
+
+  if (!end->direct) {
+    r_queue_push (&end->out, r_buffer_ref (buf));
+    return TRUE;
+  }
+
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_ALERT);
+  if (r_tls_parser_is_dtls (&parser))
+    r_assert_cmpint (r_dtls_write_alert (rec, sizeof (rec), &size, parser.version, 0, 20,
+          R_TLS_ALERT_LEVEL_FATAL, R_TLS_ALERT_TYPE_ACCESS_DENIED), ==, R_TLS_ERROR_OK);
+  else
+    r_assert_cmpint (r_tls_write_alert (rec, sizeof (rec), &size, parser.version,
+          R_TLS_ALERT_LEVEL_FATAL, R_TLS_ALERT_TYPE_ACCESS_DENIED), ==, R_TLS_ERROR_OK);
+  r_tls_parser_clear (&parser);
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (rec, size)), !=, NULL);
+  r_test_tls_direct_deliver (end, buf);
+  r_buffer_unref (buf);
+  return TRUE;
+}
+
+RTEST_LOOP_F (rtlsclient, error_over_direct_transport, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const RTLSCallbacks cbs = {
+    NULL, NULL, r_test_tls_direct_out_alert, NULL, r_test_tls_direct_error, NULL, NULL, NULL,
+  };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  RTestTlsDirect end = { NULL, NULL, server, FALSE, 0, 0, R_QUEUE_INIT };
+  RBuffer * buf;
+
+  if (server) {
+    /* Without a certificate it refuses every ClientHello. */
+    buf = r_test_tls_client_hello (fixture, version);
+    r_assert_cmpptr ((end.session = r_tls_server_new (&cbs, &end, NULL)), !=, NULL);
+    r_assert_cmpint (r_tls_server_start (end.session, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  } else {
+    r_assert_cmpptr ((end.session = r_tls_client_new (&cbs, &end, NULL)), !=, NULL);
+    r_assert_cmpint (r_tls_client_start (end.session, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+    r_assert_cmpptr ((buf = r_queue_pop (&end.out)), !=, NULL);
+    r_tls_server_incoming_data (fixture->server, buf);
+    r_buffer_unref (buf);
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_test_tls_server_hello_set_suite (buf, version, R_TLS_CS_NONE);
+  }
+
+  end.direct = TRUE;
+  r_test_tls_direct_deliver (&end, buf);
+  r_buffer_unref (buf);
+  r_assert_cmpuint (end.errors, ==, 1);
+
+  if (server)
+    r_tls_server_unref (end.session);
+  else
+    r_tls_client_unref (end.session);
+}
+RTEST_END;
 
 static void
 r_test_tls_server_refuses (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RBuffer * buf,

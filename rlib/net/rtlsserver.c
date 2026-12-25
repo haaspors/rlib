@@ -3705,12 +3705,12 @@ r_tls_server_send_alert (RTLSServer * server, RTLSAlertType alert)
   if ((ret = r_tls_server_emit_alert (server, R_TLS_ALERT_LEVEL_FATAL, alert))
       != R_TLS_ERROR_OK)
     R_LOG_WARNING ("Failed to emit alert 0x%.2x: %d", alert, ret);
-  else
-    /* Flush now: the caller returns an error, skipping the normal
-     * send_out in r_tls_server_incoming_data. */
-    r_tls_server_send_out (server);
-
+  /* The peer can answer from within out, and the session is over by then. */
   r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
+  /* Flush now: the caller returns an error, skipping the normal
+   * send_out in r_tls_server_incoming_data. */
+  if (ret == R_TLS_ERROR_OK)
+    r_tls_server_send_out (server);
 
   if (server->cb.error != NULL)
     server->cb.error (server->userdata, alert, server);
