@@ -236,7 +236,7 @@ r_test_clock_new (rboolean update_on_wait)
 {
   RTestClock * ret;
 
-  if ((ret = r_mem_new (RTestClock)) != NULL) {
+  if ((ret = r_mem_new0 (RTestClock)) != NULL) {
     r_ref_init (ret, r_test_clock_free);
     ret->clock.get_time = r_test_clock_get_time;
     ret->clock.wait = r_test_clock_wait;
@@ -244,8 +244,10 @@ r_test_clock_new (rboolean update_on_wait)
     ret->update_on_wait = update_on_wait;
     r_timeout_cblist_init (&ret->clock.timers);
     ret->ts = 0;
-    r_mutex_init (&ret->mutex);
-    r_cond_init (&ret->cond);
+    if (R_UNLIKELY (!r_mutex_init (&ret->mutex) || !r_cond_init (&ret->cond))) {
+      r_clock_unref (ret);
+      ret = NULL;
+    }
   }
 
   return (RClock *)ret;

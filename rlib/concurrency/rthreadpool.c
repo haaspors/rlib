@@ -67,7 +67,13 @@ r_thread_pool_new (const rchar * prefix, RThreadPoolFunc func, rpointer data)
 
   if (R_UNLIKELY (func == NULL)) return NULL;
 
-  if ((ret = r_mem_new (RThreadPool)) != NULL) {
+  if ((ret = r_mem_new0 (RThreadPool)) != NULL) {
+    if (R_UNLIKELY (!r_mutex_init (&ret->mutex) || !r_cond_init (&ret->cond))) {
+      r_mutex_clear (&ret->mutex);
+      r_free (ret);
+      return NULL;
+    }
+
     r_ref_init (ret, r_thread_pool_free);
     ret->prefix = r_strdup (prefix != NULL ? prefix : "rthreadpool");
     ret->func = func;
@@ -75,8 +81,6 @@ r_thread_pool_new (const rchar * prefix, RThreadPoolFunc func, rpointer data)
 
     r_atomic_uint_store (&ret->counter, 0);
     r_atomic_uint_store (&ret->running, 0);
-    r_mutex_init (&ret->mutex);
-    r_cond_init (&ret->cond);
     ret->waiting_for_thread = NULL;
     ret->active = ret->done = NULL;
   }

@@ -247,18 +247,19 @@ r_task_queue_alloc (rsize ctxcount)
   if ((ret = r_mem_new0 (RTaskQueue)) != NULL) {
     r_ref_init (ret, r_task_queue_free);
 
-    r_mutex_init (&ret->wait_mutex);
-    r_cond_init (&ret->wait_cond);
-
-    if ((ret->ctx = r_mem_new_n (RTQCtx, ctxcount)) != NULL) {
+    if (r_mutex_init (&ret->wait_mutex) && r_cond_init (&ret->wait_cond) &&
+        (ret->ctx = r_mem_new_n (RTQCtx, ctxcount)) != NULL) {
       RTQCtx * ctx;
 
       for (ctx = ret->ctx; ret->ctxcount < ctxcount; ctx++, ret->ctxcount++) {
         if ((ctx->q = r_queue_new ()) == NULL)
           break;
+        if (R_UNLIKELY (!r_mutex_init (&ctx->mutex) || !r_cond_init (&ctx->cond))) {
+          r_mutex_clear (&ctx->mutex);
+          r_queue_free (ctx->q, NULL);
+          break;
+        }
         ctx->running = TRUE;
-        r_mutex_init (&ctx->mutex);
-        r_cond_init (&ctx->cond);
       }
     }
 

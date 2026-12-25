@@ -50,10 +50,10 @@ static rpointer
 r_getenv_cache_init (rpointer data)
 {
   (void) data;
-  r_mutex_init (&g__r_getenv_mutex);
-  g__r_getenv_cache = r_hash_table_new_full (r_str_hash, r_str_equal,
-      r_free, r_free);
-  return NULL;
+  if (r_mutex_init (&g__r_getenv_mutex))
+    g__r_getenv_cache = r_hash_table_new_full (r_str_hash, r_str_equal,
+        r_free, r_free);
+  return g__r_getenv_cache;
 }
 #endif
 
@@ -92,7 +92,10 @@ r_getenv (const rchar * key)
     if (R_UNLIKELY (val == NULL))
       return NULL;
 
-    r_call_once (&g__r_getenv_once, r_getenv_cache_init, NULL);
+    if (R_UNLIKELY (r_call_once (&g__r_getenv_once, r_getenv_cache_init, NULL) == NULL)) {
+      r_free (val);
+      return NULL;
+    }
     r_mutex_lock (&g__r_getenv_mutex);
     ret = r_hash_table_lookup (g__r_getenv_cache, key);
     if (ret != NULL && r_str_equals (ret, val)) {

@@ -804,10 +804,11 @@ static rpointer
 _r_test_win32_sym_init (rpointer data)
 {
   (void) data;
-  r_mutex_init (&g__r_test_win32_sym_mutex);
+  if (!r_mutex_init (&g__r_test_win32_sym_mutex))
+    return NULL;
   SymSetOptions (SymGetOptions () | SYMOPT_LOAD_LINES | SYMOPT_DEFERRED_LOADS);
   SymInitialize (GetCurrentProcess (), NULL, TRUE);
-  return NULL;
+  return &g__r_test_win32_sym_mutex;
 }
 
 static void
@@ -821,7 +822,8 @@ _r_test_win32_log_stack (void)
   HANDLE proc;
   USHORT i, n;
 
-  r_call_once (&sym_once, _r_test_win32_sym_init, NULL);
+  if (r_call_once (&sym_once, _r_test_win32_sym_init, NULL) == NULL)
+    return;
 
   proc = GetCurrentProcess ();
   sym->SizeOfStruct = sizeof (SYMBOL_INFO);
