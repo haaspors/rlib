@@ -31,7 +31,7 @@ static ruint        g__r_hzrptr_count;
 static RTss         g__r_hzrptr_tss = R_TSS_INIT (r_hzr_ptr_rec_free);
 
 struct RHzrPtrRec {
-  rpointer ptr;
+  raptr ptr;
   raboolean active;
 
   RFreeList * rlist;
@@ -51,11 +51,11 @@ r_hzr_ptr_acquire (rhzrptr * hzrptr, RHzrPtrRec * rec)
       r_tss_set (&g__r_hzrptr_tss, (rec = r_hzr_ptr_rec_new ()));
   }
 
-  r_assert_cmpptr (rec->ptr, ==, NULL);
+  r_assert_cmpptr (r_atomic_ptr_load (&rec->ptr), ==, NULL);
 
   do {
     ret = r_atomic_ptr_load (&hzrptr->ptr);
-    rec->ptr = ret; /* ret could be NULL! */
+    r_atomic_ptr_store (&rec->ptr, ret); /* ret could be NULL! */
   } while (r_atomic_ptr_load (&hzrptr->ptr) != ret);
 
   return ret;
@@ -72,33 +72,40 @@ r_hzr_ptr_release (rhzrptr * hzrptr, RHzrPtrRec * rec)
   }
 
   /* We can't assert that rec->ptr is non-NULL */
-  rec->ptr = NULL;
+  r_atomic_ptr_store (&rec->ptr, NULL);
 }
 
 static rboolean
-r_hzr_ptr_remove_entry (rpointer data, rpointer user)
+r_hzr_ptr_is_used (rconstpointer ptr)
 {
-  RSList * plist = user;
-  RFreePtrCtx * ctx = data;
-  /* Remove from rlist if not found in plist */
-  return !r_slist_contains (plist, ctx->ptr);
+  RHzrPtrRec * it;
+
+  for (it = r_atomic_ptr_load (&g__r_hzrptr); it != NULL; it = it->next) {
+    if (r_atomic_ptr_load (&it->ptr) == ptr)
+      return TRUE;
+  }
+
+  return FALSE;
 }
 
 static void
 r_hzr_ptr_rec_scan (RHzrPtrRec * rec)
 {
-  RSList * plist = NULL;
-  RHzrPtrRec * it;
+  RFreeList * it = rec->rlist, * next;
 
-  /* FIXME: Optimize by using a sorted data structure and binary search? */
-  for (it = r_atomic_ptr_load (&g__r_hzrptr); it != NULL; it = it->next) {
-    if (it->ptr != NULL)
-      plist = r_slist_prepend (plist, it->ptr);
+  /* The destroy notifier may retire more. */
+  rec->rlist = NULL;
+  for (; it != NULL; it = next) {
+    next = it->next;
+    if (r_hzr_ptr_is_used (it->data.ptr)) {
+      rec->rlist = r_free_list_prepend_link (rec->rlist, it);
+    } else {
+      rec->rcount--;
+      if (it->data.notify != NULL)
+        it->data.notify (it->data.ptr);
+      r_free_list_free1 (it);
+    }
   }
-
-  r_free_list_foreach_remove (&rec->rlist, r_hzr_ptr_remove_entry, plist);
-
-  r_slist_destroy (plist);
 }
 
 void
@@ -146,7 +153,7 @@ void
 r_hzr_ptr_rec_free (RHzrPtrRec * rec)
 {
   if (rec != NULL) {
-    r_assert_cmpptr (rec->ptr, ==, NULL);
+    r_assert_cmpptr (r_atomic_ptr_load (&rec->ptr), ==, NULL);
     r_atomic_bool_unset (&rec->active);
   }
 }
