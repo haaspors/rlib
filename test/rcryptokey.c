@@ -47,6 +47,7 @@ RTEST (rcryptokey, import_ssh_public_key_invalid, RTEST_FAST)
   r_assert_cmpptr (r_crypto_key_import_ssh_public_key ("ssh-rsa", 1), ==, NULL);
   r_assert_cmpptr (r_crypto_key_import_ssh_public_key ("ssh-rsa", 0), ==, NULL);
   r_assert_cmpptr (r_crypto_key_import_ssh_public_key (ssh_pk, sizeof (ssh_pk)), ==, NULL);
+  r_assert_cmpptr (r_crypto_key_import_ssh_public_key ("ssh-rsa AAAABw==", 0), ==, NULL);
 }
 RTEST_END;
 
