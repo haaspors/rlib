@@ -3637,6 +3637,7 @@ r_tls_server_parse_finished (RTLSServer * server, const RTLSParser * parser)
 
 static void r_tls_server_send_out (RTLSServer * server);
 static void r_tls_server_resend_lost (RTLSServer * server);
+static void r_tls_server_send_ack13 (RTLSServer * server);
 
 /* Build an alert record and queue it for sending; the caller flushes. */
 static RTLSError
@@ -4742,6 +4743,9 @@ r_tls_server_retransmit (RTLSServer * server)
   }
 
   r_tls_server_resend_lost (server);
+  /* The client has stopped halfway, so say what has come of its flight. */
+  if (r_ptr_array_size (&server->rtx.flight) == 0 && server->rk_write.epoch > 1)
+    r_tls_server_send_ack13 (server);
   r_tls_server_send_out (server);
 }
 
@@ -4772,9 +4776,9 @@ r_tls_server_send_out (RTLSServer * server)
   r_tls_server_unref (server);
 }
 
-/* ACK the received handshake records so the peer stops retransmitting its final
- * flight (RFC 9147 7). Sent protected under the current write key and not itself
- * retransmitted. */
+/* ACK the received handshake records so the peer sends only the rest of its flight again,
+ * or stops with its final one (RFC 9147 7). Sent protected under the current write key and
+ * not itself retransmitted. */
 static void
 r_tls_server_send_ack13 (RTLSServer * server)
 {
@@ -4858,6 +4862,9 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
   RTLSParser msg;
   RTLSHandshakeType type;
   ruint16 msgseq;
+  ruint32 prefix;
+  ruint64 epoch;
+  rboolean progressed;
   RTLSError err;
 
   if (!server->dtls13 && server->reasm != NULL &&
@@ -4881,13 +4888,18 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
       r_dtls_reassembler_goto (server->reasm, msgseq);
   }
 
+  prefix = r_dtls_reassembler_prefix (server->reasm);
   if ((err = r_dtls_reassembler_add (server->reasm, parser)) != R_TLS_ERROR_OK)
     return err;
-  /* Remember the record number for the ACK we send once the flight completes. */
+  progressed = r_dtls_reassembler_prefix (server->reasm) > prefix;
+  epoch = r_dtls13_record_epoch (&server->rk_read, &server->rk_read_prev, parser);
+  /* It takes all of our flight to send any of what answers it (RFC 9147 7.2). */
+  if (server->dtls13 && server->state < R_TLS_SERVER_APPDATA &&
+      (r_ptr_array_size (&server->rtx.flight) > 0 ? epoch >= R_DTLS13_EPOCH_HANDSHAKE : progressed))
+    r_dtls_rtx_progress (&server->rtx, server->loop);
+  /* Remember the record number for the ACK we may send once processing settles. */
   if (server->rk_read.cipher != NULL && server->rx_nacks < R_DTLS13_ACK_MAX) {
-    server->rx_acks[server->rx_nacks].epoch =
-        (parser->epoch == (server->rk_read.epoch & 0x03)) ?
-        server->rk_read.epoch : server->rk_read_prev.epoch;
+    server->rx_acks[server->rx_nacks].epoch = epoch;
     server->rx_acks[server->rx_nacks].seq = parser->seqno;
     server->rx_nacks++;
   }
@@ -4900,7 +4912,8 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
     /* Progress: a new message was reassembled, so our flight was received. 1.2 has no
      * ACKs, so there it is what tells the client that some of the answer is missing. */
     if (server->dtls13 && server->state < R_TLS_SERVER_APPDATA)
-      r_dtls_rtx_cancel (&server->rtx, server->loop);
+      r_dtls_rtx_progress (&server->rtx, server->loop);
+    progressed = TRUE;
     do {
       err = statefuncs[server->state] (server, &msg);
     } while (err == R_TLS_ERROR_NOT_NEEDED);
@@ -4921,8 +4934,10 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
     return err;
 
   /* Nothing that we send answers the client's final flight, or what comes after the
-   * handshake, so the client goes on with it until there is an ACK (RFC 9147 7.1). */
-  if (server->dtls13 && server->state == R_TLS_SERVER_APPDATA)
+   * handshake, so the client goes on with it until there is an ACK. Before that it is told
+   * of a gap, for it to send again just what is missing (RFC 9147 7.1). */
+  if (server->dtls13 && (server->state == R_TLS_SERVER_APPDATA ||
+        (server->state < R_TLS_SERVER_APPDATA && !progressed && server->rk_write.epoch > 1)))
     r_tls_server_send_ack13 (server);
   return R_TLS_ERROR_OK;
 }

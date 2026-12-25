@@ -746,6 +746,7 @@ r_tls_client_send_record (RTLSClient * client, RBuffer * buf)
 static RTLSError r_tls_client_protect_record13_with (RTLSClient * client,
     RTLS13RecordKeys * keys, RTLSContentType ct, const ruint8 * plain, rsize plainlen);
 static void r_tls_client_send_out (RTLSClient * client);
+static void r_tls_client_send_ack13 (RTLSClient * client);
 
 /* Send a record of our flight again, under the keys that it had. */
 static RTLSError
@@ -818,6 +819,9 @@ r_tls_client_retransmit (RTLSClient * client)
   }
 
   r_tls_client_resend_lost (client);
+  /* The server has stopped halfway, so say what has come of its flight. */
+  if (r_ptr_array_size (&client->rtx.flight) == 0 && client->rk_write.epoch > 1)
+    r_tls_client_send_ack13 (client);
   r_tls_client_send_out (client);
 }
 
@@ -3958,8 +3962,9 @@ r_tls_client_state_appdata (RTLSClient * client, const RTLSParser * parser)
   return R_TLS_ERROR_OK;
 }
 
-/* ACK the received handshake records so the peer stops retransmitting a flight
- * we send no response to (RFC 9147 7); sent protected under the current key. */
+/* ACK the received handshake records so the peer sends only the rest of its flight again,
+ * or stops with one we send no response to (RFC 9147 7); sent protected under the current
+ * key. */
 static void
 r_tls_client_send_ack13 (RTLSClient * client)
 {
@@ -4028,7 +4033,8 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
   RTLSParser msg;
   RTLSHandshakeType type;
   ruint16 msgseq;
-  rboolean progressed = FALSE, done = client->state >= R_TLS_CLIENT_APPDATA;
+  rboolean progressed, done = client->state >= R_TLS_CLIENT_APPDATA;
+  ruint32 prefix;
   rsize queued = r_queue_size (&client->qsend);
   RTLSError err;
 
@@ -4058,8 +4064,12 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
     return R_TLS_ERROR_OK;
   }
 
+  prefix = r_dtls_reassembler_prefix (client->reasm);
   if ((err = r_dtls_reassembler_add (client->reasm, parser)) != R_TLS_ERROR_OK)
     return err;
+  progressed = r_dtls_reassembler_prefix (client->reasm) > prefix;
+  if (progressed && client->dtls13 && !done && r_ptr_array_size (&client->rtx.flight) == 0)
+    r_dtls_rtx_progress (&client->rtx, client->loop);
   /* Remember the record number for the ACK we may send once processing settles.
    * The epoch is the one it actually decrypted under -- the current read epoch,
    * or the superseded one if it arrived under the previous-epoch key. */
@@ -4079,7 +4089,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
     /* Progress: a new message was reassembled, so our flight was received. 1.2 has no
      * ACKs, so there it is what tells the peer that some of the answer is missing. */
     if (client->dtls13 && !done)
-      r_dtls_rtx_cancel (&client->rtx, client->loop);
+      r_dtls_rtx_progress (&client->rtx, client->loop);
     progressed = TRUE;
     do {
       err = statefuncs[client->state] (client, &msg);
@@ -4095,7 +4105,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
 
   /* A response flight acknowledges the received records implicitly. Otherwise we
    * ACK only when the record could not be processed in order -- a gap in the
-   * flight (this record advanced nothing) or a post-handshake message -- so the
+   * flight (this record isn't the next piece of it) or a post-handshake message -- so the
    * peer retransmits just the missing pieces (RFC 9147 7.1) rather than being
    * prompted after every in-order record. The ACK needs a write key, so it is
    * held until one is installed (the pre-key ClientHello / HRR exchange is

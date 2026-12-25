@@ -1392,6 +1392,19 @@ r_dtls_reassembler_add (RDtlsReassembler * r, const RTLSParser * parser)
   return R_TLS_ERROR_OK;
 }
 
+ruint32
+r_dtls_reassembler_prefix (const RDtlsReassembler * r)
+{
+  const RDtlsReasmSlot * s = r_dtls_reasm_find ((RDtlsReassembler *) r, r->next);
+  ruint32 i;
+
+  for (i = 0; s != NULL && i < s->nranges; i++) {
+    if (s->rstart[i] == 0)
+      return s->rend[i];
+  }
+  return 0;
+}
+
 static void
 r_dtls_reasm_slot_clear (RDtlsReasmSlot * s)
 {
@@ -1654,13 +1667,13 @@ r_dtls_rtx_has (RDtlsRtx * rtx, RTLSHandshakeType type)
 void
 r_dtls_rtx_answered (RDtlsRtx * rtx, REvLoop * loop, RTLSHandshakeType type)
 {
-  rsize i;
+  rsize i, count = r_ptr_array_size (&rtx->flight);
 
-  for (i = r_ptr_array_size (&rtx->flight); i-- > 0; ) {
+  for (i = count; i-- > 0; ) {
     if (r_dtls13_flight_rec_is (r_ptr_array_get (&rtx->flight, i), type))
       r_ptr_array_remove_idx (&rtx->flight, i);
   }
-  if (r_ptr_array_size (&rtx->flight) == 0)
+  if (count > 0 && r_ptr_array_size (&rtx->flight) == 0)
     r_dtls_rtx_cancel (rtx, loop);
 }
 
@@ -1774,6 +1787,8 @@ r_dtls13_take_deferred (RQueue * deferred, ruint16 epoch, RQueue * ready)
 void
 r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more, REvFunc fire, rpointer ep)
 {
+  RClockTimeDiff wait;
+
   if (!rtx->capturing || loop == NULL)
     return;
   if (rtx->fresh) {
@@ -1783,12 +1798,18 @@ r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more, REvFunc fire, rpo
     rtx->tries = 0;
     rtx->fresh = FALSE;
   }
-  if (rtx->timer != NULL || rtx->tries > R_DTLS_RTX_TRIES ||
-      (r_ptr_array_size (&rtx->flight) == 0 && !more))
+  if (rtx->timer != NULL || rtx->tries > R_DTLS_RTX_TRIES)
     return;
-  if (rtx->sent == R_CLOCK_TIME_NONE && r_ptr_array_size (&rtx->flight) > 0)
-    rtx->sent = r_clock_get_time (r_ev_loop_get_clock (loop));
-  r_ev_loop_add_callback_later (loop, &rtx->timer, rtx->wait > 0 ? rtx->wait : rtx->timeout, fire, ep, NULL);
+  if (r_ptr_array_size (&rtx->flight) > 0) {
+    wait = rtx->wait > 0 ? rtx->wait : rtx->timeout;
+    if (rtx->sent == R_CLOCK_TIME_NONE)
+      rtx->sent = r_clock_get_time (r_ev_loop_get_clock (loop));
+  } else if (more) {
+    wait = rtx->tries > 0 ? rtx->timeout : rtx->timeout / 4;
+  } else {
+    return;
+  }
+  r_ev_loop_add_callback_later (loop, &rtx->timer, wait, fire, ep, NULL);
 }
 
 void
@@ -1802,6 +1823,13 @@ r_dtls_rtx_cancel (RDtlsRtx * rtx, REvLoop * loop)
   rtx->tries = 0;
   rtx->answers = -1;
   rtx->repeats = 0;
+}
+
+void
+r_dtls_rtx_progress (RDtlsRtx * rtx, REvLoop * loop)
+{
+  if (r_ptr_array_size (&rtx->flight) > 0 || rtx->tries > 0)
+    r_dtls_rtx_cancel (rtx, loop);
 }
 
 void

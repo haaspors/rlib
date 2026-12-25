@@ -88,11 +88,15 @@ R_API_HIDDEN void r_dtls_rtx_sent (RDtlsFlightRec * rec, ruint64 seq);
 /* Arm the retransmit timer for the captured flight, if not already armed. What is new in
  * the flight doesn't wait for as long as what has been lost before. If the handshake goes
  * on with more from the peer (@more), there is one without a flight too: it can stop halfway,
- * and what has come of its flight has confirmed ours. */
+ * and what has come of its flight has confirmed ours. That one is short the first time, for
+ * an ACK of what has come (RFC 9147 7.1). */
 R_API_HIDDEN void r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more,
     REvFunc fire, rpointer ep);
 /* The peer confirmed the flight: cancel the timer, drop the flight, reset backoff. */
 R_API_HIDDEN void r_dtls_rtx_cancel (RDtlsRtx * rtx, REvLoop * loop);
+/* More has come of the peer's flight, which confirms ours. The wait for the rest goes on
+ * from the first of it, unless it has been over once. */
+R_API_HIDDEN void r_dtls_rtx_progress (RDtlsRtx * rtx, REvLoop * loop);
 /* Drop from the flight the records acknowledged by the ACK message body @ack
  * (@acklen bytes: a uint16 length then 16-byte record numbers, RFC 9147 7), which came in
  * a record of @epoch, and cancel if that is all of them. Scans the body directly, so it
@@ -148,6 +152,8 @@ R_API_HIDDEN void r_dtls_reassembler_free (RDtlsReassembler * r);
  * sent in first (RFC 9147 4.2.1). */
 R_API_HIDDEN RTLSError r_dtls_reassembler_add (RDtlsReassembler * r,
     const RTLSParser * parser);
+/* How much of the next message there is before the first gap in it. */
+R_API_HIDDEN ruint32 r_dtls_reassembler_prefix (const RDtlsReassembler * r);
 /* Set up @msg over the next message in order once all of it is there, in a record of
  * @version. BUF_TOO_SMALL if it isn't. r_tls_parser_clear releases it. */
 R_API_HIDDEN RTLSError r_dtls_reassembler_next (RDtlsReassembler * r,
