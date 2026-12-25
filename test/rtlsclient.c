@@ -4712,8 +4712,8 @@ static const struct { rboolean server; ruint8 epoch; } r_test_dtls13_early_recor
   { TRUE, 0 }, { TRUE, 1 }, { TRUE, 2 }, { TRUE, 3 }, { FALSE, 2 }
 };
 
-/* A record that arrives before the hello that its keys come from is of no use, but not
- * the end of the handshake either. */
+/* A record that arrives before the hello that its keys come from isn't the end of the
+ * handshake. */
 RTEST_LOOP_F (rtlsclient, dtls13_record_before_hello, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls13_early_records))
 {
   rboolean server = r_test_dtls13_early_records[__i].server;
@@ -7382,6 +7382,42 @@ RTEST_LOOP_F (rtlsclient, dtls13_no_ack_for_next_fragment, RTEST_FAST, 0, R_N_EL
     }
   }
   r_assert (*done);
+}
+RTEST_END;
+
+/* The rest of the server's flight can overtake its ServerHello, or share a datagram with it,
+ * and nothing of it has to come again. */
+RTEST_LOOP_F (rtlsclient, dtls13_flight_around_hello, RTEST_FAST, 0, R_N_ELEMENTS (r_test_on_off) * R_N_ELEMENTS (r_test_on_off))
+{
+  static const ruint8 cid[] = { 0xca, 0xfe, 0x01 };
+  rsize left = __i;
+  rboolean ids = R_TEST_PICK (&left, r_test_on_off), ahead = R_TEST_PICK (&left, r_test_on_off);
+  RBuffer * hello, * buf;
+
+  if (ids) {
+    r_assert_cmpint (r_tls_client_set_connection_id (fixture->client, cid, sizeof (cid)), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_server_set_connection_id (fixture->server, cid, sizeof (cid)), ==, R_TLS_ERROR_OK);
+  }
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  r_test_tls_relay (fixture, TRUE);
+
+  r_assert_cmpptr ((hello = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), >, 1);
+  while ((buf = r_queue_pop (&fixture->srv_out)) != NULL) {
+    if (ahead)
+      r_test_tls_deliver_buffer (fixture, FALSE, buf);
+    else
+      r_assert (r_buffer_append_mem_from_buffer (hello, buf));
+    r_buffer_unref (buf);
+  }
+  r_assert (!fixture->cli_hs_done);
+  r_test_tls_deliver_buffer (fixture, FALSE, hello);
+  r_buffer_unref (hello);
+  r_assert (fixture->cli_hs_done);
+  r_test_tls_relay (fixture, TRUE);
+  r_assert (fixture->srv_hs_done);
+  r_test_tls_assert_works (fixture);
 }
 RTEST_END;
 

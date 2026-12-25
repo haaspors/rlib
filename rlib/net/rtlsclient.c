@@ -4185,8 +4185,9 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
   }
 
   /* Once Connection IDs are negotiated, incoming protected records carry our CID,
-   * so the parser needs its length to locate the sequence number and payload. */
-  if (client->cid_negotiated)
+   * so the parser needs its length to locate the sequence number and payload. That can
+   * be for what comes along with the ServerHello, or ahead of it. */
+  if (client->cid_negotiated || client->state == R_TLS_CLIENT_SERVER_HELLO)
     parser.cidlen = client->cid_rxlen;
 
   for (err = r_tls_parser_init_buffer (&parser, client->inbuf);
@@ -4198,10 +4199,13 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
     client->inbuf = NULL;
     client->more = r_buffer_get_size (parser.buf) > parser.recsize;
 
-    /* A record that overtook the ServerHello, or one for a session that has no 1.3 keys
-     * at all. */
-    if (dtls && r_dtls13_is_unified_hdr ((ruint8) parser.content) && client->rk_read.cipher == NULL)
+    /* A record that overtook the ServerHello waits for it (RFC 9147 4.2.1). A session
+     * without 1.3 has no use for one. */
+    if (dtls && r_dtls13_is_unified_hdr ((ruint8) parser.content) && client->rk_read.cipher == NULL) {
+      if (client->dtls13 && client->state == R_TLS_CLIENT_SERVER_HELLO)
+        r_dtls_defer_record (&client->deferred, &parser);
       continue;
+    }
 
     client->recordver = parser.version;
 
