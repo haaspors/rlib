@@ -417,6 +417,18 @@ RTEST (rbitset, xor, RTEST_FAST)
   r_assert (r_bitset_set_all (b, TRUE));
   r_assert (r_bitset_xor (c, a, b));
   r_assert_cmpuint (r_bitset_popcount (c), ==, 40);
+
+  /* The words beyond the shorter operand are the longer one's. */
+  r_assert (r_bitset_xor (c, b, a));
+  r_assert_cmpuint (r_bitset_popcount (c), ==, 40);
+  r_assert (r_bitset_is_bit_set (c, 65));
+  r_assert (r_bitset_xor (b, b, a));
+  r_assert_cmpuint (r_bitset_popcount (b), ==, 40);
+  r_assert (r_bitset_xor (b, a, b));
+  r_assert_cmpuint (r_bitset_popcount (b), ==, 66);
+
+  r_assert (r_bitset_xor (b, b, b));
+  r_assert_cmpuint (r_bitset_popcount (b), ==, 0);
 }
 RTEST_END;
 
