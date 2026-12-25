@@ -247,7 +247,8 @@ R_API void r_http_server_set_client_trust_store (RHttpServer * server,
  * A certificate with a shorter one aborts the handshake, whatever the trust store says.
  * The default is @ref R_TLS_MIN_RSA_BITS_DEFAULT. It goes for connections made after
  * this, to every listener, and to every virtual host that isn't given its own with
- * @ref r_http_server_set_vhost_client_min_rsa_bits.
+ * @ref r_http_server_set_vhost_client_min_rsa_bits. The keys of the issuers are up to the
+ * trust store, see @ref r_trust_store_set_min_rsa_bits.
  *
  * @warning Set less only for old devices that can't get a longer key, see
  * @ref r_tls_server_set_min_rsa_bits.

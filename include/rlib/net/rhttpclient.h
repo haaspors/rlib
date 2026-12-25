@@ -192,7 +192,8 @@ R_API rboolean r_http_client_get_insecure (RHttpClient * client);
  * also with @ref r_http_client_set_insecure. The default is
  * @ref R_TLS_MIN_RSA_BITS_DEFAULT. A change goes for connections opened after it, also
  * for requests that were made before. Requests made after it do not reuse a connection
- * from before.
+ * from before. The keys of the issuers are up to the trust store, see
+ * @ref r_trust_store_set_min_rsa_bits.
  *
  * @warning It goes for every server that the client talks to. Set less only for old
  * devices that can't get a longer key, on a client that is used for nothing else. See

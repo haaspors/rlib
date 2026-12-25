@@ -238,9 +238,9 @@ R_API RTLSError r_tls_server_set_client_cert_mode (RTLSServer * server,
  *
  * A certificate with a shorter one is refused with a @c bad_certificate alert, before
  * @c verify_cert is called. The default is @ref R_TLS_MIN_RSA_BITS_DEFAULT, what RFC 9325,
- * section 4.5 requires of a server's certificate. Certificates of the issuers aren't
- * checked for this, and other types of keys aren't affected. Neither is the server's own
- * key.
+ * section 4.5 requires of a server's certificate. The keys of the issuers are up to
+ * @c verify_cert, see @ref r_trust_store_set_min_rsa_bits, and other types of keys aren't
+ * affected. Neither is the server's own key.
  *
  * @warning Set less only for old devices that can't get a longer key. Whoever breaks
  * the key can pose as that client.

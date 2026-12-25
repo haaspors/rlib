@@ -1,6 +1,7 @@
 #include <rlib/rcrypto.h>
 
 #include "rtlstestcerts.h"
+#include "rsa1024cert.h"
 
 /* A time inside every test cert's validity window (~2026..2126). */
 #define RTEST_NOW       (r_time_create_unix_time (2030, 1, 1, 0, 0, 0))
@@ -186,9 +187,11 @@ RTEST (rtruststore, reject_pathlen_exceeded, RTEST_FAST)
 }
 RTEST_END;
 
-/* An intermediate CA with one key, but certificates of two issuers. All keys are P-256. Made with
- * openssl, valid 2015-01-01..2125-01-01 except for cross_old, which expired 2016-01-01:
+/* An intermediate CA with one key, but certificates of three issuers. All keys are P-256, but
+ * cross_weak has a 1024-bit RSA one. Made with openssl, valid 2015-01-01..2125-01-01 except for
+ * cross_old, which expired 2016-01-01:
  *   cross_root -> cross_old -> cross_inter_old -> cross_leaf
+ *   cross_root -> cross_weak -> cross_inter_weak -> cross_leaf
  *   cross_root -> cross_inter_root -> cross_leaf */
 static const rchar cross_root_pem[] =
   "-----BEGIN CERTIFICATE-----\n"
@@ -221,6 +224,29 @@ static const rchar cross_inter_old_pem[] =
   "zj0EAwIDSAAwRQIgQ7x6koLaWVubycpOY08IAVCo47eNmj1+cBlWB+qawYMCIQDO\n"
   "Vl1LYbKUmmBhKwdiwu95cM/2OcR8yNoGCxQJlm5DdQ==\n"
   "-----END CERTIFICATE-----\n";
+static const rchar cross_weak_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBgjCCASmgAwIBAgIBAzAKBggqhkjOPQQDAjAUMRIwEAYDVQQDDAlybGliIHJv\n"
+  "b3QwIBcNMTUwMTAxMDAwMDAwWhgPMjEyNTAxMDEwMDAwMDBaMBQxEjAQBgNVBAMM\n"
+  "CXJsaWIgd2VhazCBnzANBgkqhkiG9w0BAQEFAAOBjQAwgYkCgYEAtIYWdp0TFG6j\n"
+  "V1v2iNCVj/lgYZDMtRtNmhHaVlPTj1Ft+scxNV/wwdF9rieqp6b5M6nM36FAfRFZ\n"
+  "LBOmYBMnh6BOmZ2uIM6bwLd5xQL9KsWP5rFDOScMTvPo4FhAC/V3LCV1zf0n+Awl\n"
+  "dStqDcTQWdx+kzIHa6glmxCgxLPbTgcCAwEAAaMjMCEwDwYDVR0TAQH/BAUwAwEB\n"
+  "/zAOBgNVHQ8BAf8EBAMCAgQwCgYIKoZIzj0EAwIDRwAwRAIgC1a4Eh5ao+6CSS5m\n"
+  "oanipilH7L2NU+xrfP2PKtvw1LwCIA1UaY2PmZR4HEm43xrCkN9+rhSEx95OUVU3\n"
+  "XkvbRl6S\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar cross_inter_weak_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBfDCB5qADAgECAgEFMA0GCSqGSIb3DQEBCwUAMBQxEjAQBgNVBAMMCXJsaWIg\n"
+  "d2VhazAgFw0xNTAxMDEwMDAwMDBaGA8yMTI1MDEwMTAwMDAwMFowFTETMBEGA1UE\n"
+  "AwwKcmxpYiBpbnRlcjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABFQmATBthuRM\n"
+  "hxkvm4U2d01Iy9f4bfP5XvzHNi+AYSwqLtH70cysvw8RzLDx8oHzILV0RlbT/AEq\n"
+  "UMFOJalv4+ujIzAhMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIEMA0G\n"
+  "CSqGSIb3DQEBCwUAA4GBAFeAPeU2cXQ+EMqsmLtxpde3w4xFTlWHtgabpF+XSBqU\n"
+  "rFONoKYKeHTMG9mKVmB4Kz7vBULZaU3UVlTp39bjqk/OgsN5oYcs7/qal3R7DHqD\n"
+  "3s5ixb1I5I1CwcMehkAt063rYFLVN9D2aAMzmvQZnd5zkBNIFrZS1EC1YpVZzQlV\n"
+  "-----END CERTIFICATE-----\n";
 static const rchar cross_inter_root_pem[] =
   "-----BEGIN CERTIFICATE-----\n"
   "MIIBPDCB46ADAgECAgEGMAoGCCqGSM49BAMCMBQxEjAQBgNVBAMMCXJsaWIgcm9v\n"
@@ -251,6 +277,10 @@ static const struct {
   { { cross_leaf_pem, cross_inter_old_pem, cross_old_pem, cross_inter_root_pem }, R_TRUST_OK },
   { { cross_leaf_pem, cross_inter_root_pem, cross_inter_old_pem, cross_old_pem }, R_TRUST_OK },
   { { cross_leaf_pem, cross_inter_old_pem, cross_old_pem }, R_TRUST_EXPIRED },
+  { { cross_leaf_pem, cross_inter_weak_pem, cross_weak_pem, cross_inter_root_pem }, R_TRUST_OK },
+  { { cross_leaf_pem, cross_inter_weak_pem, cross_weak_pem }, R_TRUST_WEAK_KEY },
+  { { cross_leaf_pem, cross_inter_weak_pem, cross_inter_old_pem, cross_old_pem, cross_weak_pem }, R_TRUST_WEAK_KEY },
+  { { cross_leaf_pem, cross_inter_old_pem, cross_inter_weak_pem, cross_weak_pem, cross_old_pem }, R_TRUST_EXPIRED },
   /* Without its issuer it leads nowhere. */
   { { cross_leaf_pem, cross_inter_old_pem, cross_inter_root_pem }, R_TRUST_OK },
   { { cross_leaf_pem, cross_inter_old_pem }, R_TRUST_UNTRUSTED },
@@ -268,6 +298,114 @@ RTEST_LOOP (rtruststore, cross_signed, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cross
         r_test_cross_signed[__i].chain, R_N_ELEMENTS (r_test_cross_signed[__i].chain)),
       ==, r_test_cross_signed[__i].expected);
   r_trust_store_unref (store);
+}
+RTEST_END;
+
+/* Issuers with a 1024-bit RSA key, that of testcertpem_rsa1024. The other keys are P-256.
+ * Made with openssl, valid 2015-01-01..2125-01-01:
+ *   testcertpem_rsa1024 -> weak_leaf
+ *   strong_root -> weak_inter (1024-bit RSA) -> weak_inter_leaf */
+static const rchar weak_leaf_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBeDCB4qADAgECAgEBMA0GCSqGSIb3DQEBCwUAMB0xGzAZBgNVBAMMEnJsaWIg\n"
+  "d2VhayByc2EgdGVzdDAgFw0xNTAxMDEwMDAwMDBaGA8yMTI1MDEwMTAwMDAwMFow\n"
+  "FDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n"
+  "kKslWW1Szn7GshxEolHS7GWIJnGVQfKnG/6NvE2JKkDWDSvyw4s2g/oHIbZ83x/7\n"
+  "5ZtUdQQk6jhBjxFGUUlqWqMXMBUwEwYDVR0lBAwwCgYIKwYBBQUHAwEwDQYJKoZI\n"
+  "hvcNAQELBQADgYEASCpXzDSGHKB79/zNdHDVhcjwaYbeRJcD5PPJFNNfIura3Y8q\n"
+  "YTwf9hReFXff1djjSu11WleCaEaJrVh6au0sI8eJcxbDDo7Vn/0/0SCsWY45eEUy\n"
+  "eFKxaC/fkZ7BA1yn7TcjTjbygVBwF2cov9d59nTqD/X42cVDtnYgxyjHl2M=\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar strong_root_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBZzCCAQ2gAwIBAgIBATAKBggqhkjOPQQDAjAaMRgwFgYDVQQDDA9ybGliIFAt\n"
+  "MjU2IHJvb3QwIBcNMTUwMTAxMDAwMDAwWhgPMjEyNTAxMDEwMDAwMDBaMBoxGDAW\n"
+  "BgNVBAMMD3JsaWIgUC0yNTYgcm9vdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IA\n"
+  "BH/Yeol57kPsujvWUC+EpjLyqBCp8RdLSD3XCktztZjzFn8jOEB2qc8V9ZHEShVB\n"
+  "Re+pDgKAdonBoRoZxIv7VgOjQjBAMB0GA1UdDgQWBBT+fEZyIzNE47Tl9G7blbqB\n"
+  "qdA8wzAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwICBDAKBggqhkjOPQQD\n"
+  "AgNIADBFAiBx10zR/gsDnwPewK1Jt7WwRi2oSMBJq2wJH8s4HmKW9AIhAJ4lLtgE\n"
+  "9AbC6kI8a+2+k6TS9ZhEglE07OBd5LsLYdHw\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar weak_inter_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBmjCCAUCgAwIBAgIBATAKBggqhkjOPQQDAjAaMRgwFgYDVQQDDA9ybGliIFAt\n"
+  "MjU2IHJvb3QwIBcNMTUwMTAxMDAwMDAwWhgPMjEyNTAxMDEwMDAwMDBaMCUxIzAh\n"
+  "BgNVBAMMGnJsaWIgd2VhayByc2EgaW50ZXJtZWRpYXRlMIGfMA0GCSqGSIb3DQEB\n"
+  "AQUAA4GNADCBiQKBgQCpS4FEG61WTOQORctKRaf0CVoqhzxwecHemI6yFSpJkQps\n"
+  "dbtht+yna9VBuRcBO99ISSl0v4lmknf4urqNRljN7ne91sSeyZEYdD8nrlbj1vnL\n"
+  "M6T9xx+pigeWghCIHAkpeELShrm3qHgZm9RZVXLh3VIn/YyxIZLCgvTS8kk3GQID\n"
+  "AQABoyMwITAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwICBDAKBggqhkjO\n"
+  "PQQDAgNIADBFAiAXHB4ZbYkuX9TTxXR0A7MiHBb4s3h9plgZG3v4Y6k5zAIhAO2n\n"
+  "NumTsWaEuwqkNDtSb5Ohxt3wN6Ax/KmDo0A/tyqQ\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar weak_inter_leaf_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBgDCB6qADAgECAgEBMA0GCSqGSIb3DQEBCwUAMCUxIzAhBgNVBAMMGnJsaWIg\n"
+  "d2VhayByc2EgaW50ZXJtZWRpYXRlMCAXDTE1MDEwMTAwMDAwMFoYDzIxMjUwMTAx\n"
+  "MDAwMDAwWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO\n"
+  "PQMBBwNCAARpNIY8C6EKHrIDr7HIBCBLcmpYJ+VSURJn/NJ+2tAz+gLR0YonfMIc\n"
+  "M9CKcpxumvT0VVLM/767WUZJp8nW9LC7oxcwFTATBgNVHSUEDDAKBggrBgEFBQcD\n"
+  "ATANBgkqhkiG9w0BAQsFAAOBgQB+PXJkBinI4esn4wTBfndw/XrLlhv8tDcCm3QC\n"
+  "27V4trQyrmtzvVU7/NFWN/20/NJk98MU0gsRWrVeJwj740cbAwCSyQ38QHfDuSt0\n"
+  "ZArhW1I+X3BUYCsxwduNqBTCuZmudzDc90wDCSU3PSUlEynso0GQFMjzHPxqNir4\n"
+  "Zq10YA==\n"
+  "-----END CERTIFICATE-----\n";
+
+static const struct {
+  const rchar * anchor, * leaf, * inter;
+  ruint bits;                         /* 0 for the default */
+  RTrustResult expected;
+} r_test_weak_issuers[] = {
+  { testcertpem_rsa1024, weak_leaf_pem, NULL, 0, R_TRUST_WEAK_KEY },
+  { testcertpem_rsa1024, weak_leaf_pem, NULL, 1025, R_TRUST_WEAK_KEY },
+  { testcertpem_rsa1024, weak_leaf_pem, NULL, 1024, R_TRUST_OK },
+  { strong_root_pem, weak_inter_leaf_pem, weak_inter_pem, 0, R_TRUST_WEAK_KEY },
+  { strong_root_pem, weak_inter_leaf_pem, weak_inter_pem, 1024, R_TRUST_OK },
+  { weak_inter_pem, weak_inter_leaf_pem, NULL, 0, R_TRUST_WEAK_KEY },
+  { weak_inter_pem, weak_inter_leaf_pem, NULL, 1024, R_TRUST_OK },
+  /* The peer's own key isn't the store's business. */
+  { testcertpem_rsa1024, testcertpem_rsa1024, NULL, 0, R_TRUST_OK },
+  { strong_root_pem, weak_inter_pem, NULL, 0, R_TRUST_OK },
+  /* Nor is a key that isn't needed, or has nothing to do with it. */
+  { strong_root_pem, weak_inter_pem, testcertpem_rsa1024, 0, R_TRUST_OK },
+  { strong_root_pem, weak_leaf_pem, NULL, 0, R_TRUST_UNTRUSTED },
+  { rtest_root_pem, rtest_leaf_pem, rtest_inter_pem, 2048, R_TRUST_OK },
+  { rtest_root_pem, rtest_leaf_pem, rtest_inter_pem, 2049, R_TRUST_WEAK_KEY },
+};
+
+/* Whoever breaks an issuer's key can issue certificates. */
+RTEST_LOOP (rtruststore, weak_issuer_key, RTEST_FAST, 0, R_N_ELEMENTS (r_test_weak_issuers))
+{
+  RTrustStore * store = r_test_store_with (r_test_weak_issuers[__i].anchor);
+
+  if (r_test_weak_issuers[__i].bits != 0)
+    r_assert (r_trust_store_set_min_rsa_bits (store, r_test_weak_issuers[__i].bits));
+  r_assert_cmpint (r_test_verify (store, RTEST_NOW, R_X509_EXT_KEY_USAGE_NONE,
+        r_test_weak_issuers[__i].leaf, r_test_weak_issuers[__i].inter, NULL),
+      ==, r_test_weak_issuers[__i].expected);
+  r_trust_store_unref (store);
+}
+RTEST_END;
+
+RTEST (rtruststore, min_rsa_bits, RTEST_FAST)
+{
+  RTrustStore * store = r_test_store_with (NULL), * pinned;
+
+  r_assert_cmpuint (r_trust_store_get_min_rsa_bits (store), ==, R_TRUST_MIN_RSA_BITS_DEFAULT);
+  r_assert (!r_trust_store_set_min_rsa_bits (store, R_TRUST_MIN_RSA_BITS_LOWEST - 1));
+  r_assert_cmpuint (r_trust_store_get_min_rsa_bits (store), ==, R_TRUST_MIN_RSA_BITS_DEFAULT);
+  r_assert (r_trust_store_set_min_rsa_bits (store, R_TRUST_MIN_RSA_BITS_LOWEST));
+  r_assert_cmpuint (r_trust_store_get_min_rsa_bits (store), ==, R_TRUST_MIN_RSA_BITS_LOWEST);
+  r_trust_store_unref (store);
+
+  r_assert_cmpptr ((pinned = r_trust_store_new_pinned_spki ()), !=, NULL);
+  r_assert (!r_trust_store_set_min_rsa_bits (pinned, R_TRUST_MIN_RSA_BITS_DEFAULT));
+  r_assert_cmpuint (r_trust_store_get_min_rsa_bits (pinned), ==, 0);
+  r_trust_store_unref (pinned);
+
+  r_assert (!r_trust_store_set_min_rsa_bits (NULL, R_TRUST_MIN_RSA_BITS_DEFAULT));
+  r_assert_cmpuint (r_trust_store_get_min_rsa_bits (NULL), ==, 0);
 }
 RTEST_END;
 
