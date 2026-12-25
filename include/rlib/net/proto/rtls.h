@@ -580,7 +580,16 @@ R_API RTLSError r_tls_parser_parse_handshake_peek_type (const RTLSParser * parse
 R_API RTLSError r_tls_parser_parse_handshake_full (const RTLSParser * parser,
     RTLSHandshakeType * type, ruint32 * length, ruint16 * msgseq,
     ruint32 * fragoff, ruint32 * fraglen);
-/** @brief Parse the current record as a ClientHello / ServerHello into @p msg. */
+/**
+ * @brief Parse the current record as a ClientHello / ServerHello into @p msg.
+ *
+ * What @p msg has points into the record buffer.
+ *
+ * @return @c R_TLS_ERROR_OK; @c R_TLS_ERROR_WRONG_TYPE if the message is
+ *  neither; @c R_TLS_ERROR_CORRUPT_RECORD if it is malformed, or its extensions
+ *  don't end where it does; @c R_TLS_ERROR_ILLEGAL_PARAMETER if it has an
+ *  extension twice (RFC 8446, 4.2).
+ */
 R_API RTLSError r_tls_parser_parse_hello (const RTLSParser * parser, RTLSHelloMsg * msg);
 /** @brief Parse the next certificate entry of a Certificate message into @p cert. */
 R_API RTLSError r_tls_parser_parse_certificate_next (const RTLSParser * parser, RTLSCertificate * cert);
@@ -634,6 +643,12 @@ R_API RTLSError r_tls_parser_parse_certificate_request (const RTLSParser * parse
  * 1.2 @ref r_tls_parser_parse_certificate_request would misparse it. Exposes the
  * context to echo and the accepted signature schemes; @p req points into the
  * record buffer.
+ *
+ * @return @c R_TLS_ERROR_OK, also if there are no signature schemes, which
+ *  leaves @c signscheme @c NULL; @c R_TLS_ERROR_WRONG_TYPE if the message is not
+ *  a CertificateRequest; @c R_TLS_ERROR_CORRUPT_RECORD if it is malformed;
+ *  @c R_TLS_ERROR_ILLEGAL_PARAMETER if it has an extension twice;
+ *  @c R_TLS_ERROR_INVAL if @p req is @c NULL.
  */
 R_API RTLSError r_tls_parser_parse_certificate_request13 (const RTLSParser * parser, RTLSCertReq13 * req);
 /**

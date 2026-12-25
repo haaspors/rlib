@@ -2432,6 +2432,57 @@ r_tls_parser_dtls_is_complete_handshake_fragment (const RTLSParser * parser)
 }
 
 RTLSError
+r_tls_ext_block_check (const ruint8 * ext, rsize size)
+{
+  ruint64 seen = 0, bit;
+
+  while (size >= R_TLS_HELLO_EXT_HDR_SIZE) {
+    ruint16 type = r_load_be16 (ext);
+    rsize len = R_TLS_HELLO_EXT_HDR_SIZE + (rsize) r_load_be16 (ext + sizeof (ruint16));
+
+    if (R_UNLIKELY (len > size))
+      return R_TLS_ERROR_CORRUPT_RECORD;
+    bit = type < 64 ? RUINT64_CONSTANT (1) << type : 0;
+    if (R_UNLIKELY ((seen & bit) != 0))
+      return R_TLS_ERROR_ILLEGAL_PARAMETER;
+    seen |= bit;
+    ext += len;
+    size -= len;
+  }
+
+  return size == 0 ? R_TLS_ERROR_OK : R_TLS_ERROR_CORRUPT_RECORD;
+}
+
+/* The extensions with their length at @ptr are the last field of a message. */
+static RTLSError
+r_tls_parse_last_exts (const ruint8 * ptr, const ruint8 * end, const ruint8 ** ext, ruint16 * extlen)
+{
+  rsize left = RPOINTER_TO_SIZE (end) - RPOINTER_TO_SIZE (ptr);
+
+  if (R_UNLIKELY (left < sizeof (ruint16) || r_load_be16 (ptr) != left - sizeof (ruint16)))
+    return R_TLS_ERROR_CORRUPT_RECORD;
+  *ext = ptr + sizeof (ruint16);
+  *extlen = (ruint16) (left - sizeof (ruint16));
+  return r_tls_ext_block_check (*ext, *extlen);
+}
+
+RTLSError
+r_tls_parser_parse_encrypted_extensions (const RTLSParser * parser, RTLSHelloMsg * ee)
+{
+  RTLSHandshakeType type;
+  const ruint8 * ptr, * end;
+  RTLSError ret;
+
+  ret = r_tls_parser_parse_handshake_internal (parser, &type, &ptr, &end);
+  if (R_UNLIKELY (ret != R_TLS_ERROR_OK)) return ret;
+  if (R_UNLIKELY (type != R_TLS_HANDSHAKE_TYPE_ENCRYPTED_EXTENSIONS))
+    return R_TLS_ERROR_WRONG_TYPE;
+
+  r_memclear (ee, sizeof (*ee));
+  return r_tls_parse_last_exts (ptr, end, &ee->ext, &ee->extlen);
+}
+
+RTLSError
 r_tls_parser_parse_hello (const RTLSParser * parser, RTLSHelloMsg * msg)
 {
   RTLSHandshakeType type;
@@ -2494,18 +2545,13 @@ r_tls_parser_parse_hello (const RTLSParser * parser, RTLSHelloMsg * msg)
     msg->compression = ptr++;
   }
 
-  /* Extensions */
-  if (ptr + sizeof (ruint16) > end) {
+  /* Extensions, which until 1.3 can be left out along with their length. */
+  if (ptr == end) {
     msg->extlen = 0;
     msg->ext = NULL;
-  } else {
-    msg->extlen = r_load_be16 (ptr);
-    ptr += sizeof (ruint16);
-    if (ptr + msg->extlen > end) return R_TLS_ERROR_CORRUPT_RECORD;
-    msg->ext = ptr;
+    return R_TLS_ERROR_OK;
   }
-
-  return R_TLS_ERROR_OK;
+  return r_tls_parse_last_exts (ptr, end, &msg->ext, &msg->extlen);
 }
 
 /* The certificate_list with its length at @ptr is the last field of a Certificate. */
@@ -2601,7 +2647,7 @@ r_tls_certificate13_walk (const RTLSParser * parser, RTLSCertificate * cert,
         RPOINTER_TO_SIZE (end)))
     return R_TLS_ERROR_CORRUPT_RECORD;
 
-  return R_TLS_ERROR_OK;
+  return r_tls_ext_block_check (cert->ext, cert->extlen);
 }
 
 RTLSError
@@ -2718,8 +2764,9 @@ r_tls_parser_parse_certificate_request13 (const RTLSParser * parser,
     RTLSCertReq13 * req)
 {
   RTLSHandshakeType type;
-  const ruint8 * ptr, * end, * ext, * extend;
-  ruint16 extslen;
+  const ruint8 * ptr, * end;
+  RTLSHelloMsg msg;
+  RTLSHelloExt ext;
   RTLSError ret;
 
   if (R_UNLIKELY (req == NULL)) return R_TLS_ERROR_INVAL;
@@ -2734,33 +2781,28 @@ r_tls_parser_parse_certificate_request13 (const RTLSParser * parser,
     return R_TLS_ERROR_CORRUPT_RECORD;
   req->contextlen = *ptr++;
   req->context = ptr;
+  if (R_UNLIKELY (req->contextlen > RPOINTER_TO_SIZE (end) - RPOINTER_TO_SIZE (ptr)))
+    return R_TLS_ERROR_CORRUPT_RECORD;
   ptr += req->contextlen;
 
   /* extensions<2..2^16-1> */
-  if (R_UNLIKELY (RPOINTER_TO_SIZE (ptr + sizeof (ruint16)) > RPOINTER_TO_SIZE (end)))
-    return R_TLS_ERROR_CORRUPT_RECORD;
-  extslen = r_load_be16 (ptr); ptr += sizeof (ruint16);
-  if (R_UNLIKELY (RPOINTER_TO_SIZE (ptr + extslen) > RPOINTER_TO_SIZE (end)))
+  if (R_UNLIKELY ((ret = r_tls_parse_last_exts (ptr, end, &msg.ext, &msg.extlen)) != R_TLS_ERROR_OK))
+    return ret;
+  if (R_UNLIKELY (msg.extlen == 0))
     return R_TLS_ERROR_CORRUPT_RECORD;
 
-  /* Walk the extensions for signature_algorithms (mandatory, RFC 8446 4.3.2). */
+  /* signature_algorithms, whose list isn't empty (RFC 8446 4.2.3). */
   req->signschemecount = 0;
   req->signscheme = NULL;
-  for (ext = ptr, extend = ptr + extslen;
-      RPOINTER_TO_SIZE (ext + 2 * sizeof (ruint16)) <= RPOINTER_TO_SIZE (extend); ) {
-    ruint16 etype = r_load_be16 (ext); ext += sizeof (ruint16);
-    ruint16 elen = r_load_be16 (ext); ext += sizeof (ruint16);
-    if (R_UNLIKELY (RPOINTER_TO_SIZE (ext + elen) > RPOINTER_TO_SIZE (extend)))
+  for (ret = r_tls_hello_msg_extension_first (&msg, &ext); ret == R_TLS_ERROR_OK;
+      ret = r_tls_hello_msg_extension_next (&msg, &ext)) {
+    if (ext.type != R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS)
+      continue;
+    if (R_UNLIKELY (ext.len < 2 * sizeof (ruint16) || (ext.len & 1) != 0 ||
+          r_load_be16 (ext.data) != ext.len - sizeof (ruint16)))
       return R_TLS_ERROR_CORRUPT_RECORD;
-    if (etype == R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS &&
-        elen >= sizeof (ruint16)) {
-      ruint16 listlen = r_load_be16 (ext);
-      if (R_UNLIKELY ((rsize) listlen + sizeof (ruint16) > elen))
-        return R_TLS_ERROR_CORRUPT_RECORD;
-      req->signschemecount = listlen / sizeof (ruint16);
-      req->signscheme = ext + sizeof (ruint16);
-    }
-    ext += elen;
+    req->signschemecount = ext.len / sizeof (ruint16) - 1;
+    req->signscheme = ext.data + sizeof (ruint16);
   }
 
   return R_TLS_ERROR_OK;
@@ -2831,7 +2873,9 @@ r_tls_parser_parse_new_session_ticket13 (const RTLSParser * parser,
   RTLSHandshakeType type;
   const ruint8 * ptr, * end;
   ruint8 nlen;
-  ruint16 tlen, extlen;
+  ruint16 tlen;
+  RTLSHelloMsg msg;
+  RTLSHelloExt ext;
   RTLSError ret;
 
   if (max_early_data != NULL) *max_early_data = 0;
@@ -2863,24 +2907,16 @@ r_tls_parser_parse_new_session_ticket13 (const RTLSParser * parser,
   if (ticketsize != NULL) *ticketsize = tlen;
   ptr += tlen;
 
-  /* Trailing Extension list must fit; surface only early_data's size. */
-  extlen = r_load_be16 (ptr);
-  ptr += sizeof (ruint16);
-  if (R_UNLIKELY (ptr + extlen > end))
-    return R_TLS_ERROR_CORRUPT_RECORD;
-  end = ptr + extlen;
-  while (ptr + 2 * sizeof (ruint16) <= end) {
-    ruint16 etype = r_load_be16 (ptr);
-    ruint16 elen = r_load_be16 (ptr + sizeof (ruint16));
-    ptr += 2 * sizeof (ruint16);
-    if (R_UNLIKELY (ptr + elen > end))
-      return R_TLS_ERROR_CORRUPT_RECORD;
-    if (etype == R_TLS_EXT_TYPE_EARLY_DATA) {
-      if (R_UNLIKELY (elen != sizeof (ruint32)))
+  /* Of the extensions, surface only early_data's size. */
+  if (R_UNLIKELY ((ret = r_tls_parse_last_exts (ptr, end, &msg.ext, &msg.extlen)) != R_TLS_ERROR_OK))
+    return ret;
+  for (ret = r_tls_hello_msg_extension_first (&msg, &ext); ret == R_TLS_ERROR_OK;
+      ret = r_tls_hello_msg_extension_next (&msg, &ext)) {
+    if (ext.type == R_TLS_EXT_TYPE_EARLY_DATA) {
+      if (R_UNLIKELY (ext.len != sizeof (ruint32)))
         return R_TLS_ERROR_CORRUPT_RECORD;
-      if (max_early_data != NULL) *max_early_data = r_load_be32 (ptr);
+      if (max_early_data != NULL) *max_early_data = r_load_be32 (ext.data);
     }
-    ptr += elen;
   }
 
   return R_TLS_ERROR_OK;
