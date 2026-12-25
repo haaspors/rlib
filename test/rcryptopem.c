@@ -1,4 +1,5 @@
 #include <rlib/rcrypto.h>
+#include "oomhook.h"
 
 #include "wipewitness.h"
 
@@ -2129,5 +2130,86 @@ static const rchar * const r_test_pub_key_cut_short[] = {
 RTEST_LOOP (rcryptopem, public_key_cut_short, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pub_key_cut_short))
 {
   r_assert_cmpptr (r_pem_parse_key_from_data (r_test_pub_key_cut_short[__i], -1, NULL, 0), ==, NULL);
+}
+RTEST_END;
+
+/* An EC key may come without its point when there is no memory for the curve. */
+static const rchar * const r_test_pem_whole_keys[] = {
+  pem_rsa_privkey, pem_rsa_pss_sha256, pem_dsa_pkcs8, pem_dh_pkcs8, pem_dh_x942,
+  pem_ed25519_pkcs8, pem_ed448_pkcs8,
+};
+
+/* What is read is the whole key, or there is none. */
+RTEST_LOOP (rcryptopem, read_key_out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_pem_whole_keys))
+{
+  RCryptoKey * key;
+  rchar * expected, * pem;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((key = r_pem_parse_key_from_data (r_test_pem_whole_keys[__i], -1, NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((expected = r_pem_write_private_key_dup (key, 64, NULL)), !=, NULL);
+  r_crypto_key_unref (key);
+
+  r_test_oom_install ();
+  do {
+    r_test_oom_arm (n);
+    key = r_pem_parse_key_from_data (r_test_pem_whole_keys[__i], -1, NULL, 0);
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpptr (key, !=, NULL);
+    if (key != NULL) {
+      r_assert_cmpptr ((pem = r_pem_write_private_key_dup (key, 64, NULL)), !=, NULL);
+      r_assert_cmpstr (pem, ==, expected);
+      r_free (pem);
+      r_crypto_key_unref (key);
+    }
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_free (expected);
+}
+RTEST_END;
+
+RTEST_LOOP (rcryptopem, write_key_out_of_memory, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_pem_public_sides) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  RCryptoKey * key;
+  rchar * priv, * pub, * pem;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((key = r_pem_parse_key_from_data (r_test_pem_public_sides[idx].priv, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((priv = r_pem_write_private_key_dup (key, 64, NULL)), !=, NULL);
+  r_assert_cmpptr ((pub = r_pem_write_public_key_dup (key, 64, NULL)), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
+  do {
+    r_test_oom_arm (n);
+    pem = r_pem_write_private_key_dup (key, 64, NULL);
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpptr (pem, !=, NULL);
+    if (pem != NULL) {
+      r_assert_cmpstr (pem, ==, priv);
+      r_free (pem);
+    }
+
+    r_test_oom_arm (n);
+    pem = r_pem_write_public_key_dup (key, 64, NULL);
+    failed += r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpptr (pem, !=, NULL);
+    if (pem != NULL) {
+      r_assert_cmpstr (pem, ==, pub);
+      r_free (pem);
+    }
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_free (priv);
+  r_free (pub);
+  r_crypto_key_unref (key);
 }
 RTEST_END;
