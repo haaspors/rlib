@@ -6,7 +6,9 @@
 
 #ifdef R_OS_LINUX
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -3914,6 +3916,69 @@ RTEST (rrtcicetransport, tcp_redials_peer, RTEST_FAST | RTEST_SYSTEM)
   test_ice_tcp_teardown (&ctx);
 }
 RTEST_END;
+
+#ifdef R_OS_LINUX
+/* Take the write side of the transport's connection away. */
+static void
+test_ice_tcp_shutdown_write (TestIceTcpCtx * ctx)
+{
+  RSocketAddress * addr = r_ev_tcp_get_local_address (ctx->tcp);
+  ruint16 port = r_socket_address_ipv4_get_port (addr);
+  int fd, found = 0;
+
+  for (fd = 0; fd < 1024; fd++) {
+    struct sockaddr_in peer;
+    socklen_t size = sizeof (peer);
+
+    if (getpeername (fd, (struct sockaddr *) &peer, &size) == 0 &&
+        peer.sin_family == AF_INET && ntohs (peer.sin_port) == port) {
+      r_assert_cmpint (shutdown (fd, SHUT_WR), ==, 0);
+      found++;
+    }
+  }
+  r_assert_cmpint (found, ==, 1);
+  r_socket_address_unref (addr);
+}
+
+static const rboolean test_ice_tcp_active[] = { FALSE, TRUE };
+
+/* The peer is still there and nothing arrives from it, so only the failure of a send
+ * tells that the connection is of no use. */
+RTEST_LOOP (rrtcicetransport, tcp_send_fails, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_active))
+{
+  TestIceTcpCtx ctx;
+
+  if (test_ice_tcp_active[__i]) {
+    test_ice_tcp_connect_active (&ctx, TRUE);
+  } else {
+    test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+    test_ice_tcp_connect (&ctx);
+  }
+  test_ice_tcp_shutdown_write (&ctx);
+  test_ice_tcp_run_until (&ctx, ctx.closed);
+  test_ice_tcp_settle (&ctx);
+  r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED));
+
+  test_ice_tcp_send_media (&ctx, R_RTC_OK);
+  test_ice_tcp_send_media (&ctx, R_RTC_OK);
+  test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_DISCONNECTED));
+  test_ice_tcp_send_media (&ctx, R_RTC_WRONG_STATE);
+
+  /* It is replaced like any other that is lost. */
+  test_ice_tcp_hangup (&ctx);
+  ctx.closed = FALSE;
+  if (test_ice_tcp_active[__i])
+    test_ice_tcp_skip (&ctx);
+  else
+    test_ice_tcp_dial (&ctx);
+  test_ice_tcp_run_until (&ctx, ctx.tcp != NULL);
+  test_ice_tcp_send_check (&ctx);
+  test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED));
+  test_ice_tcp_exchange (&ctx);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+#endif
 
 /* The peer turns the check down. */
 RTEST (rrtcicetransport, tcp_redial_error, RTEST_FAST | RTEST_SYSTEM)
