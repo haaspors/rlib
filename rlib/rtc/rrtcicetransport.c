@@ -2420,12 +2420,19 @@ r_rtc_ice_transport_setup_udp (RRtcIceTransport * ice, RRtcIceCandidate * candid
   return R_RTC_OK;
 }
 
-/* @tcp and @remote ownership transfer to the new connection. */
+/* @tcp and @remote ownership transfer to the new connection, also when there is
+ * no memory for one. */
 static RRtcIceTcpConn *
 r_rtc_ice_tcp_conn_new (RRtcIceTransport * ice, REvTCP * tcp,
     RRtcIceCandidate * local, RRtcIceCandidate * remotecand, RSocketAddress * remote)
 {
-  RRtcIceTcpConn * conn = r_mem_new0 (RRtcIceTcpConn);
+  RRtcIceTcpConn * conn;
+
+  if (R_UNLIKELY ((conn = r_mem_new0 (RRtcIceTcpConn)) == NULL)) {
+    r_ev_tcp_unref (tcp);
+    r_socket_address_unref (remote);
+    return NULL;
+  }
 
   conn->ice = ice;
   conn->tcp = tcp;
@@ -2443,18 +2450,22 @@ r_rtc_ice_tcp_on_accept (rpointer data, REvTCP * newtcp, REvTCP * listening)
 {
   RRtcIceTransport * ice = data;
   RRtcIceCandidate * local = r_rtc_ice_local_for_sock (ice, listening);
+  RSocketAddress * remote;
   RRtcIceTcpConn * conn;
 
   /* Refuse the accept if it is unknown or we are already at the connection
-   * cap (an unauthenticated peer must not be able to open unbounded ones). */
+   * cap (an unauthenticated peer must not be able to open unbounded ones). A
+   * peer that has reset the connection by now has no address. */
   if (local == NULL ||
-      r_ptr_array_size (ice->tcpconns) >= R_RTC_ICE_TCP_MAX_CONNS) {
+      r_ptr_array_size (ice->tcpconns) >= R_RTC_ICE_TCP_MAX_CONNS ||
+      (remote = r_ev_tcp_get_remote_address (newtcp)) == NULL) {
     r_ev_tcp_abort (newtcp, NULL, NULL, NULL);
     return;
   }
 
-  conn = r_rtc_ice_tcp_conn_new (ice, r_ev_tcp_ref (newtcp), local, NULL,
-      r_ev_tcp_get_remote_address (newtcp));
+  if ((conn = r_rtc_ice_tcp_conn_new (ice, r_ev_tcp_ref (newtcp), local, NULL,
+          remote)) == NULL)
+    return;
   r_rtc_ice_tcp_conn_start (conn);
   R_LOG_TRACE ("RtcIceTransport %p accepted TCP connection", ice);
 }
@@ -2526,8 +2537,9 @@ r_rtc_ice_tcp_connect (RRtcIceTransport * ice, RRtcIceCandidate * local,
   if ((tcp = r_ev_tcp_new (r_socket_address_get_family (remote->addr), ice->loop)) == NULL)
     return;
 
-  conn = r_rtc_ice_tcp_conn_new (ice, tcp, local, remote,
-      r_socket_address_ref (remote->addr));
+  if ((conn = r_rtc_ice_tcp_conn_new (ice, tcp, local, remote,
+          r_socket_address_ref (remote->addr))) == NULL)
+    return;
   /* An async connect reports WOULD_BLOCK; the result arrives via the cb. */
   st = r_ev_tcp_connect (tcp, remote->addr, r_rtc_ice_tcp_connected, conn, NULL);
   if (st != R_SOCKET_OK && st != R_SOCKET_WOULD_BLOCK)

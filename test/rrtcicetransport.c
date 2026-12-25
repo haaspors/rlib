@@ -3955,6 +3955,34 @@ RTEST (rrtcicetransport, tcp_redials_peer, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* The peer sends a check and resets the connection before the transport accepts it. */
+RTEST (rrtcicetransport, tcp_peer_resets_before_accept, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const ruint8 tid[R_STUN_TRANSACTION_ID_SIZE] = { 2 };
+  TestIceTcpCtx ctx;
+  RSocket * sock;
+  ruint8 msg[256], frame[256 + 2];
+  rsize size, sent;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  size = test_ice_tcp_frame (frame, msg, test_build_check (msg, sizeof (msg), tid,
+        "uf:peer", "password01234567", TRUE));
+  r_assert_cmpptr ((sock = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert (r_socket_set_blocking (sock, TRUE));
+  r_assert_cmpint (r_socket_connect (sock, ctx.addr), ==, R_SOCKET_OK);
+  r_assert_cmpint (r_socket_send (sock, frame, size, &sent), ==, R_SOCKET_OK);
+  r_assert_cmpuint (sent, ==, size);
+  r_assert (r_socket_set_linger (sock, TRUE, 0));
+  r_socket_unref (sock);
+
+  test_ice_tcp_settle (&ctx);
+  r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CHECKING));
+  test_ice_tcp_connect (&ctx);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
 /* A frame has 16 bits for its length (RFC 4571). */
 RTEST (rrtcicetransport, tcp_send_too_large, RTEST_FAST | RTEST_SYSTEM)
 {
