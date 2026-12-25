@@ -61,7 +61,7 @@ r_test_macho_put_section (RTestMacho * macho, const rchar * name,
   r_test_macho_put_addr (macho, size);
   r_test_macho_put32 (macho, offset);
   for (i = 0; i < (macho->is64 ? 7 : 6); i++)
-    r_test_macho_put32 (macho, 0);
+    r_test_macho_put32 (macho, i + 1);
 }
 
 /* What a compiler writes: one segment without a name for all sections, whose
@@ -88,7 +88,7 @@ r_test_macho_init_object (RTestMacho * macho, rboolean is64, rboolean be)
   r_test_macho_put32 (macho, R_MACHO_FT_OBJECT);
   r_test_macho_put32 (macho, 3);
   r_test_macho_put32 (macho, cmdsize);
-  r_test_macho_put32 (macho, 0);
+  r_test_macho_put32 (macho, 0x2000);
   if (is64)
     r_test_macho_put32 (macho, 0);
 
@@ -102,7 +102,7 @@ r_test_macho_init_object (RTestMacho * macho, rboolean is64, rboolean be)
   r_test_macho_put32 (macho, 7);
   r_test_macho_put32 (macho, 7);
   r_test_macho_put32 (macho, 2);
-  r_test_macho_put32 (macho, 0);
+  r_test_macho_put32 (macho, R_MACHO_SEG_FLAG_NORELOC);
   r_test_macho_put_section (macho, "__text", R_MACHO_SEG_TEXT, 0, 4, data);
   r_test_macho_put_section (macho, "__compact_unwind", "__LD", 0x10, 8, data + 4);
 
@@ -127,8 +127,10 @@ static const struct {
   rboolean is64;
   rboolean be;
 } r_test_macho_kinds[] = {
-  { FALSE, R_BYTE_ORDER == R_BIG_ENDIAN },
-  { TRUE,  R_BYTE_ORDER == R_BIG_ENDIAN },
+  { FALSE, FALSE },
+  { FALSE, TRUE },
+  { TRUE,  FALSE },
+  { TRUE,  TRUE },
 };
 
 RTEST (rmacho, is_valid, RTEST_FAST)
@@ -182,6 +184,50 @@ RTEST_LOOP (rmacho, short_loadcmd, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kin
       r_assert_cmpptr (r_macho_parser_get_section64 (parser, (RMachoSegment64Cmd *)lc, 0), ==, NULL);
       r_assert_cmpptr (r_macho_parser_get_loadcmd (parser, 1), ==, NULL);
     }
+    r_macho_parser_unref (parser);
+    r_free (mem);
+  }
+}
+RTEST_END;
+
+/* A load command that ends anywhere in what its type has, at the end of a file on the heap. */
+RTEST_LOOP (rmacho, truncated_loadcmd, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kinds))
+{
+  static const struct {
+    ruint32 cmd;
+    ruint32 size;
+  } types[] = {
+    { R_MACHO_LC_SEGMENT, sizeof (RMachoSegment32Cmd) + sizeof (RMachoSection32) },
+    { R_MACHO_LC_SEGMENT_64, sizeof (RMachoSegment64Cmd) + sizeof (RMachoSection64) },
+    { R_MACHO_LC_SYMTAB, sizeof (RMachoSymTabCmd) },
+    { R_MACHO_LC_SOURCE_VERSION, sizeof (RMachoSourceVersionCmd) },
+  };
+  const rboolean is64 = r_test_macho_kinds[__i].is64;
+  const rsize hdrsize = is64 ? sizeof (RMacho64Hdr) : sizeof (RMacho32Hdr);
+  RTestMacho macho;
+  RMachoParser * parser;
+  RMachoLoadCmd * lc;
+  ruint32 size;
+  rsize t;
+  ruint8 * mem;
+
+  for (t = 0; t < R_N_ELEMENTS (types); t++) for (size = sizeof (RMachoLoadCmd); size <= types[t].size; size++) {
+    r_test_macho_init_object (&macho, is64, r_test_macho_kinds[__i].be);
+    macho.size = offsetof (RMacho32Hdr, ncmds);
+    r_test_macho_put32 (&macho, 1);
+    r_test_macho_put32 (&macho, size);
+    r_memclear (&macho.mem[hdrsize], sizeof (macho.mem) - hdrsize);
+    macho.size = hdrsize;
+    r_test_macho_put32 (&macho, types[t].cmd);
+    r_test_macho_put32 (&macho, size);
+    macho.size = hdrsize + size;
+    r_assert_cmpptr ((mem = r_memdup (macho.mem, macho.size)), !=, NULL);
+
+    r_assert_cmpuint (r_macho_calc_size (mem), ==, macho.size);
+    r_assert_cmpptr ((parser = r_macho_parser_new_from_mem (mem, macho.size)), !=, NULL);
+    r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 0)), !=, NULL);
+    r_assert_cmphex (lc->cmd, ==, types[t].cmd);
+    r_assert_cmpuint (lc->cmdsize, ==, size);
     r_macho_parser_unref (parser);
     r_free (mem);
   }
@@ -392,6 +438,24 @@ RTEST_LOOP (rmacho, find_section, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kind
 }
 RTEST_END;
 
+/* A file that ends with its symbols, as it has no strings. */
+RTEST_LOOP (rmacho, calc_size_symbols, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kinds))
+{
+  const rboolean is64 = r_test_macho_kinds[__i].is64;
+  RTestMacho macho;
+  rsize size;
+
+  r_test_macho_init_object (&macho, is64, r_test_macho_kinds[__i].be);
+  size = macho.size - 8;
+  macho.size = offsetof (RMachoSymTabCmd, stroff) + (is64 ?
+      sizeof (RMacho64Hdr) + sizeof (RMachoSegment64Cmd) + 2 * sizeof (RMachoSection64) :
+      sizeof (RMacho32Hdr) + sizeof (RMachoSegment32Cmd) + 2 * sizeof (RMachoSection32));
+  r_test_macho_put32 (&macho, 0);
+  r_test_macho_put32 (&macho, 0);
+  r_assert_cmpuint (r_macho_calc_size (macho.mem), ==, size);
+}
+RTEST_END;
+
 /* The header says how many load commands there are, whatever comes after them. */
 RTEST_LOOP (rmacho, no_loadcmds, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kinds))
 {
@@ -440,5 +504,175 @@ RTEST_LOOP (rmacho, malformed_loadcmds, RTEST_FAST, 0, R_N_ELEMENTS (r_test_mach
     r_assert_cmpptr (r_test_macho_find_section (parser, is64, "__data"), ==, NULL);
     r_macho_parser_unref (parser);
   }
+}
+RTEST_END;
+
+RTEST_LOOP (rmacho, byte_order, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kinds))
+{
+  /* The fields read the same whatever the byte order of the file is. */
+  RTestMacho macho;
+  RMachoParser * parser;
+  RMachoLoadCmd * lc;
+  rsize hdrsize, data, i;
+
+  r_test_macho_init_object (&macho, r_test_macho_kinds[__i].is64, r_test_macho_kinds[__i].be);
+  r_assert (r_macho_is_valid (macho.mem));
+  r_assert_cmpptr ((parser = r_macho_parser_new_from_mem (macho.mem, macho.size)), !=, NULL);
+  r_assert_cmpint (r_macho_parser_is_big_endian (parser), ==, macho.be);
+
+  if (macho.is64) {
+    RMacho64Hdr * hdr;
+
+    hdrsize = sizeof (RMacho64Hdr);
+    r_assert_cmphex (r_macho_parser_get_magic (parser), ==, R_MACHO_MAGIC_64);
+    r_assert_cmpptr (r_macho_parser_get_hdr32 (parser), ==, NULL);
+    r_assert_cmpptr ((hdr = r_macho_parser_get_hdr64 (parser)), !=, NULL);
+    r_assert_cmphex (hdr->cputype, ==, R_MACH_CPU_TYPE_POWERPC64);
+    r_assert_cmpuint (hdr->filetype, ==, R_MACHO_FT_OBJECT);
+    r_assert_cmphex (hdr->flags, ==, 0x2000);
+    data = hdrsize + hdr->sizeofcmds;
+  } else {
+    RMacho32Hdr * hdr;
+
+    hdrsize = sizeof (RMacho32Hdr);
+    r_assert_cmphex (r_macho_parser_get_magic (parser), ==, R_MACHO_MAGIC_32);
+    r_assert_cmpptr (r_macho_parser_get_hdr64 (parser), ==, NULL);
+    r_assert_cmpptr ((hdr = r_macho_parser_get_hdr32 (parser)), !=, NULL);
+    r_assert_cmphex (hdr->cputype, ==, R_MACH_CPU_TYPE_POWERPC);
+    r_assert_cmpuint (hdr->filetype, ==, R_MACHO_FT_OBJECT);
+    r_assert_cmphex (hdr->flags, ==, 0x2000);
+    data = hdrsize + hdr->sizeofcmds;
+  }
+
+  r_assert_cmpuint (r_macho_parser_get_loadcmd_count (parser), ==, 3);
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 0)), !=, NULL);
+  if (macho.is64) {
+    RMachoSegment64Cmd * seg = (RMachoSegment64Cmd *)lc;
+    RMachoSection64 * sec;
+
+    r_assert_cmphex (seg->lc.cmd, ==, R_MACHO_LC_SEGMENT_64);
+    r_assert_cmpuint (seg->vmsize, ==, 0x20);
+    r_assert_cmpuint (seg->fileoff, ==, data);
+    r_assert_cmpuint (seg->initprot, ==, 7);
+    r_assert_cmpuint (seg->nsects, ==, 2);
+    r_assert_cmphex (seg->flags, ==, R_MACHO_SEG_FLAG_NORELOC);
+    r_assert_cmpptr ((sec = r_macho_parser_get_section64 (parser, seg, 1)), !=, NULL);
+    r_assert_cmpstrsize (sec->sectname, 16, ==, "__compact_unwind", 16);
+    r_assert_cmpuint (sec->addr, ==, 0x10);
+    r_assert_cmpuint (sec->size, ==, 8);
+    r_assert_cmpuint (sec->offset, ==, data + 4);
+    r_assert_cmpuint (sec->flags, ==, 4);
+    r_assert_cmpuint (sec->reserved3, ==, 7);
+    r_assert_cmpptr (r_macho_parser_get_section64 (parser, seg, 2), ==, NULL);
+  } else {
+    RMachoSegment32Cmd * seg = (RMachoSegment32Cmd *)lc;
+    RMachoSection32 * sec;
+
+    r_assert_cmphex (seg->lc.cmd, ==, R_MACHO_LC_SEGMENT);
+    r_assert_cmpuint (seg->vmsize, ==, 0x20);
+    r_assert_cmpuint (seg->fileoff, ==, data);
+    r_assert_cmpuint (seg->initprot, ==, 7);
+    r_assert_cmpuint (seg->nsects, ==, 2);
+    r_assert_cmphex (seg->flags, ==, R_MACHO_SEG_FLAG_NORELOC);
+    r_assert_cmpptr ((sec = r_macho_parser_get_section32 (parser, seg, 1)), !=, NULL);
+    r_assert_cmpstrsize (sec->sectname, 16, ==, "__compact_unwind", 16);
+    r_assert_cmpuint (sec->addr, ==, 0x10);
+    r_assert_cmpuint (sec->size, ==, 8);
+    r_assert_cmpuint (sec->offset, ==, data + 4);
+    r_assert_cmpuint (sec->flags, ==, 4);
+    r_assert_cmpuint (sec->reserved2, ==, 6);
+    r_assert_cmpptr (r_macho_parser_get_section32 (parser, seg, 2), ==, NULL);
+  }
+
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 1)), !=, NULL);
+  r_assert_cmphex (lc->cmd, ==, R_MACHO_LC_SYMTAB);
+  r_assert_cmpuint (((RMachoSymTabCmd *)lc)->symoff, ==, data + 12);
+  r_assert_cmpuint (((RMachoSymTabCmd *)lc)->strsize, ==, 8);
+
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 2)), !=, NULL);
+  r_assert_cmphex (lc->cmd, ==, R_MACHO_LC_SOURCE_VERSION);
+  r_assert_cmphex (((RMachoSourceVersionCmd *)lc)->version, ==, RUINT64_CONSTANT (0x0102030405060708));
+
+  r_macho_parser_unref (parser);
+
+  /* Every length that is too short for the load commands */
+  for (i = 0; i < data; i++)
+    r_assert_cmpptr (r_macho_parser_new_from_mem (macho.mem, i), ==, NULL);
+}
+RTEST_END;
+
+/* The numbers of a load command have a byte order, its strings and bytes have none. */
+RTEST_LOOP (rmacho, loadcmd_fields, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kinds))
+{
+  static const ruint8 uuid[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+  const rboolean is64 = r_test_macho_kinds[__i].is64;
+  const ruint32 cmdsize = sizeof (RMachoDySymTabCmd) + sizeof (RMachoEntryPointCmd) +
+    sizeof (RMachoDyLibCmd) + 16 + sizeof (RMachoRPathCmd) + 16 + sizeof (RMachoUUIDCmd);
+  RTestMacho macho = { { 0 }, 0, is64, r_test_macho_kinds[__i].be };
+  RMachoParser * parser;
+  RMachoLoadCmd * lc;
+  ruint32 i;
+
+  r_test_macho_put32 (&macho, is64 ? R_MACHO_MAGIC_64 : R_MACHO_MAGIC_32);
+  r_test_macho_put32 (&macho, is64 ? R_MACH_CPU_TYPE_POWERPC64 : R_MACH_CPU_TYPE_POWERPC);
+  r_test_macho_put32 (&macho, 0);
+  r_test_macho_put32 (&macho, R_MACHO_FT_EXECUTE);
+  r_test_macho_put32 (&macho, 5);
+  r_test_macho_put32 (&macho, cmdsize);
+  r_test_macho_put32 (&macho, 0);
+  if (is64)
+    r_test_macho_put32 (&macho, 0);
+
+  r_test_macho_put32 (&macho, R_MACHO_LC_DYSYMTAB);
+  r_test_macho_put32 (&macho, sizeof (RMachoDySymTabCmd));
+  for (i = 1; i <= 18; i++)
+    r_test_macho_put32 (&macho, i);
+
+  r_test_macho_put32 (&macho, R_MACHO_LC_MAIN);
+  r_test_macho_put32 (&macho, sizeof (RMachoEntryPointCmd));
+  r_test_macho_put64 (&macho, RUINT64_CONSTANT (0x0102030405060708));
+  r_test_macho_put64 (&macho, 0x10000);
+
+  r_test_macho_put32 (&macho, R_MACHO_LC_LOAD_DYLIB);
+  r_test_macho_put32 (&macho, sizeof (RMachoDyLibCmd) + 16);
+  r_test_macho_put32 (&macho, sizeof (RMachoDyLibCmd));
+  r_test_macho_put32 (&macho, 1);
+  r_test_macho_put32 (&macho, 2);
+  r_test_macho_put32 (&macho, 3);
+  r_test_macho_put_name (&macho, "libfoo.dylib");
+
+  r_test_macho_put32 (&macho, R_MACHO_LC_RPATH);
+  r_test_macho_put32 (&macho, sizeof (RMachoRPathCmd) + 16);
+  r_test_macho_put32 (&macho, sizeof (RMachoRPathCmd));
+  r_test_macho_put_name (&macho, "@loader_path/..");
+
+  r_test_macho_put32 (&macho, R_MACHO_LC_UUID);
+  r_test_macho_put32 (&macho, sizeof (RMachoUUIDCmd));
+  r_memcpy (&macho.mem[macho.size], uuid, sizeof (uuid));
+  macho.size += sizeof (uuid);
+
+  r_assert_cmpptr ((parser = r_macho_parser_new_from_mem (macho.mem, macho.size)), !=, NULL);
+
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 0)), !=, NULL);
+  r_assert_cmpuint (((RMachoDySymTabCmd *)lc)->ilocalsym, ==, 1);
+  r_assert_cmpuint (((RMachoDySymTabCmd *)lc)->nlocrel, ==, 18);
+
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 1)), !=, NULL);
+  r_assert_cmphex (((RMachoEntryPointCmd *)lc)->entryoff, ==, RUINT64_CONSTANT (0x0102030405060708));
+  r_assert_cmphex (((RMachoEntryPointCmd *)lc)->stacksize, ==, 0x10000);
+
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 2)), !=, NULL);
+  r_assert_cmpuint (((RMachoDyLibCmd *)lc)->name, ==, sizeof (RMachoDyLibCmd));
+  r_assert_cmpuint (((RMachoDyLibCmd *)lc)->compatibility_version, ==, 3);
+  r_assert_cmpstr ((const rchar *)lc + sizeof (RMachoDyLibCmd), ==, "libfoo.dylib");
+
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 3)), !=, NULL);
+  r_assert_cmpuint (((RMachoRPathCmd *)lc)->path, ==, sizeof (RMachoRPathCmd));
+  r_assert_cmpstr ((const rchar *)lc + sizeof (RMachoRPathCmd), ==, "@loader_path/..");
+
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 4)), !=, NULL);
+  r_assert_cmpmem (((RMachoUUIDCmd *)lc)->uuid, ==, uuid, sizeof (uuid));
+
+  r_macho_parser_unref (parser);
 }
 RTEST_END;

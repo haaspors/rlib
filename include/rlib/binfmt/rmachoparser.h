@@ -33,6 +33,15 @@
  * already-mapped buffer); accessors hand back pointers into the
  * underlying bytes.
  *
+ * A file can have either byte order. When it isn't that of the host,
+ * the parser reads the header and the load commands, with the sections
+ * in them, from a private copy in host byte order. What they refer to
+ * stays as it is in the file, and so does what comes after the first
+ * @c count in @c LC_THREAD and @c LC_UNIXTHREAD, and all of a load
+ * command that rlib has no structure for but its @c cmd and
+ * @c cmdsize. @ref r_macho_parser_is_big_endian tells which order the
+ * file has.
+ *
  * Mach-O carries either a 32 or 64-bit header followed by a flat
  * list of load commands. Callers iterate the commands by index via
  * @ref r_macho_parser_get_loadcmd, inspect the @c cmd field of each
@@ -60,7 +69,7 @@ R_BEGIN_DECLS
 /** @addtogroup r_binfmt_macho
  *  @{ */
 
-/** @brief @c TRUE iff @p mem starts with a Mach-O magic number. */
+/** @brief @c TRUE iff @p mem starts with a Mach-O magic number, in either byte order. */
 R_API rboolean r_macho_is_valid (rconstpointer mem);
 /**
  * @brief Return the on-disk size of the Mach-O image at @p mem, or
@@ -96,6 +105,14 @@ R_API RMachoParser * r_macho_parser_new_from_mem (rpointer mem, rsize size);
  * @ref r_macho_parser_get_hdr64 to call.
  */
 R_API ruint32 r_macho_parser_get_magic (RMachoParser * parser);
+/**
+ * @brief @c TRUE if the file is big-endian, and @c FALSE if it is
+ * little-endian, whatever the host is.
+ *
+ * This is the byte order of what the parser hands out as it is in the
+ * file, such as the data of a segment.
+ */
+R_API rboolean r_macho_parser_is_big_endian (RMachoParser * parser);
 
 /** @brief Typed 32-bit header pointer, or @c NULL if the file is 64-bit. */
 R_API RMacho32Hdr * r_macho_parser_get_hdr32 (RMachoParser * parser);

@@ -61,9 +61,8 @@ typedef ruint32 RMachoStrOffset;
  *
  * Sentinel at offset 0 of the file header
  * (@c magic field on @ref RMacho32Hdr / @ref RMacho64Hdr). The value
- * encodes both the bitness and the writer's byte order; rlib's parser
- * matches only these two host-native magics and does not byte-swap
- * reversed-endian images.
+ * encodes both the bitness and the writer's byte order. The parser takes
+ * either order, and gives the number in that of the host.
  * @{
  */
 #define R_MACHO_MAGIC_32              0xfeedface
