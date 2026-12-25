@@ -39,6 +39,10 @@
 
 R_BEGIN_DECLS
 
+/* The bytes of an address, in network order. FALSE if @src isn't one. */
+R_API_HIDDEN rboolean r_socket_address_parse_ipv4 (const rchar * src, ruint8 out[4]);
+R_API_HIDDEN rboolean r_socket_address_parse_ipv6 (const rchar * src, ruint8 out[16]);
+
 /* TRUE if something follows the record that is being processed, or came as a part of
  * a record. */
 R_API_HIDDEN rboolean r_tls_client_has_input (const RTLSClient * client);

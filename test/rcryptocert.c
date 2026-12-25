@@ -892,11 +892,23 @@ RTEST_END;
 RTEST (rcryptocert, x509_verify_host_ip, RTEST_FAST)
 {
   RCryptoCert * leaf;
+  rboolean same, other;
+
   r_assert_cmpptr ((leaf = cert_of (rtest_leaf_pem)), !=, NULL);
 
   r_assert (r_crypto_x509_cert_verify_host (leaf, "127.0.0.1"));
   r_assert (!r_crypto_x509_cert_verify_host (leaf, "127.0.0.2"));
   r_assert (!r_crypto_x509_cert_verify_host (leaf, "::1"));        /* no IPv6 SAN */
+
+  /* It must not depend on memory whether this is an address. */
+  r_test_oom_install ();
+  r_test_oom_arm (0);
+  same = r_crypto_x509_cert_verify_host (leaf, "127.0.0.1");
+  other = r_crypto_x509_cert_verify_host (leaf, "127.0.0.2");
+  r_test_oom_disarm ();
+  r_test_oom_uninstall ();
+  r_assert (same);
+  r_assert (!other);
 
   r_crypto_cert_unref (leaf);
 }
@@ -1718,6 +1730,7 @@ RTEST_LOOP (rcryptocert, x509_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test
   r_assert_cmpptr ((all = r_test_cert_dup_export (cert, &allsize)), !=, NULL);
 
   r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
   n = 0;
   do {
     r_test_oom_arm (n++);
@@ -1730,7 +1743,6 @@ RTEST_LOOP (rcryptocert, x509_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test
       r_assert_cmpmemsize (some, somesize, ==, all, allsize);
     r_free (some);
   } while (failed > 0);
-  r_test_oom_max = r_test_oom_maxes[__i];
   r_crypto_cert_unref (cert);
   r_free (all);
 
