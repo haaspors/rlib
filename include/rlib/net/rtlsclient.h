@@ -185,7 +185,9 @@ R_API RTLSError r_tls_client_set_record_size_limit (RTLSClient * client,
  * Advertises the @c connection_id extension so a DTLS 1.3 server tags the records
  * it sends us with @p cid, letting the connection survive a local address change.
  * A zero-length CID still opts in. Applies to DTLS 1.3 only and only takes effect
- * if the server agrees; must be called before @ref r_tls_client_start.
+ * if the server agrees; must be called before @ref r_tls_client_start. If the client
+ * offers 1.2 as well, the handshake fails with a server that agrees and doesn't have
+ * 1.3.
  *
  * @param client The client.
  * @param cid    The connection id (may be @c NULL when @p len is 0).
@@ -252,19 +254,19 @@ R_API RTLSError r_tls_client_request_sct (RTLSClient * client, rboolean request)
 R_API const ruint8 * r_tls_client_get_sct_list (const RTLSClient * client,
     rsize * len);
 /**
- * @brief Constrain the TLS versions the client offers.
+ * @brief Constrain the TLS or DTLS versions the client offers.
  *
  * Both bounds lie in the window @c R_TLS_VERSION_TLS_1_2 ..
- * @c R_TLS_VERSION_TLS_1_3; @p min must not exceed @p max. The ClientHello
- * offers every version in the range (a @c [1.2, 1.3] range sends a hybrid
- * ClientHello that a server may answer with either), and a ServerHello outside
- * the range is refused. Without this call the range defaults to @c [1.2, @p
- * version] from @ref r_tls_client_start, so starting at 1.3 offers both 1.3 and
- * 1.2 (the common modern default) and starting at 1.2 offers 1.2 only; setting
- * @c [1.3, 1.3] pins the client to 1.3 with no downgrade. When set, the version
- * passed to @ref r_tls_client_start only selects TLS versus DTLS. Must be called
- * before @ref r_tls_client_start. DTLS is unaffected: the version passed there is
- * the only one that is offered.
+ * @c R_TLS_VERSION_TLS_1_3, or @c R_TLS_VERSION_DTLS_1_2 ..
+ * @c R_TLS_VERSION_DTLS_1_3 which is the same range; @p min must not be a later
+ * version than @p max. The ClientHello offers every version in the range (a
+ * @c [1.2, 1.3] range sends a hybrid ClientHello that a server may answer with
+ * either), and a ServerHello outside the range is refused. Without this call the
+ * range defaults to @c [1.2, @p version] from @ref r_tls_client_start, so starting
+ * at 1.3 offers both 1.3 and 1.2 (the common modern default) and starting at 1.2
+ * offers 1.2 only; setting @c [1.3, 1.3] pins the client to 1.3 with no downgrade.
+ * When set, the version passed to @ref r_tls_client_start only selects TLS versus
+ * DTLS. Must be called before @ref r_tls_client_start.
  */
 R_API RTLSError r_tls_client_set_version_range (RTLSClient * client,
     RTLSVersion min, RTLSVersion max);
@@ -349,6 +351,10 @@ R_API rboolean r_tls_client_get_early_data_accepted (const RTLSClient * client);
 /**
  * @brief Start the session on @p loop, drawing randomness from @p prng, and
  * emit the ClientHello offering @p version (TLS or DTLS, 1.2 or 1.3).
+ *
+ * If that is 1.3 it offers 1.2 as well, unless @ref r_tls_client_set_version_range says
+ * otherwise; @ref r_tls_client_get_version tells what the server chose. A server of DTLS
+ * 1.2 can ask for a cookie first.
  *
  * It offers only the key exchange groups and cipher suites that the crypto
  * backend can do; see @ref r_tls_cipher_suite_is_supported. Fails with

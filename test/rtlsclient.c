@@ -3707,15 +3707,17 @@ RTEST_LOOP_F (rtlsclient, dtls12_hello_verify_request, RTEST_FAST, 0, R_N_ELEMEN
 RTEST_END;
 
 static const struct {
-  RTLSVersion version;          /* of the client */
+  RTLSVersion min, version;     /* of the client */
   int extra;                    /* in its length */
   rboolean late;                /* and so ignored, without an alert */
   RTLSAlertType alert;
 } r_test_dtls_bad_requests[] = {
-  { R_TLS_VERSION_DTLS_1_2, 1, FALSE, R_TLS_ALERT_TYPE_DECODE_ERROR },
-  { R_TLS_VERSION_DTLS_1_2, -1, FALSE, R_TLS_ALERT_TYPE_DECODE_ERROR },
-  { R_TLS_VERSION_DTLS_1_2, 0, TRUE, R_TLS_ALERT_TYPE_CLOSE_NOTIFY },
-  { R_TLS_VERSION_DTLS_1_3, 0, FALSE, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, 1, FALSE, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, -1, FALSE, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, 0, TRUE, R_TLS_ALERT_TYPE_CLOSE_NOTIFY },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, 1, FALSE, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, 0, TRUE, R_TLS_ALERT_TYPE_CLOSE_NOTIFY },
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3, 0, FALSE, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
 };
 
 /* One that is too short or too long for its cookie is refused, as is one that comes to a
@@ -3725,6 +3727,8 @@ RTEST_LOOP_F (rtlsclient, dtls12_bad_hello_verify_request, RTEST_FAST, 0, R_N_EL
   static const ruint8 cookie[] = { 1, 2, 3, 4 };
   RBuffer * buf;
 
+  r_assert_cmpint (r_tls_client_set_version_range (fixture->client,
+        r_test_dtls_bad_requests[__i].min, r_test_dtls_bad_requests[__i].version), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
         r_test_dtls_bad_requests[__i].version), ==, R_TLS_ERROR_OK);
@@ -6452,15 +6456,18 @@ r_test_tls_client_has_session (RTLSClient * client)
 
 /* Handshakes that don't have the same flights, and more records than any of them has. */
 static const struct {
-  RTLSVersion version;
+  RTLSVersion version;          /* of the client, which offers 1.2 with 1.3 */
   rboolean hrr, mutual, tickets;
+  rboolean server12;            /* the server has no 1.3 */
 } r_test_dtls_handshakes[] = {
-  { R_TLS_VERSION_DTLS_1_3, FALSE, FALSE, FALSE },
-  { R_TLS_VERSION_DTLS_1_3, TRUE, FALSE, FALSE },
-  { R_TLS_VERSION_DTLS_1_3, FALSE, TRUE, FALSE },
-  { R_TLS_VERSION_DTLS_1_2, FALSE, FALSE, FALSE },
-  { R_TLS_VERSION_DTLS_1_2, FALSE, TRUE, FALSE },
-  { R_TLS_VERSION_DTLS_1_3, FALSE, FALSE, TRUE },
+  { R_TLS_VERSION_DTLS_1_3, FALSE, FALSE, FALSE, FALSE },
+  { R_TLS_VERSION_DTLS_1_3, TRUE, FALSE, FALSE, FALSE },
+  { R_TLS_VERSION_DTLS_1_3, FALSE, TRUE, FALSE, FALSE },
+  { R_TLS_VERSION_DTLS_1_2, FALSE, FALSE, FALSE, FALSE },
+  { R_TLS_VERSION_DTLS_1_2, FALSE, TRUE, FALSE, FALSE },
+  { R_TLS_VERSION_DTLS_1_3, FALSE, FALSE, TRUE, FALSE },
+  { R_TLS_VERSION_DTLS_1_3, FALSE, FALSE, FALSE, TRUE },
+  { R_TLS_VERSION_DTLS_1_3, FALSE, TRUE, FALSE, TRUE },
 };
 #define R_TEST_DTLS_MAX_RECORDS   16
 #define R_TEST_DTLS_LOSSY_RUNS    32
@@ -6482,6 +6489,9 @@ r_test_dtls_start_handshake (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rsize 
     r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, keys), ==, R_TLS_ERROR_OK);
     r_tls_session_ticket_keys_unref (keys);
   }
+  if (r_test_dtls_handshakes[which].server12)
+    r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+          R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
         r_test_dtls_handshakes[which].version), ==, R_TLS_ERROR_OK);
@@ -6525,6 +6535,25 @@ RTEST_LOOP_F (rtlsclient, dtls_lost_records, RTEST_FAST, 0, R_N_ELEMENTS (r_test
     r_test_dtls_pump_lossy (fixture, lost, &count);
     r_test_tls_wait (fixture, 61 * R_SECOND);
   }
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* The HelloRetryRequest answers the first ClientHello, so only the second is sent again. */
+RTEST_F (rtlsclient, dtls13_hrr_lost_hello, RTEST_FAST)
+{
+  r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server,
+        R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+
+  r_test_tls_wait (fixture, 70 * R_SECOND);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
+  r_test_tls_loopback_pump (fixture);
   r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
   r_test_dtls_assert_settles (fixture);
 }
@@ -8771,20 +8800,71 @@ RTEST_LOOP_F (rtlsclient, tls_server_requires_tls13, RTEST_FAST, 0, R_N_ELEMENTS
 }
 RTEST_END;
 
-/* r_tls_client_set_version_range accepts the 1.2..1.3 window and rejects
- * inverted, out-of-window and DTLS bounds. */
-RTEST_F (rtlsclient, tls_client_version_range_validation, RTEST_FAST)
+static const struct { RTLSVersion min, max; RTLSError err; } r_test_tls_ranges[] = {
+  { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_3, R_TLS_ERROR_OK },
+  { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_3, R_TLS_ERROR_OK },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, R_TLS_ERROR_OK },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, R_TLS_ERROR_OK },
+  { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_2, R_TLS_ERROR_VERSION },
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_2, R_TLS_ERROR_VERSION },
+  { R_TLS_VERSION_TLS_1_0, R_TLS_VERSION_TLS_1_3, R_TLS_ERROR_VERSION },
+  { R_TLS_VERSION_DTLS_1_0, R_TLS_VERSION_DTLS_1_3, R_TLS_ERROR_VERSION },
+  { R_TLS_VERSION_DTLS_1_0, R_TLS_VERSION_DTLS_1_0, R_TLS_ERROR_VERSION },
+  { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_DTLS_1_3, R_TLS_ERROR_VERSION },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_TLS_1_3, R_TLS_ERROR_VERSION },
+};
+
+/* A range is for 1.2 and 1.3 of one transport, with the lower version first: those of DTLS
+ * have numbers that go down. */
+RTEST_LOOP_F (rtlsclient, tls_version_range_validation, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ranges))
 {
   r_assert_cmpint (r_tls_client_set_version_range (fixture->client,
-        R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
+        r_test_tls_ranges[__i].min, r_test_tls_ranges[__i].max), ==, r_test_tls_ranges[__i].err);
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        r_test_tls_ranges[__i].min, r_test_tls_ranges[__i].max), ==, r_test_tls_ranges[__i].err);
+}
+RTEST_END;
+
+/* What both ends can do, and what comes of it, if anything. */
+static const struct {
+  RTLSVersion cmin, cmax;
+  RTLSVersion smin, smax;
+  RTLSVersion chosen;
+} r_test_dtls_ranges[] = {
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3 },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3 },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2 },
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3 },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_2 },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_UNKNOWN },
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_UNKNOWN },
+  { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_DTLS_1_2 },
+  { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_UNKNOWN },
+};
+
+RTEST_LOOP_F (rtlsclient, dtls_version_ranges, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_ranges))
+{
+  RTLSVersion chosen = r_test_dtls_ranges[__i].chosen;
+
   r_assert_cmpint (r_tls_client_set_version_range (fixture->client,
-        R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_client_set_version_range (fixture->client,
-        R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_VERSION);
-  r_assert_cmpint (r_tls_client_set_version_range (fixture->client,
-        R_TLS_VERSION_TLS_1_0, R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_VERSION);
-  r_assert_cmpint (r_tls_client_set_version_range (fixture->client,
-        R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_VERSION);
+        r_test_dtls_ranges[__i].cmin, r_test_dtls_ranges[__i].cmax), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        r_test_dtls_ranges[__i].smin, r_test_dtls_ranges[__i].smax), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  /* The range counts, not this one. */
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+
+  if (chosen != R_TLS_VERSION_UNKNOWN) {
+    r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+    r_assert_cmphex (r_tls_client_get_version (fixture->client), ==, chosen);
+    r_assert_cmphex (r_tls_server_get_version (fixture->server), ==, chosen);
+    r_test_tls_assert_works (fixture);
+  } else {
+    r_assert (fixture->cli_error && fixture->srv_error);
+    r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
+    r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
+  }
 }
 RTEST_END;
 
@@ -11390,6 +11470,7 @@ static const struct { RTLSVersion offered, chosen; } r_test_tls12_chosen[] = {
   { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_2 },
   { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_2 },     /* 1.2 is offered too */
   { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2 },
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_2 },
 };
 
 /* Both ends keep their handshake to the limit too. */
@@ -12354,6 +12435,220 @@ r_test_tls_client_hello (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersio
   return ch;
 }
 
+static rboolean
+r_test_tls_hello_has_ext (RBuffer * buf, RTLSExtensionType type)
+{
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSHelloMsg hello;
+  RTLSHelloExt ext;
+  RTLSError err;
+  rboolean ret = FALSE;
+
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
+  for (err = r_tls_hello_msg_extension_first (&hello, &ext); err == R_TLS_ERROR_OK;
+      err = r_tls_hello_msg_extension_next (&hello, &ext))
+    ret |= ext.type == (ruint16) type;
+  r_tls_parser_clear (&parser);
+  return ret;
+}
+
+/* A client that offers 1.3 too gets such a request from a server that doesn't have it, and
+ * leaves 1.3 out from there on, as that has no place for the cookie (RFC 9147 5.3). What the
+ * server can have made the cookie from is the same (RFC 6347 4.2.1). If it was not from the
+ * server, that one says so (RFC 8446 4.1.3). */
+RTEST_LOOP_F (rtlsclient, dtls13_hello_verify_request, RTEST_FAST, 0, R_N_ELEMENTS (r_test_on_off))
+{
+  static const ruint8 cookie[] = { 1, 2, 3, 4 }, other[] = { 5, 6, 7, 8, 9 };
+  rboolean forged = r_test_on_off[__i];
+  RTLSParser p0 = R_TLS_PARSER_INIT, p1 = R_TLS_PARSER_INIT;
+  RTLSHelloMsg h0, h1;
+  RBuffer * first, * second, * third;
+
+  if (!forged)
+    r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+          R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_set_connection_id (fixture->client, cookie, sizeof (cookie)), ==, R_TLS_ERROR_OK);
+  first = r_test_tls_client_hello (fixture, R_TLS_VERSION_DTLS_1_3);
+  r_assert (r_test_tls_hello_has_ext (first, R_TLS_EXT_TYPE_SUPPORTED_VERSIONS));
+  r_assert (r_test_tls_hello_has_ext (first, R_TLS_EXT_TYPE_KEY_SHARE));
+  r_assert (r_test_tls_hello_has_ext (first, R_TLS_EXT_TYPE_CONNECTION_ID));
+
+  r_test_dtls_hello_verify (fixture, 0, cookie, sizeof (cookie), 0);
+  r_assert_cmpptr ((second = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_assert (!r_test_tls_hello_has_ext (second, R_TLS_EXT_TYPE_SUPPORTED_VERSIONS));
+  r_assert (!r_test_tls_hello_has_ext (second, R_TLS_EXT_TYPE_KEY_SHARE));
+  r_assert (!r_test_tls_hello_has_ext (second, R_TLS_EXT_TYPE_CONNECTION_ID));
+  r_assert_cmpint (r_tls_parser_init_buffer (&p0, first), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_init_buffer (&p1, second), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_hello (&p0, &h0), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_hello (&p1, &h1), ==, R_TLS_ERROR_OK);
+  r_assert_cmphex (h1.version, ==, h0.version);
+  r_assert_cmpmem (h1.random, ==, h0.random, R_TLS_HELLO_RANDOM_BYTES);
+  r_assert_cmpuint (h1.sidlen, ==, h0.sidlen);
+  r_assert_cmpmemsize (h1.cs, h1.cslen, ==, h0.cs, h0.cslen);
+  r_assert_cmpmemsize (h1.cookie, h1.cookielen, ==, cookie, sizeof (cookie));
+  r_tls_parser_clear (&p0);
+  r_tls_parser_clear (&p1);
+
+  r_test_dtls_hello_verify (fixture, 0, cookie, sizeof (cookie), 0);      /* a copy */
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 0);
+  r_test_dtls_hello_verify (fixture, 0, other, sizeof (other), 0);
+  r_assert_cmpptr ((third = r_queue_pop (&fixture->cli_out)), !=, NULL);
+
+  r_test_tls_deliver_buffer (fixture, TRUE, third);
+  r_buffer_unref (third);
+  r_buffer_unref (second);
+  r_buffer_unref (first);
+  r_test_tls_loopback_pump (fixture);
+  if (forged) {
+    r_assert (fixture->cli_error && !fixture->cli_hs_done);
+    r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+  } else {
+    r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+    r_assert_cmphex (r_tls_client_get_version (fixture->client), ==, R_TLS_VERSION_DTLS_1_2);
+    r_test_dtls_assert_settles (fixture);
+  }
+}
+RTEST_END;
+
+/* In 1.2 only the whole of the server's flight answers the ClientHello, which is what asks for
+ * the rest of it. A client that offers 1.3 too has to see from the ServerHello that it is
+ * 1.2. */
+RTEST_F (rtlsclient, dtls_fall_back_lost_records, RTEST_FAST)
+{
+  RBuffer * sh;
+
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
+  sh = r_test_tls_first_server_record (fixture, R_TLS_VERSION_DTLS_1_3);
+  r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  r_test_tls_deliver_buffer (fixture, FALSE, sh);
+  r_buffer_unref (sh);
+  r_assert (r_queue_is_empty (&fixture->cli_out));
+
+  r_test_tls_wait (fixture, 70 * R_SECOND);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* Early data was for 1.3, so that is the end of it (RFC 8446 D.3). */
+RTEST_F (rtlsclient, dtls13_early_data_hello_verify_request, RTEST_FAST)
+{
+  static const ruint8 cookie[] = { 1, 2, 3, 4 };
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+  RBuffer * app;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, keys), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_max_early_data_size (fixture->server, 0x4000), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_3);
+  r_assert_cmpptr ((session = r_tls_client_get_session (fixture->client)), !=, NULL);
+
+  r_tls_client_unref (fixture->client);
+  r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_session (fixture->client, session), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((app = r_buffer_new_dup ("hi", 2)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_early_data (fixture->client, app), ==, R_TLS_ERROR_OK);
+  r_buffer_unref (app);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 2);
+
+  r_test_dtls_hello_verify (fixture, 0, cookie, sizeof (cookie), 0);
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
+/* We have connection IDs for 1.3 alone, so a server of 1.2 that answers ours can't be read. */
+RTEST_F (rtlsclient, dtls12_connection_id_answered, RTEST_FAST)
+{
+  static const ruint8 cid[] = { 1, 2, 3, 4 };
+  RBuffer * sh;
+
+  r_assert_cmpint (r_tls_client_set_connection_id (fixture->client, cid, sizeof (cid)), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
+  sh = r_test_tls_first_server_record (fixture, R_TLS_VERSION_DTLS_1_3);
+  /* Both have one byte that says how long the rest is, which is empty. */
+  r_test_tls_hello_rename_ext (sh, R_TLS_EXT_TYPE_RENEGOTIATION_INFO, R_TLS_EXT_TYPE_CONNECTION_ID);
+  r_test_tls_client_refuses (fixture, sh, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+}
+RTEST_END;
+
+/* What comes ahead of the ServerHello is kept for 1.3, and goes away with it. */
+RTEST_F (rtlsclient, dtls_fall_back_early_record, RTEST_FAST)
+{
+  static const ruint8 rec[40] = { 0x2e, 0x00, 0x01, 0x00, 0x23 };
+  rsize i;
+
+  r_test_dtls_start_handshake (fixture, 6);
+  for (i = 0; i < 10; i++)
+    r_test_tls_deliver (fixture, FALSE, rec, sizeof (rec));
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmphex (r_tls_client_get_version (fixture->client), ==, R_TLS_VERSION_DTLS_1_2);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+typedef struct {
+  RTLSVersion seen[4];
+  rsize count;
+} RTestTlsAskedVersions;
+
+static rboolean
+r_test_tls_asked_version (rpointer ctx, RTLSVersion ver, RTLSCipherSuite * cs, rsize * count)
+{
+  RTestTlsAskedVersions * asked = ctx;
+  (void) cs;
+  (void) count;
+
+  r_assert_cmpuint (asked->count, <, R_N_ELEMENTS (asked->seen));
+  asked->seen[asked->count++] = ver;
+  return FALSE;
+}
+
+static rboolean
+r_test_tls_out_discard (rpointer ctx, RBuffer * buf, rpointer session)
+{
+  (void) ctx;
+  (void) buf;
+  (void) session;
+  return TRUE;
+}
+
+static const struct { RTLSVersion version, asked[2]; rsize count; } r_test_tls_asked[] = {
+  { R_TLS_VERSION_TLS_1_2, { R_TLS_VERSION_TLS_1_2 }, 1 },
+  { R_TLS_VERSION_TLS_1_3, { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_2 }, 2 },
+  { R_TLS_VERSION_DTLS_1_2, { R_TLS_VERSION_DTLS_1_2 }, 1 },
+  { R_TLS_VERSION_DTLS_1_3, { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_2 }, 2 },
+};
+
+/* The owner is asked for the suites of each version in the offer. */
+RTEST_LOOP_F (rtlsclient, preferred_suites_versions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_asked))
+{
+  static const RTLSCallbacks cb = { r_test_tls_asked_version, NULL, r_test_tls_out_discard, NULL, NULL, NULL, NULL, NULL };
+  RTestTlsAskedVersions asked = { { R_TLS_VERSION_UNKNOWN }, 0 };
+  RTLSClient * client;
+  rsize i;
+
+  r_assert_cmpptr ((client = r_tls_client_new (&cb, &asked, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_client_start (client, fixture->evloop, fixture->prng, r_test_tls_asked[__i].version), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (asked.count, ==, r_test_tls_asked[__i].count);
+  for (i = 0; i < asked.count; i++)
+    r_assert_cmphex (asked.seen[i], ==, r_test_tls_asked[__i].asked[i]);
+  r_tls_client_unref (client);
+}
+RTEST_END;
+
 static void
 r_test_tls_direct_error (rpointer ctx, RTLSAlertType alert, rpointer session)
 {
@@ -13306,6 +13601,7 @@ static const struct {
   { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_3, TRUE },
   { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_3, FALSE },
   { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3, TRUE },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, FALSE },
 };
 
 /* That goes for an answer to the ClientHello as well, unless it offers 1.2 too. */
@@ -13315,10 +13611,8 @@ RTEST_LOOP_F (rtlsclient, tls13_alert_before_server_hello, RTEST_FAST, 0, R_N_EL
   ruint8 rec[R_DTLS_RECORD_HDR_SIZE + 2];
   rsize size;
 
-  if (!dtls) {
-    r_assert_cmpint (r_tls_client_set_version_range (fixture->client,
-          r_test_tls_early_alerts[__i].min, r_test_tls_early_alerts[__i].max), ==, R_TLS_ERROR_OK);
-  }
+  r_assert_cmpint (r_tls_client_set_version_range (fixture->client,
+        r_test_tls_early_alerts[__i].min, r_test_tls_early_alerts[__i].max), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
         r_test_tls_early_alerts[__i].max), ==, R_TLS_ERROR_OK);
   if (dtls)
@@ -13341,6 +13635,7 @@ static const struct { RTLSVersion version, max; } r_test_tls_staple_versions[] =
   { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_3 },
   { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_TLS_1_3 },
   { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_2 },     /* 1.2 is offered too */
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_TLS_1_2 },
 };
 
 static const struct { rboolean request; rsize size; } r_test_tls_staples[] = {

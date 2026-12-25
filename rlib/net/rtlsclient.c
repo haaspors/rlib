@@ -91,8 +91,8 @@ struct RTLSClient {
 
   RTLSVersion version;
   RTLSVersion recordver;
-  RTLSVersion min_version;      /* lowest TLS version the client will offer / accept */
-  RTLSVersion max_version;      /* highest offered; == version at start, then negotiated */
+  RTLSVersion min_version;      /* lowest version the client offers, that of TLS for DTLS too */
+  RTLSVersion max_version;      /* and the highest */
   rboolean version_range_set;   /* an explicit range was configured before start */
   RTLSCompressionMethod comp;
   const RTLSCipherSuiteInfo * csinfo;
@@ -152,7 +152,7 @@ struct RTLSClient {
 
   /* TLS 1.3 state (see proto/rtls13). */
   rboolean tls13;                       /* TLS 1.3 was negotiated */
-  rboolean dtls13;                      /* the negotiated 1.3 is DTLS 1.3 (RFC 9147) */
+  rboolean dtls13;                      /* it is DTLS 1.3 (RFC 9147), or can still be */
 
   /* DTLS 1.3 connection id (RFC 9146): cid_rx is ours (advertised; the peer puts
    * it in records to us, and we parse incoming records with its length); cid_tx
@@ -510,12 +510,12 @@ RTLSError
 r_tls_client_set_version_range (RTLSClient * client,
     RTLSVersion min, RTLSVersion max)
 {
+  RTLSError err;
+
   if (R_UNLIKELY (client == NULL)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (client->state != R_TLS_CLIENT_INITIAL)) return R_TLS_ERROR_WRONG_STATE;
-  /* Only the TLS 1.2..1.3 window is configurable; DTLS is fixed at 1.2. */
-  if (R_UNLIKELY (min < R_TLS_VERSION_TLS_1_2 || max > R_TLS_VERSION_TLS_1_3 ||
-        min > max))
-    return R_TLS_ERROR_VERSION;
+  if (R_UNLIKELY ((err = r_tls_version_range_check (&min, &max)) != R_TLS_ERROR_OK))
+    return err;
 
   client->min_version = min;
   client->max_version = max;
@@ -1109,20 +1109,20 @@ r_tls_client_default_cipher_suites (rpointer ctx, RTLSVersion ver,
   return TRUE;
 }
 
-/* ClientHello supported_versions offering TLS 1.3 first, then 1.2 when it is
+/* ClientHello supported_versions offering 1.3 first, then 1.2 when it is
  * within the configured range, so a 1.3-capable server picks 1.3 while a
  * 1.2-only server can still match the hybrid offer. */
 static ruint16
 r_tls_client_write_hs_ext_supported_versions13 (ruint8 * ptr, rboolean dtls,
-    rboolean include_tls12)
+    rboolean include12)
 {
-  ruint8 n = include_tls12 ? 2 : 1;
+  ruint8 n = include12 ? 2 : 1;
   r_store_be16 (&ptr[0], (ruint16)R_TLS_EXT_TYPE_SUPPORTED_VERSIONS);
   r_store_be16 (&ptr[2], sizeof (ruint8) + n * sizeof (ruint16));
   ptr[4] = n * sizeof (ruint16);                      /* ProtocolVersion list length */
   r_store_be16 (&ptr[5], (ruint16)(dtls ? R_TLS_VERSION_DTLS_1_3 : R_TLS_VERSION_TLS_1_3));
-  if (include_tls12)
-    r_store_be16 (&ptr[7], (ruint16)R_TLS_VERSION_TLS_1_2);
+  if (include12)
+    r_store_be16 (&ptr[7], (ruint16)(dtls ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_TLS_1_2));
   return 5 + n * sizeof (ruint16);
 }
 
@@ -1460,8 +1460,8 @@ r_tls_client_psk_binder (RTLSClient * client, const ruint8 * chstart,
 }
 
 /* Choose the groups, signatures and cipher suites for the ClientHello, from those that
- * the crypto backend can do. A retry after a HelloRetryRequest offers the same ones
- * (RFC 8446 4.1.2). */
+ * the crypto backend can do. One that answers a HelloRetryRequest or a HelloVerifyRequest
+ * offers the same ones (RFC 8446 4.1.2, RFC 6347 4.2.1). */
 static RTLSError
 r_tls_client_choose_offer (RTLSClient * client, rboolean v13)
 {
@@ -1505,7 +1505,7 @@ r_tls_client_choose_offer (RTLSClient * client, rboolean v13)
    * server may negotiate 1.2 from it (RFC 8446 hybrid); a 1.3 server ignores
    * them. */
   if (!v13 || client->min_version <= R_TLS_VERSION_TLS_1_2) {
-    RTLSVersion version = v13 ? R_TLS_VERSION_TLS_1_2 : client->version;
+    RTLSVersion version = r_tls_record_version (client->version);
     rsize max = R_N_ELEMENTS (client->offered_cs) - client->offered_ncs;
 
     n = max;
@@ -1578,7 +1578,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
   /* Offer 0-RTT when a resumption session that permits early data is set and
    * the application queued a payload that fits the ticket's max_early_data_size
    * (never on a retry); an oversized payload is sent as 1-RTT instead. */
-  rboolean offer_early = !retry && client->resume != NULL &&
+  rboolean offer_early = v13 && !retry && client->resume != NULL &&
       client->resume->max_early_data > 0 && client->early_data != NULL &&
       r_buffer_get_size (client->early_data) <= client->resume->max_early_data;
   /* 1.3 keeps the legacy_version fields at the 1.2 value; the real version is
@@ -1595,7 +1595,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
 
   /* On a retry the group and its ephemeral were selected for the
    * HelloRetryRequest; keep them. */
-  if (!retry) {
+  if (!retry && !client->hello_verified) {
     if ((ret = r_tls_client_choose_offer (client, v13)) != R_TLS_ERROR_OK)
       return ret;
     if (v13 && (ret = r_tls_client_choose_key_share (client,
@@ -1632,8 +1632,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
 
     extsize = 0;
     if (v13) {
-      /* DTLS 1.3 pins a single version, so it never offers the 1.2 hybrid. */
-      rboolean include12 = !dtls && client->min_version <= R_TLS_VERSION_TLS_1_2;
+      rboolean include12 = client->min_version <= R_TLS_VERSION_TLS_1_2;
       /* When 1.2 is within range, the 1.2-compatible extensions go first so the
        * same ClientHello completes a 1.2 handshake if the server negotiates it
        * (the 1.3 signature_algorithms is a superset, so it serves both). */
@@ -1791,21 +1790,20 @@ r_tls_client_start (RTLSClient * client, REvLoop * loop, RPrng * prng,
   client->prng = prng;
   client->comp = R_TLS_COMPRESSION_NULL;
 
-  /* Resolve the offered version range. DTLS is fixed at 1.2. For TLS the range
-   * is the one configured with r_tls_client_set_version_range, or [1.2, version]
-   * by default so start(1.3) offers both versions and start(1.2) offers 1.2. */
-  if (r_tls_version_is_dtls (version)) {
-    client->min_version = client->max_version = version;
-  } else if (!client->version_range_set) {
+  /* Resolve the offered version range. It is the one configured with
+   * r_tls_client_set_version_range, or [1.2, version] by default so start(1.3)
+   * offers both versions and start(1.2) offers 1.2. */
+  if (!client->version_range_set) {
     client->min_version = R_TLS_VERSION_TLS_1_2;
-    client->max_version = version;
+    client->max_version = r_tls_stream_version (version);
   }
   /* version carries the highest offered version now and the negotiated one once
-   * the ServerHello lands (a 1.2 fallback pins it down). A DTLS client pins the
-   * version, so the DTLS record/framing selector is known immediately -- 0-RTT
-   * records and the resumption binder ride the first flight, before the
-   * ServerHello would otherwise set it. */
-  client->version = client->max_version;
+   * the ServerHello lands (a 1.2 fallback pins it down). So does dtls13, as 0-RTT
+   * records and the resumption binder ride the first flight. */
+  if (!r_tls_version_is_dtls (version))
+    client->version = client->max_version;
+  else
+    client->version = client->max_version == R_TLS_VERSION_TLS_1_3 ? R_TLS_VERSION_DTLS_1_3 : R_TLS_VERSION_DTLS_1_2;
   client->dtls13 = (client->version == R_TLS_VERSION_DTLS_1_3);
 
   if (client->resume != NULL && (client->resume->version != client->version ||
@@ -2198,6 +2196,7 @@ r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hell
 
   client->flight13_step = 0;
   client->tls13 = TRUE;
+  r_dtls_rtx_progress (&client->rtx, client->loop);
   return R_TLS_ERROR_OK;
 }
 
@@ -2365,6 +2364,7 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
 
   client->tls13 = TRUE;
   client->hrr_received = TRUE;
+  r_dtls_rtx_progress (&client->rtx, client->loop);
 
   /* Send the second ClientHello; it folds itself into the live transcript. */
   if ((r = r_tls_client_send_hello (client, TRUE)) != R_TLS_ERROR_OK)
@@ -2707,6 +2707,26 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
 
 /* ----------------------------------------------------------------------- */
 
+/* The server has 1.2 at most. Pin the negotiated version (it frames records and the RSA
+ * premaster), and drop the 1.3 key_share ephemeral so the 1.2 ECDHE exchange keys itself
+ * from the server-selected curve. */
+static RTLSError
+r_tls_client_fall_back (RTLSClient * client)
+{
+  /* A HelloRetryRequest was for 1.3, and so was early data (RFC 8446 4.1.4, D.3). */
+  if (client->hrr_received)
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  if (client->early13_sent || client->min_version > R_TLS_VERSION_TLS_1_2)
+    return R_TLS_ERROR_VERSION;
+  client->version = r_tls_record_version (client->version);
+  client->dtls13 = FALSE;
+  if (client->ecdhe_key != NULL) {
+    r_crypto_key_unref (client->ecdhe_key);
+    client->ecdhe_key = NULL;
+  }
+  return R_TLS_ERROR_OK;
+}
+
 static RTLSError
 r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
 {
@@ -2731,30 +2751,17 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
     RTLSError r13 = r_tls_client_nego_server_hello13 (client, &hello);
     if (r13 != R_TLS_ERROR_NOT_NEEDED)
       return r13;
-    /* A HelloRetryRequest was for 1.3, and so was early data (RFC 8446 4.1.4, D.3). */
-    if (client->hrr_received)
-      return R_TLS_ERROR_ILLEGAL_PARAMETER;
-    if (client->early13_sent)
-      return R_TLS_ERROR_VERSION;
-    /* Offered 1.3 but the server selected a lower version: a downgrade sentinel
-     * in the random is a forced downgrade and must abort (RFC 8446 4.1.3). */
-    if (r_tls13_random_is_downgrade (hello.random))
-      return R_TLS_ERROR_ILLEGAL_PARAMETER;
-    /* No sentinel: the server negotiated a lower version. Accept it only if it
-     * is within our offered range (a hybrid ClientHello also offers 1.2), then
-     * fall back to a full 1.2 handshake -- pin the negotiated version (it frames
-     * records and the RSA premaster) and drop the 1.3 key_share ephemeral so the
-     * 1.2 ECDHE exchange keys itself from the server-selected curve. A 1.3-only
-     * client leaves version unchanged and the check below rejects the mismatch. */
-    if (hello.version == R_TLS_VERSION_TLS_1_2 &&
-        client->min_version <= R_TLS_VERSION_TLS_1_2) {
-      client->version = R_TLS_VERSION_TLS_1_2;
-      if (client->ecdhe_key != NULL) {
-        r_crypto_key_unref (client->ecdhe_key);
-        client->ecdhe_key = NULL;
-      }
-    }
   }
+
+  /* We can do 1.3 but the server selected a lower version: a downgrade sentinel in the
+   * random is a forced downgrade and must abort (RFC 8446 4.1.3). A HelloVerifyRequest
+   * can have forced it as well. */
+  if (client->max_version >= R_TLS_VERSION_TLS_1_3 && r_tls13_random_is_downgrade (hello.random))
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  /* No sentinel: the server negotiated a lower version. Accept it only if it is within
+   * our offered range (a hybrid ClientHello also offers 1.2). */
+  if (v13 && (r = r_tls_client_fall_back (client)) != R_TLS_ERROR_OK)
+    return r;
 
   if (hello.version != client->version)
     return R_TLS_ERROR_VERSION;
@@ -2838,6 +2845,9 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
         if ((r = r_tls_client_apply_record_size_limit (client, &ext)) != R_TLS_ERROR_OK)
           return r;
         break;
+      case R_TLS_EXT_TYPE_CONNECTION_ID:
+        /* It was for 1.3: the records of 1.2 with one are something else (RFC 9146 4). */
+        return R_TLS_ERROR_HANDSHAKE_FAILURE;
       default:
         break;
     }
@@ -3373,9 +3383,18 @@ r_tls_client_state_closed (RTLSClient * client, const RTLSParser * parser)
   return R_TLS_ERROR_OK;
 }
 
+/* A server of DTLS 1.2 can ask for a cookie, and we don't know yet that this isn't one. */
+static rboolean
+r_tls_client_takes_hello_verify (const RTLSClient * client)
+{
+  return r_tls_version_is_dtls (client->version) && !client->tls13 &&
+      client->min_version <= R_TLS_VERSION_TLS_1_2;
+}
+
 /* The server wants to know that what it sends reaches us before it answers. Send the same
  * ClientHello with the cookie, and start over: neither the first one nor the request is
- * part of the transcript (RFC 6347 4.2.1). */
+ * part of the transcript (RFC 6347 4.2.1). There is no 1.3 in it, as that has no place for
+ * this cookie (RFC 9147 5.3). */
 static RTLSError
 r_tls_client_recv_hello_verify_request (RTLSClient * client, const RTLSParser * parser)
 {
@@ -3389,6 +3408,8 @@ r_tls_client_recv_hello_verify_request (RTLSClient * client, const RTLSParser * 
   if (client->hello_verified && cookielen == client->cookielen &&
       r_memcmp (cookie, client->cookie, cookielen) == 0)
     return R_TLS_ERROR_OK;
+  if (client->dtls13 && (err = r_tls_client_fall_back (client)) != R_TLS_ERROR_OK)
+    return err;
 
   r_memcpy (client->cookie, cookie, cookielen);
   client->cookielen = cookielen;
@@ -3409,8 +3430,7 @@ r_tls_client_state_server_hello (RTLSClient * client, const RTLSParser * parser)
   RTLSHandshakeType type;
 
   if ((err = r_tls_parser_parse_handshake_peek_type (parser, &type)) == R_TLS_ERROR_OK) {
-    if (type == R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST &&
-        client->version == R_TLS_VERSION_DTLS_1_2) {
+    if (type == R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST && r_tls_client_takes_hello_verify (client)) {
       if ((err = r_tls_client_recv_hello_verify_request (client, parser)) == R_TLS_ERROR_OK)
         return err;
     } else if (type != R_TLS_HANDSHAKE_TYPE_SERVER_HELLO)
@@ -4064,7 +4084,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
   if (client->reasm == NULL && (client->reasm = r_dtls_reassembler_new ()) == NULL)
     return R_TLS_ERROR_OOM;
 
-  if (client->state == R_TLS_CLIENT_SERVER_HELLO && !client->dtls13) {
+  if (client->state == R_TLS_CLIENT_SERVER_HELLO && r_tls_client_takes_hello_verify (client)) {
     if ((err = r_tls_parser_parse_handshake_full (parser, &type, NULL, &msgseq, NULL, NULL)) != R_TLS_ERROR_OK)
       return err;
     /* A server that keeps nothing of us numbers each request for a cookie 0, and can
@@ -4107,8 +4127,9 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
     rboolean plain = client->rk_read.cipher == NULL;
 
     /* Progress: a new message was reassembled, so our flight was received. 1.2 has no
-     * ACKs, so there it is what tells the peer that some of the answer is missing. */
-    if (client->dtls13 && !done)
+     * ACKs, so there it is what tells the peer that some of the answer is missing. A
+     * ServerHello has yet to tell which one it is. */
+    if (client->tls13 && !done)
       r_dtls_rtx_progress (&client->rtx, client->loop);
     progressed = TRUE;
     do {
@@ -4369,8 +4390,8 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
 
       if (r_tls_parser_parse_alert (&parser, &alevel, &atype) == R_TLS_ERROR_OK) {
         R_LOG_WARNING ("Received Alert, %.2x %.2x", alevel, atype);
-        if (r_tls_alert_is_error (client->tls13 || client->dtls13 ||
-              client->min_version == R_TLS_VERSION_TLS_1_3, alevel, atype)) {
+        if (r_tls_alert_is_error (client->tls13 || client->min_version == R_TLS_VERSION_TLS_1_3,
+              alevel, atype)) {
           if (client->state < R_TLS_CLIENT_CLOSED) {
             r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
             if (client->cb.error != NULL)
