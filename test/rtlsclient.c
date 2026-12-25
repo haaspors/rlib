@@ -11768,6 +11768,107 @@ RTEST_LOOP_F (rtlsclient, tls_alert_record_version, RTEST_FAST, 0, R_N_ELEMENTS 
 }
 RTEST_END;
 
+static const struct {
+  ruint16 limit;            /* that the peer was told, if any */
+  rsize size, padding;      /* of the data, and after the content type */
+  rboolean fits;
+} r_test_tls13_padded[] = {
+  { 64, 62, 1, TRUE },
+  { 64, 62, 2, FALSE },
+  { 64, 1, 62, TRUE },
+  { 64, 1, 63, FALSE },
+  { 0, R_TLS_MAX_PLAINTEXT - 1, 1, TRUE },
+  { 0, R_TLS_MAX_PLAINTEXT - 1, 2, FALSE },
+  { 0, 1, R_TLS_MAX_PLAINTEXT, FALSE },
+};
+
+/* Padding counts like data (RFC 8446 5.4, RFC 8449 4). */
+RTEST_LOOP_F (rtlsclient, tls13_padded_record_overflow, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_tls13_padded))
+{
+  static const ruint8 rsl[] = { 0x00, 0x1c, 0x00, 0x02, 0x40, 0x00 };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  rsize size = r_test_tls13_padded[left].size, padding = r_test_tls13_padded[left].padding;
+  RQueue * app = server ? &fixture->srv_app : &fixture->cli_app;
+  RTestTls13Peer peer;
+  RBuffer * ch;
+  ruint8 * data;
+
+  if (r_test_tls13_padded[left].limit > 0) {
+    r_assert_cmpint (r_tls_client_set_record_size_limit (fixture->client, r_test_tls13_padded[left].limit), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_server_set_record_size_limit (fixture->server, r_test_tls13_padded[left].limit), ==, R_TLS_ERROR_OK);
+  }
+  if (server) {
+    r_test_tls13_peer_open (fixture, &peer, version, TRUE);
+  } else {
+    ch = r_test_tls13_peer_start (fixture, &peer, version);
+    if (r_test_tls13_padded[left].limit > 0) {
+      peer.ee = rsl;
+      peer.eesize = sizeof (rsl);
+    }
+    r_test_tls13_peer_answer (fixture, &peer, ch);
+    r_test_tls13_peer_finish (fixture, &peer);
+    r_buffer_unref (ch);
+  }
+
+  /* What is sent has its own type at the end, so that is the last of the padding. */
+  r_assert_cmpptr ((data = r_malloc0 (size + padding)), !=, NULL);
+  r_memset (data, 'x', size);
+  data[size] = R_TLS_CONTENT_TYPE_APPLICATION_DATA;
+  r_test_tls13_peer_send_content (fixture, &peer, (RTLSContentType) 0, data, size + padding);
+  if (r_test_tls13_padded[left].fits) {
+    r_assert (!fixture->srv_error && !fixture->cli_error);
+    r_test_tls_assert_appdata (app, data, size);
+  } else {
+    r_assert (r_queue_is_empty (app));
+    /* DTLS drops a record that no peer of ours can send. */
+    r_assert_cmpint (server ? fixture->srv_error : fixture->cli_error, ==,
+        !r_tls_version_is_dtls (version) || r_test_tls13_padded[left].limit > 0);
+    if (server ? fixture->srv_error : fixture->cli_error)
+      r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
+  }
+  r_free (data);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+static const struct { ruint16 limit; ruint records; } r_test_tls13_large_limits[] = {
+  { R_TLS_MAX_PLAINTEXT, 2 },
+  { R_TLS_MAX_PLAINTEXT + 1, 1 },
+  { RUINT16_MAX, 1 },
+};
+
+/* The limit of a 1.3 server has room for the content type, so one more than 2^14 is for a
+ * record that is full. There is no such thing as a larger one (RFC 8449 4). */
+RTEST_LOOP_F (rtlsclient, tls13_large_record_size_limit, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_large_limits))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  ruint8 rsl[] = { 0x00, 0x1c, 0x00, 0x02, 0x00, 0x00 };
+  RTestTls13Peer peer;
+  RBuffer * buf;
+  ruint8 * data;
+
+  r_store_be16 (rsl + 4, r_test_tls13_large_limits[left].limit);
+  r_assert_cmpint (r_tls_client_set_record_size_limit (fixture->client, R_TLS_MAX_PLAINTEXT), ==, R_TLS_ERROR_OK);
+  buf = r_test_tls13_peer_start (fixture, &peer, version);
+  peer.ee = rsl;
+  peer.eesize = sizeof (rsl);
+  r_test_tls13_peer_answer (fixture, &peer, buf);
+  r_test_tls13_peer_finish (fixture, &peer);
+  r_buffer_unref (buf);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+
+  r_assert_cmpptr ((data = r_malloc0 (R_TLS_MAX_PLAINTEXT)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (data, R_TLS_MAX_PLAINTEXT)), !=, NULL);
+  r_assert (r_tls_client_send_appdata (fixture->client, buf));
+  r_buffer_unref (buf);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, r_test_tls13_large_limits[left].records);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 /* The length of a connection ID is more than there is. */
 RTEST_LOOP_F (rtlsclient, dtls13_malformed_connection_id, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
 {
