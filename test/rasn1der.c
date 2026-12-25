@@ -621,6 +621,42 @@ RTEST (rasn1der, parse_oid_malformed, RTEST_FAST)
 }
 RTEST_END;
 
+/* An OID has one encoding, and there is no limit to its components, only to each of them. */
+static const struct { const rchar * der, * dot; } r_test_asn1_oids[] = {
+  { "06022a03", "1.2.3" },
+  { "06022a00", "1.2.0" },
+  { "060488378100", "2.999.128" },
+  { "06062a8fffffff7f", "1.2.4294967295" },
+  { "06062a9080808000", NULL },
+  { "061d2a030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e",
+    "1.2.3.4.5.6.7.8.9.10.11.12.13.14.15.16.17.18.19.20.21.22.23.24.25.26.27.28.29.30" },
+  { "06032a8003", NULL },
+  { "06042a808003", NULL },
+  { "0603802a03", NULL },
+  { "06042a038000", NULL },
+};
+
+RTEST_LOOP (rasn1der, parse_oid_to_dot, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_oids))
+{
+  const rchar * expected = r_test_asn1_oids[__i].dot;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RAsn1DecoderStatus ret;
+  ruint8 * der;
+  rsize size;
+  rchar * dot = NULL;
+
+  r_assert_cmpptr ((der = r_str_hex_mem (r_test_asn1_oids[__i].der, &size)), !=, NULL);
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new_with_data (R_ASN1_DER, der, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  ret = r_asn1_bin_tlv_parse_oid_to_dot (&tlv, &dot);
+  r_assert_cmpint (ret == R_ASN1_DECODER_OK, ==, expected != NULL);
+  r_assert_cmpstr (dot, ==, expected);
+  r_free (dot);
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;
+
 RTEST (rasn1der, parse_empty_integer, RTEST_FAST)
 {
   /* An INTEGER TLV with length 0 is malformed per spec, but the

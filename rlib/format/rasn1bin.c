@@ -284,6 +284,9 @@ r_asn1_bin_tlv_parse_oid (const RAsn1BinTLV * tlv, ruint32 * varray, rsize * len
       return R_ASN1_DECODER_PARSE_ERROR;
 
     for (ptr = tlv->value, cur = 0, idx = 0; ptr < end; ptr++) {
+      /* A subidentifier has no padding (X.690 8.19.2), so an OID has one encoding. */
+      if (R_UNLIKELY (cur == 0 && *ptr == 0x80))
+        return R_ASN1_DECODER_PARSE_ERROR;
       cur = (cur << 7) | (*ptr & 0x7F);
 
       if (cur > RUINT32_MAX)
@@ -401,16 +404,21 @@ RAsn1DecoderStatus
 r_asn1_bin_tlv_parse_oid_to_dot (const RAsn1BinTLV * tlv, rchar ** dot)
 {
   RAsn1DecoderStatus ret;
-  ruint32 v[16];
-  rsize len = R_N_ELEMENTS (v);
+  ruint32 * v;
+  rsize len;
 
   if (R_UNLIKELY (tlv == NULL || dot == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
 
+  /* The first subidentifier has two components, and each is one octet or more. */
+  len = MAX (tlv->len, 1) + 1;
+  if ((v = r_mem_new_n (ruint32, len)) == NULL)
+    return R_ASN1_DECODER_OOM;
   if ((ret = r_asn1_bin_tlv_parse_oid (tlv, v, &len)) == R_ASN1_DECODER_OK) {
     if ((*dot = r_asn1_oid_to_dot (v, len)) == NULL)
       ret = R_ASN1_DECODER_OOM;
   }
+  r_free (v);
 
   return ret;
 }
