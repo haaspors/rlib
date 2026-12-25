@@ -69,6 +69,26 @@ RTEST_F (rthread, new_join, RTEST_FAST)
 }
 RTEST_END;
 
+static rpointer
+rthread_test_join_itself (rpointer data)
+{
+  r_assert_cmpptr (r_thread_join (r_thread_current ()), ==, NULL);
+  return data;
+}
+
+/* That it tried is nothing to the one that does join it. */
+RTEST (rthread, join_itself, RTEST_FAST)
+{
+  RThread * t;
+  ruint x;
+
+  r_assert_cmpptr ((t = r_thread_new ("itself", rthread_test_join_itself, &x)), !=, NULL);
+  r_assert_cmpptr (r_thread_join (t), ==, &x);
+  r_assert_cmpptr (r_thread_join (t), ==, &x);
+  r_thread_unref (t);
+}
+RTEST_END;
+
 #ifdef R_OS_LINUX
 static rpointer
 rthread_test_nothing (rpointer data)
