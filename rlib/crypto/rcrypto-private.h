@@ -108,6 +108,11 @@ R_API_HIDDEN rboolean r_crypto_cert_is_same (const RCryptoCert * a, const RCrypt
  * (RFC 5280 section 4.2). */
 R_API_HIDDEN rboolean r_crypto_x509_cert_has_unprocessed (const RCryptoCert * cert);
 
+/* Whether the names of @cert are ones that the nameConstraints of @ca let it issue for. It takes
+ * from @budget about what there is to compare, and says no when there is nothing left of it. */
+R_API_HIDDEN rboolean r_crypto_x509_cert_names_allowed (const RCryptoCert * cert,
+    const RCryptoCert * ca, rsize * budget);
+
 /* A digest that goes on from where md is. */
 R_API_HIDDEN RMsgDigest * r_msg_digest_dup (const RMsgDigest * md);
 

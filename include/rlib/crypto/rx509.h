@@ -354,7 +354,8 @@ R_API rboolean r_crypto_x509_cert_is_self_signed (const RCryptoCert * cert);
  *
  * Single-hop check only. Chain construction (path building, AIA
  * fetching, name constraints), validity-window checking and
- * revocation (CRL, OCSP) are the caller's responsibility.
+ * revocation (CRL, OCSP) are the caller's responsibility. All but the
+ * fetching and revocation is what @ref r_trust_store does.
  *
  * An RSA signature is PKCS#1 v1.5 or RSASSA-PSS as the certificate says, whatever
  * padding is set on the key.

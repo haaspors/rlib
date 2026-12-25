@@ -49,6 +49,10 @@
  * tiny and this also caps the index bitmask used during path-building. */
 #define R_TRUST_MAX_CHAIN  16
 
+/* How much of the names in a chain is compared to nameConstraints, in bytes. The peer chooses
+ * how many there are of both. */
+#define R_TRUST_NAMES_BUDGET  ((rsize)1 << 25)
+
 struct RTrustStore {
   RRef ref;
   RTrustResult (*verify) (RTrustStore * store, RCryptoCert * const * chain,
@@ -149,15 +153,36 @@ r_trust_check_issuer (const RTrustCerts * store, const RCryptoCert * cert,
   return r_trust_check_ca (issuer, now, ncabelow);
 }
 
+/* A certificate that a path from the leaf leads to, by way of the one at index below. */
+typedef struct {
+  const RCryptoCert * cert;
+  ruint below;
+  ruint ncabelow;
+} RTrustPathCert;
+
+/* Whether @issuer may issue for the names in all of the path that ends at @idx (RFC 5280 section
+ * 4.2.1.10). */
+static rboolean
+r_trust_names_allowed (const RTrustPathCert * path, ruint idx, const RCryptoCert * issuer, rsize * budget)
+{
+  for (; idx > 0; idx = path[idx].below) {
+    if (!r_crypto_x509_cert_is_self_issued (path[idx].cert) &&
+        !r_crypto_x509_cert_names_allowed (path[idx].cert, issuer, budget))
+      return FALSE;
+  }
+
+  return r_crypto_x509_cert_names_allowed (path[0].cert, issuer, budget);
+}
+
 static RTrustResult
 r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
     ruint count, ruint64 now, RX509ExtKeyUsage required_eku)
 {
   RTrustCerts * store = (RTrustCerts *) base;
-  struct { const RCryptoCert * cert; ruint ncabelow; } reached[R_TRUST_MAX_CHAIN];
+  RTrustPathCert reached[R_TRUST_MAX_CHAIN];
   ruint32 used = 1u;                /* chain[0] (leaf) consumed */
   ruint i, j, n = 0;
-  rsize na, ai;
+  rsize na, ai, budget = R_TRUST_NAMES_BUDGET;
   RTrustResult ret = R_TRUST_UNTRUSTED;
 
   if (count > R_TRUST_MAX_CHAIN)
@@ -181,10 +206,12 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
    * doesn't rule out the others. Go through all that a path from the leaf leads to, the nearest
    * first: each one is then reached with the fewest CAs below it. */
   reached[n].cert = chain[0];
+  reached[n].below = 0;
   reached[n++].ncabelow = 0;
   for (i = 0; i < n; i++) {
     const RCryptoCert * cur = reached[i].cert;
     RTrustResult res;
+    rboolean self;
 
     /* A trust anchor that issued cur ends the path. */
     for (ai = 0; ai < na; ai++) {
@@ -194,14 +221,18 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
         continue;
       /* The anchor is trusted by inclusion, so a missing CA flag / keyUsage
        * on it is not fatal -- only the length of its key, its validity,
-       * critical extensions and pathLen bound the path, and how it signed. */
+       * critical extensions, pathLen and name constraints bound the path, and
+       * how it signed. */
       /* One that is cur itself issues nothing else in the path. */
-      if (r_crypto_cert_is_same (cur, a))
+      if ((self = r_crypto_cert_is_same (cur, a)))
         res = r_trust_check_ca (a, now, reached[i].ncabelow);
       else
         res = r_trust_check_issuer (store, cur, a, now, reached[i].ncabelow);
-      if (res == R_TRUST_OK || res == R_TRUST_NOT_CA || res == R_TRUST_BAD_USAGE)
-        return R_TRUST_OK;
+      if (res == R_TRUST_OK || res == R_TRUST_NOT_CA || res == R_TRUST_BAD_USAGE) {
+        if (self || r_trust_names_allowed (reached, i, a, &budget))
+          return R_TRUST_OK;
+        res = R_TRUST_NAME_CONSTRAINT;
+      }
       if (ret == R_TRUST_UNTRUSTED)
         ret = res;
     }
@@ -211,11 +242,16 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
       if ((used & (1u << j)) != 0 || !r_trust_issued_by (cur, chain[j]))
         continue;
 
-      /* A weak signature is the fault of cur, and the issuer may have signed another one better. */
-      if ((res = r_trust_check_issuer (store, cur, chain[j], now, reached[i].ncabelow)) != R_TRUST_WEAK_SIGNATURE)
+      res = r_trust_check_issuer (store, cur, chain[j], now, reached[i].ncabelow);
+      if (res == R_TRUST_OK && !r_trust_names_allowed (reached, i, chain[j], &budget))
+        res = R_TRUST_NAME_CONSTRAINT;
+      /* A weak signature and a name that isn't allowed are the fault of cur, or of what is below
+       * it, and the issuer may be fine for another one. */
+      if (res != R_TRUST_WEAK_SIGNATURE && res != R_TRUST_NAME_CONSTRAINT)
         used |= 1u << j;
       if (res == R_TRUST_OK) {
         reached[n].cert = chain[j];
+        reached[n].below = i;
         reached[n++].ncabelow = reached[i].ncabelow + 1;
       } else if (ret == R_TRUST_UNTRUSTED) {
         ret = res;

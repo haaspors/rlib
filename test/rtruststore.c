@@ -503,23 +503,36 @@ RTEST_END;
 
 #define R_TEST_TRUST_SEQUENCE R_ASN1_UNIVERSAL_ID (R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE)
 
-/* The one P-256 key of all certificates that are made for a test, for them to differ in what they
- * say alone. */
-static const rchar made_key_pem[] =
-  "-----BEGIN PRIVATE KEY-----\n"
-  "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgnLXrgDk3Mr+wQWyf\n"
-  "pqvmnNpa/n4buvxFRevq3nBmFzyhRANCAAT55jHKTQWM94eaVRvy+wKOFDrsP9bI\n"
-  "KThT98jTABYUgV9GVRvj9JOGk+gzRe+5WebtlS+2d+fYQPjsU7ZqKp6B\n"
-  "-----END PRIVATE KEY-----\n";
-/* What is in its SubjectPublicKeyInfo */
-static const rchar made_key_spki[] =
-  "301306072a8648ce3d020106082a8648ce3d03010703420004f9e631ca4d058cf7879a551bf2fb028e143aec3fd6"
-  "c8293853f7c8d3001614815f46551be3f4938693e83345efb959e6ed952fb677e7d840f8ec53b66a2a9e81";
+/* P-256 keys, and what is in their SubjectPublicKeyInfo. All certificates that are made for a test
+ * have the first one unless it matters, for them to differ in what they say alone. */
+static const struct { const rchar * pem, * spki; } made_keys[] = {
+  {
+    "-----BEGIN PRIVATE KEY-----\n"
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgnLXrgDk3Mr+wQWyf\n"
+    "pqvmnNpa/n4buvxFRevq3nBmFzyhRANCAAT55jHKTQWM94eaVRvy+wKOFDrsP9bI\n"
+    "KThT98jTABYUgV9GVRvj9JOGk+gzRe+5WebtlS+2d+fYQPjsU7ZqKp6B\n"
+    "-----END PRIVATE KEY-----\n",
+    "301306072a8648ce3d020106082a8648ce3d03010703420004f9e631ca4d058cf7879a551bf2fb028e143aec3fd6"
+    "c8293853f7c8d3001614815f46551be3f4938693e83345efb959e6ed952fb677e7d840f8ec53b66a2a9e81"
+  },
+  {
+    "-----BEGIN PRIVATE KEY-----\n"
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQge+EzXhTfZb0BBNoH\n"
+    "0RzU9QXTeE9MKPvkl2cgMvdfGk+hRANCAASJ1kXXTEPuDu7oZYx1QzoKqks1i59K\n"
+    "3iZk3SH3F/BGY7ayh4NFY0wFnfqBxvw79pBwbYBYhUQzAhSu0j4Y+kvW\n"
+    "-----END PRIVATE KEY-----\n",
+    "301306072a8648ce3d020106082a8648ce3d0301070342000489d645d74c43ee0eeee8658c75433a0aaa4b358b9f"
+    "4ade2664dd21f717f04663b6b2878345634c059dfa81c6fc3bf690706d80588544330214aed23e18fa4bd6"
+  },
+};
 
 /* What there is to say about a certificate of a chain that is made for a test. */
 typedef struct {
   const rchar * subject;
   const rchar * ext;            /* the content of one more Extension, in hex */
+  const rchar * names;          /* subjectAltName, "dns:a.b;ip:c0000201" */
+  const rchar * constraints;    /* nameConstraints, "+dns:a.b;-dns:c.a.b", + is for permitted */
+  ruint key;                    /* in made_keys */
 } RTestTrustCert;
 
 static void
@@ -534,17 +547,101 @@ r_test_trust_add_algorithm (RAsn1BinEncoder * enc)
 static void
 r_test_trust_add_hex (RAsn1BinEncoder * enc, ruint8 id, const rchar * hex)
 {
-  ruint8 * data;
-  rsize size;
+  ruint8 * data = NULL;
+  rsize size = 0;
 
-  r_assert_cmpptr ((data = r_str_hex_mem (hex, &size)), !=, NULL);
-  r_assert_cmpint (r_asn1_bin_encoder_add_raw (enc, id, data, size), ==, R_ASN1_ENCODER_OK);
+  if (*hex != 0)
+    r_assert_cmpptr ((data = r_str_hex_mem (hex, &size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_add_raw (enc, id, data != NULL ? (rconstpointer)data : "", size), ==,
+      R_ASN1_ENCODER_OK);
   r_free (data);
+}
+
+/* A GeneralName that is written as its type, a ':' and the name. That is in hex for an "ip", and
+ * for others if the type is in capitals. */
+static void
+r_test_trust_add_name (RAsn1BinEncoder * enc, const rchar * str, rsize size)
+{
+  static const struct { const rchar * type; RX509GeneralNameType tag; rboolean hex; } types[] = {
+    { "other:", R_X509_GENERAL_NAME_OTHER, TRUE },
+    { "mail:", R_X509_GENERAL_NAME_RFC822, FALSE },
+    { "MAIL:", R_X509_GENERAL_NAME_RFC822, TRUE },
+    { "dns:", R_X509_GENERAL_NAME_DNS, FALSE },
+    { "DNS:", R_X509_GENERAL_NAME_DNS, TRUE },
+    { "dir:", R_X509_GENERAL_NAME_DIRECTORY, FALSE },
+    { "DIR:", R_X509_GENERAL_NAME_DIRECTORY, TRUE },
+    { "uri:", R_X509_GENERAL_NAME_URI, FALSE },
+    { "URI:", R_X509_GENERAL_NAME_URI, TRUE },
+    { "ip:", R_X509_GENERAL_NAME_IP, TRUE },
+    { "rid:", R_X509_GENERAL_NAME_REGISTERED_ID, TRUE },
+  };
+  rsize i;
+  rchar * value = NULL;
+  ruint8 id = R_ASN1_ID_CONTEXT;
+
+  for (i = 0; i < R_N_ELEMENTS (types); i++) {
+    if (r_strncmp (str, types[i].type, r_strlen (types[i].type)) == 0) {
+      r_assert_cmpptr ((value = r_strndup (str + r_strlen (types[i].type), size - r_strlen (types[i].type))), !=, NULL);
+      break;
+    }
+  }
+  r_assert_cmpuint (i, <, R_N_ELEMENTS (types));
+  id |= (ruint8)types[i].tag;
+  if (types[i].tag == R_X509_GENERAL_NAME_OTHER || types[i].tag == R_X509_GENERAL_NAME_DIRECTORY)
+    id |= R_ASN1_ID_CONSTRUCTED;
+
+  if (types[i].hex) {
+    r_test_trust_add_hex (enc, id, value);
+  } else if (types[i].tag == R_X509_GENERAL_NAME_DIRECTORY) {
+    r_asn1_bin_encoder_begin_constructed (enc, id, 0);
+    r_assert_cmpint (r_asn1_bin_encoder_add_distinguished_name (enc, value), ==, R_ASN1_ENCODER_OK);
+    r_asn1_bin_encoder_end_constructed (enc);
+  } else {
+    r_asn1_bin_encoder_add_raw (enc, id, value, r_strlen (value));
+  }
+  r_free (value);
+}
+
+/* The names at @str that have @sign in front of them, and each in a GeneralSubtree, if it isn't 0. */
+static void
+r_test_trust_add_names (RAsn1BinEncoder * enc, const rchar * str, rchar sign)
+{
+  const rchar * end;
+
+  for (; str != NULL; str = *end != 0 ? end + 1 : NULL) {
+    if ((end = r_strchr (str, ';')) == NULL)
+      end = str + r_strlen (str);
+    if (sign == 0) {
+      r_test_trust_add_name (enc, str, (rsize)(end - str));
+    } else if (*str == sign) {
+      r_asn1_bin_encoder_begin_constructed (enc, R_TEST_TRUST_SEQUENCE, 0);
+      r_test_trust_add_name (enc, str + 1, (rsize)(end - str) - 1);
+      r_asn1_bin_encoder_end_constructed (enc);
+    }
+  }
+}
+
+static void
+r_test_trust_begin_extension (RAsn1BinEncoder * enc, const rchar * oid)
+{
+  r_asn1_bin_encoder_begin_constructed (enc, R_TEST_TRUST_SEQUENCE, 0);
+  r_asn1_bin_encoder_add_oid_rawsz (enc, oid);
+  r_asn1_bin_encoder_add_boolean (enc, TRUE);
+  r_asn1_bin_encoder_begin_octet_string (enc, 0);
+  r_asn1_bin_encoder_begin_constructed (enc, R_TEST_TRUST_SEQUENCE, 0);
+}
+
+static void
+r_test_trust_end_extension (RAsn1BinEncoder * enc)
+{
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_asn1_bin_encoder_end_octet_string (enc);
+  r_asn1_bin_encoder_end_constructed (enc);
 }
 
 /* What is in the TBSCertificate. */
 static ruint8 *
-r_test_trust_dup_tbs (const RTestTrustCert * spec, const rchar * issuer, rboolean ca, rsize * size)
+r_test_trust_dup_tbs (const RTestTrustCert * spec, const RTestTrustCert * issuer, rboolean ca, rsize * size)
 {
   RAsn1BinEncoder * enc;
   ruint8 * ret;
@@ -554,13 +651,13 @@ r_test_trust_dup_tbs (const RTestTrustCert * spec, const rchar * issuer, rboolea
   r_test_trust_add_hex (enc, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 0, "020102");
   r_asn1_bin_encoder_add_integer_i32 (enc, 1);
   r_test_trust_add_algorithm (enc);
-  r_assert_cmpint (r_asn1_bin_encoder_add_distinguished_name (enc, issuer), ==, R_ASN1_ENCODER_OK);
+  r_assert_cmpint (r_asn1_bin_encoder_add_distinguished_name (enc, issuer->subject), ==, R_ASN1_ENCODER_OK);
   r_asn1_bin_encoder_begin_constructed (enc, R_TEST_TRUST_SEQUENCE, 0);
   r_asn1_bin_encoder_add_utc_time (enc, r_time_create_unix_time (2015, 1, 1, 0, 0, 0));
   r_asn1_bin_encoder_add_utc_time (enc, r_time_create_unix_time (2045, 1, 1, 0, 0, 0));
   r_asn1_bin_encoder_end_constructed (enc);
   r_assert_cmpint (r_asn1_bin_encoder_add_distinguished_name (enc, spec->subject), ==, R_ASN1_ENCODER_OK);
-  r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, made_key_spki);
+  r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, made_keys[spec->key].spki);
 
   r_asn1_bin_encoder_begin_constructed (enc, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 3, 0);
   r_asn1_bin_encoder_begin_constructed (enc, R_TEST_TRUST_SEQUENCE, 0);
@@ -569,6 +666,25 @@ r_test_trust_dup_tbs (const RTestTrustCert * spec, const rchar * issuer, rboolea
     r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, "0603551d13" "0101ff" "040530030101ff");
   if (spec->ext != NULL)
     r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, spec->ext);
+  if (spec->names != NULL) {
+    r_test_trust_begin_extension (enc, R_ID_CE_OID_SUBJECT_ALT_NAME);
+    r_test_trust_add_names (enc, spec->names, 0);
+    r_test_trust_end_extension (enc);
+  }
+  if (spec->constraints != NULL) {
+    static const rchar * const signs[] = { ";+", ";-" };
+    ruint8 i;
+
+    r_test_trust_begin_extension (enc, R_ID_CE_OID_NAME_CONSTRAINTS);
+    for (i = 0; i < R_N_ELEMENTS (signs); i++) {
+      if (spec->constraints[0] != signs[i][1] && r_strstr (spec->constraints, signs[i]) == NULL)
+        continue;
+      r_asn1_bin_encoder_begin_constructed (enc, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | i, 0);
+      r_test_trust_add_names (enc, spec->constraints, signs[i][1]);
+      r_asn1_bin_encoder_end_constructed (enc);
+    }
+    r_test_trust_end_extension (enc);
+  }
   r_asn1_bin_encoder_end_constructed (enc);
   r_asn1_bin_encoder_end_constructed (enc);
 
@@ -578,7 +694,7 @@ r_test_trust_dup_tbs (const RTestTrustCert * spec, const rchar * issuer, rboolea
 }
 
 static RCryptoCert *
-r_test_trust_cert_new (const RTestTrustCert * spec, const rchar * issuer, rboolean ca)
+r_test_trust_cert_new (const RTestTrustCert * spec, const RTestTrustCert * issuer, rboolean ca)
 {
   RAsn1BinEncoder * enc;
   RCryptoCert * cert;
@@ -600,7 +716,7 @@ r_test_trust_cert_new (const RTestTrustCert * spec, const rchar * issuer, rboole
   r_msg_digest_free (md);
   r_free (der);
 
-  r_assert_cmpptr ((priv = r_pem_parse_key_from_data (made_key_pem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((priv = r_pem_parse_key_from_data (made_keys[issuer->key].pem, -1, NULL, 0)), !=, NULL);
   r_assert_cmpptr ((prng = r_rand_prng_new ()), !=, NULL);
   r_assert_cmpint (r_crypto_key_sign (priv, prng, R_MSG_DIGEST_TYPE_SHA256,
         hash, sizeof (hash), sig, &sigsize), ==, R_CRYPTO_OK);
@@ -633,7 +749,7 @@ r_test_trust_verify_made (const RTestTrustCert * spec, ruint count)
 
   r_assert_cmpuint (count, <=, R_N_ELEMENTS (chain));
   for (i = 0; i < count; i++)
-    chain[i] = r_test_trust_cert_new (&spec[i], spec[MIN (i + 1, count - 1)].subject, i > 0);
+    chain[i] = r_test_trust_cert_new (&spec[i], &spec[MIN (i + 1, count - 1)], i > 0);
 
   r_assert (r_trust_store_add_cert (store, chain[count - 1]));
   ret = r_trust_store_verify (store, chain, MAX (count - 1, 1), RTEST_NOW, R_X509_EXT_KEY_USAGE_NONE);
@@ -687,7 +803,8 @@ static const struct { const rchar * ext; RTrustResult res; } r_test_trust_extens
 RTEST_LOOP (rtruststore, critical_extensions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_trust_extensions))
 {
   const RTrustResult res = r_test_trust_extensions[__i].res;
-  RTestTrustCert spec[] = { { "CN=leaf", NULL }, { "CN=ca", NULL }, { "CN=root", NULL } };
+  RTestTrustCert spec[] = { { "CN=leaf", NULL, NULL, NULL, 0 }, { "CN=ca", NULL, NULL, NULL, 0 },
+    { "CN=root", NULL, NULL, NULL, 0 } };
   rsize i;
 
   for (i = 0; i < R_N_ELEMENTS (spec); i++) {
@@ -697,6 +814,435 @@ RTEST_LOOP (rtruststore, critical_extensions, RTEST_FAST, 0, R_N_ELEMENTS (r_tes
     r_assert_cmpint (r_test_trust_verify_made (&spec[i], 1), ==, res);
     spec[i].ext = NULL;
   }
+}
+RTEST_END;
+
+/* nameConstraints of a CA, the subject and the subjectAltName of a certificate that it issues, and
+ * whether it may. */
+static const struct { const rchar * constraints, * subject, * names; rboolean ok; } r_test_trust_names[] = {
+  /* DNS names: the domain, and what is below */
+  { "+dns:a.b", "", "dns:a.b", TRUE },
+  { "+dns:a.b", "", "dns:x.y.a.b;dns:A.B", TRUE },
+  { "+dns:A.b", "", "dns:x.a.B", TRUE },
+  { "+dns:a.b", "", "dns:xa.b", FALSE },
+  { "+dns:a.b", "", "dns:b", FALSE },
+  { "+dns:a.b", "", "dns:x.a.b;dns:c", FALSE },
+  { "+dns:a.b;+dns:c", "", "dns:x.a.b;dns:c", TRUE },
+  { "-dns:a.b", "", "dns:a.b", FALSE },
+  { "-dns:a.b", "", "dns:x.y.A.b", FALSE },
+  { "-dns:a.b", "", "dns:xa.b;dns:b", TRUE },
+  { "+dns:a.b;-dns:c.a.b", "", "dns:a.b;dns:d.a.b", TRUE },
+  { "+dns:a.b;-dns:c.a.b", "", "dns:x.c.a.b", FALSE },
+  { "-dns:a.b;+dns:x.a.b", "", "dns:x.a.b", FALSE },
+  /* only below */
+  { "+dns:.a.b", "", "dns:x.a.b", TRUE },
+  { "+dns:.a.b", "", "dns:a.b", FALSE },
+  { "-dns:.a.b", "", "dns:a.b", TRUE },
+  { "-dns:.a.b", "", "dns:x.a.b", FALSE },
+  /* all of them */
+  { "+dns:", "", "dns:a.b", TRUE },
+  { "-dns:", "", "dns:a.b", FALSE },
+  /* wildcards, which are for one more label */
+  { "+dns:a.b", "", "dns:*.a.b;dns:*.x.a.b", TRUE },
+  { "+dns:.a.b", "", "dns:*.a.b", TRUE },
+  { "+dns:a.b", "", "dns:*.b", FALSE },
+  { "+dns:a.b", "", "dns:*a.b", FALSE },
+  { "+dns:a.b", "", "dns:*", FALSE },
+  { "-dns:a.b", "", "dns:*.a.b", FALSE },
+  { "-dns:a.b", "", "dns:*.b", FALSE },
+  { "-dns:x.a.b", "", "dns:*.b", TRUE },
+  { "-dns:.a.b", "", "dns:*.b", TRUE },
+  { "-dns:.a.b", "", "dns:*.a.b", FALSE },
+  { "-dns:a.b", "", "dns:*.c", TRUE },
+  { "-dns:a.b", "", "dns:*", FALSE },
+  /* a name that isn't one, or a constraint: "a.b\0", "a.b.", "a..b", "" */
+  { "+dns:a.b", "", "DNS:612e6200", FALSE },
+  { "-dns:a.b", "", "DNS:612e6200", FALSE },
+  { "+dns:a.b", "", "dns:a.b.", FALSE },
+  { "-dns:a.b", "", "dns:a.b.", FALSE },
+  { "-dns:b", "", "dns:a..c", FALSE },
+  { "+dns:a.b", "", "dns:", FALSE },
+  { "-dns:a.b", "", "dns:", FALSE },
+  { "+DNS:612e6200", "", "dns:a.b", FALSE },
+  { "-DNS:612e6200", "", "dns:c", FALSE },
+  { "-dns:*.b", "", "dns:c", FALSE },
+  { "-dns:b", "", "dns:x-1._y.c", TRUE },
+  { "+dns:b", "", "dns:.b", FALSE },
+  /* names of another type don't count */
+  { "+dns:a.b", "CN=c", "mail:x@c;ip:01020304;uri:https://c.d/;dir:CN=c;other:0500;rid:2a03", TRUE },
+  { "+dns:a.b", "CN=c", NULL, TRUE },
+  /* mail addresses: a host */
+  { "+mail:a.b", "", "mail:x@a.b", TRUE },
+  { "+mail:a.b", "", "mail:x@A.B", TRUE },
+  { "+mail:a.b", "", "mail:x@c.a.b", FALSE },
+  { "-mail:a.b", "", "mail:x@a.b", FALSE },
+  { "-mail:a.b", "", "mail:x@c.a.b", TRUE },
+  /* what is below a domain */
+  { "+mail:.a.b", "", "mail:x@c.a.b", TRUE },
+  { "+mail:.a.b", "", "mail:x@a.b", FALSE },
+  { "-mail:.a.b", "", "mail:x@c.a.b", FALSE },
+  { "-mail:.a.b", "", "mail:x@a.b", TRUE },
+  /* a mailbox */
+  { "+mail:x@a.b", "", "mail:x@A.b", TRUE },
+  { "+mail:x@a.b", "", "mail:X@a.b", FALSE },
+  { "+mail:x@a.b", "", "mail:y@a.b", FALSE },
+  { "+mail:x@a.b", "", "mail:x@c.a.b", FALSE },
+  { "-mail:x@a.b", "", "mail:x@a.B", FALSE },
+  { "-mail:x@a.b", "", "mail:X@a.b", FALSE },
+  { "-mail:x@a.b", "", "mail:y@a.b", TRUE },
+  { "-mail:x@a.b", "", "mail:x@c", TRUE },
+  { "-mail:x@a.b", "", "mail:\"x\"@a.b", FALSE },
+  /* all of them, and no address: "x", "@a.b", "x\0@a.b", "x@a.b\0" */
+  { "+mail:", "", "mail:x@a.b", TRUE },
+  { "-mail:", "", "mail:x@a.b", FALSE },
+  { "+mail:a.b", "", "mail:x", FALSE },
+  { "-mail:a.b", "", "mail:x", FALSE },
+  { "-mail:a.b", "", "mail:@a.b", FALSE },
+  { "+mail:x@a.b", "", "MAIL:780040612e62", FALSE },
+  { "-mail:c", "", "MAIL:7840612e6200", FALSE },
+  { "+mail:a.b", "", "mail:@a.b", FALSE },
+  { "+mail:", "", "mail:x", TRUE },
+  { "-mail:x@a.b", "", "mail:x@c.", FALSE },
+  /* a constraint that isn't one */
+  { "-mail:@a.b", "", "mail:x@a.b", FALSE },
+  { "-mail:@a.b", "", "mail:x@c", FALSE },
+  { "+mail:@a.b", "", "mail:x@a.b", FALSE },
+  { "-mail:x@a..b", "", "mail:y@c", FALSE },
+  /* an address that others may take for one of a.b, or for x@a.b: the first has a NUL */
+  { "+mail:c", "", "MAIL:7840612e62004063", FALSE },
+  { "-mail:a.b", "", "MAIL:7840612e62004063", FALSE },
+  { "+mail:c", "", "mail:x@a.b@c", FALSE },
+  { "+mail:c", "", "mail:x@a.b, y@c", FALSE },
+  { "+mail:c", "", "mail:<x@a.b> y@c", FALSE },
+  { "-mail:x@a.b", "", "mail: x@a.b", FALSE },
+  { "-mail:x@a.b", "", "mail:x(y)@a.b", FALSE },
+  { "-mail:x@a.b", "", "mail:y\303\251@a.b", FALSE },
+  /* what there can be before the '@' */
+  { "+mail:a.b", "", "mail:x.y+z@a.b;mail:!#$%&'*+-/=?^_`{|}~@a.b", TRUE },
+  { "+mail:a.b", "", "mail:\"x y\\\"@c\"@a.b", TRUE },
+  { "+mail:a.b", "", "mail:\"x\"y\"@a.b", FALSE },
+  { "+mail:a.b", "", "mail:\"@a.b", FALSE },
+  { "+mail:a.b", "", "mail:\"x\\\"@a.b", FALSE },
+  { "-mail:\"x\"@a.b", "", "mail:x@a.b", FALSE },
+  /* a mail address in the subject, when there is no subjectAltName */
+  { "+mail:a.b", "CN=x,emailAddress=x@a.b", NULL, TRUE },
+  { "+mail:a.b", "CN=x,emailAddress=x@c", NULL, FALSE },
+  { "+mail:a.b", "emailAddress=x@c+CN=x,O=y", NULL, FALSE },
+  { "-mail:a.b", "emailAddress=x@a.b", NULL, FALSE },
+  { "+mail:a.b", "emailAddress=x@c", "dns:c", TRUE },
+  /* URIs: a host, or what is below a domain */
+  { "+uri:a.b", "", "uri:https://a.b", TRUE },
+  { "+uri:a.b", "", "uri:https://u:p@A.b:443/c?d#e", TRUE },
+  { "+uri:a.b", "", "uri:https://x.a.b/", FALSE },
+  { "+uri:.a.b", "", "uri:sip://x.a.b?c", TRUE },
+  { "+uri:.a.b", "", "uri:https://a.b/", FALSE },
+  { "-uri:a.b", "", "uri:https://a.b#c", FALSE },
+  { "-uri:a.b", "", "uri:https://c.d/@a.b", TRUE },
+  { "-uri:a.b", "", "uri:https://c.d@a.b/", FALSE },
+  { "-uri:.a.b", "", "uri:https://x.a.b", FALSE },
+  { "-uri:.a.b", "", "uri:https://a.b", TRUE },
+  /* one without a full domain name as its host */
+  { "+uri:a.b", "", "uri:mailto:x@a.b", FALSE },
+  { "-uri:a.b", "", "uri:urn:c", FALSE },
+  { "-uri:a.b", "", "uri:https://c/", FALSE },
+  { "-uri:a.b", "", "uri:https:///c", FALSE },
+  { "-uri:a.b", "", "uri:https://1.2.3.4/", FALSE },
+  { "-uri:a.b", "", "uri:https://[2001:db8::1]/", FALSE },
+  { "-uri:a.b", "", "uri:https://%61.b/", FALSE },
+  { "+uri:", "", "uri:https://a.b/", TRUE },
+  { "+uri:", "", "uri:https://1.2.3.4/", FALSE },
+  { "-uri:a.b", "", "uri:https:", FALSE },
+  { "-uri:a.b", "", "uri:x:/cc.d/", FALSE },
+  { "+uri:", "", "uri:https://%61.b/", FALSE },
+  { "-uri:a.b", "", "uri:https://c./", FALSE },
+  /* others may find a.b in there, the first two times because of a NUL */
+  { "+uri:c.d", "", "URI:68747470733a2f2f612e620040632e642f", FALSE },
+  { "-uri:a.b", "", "URI:68747470733a2f2f612e620040632e642f", FALSE },
+  { "+uri:c.d", "", "uri:https://a.b\\@c.d/", FALSE },
+  { "-uri:a.b", "", "uri:https://a.b\\@c.d/", FALSE },
+  { "+uri:c.d", "", "uri:https://a.b@x@c.d/", FALSE },
+  { "+uri:c.d", "", "uri:https://a.b x@c.d/", FALSE },
+  { "+uri:c.d", "", "uri:https://c.d:a.b/", FALSE },
+  { "+uri:c.d", "", "uri:https://c.d:80:a/", FALSE },
+  { "+uri:c.d", "", "uri:%://c.d/", FALSE },
+  { "+uri:c.d", "", "uri:1x://c.d/", FALSE },
+  { "+uri:c.d", "", "uri:://c.d/", FALSE },
+  { "+uri:c.d", "", "uri:a+b-1.c://c.d:/\\", TRUE },
+  /* IP addresses */
+  { "+ip:0a000000ff000000", "", "ip:0a010203", TRUE },
+  { "+ip:0a000000ff000000", "", "ip:0b010203", FALSE },
+  { "-ip:0a000000ff000000", "", "ip:0a010203", FALSE },
+  { "-ip:0a000000ff000000", "", "ip:0b010203", TRUE },
+  { "+ip:0000000000000000", "", "ip:01020304", TRUE },
+  { "+ip:c0a80100ffffff80", "", "ip:c0a8017f", TRUE },
+  { "+ip:c0a80100ffffff80", "", "ip:c0a80180", FALSE },
+  { "+ip:0a000000ff000000", "", "ip:20010db8000000000000000000000001", FALSE },
+  { "-ip:0a000000ff000000", "", "ip:20010db8000000000000000000000001", TRUE },
+  { "+ip:20010db8000000000000000000000000ffffffff000000000000000000000000", "", "ip:20010db8000000000000000000000001", TRUE },
+  { "-ip:20010db8000000000000000000000000ffffffff000000000000000000000000", "", "ip:20010db8000000000000000000000001", FALSE },
+  { "-ip:20010db8000000000000000000000000ffffffff000000000000000000000000", "", "ip:01020304", TRUE },
+  { "+ip:0a000000", "", "ip:0a000000", FALSE },
+  { "-ip:0a000000", "", "ip:0b000000", FALSE },
+  { "-ip:0a000000ff000000", "", "ip:0b0000", FALSE },
+  /* an IPv4 address in one of IPv6 */
+  { "-ip:0a000000ff000000", "", "ip:00000000000000000000ffff0a010203", FALSE },
+  { "-ip:0a000000ff000000", "", "ip:00000000000000000000ffff0b010203", TRUE },
+  { "+ip:0a000000ff000000", "", "ip:00000000000000000000ffff0a010203", FALSE },
+  { "+ip:0a000000ff000000", "", "ip:", FALSE },
+  /* distinguished names: the subject, and others */
+  { "+dir:O=a,C=b", "CN=x,O=a,C=b", NULL, TRUE },
+  { "+dir:O=a,C=b", "O=a,C=b", NULL, TRUE },
+  { "+dir:O=a,C=b", "CN=x,O=ab,C=b", NULL, FALSE },
+  { "+dir:O=a,C=b", "C=b", NULL, FALSE },
+  { "+dir:O=a,C=b", "O=a", NULL, FALSE },
+  { "+dir:O=a,C=b", "CN=x,C=b,O=a", NULL, FALSE },
+  { "+dir:O=a", "", "dir:CN=x,O=a", TRUE },
+  { "+dir:O=a", "", "dir:CN=x,O=b", FALSE },
+  { "+dir:O=a", "CN=x,O=a", "dir:O=b", FALSE },
+  { "+dir:O=a", "", "dns:a.b", TRUE },
+  { "-dir:O=a", "CN=x,O=a", NULL, FALSE },
+  { "-dir:O=a", "CN=x,O=b", NULL, TRUE },
+  { "-dir:O=a", "CN=x,OU=a", NULL, TRUE },
+  { "-dir:O=a,C=b", "C=b", NULL, TRUE },
+  { "+dir:", "CN=x", NULL, TRUE },
+  { "-dir:", "CN=x", NULL, FALSE },
+  { "-dir:", "", "dns:a.b", TRUE },
+  /* neither case, spaces nor the type of string matter */
+  { "+dir:O=Ab  c", "CN=x,O=\\ aB c\\ ", NULL, TRUE },
+  { "-dir:O=Ab  c", "O=\\ aB c\\ ", NULL, FALSE },
+  { "+dir:O=#1303416263", "O=aBC", NULL, TRUE },
+  { "-dir:O=#1303416263", "O=aBC", NULL, FALSE },
+  { "+dir:O=ab", "O=a b", NULL, FALSE },
+  { "+dir:O=ab", "O=#16024142", NULL, TRUE },
+  { "-dir:O=ab", "O=#16024142", NULL, FALSE },
+  { "-dir:O=a b", "O=#0c03610962", NULL, FALSE },
+  { "-dir:O=#0c03610962", "O=a b", NULL, FALSE },
+  /* not known to be the same: outside of ASCII, a BMPString, several attributes */
+  { "+dir:O=\303\251", "O=\303\251", NULL, TRUE },
+  { "+dir:O=\303\251", "O=\303\211", NULL, FALSE },
+  { "-dir:O=\303\251", "O=\303\211", NULL, FALSE },
+  { "-dir:O=e", "O=\303\251", NULL, FALSE },
+  { "-dir:O=\303\251", "O=e", NULL, FALSE },
+  { "+dir:O=a", "O=#1e020061", NULL, FALSE },
+  { "-dir:O=a", "O=#1e020061", NULL, FALSE },
+  { "+dir:O=#1e020061", "O=#1e020061", NULL, TRUE },
+  { "+dir:O=a+C=b", "CN=x,C=b+O=a", NULL, TRUE },
+  { "+dir:O=a+C=b", "C=b+O=A", NULL, FALSE },
+  { "-dir:O=a+C=b", "C=b+O=A", NULL, FALSE },
+  /* not a name */
+  { "+DIR:0500", "CN=x", NULL, FALSE },
+  { "-DIR:0500", "CN=x", NULL, FALSE },
+  { "-dir:O=a", "", "DIR:0500", FALSE },
+  { "+dir:O=a", "", "DIR:3003310130", FALSE },
+  { "-dir:O=a,C=b", "", "DIR:300e310a300806035504060c0162317f", FALSE },
+  /* a type that is an INTEGER, a SEQUENCE instead of the SET, and an OID with padding */
+  { "-dir:O=a", "", "DIR:300c310a3008020355040a0c0161", FALSE },
+  { "+dir:O=a", "", "DIR:300c300a300806035504" "0a0c0161", FALSE },
+  { "-dir:O=a", "", "DIR:300d310b3009060455" "04800a0c0161", FALSE },
+  /* types without rules for what is in a subtree */
+  { "+other:06022a03", "", "other:06022a03", FALSE },
+  { "-other:06022a03", "", "other:06022a04", FALSE },
+  { "-rid:2a03", "", "rid:2a04", FALSE },
+  { "-other:06022a03", "CN=x", "dns:a.b", TRUE },
+  /* one of each */
+  { "+dns:a.b;+mail:a.b;+dir:O=a;-ip:0000000000000000", "CN=x,O=a", "dns:c.a.b;mail:x@a.b", TRUE },
+  { "+dns:a.b;+mail:a.b;+dir:O=a;-ip:0000000000000000", "CN=x,O=a", "dns:c.a.b;ip:01020304", FALSE },
+};
+
+RTEST_LOOP (rtruststore, name_constraints, RTEST_FAST, 0, R_N_ELEMENTS (r_test_trust_names))
+{
+  const RTrustResult res = r_test_trust_names[__i].ok ? R_TRUST_OK : R_TRUST_NAME_CONSTRAINT;
+  const RTestTrustCert spec[] = {
+    { r_test_trust_names[__i].subject, NULL, r_test_trust_names[__i].names, NULL, 0 },
+    { "CN=ca", NULL, NULL, r_test_trust_names[__i].constraints, 0 },
+  };
+
+  r_assert_cmpint (r_test_trust_verify_made (spec, R_N_ELEMENTS (spec)), ==, res);
+}
+RTEST_END;
+
+/* Paths from a leaf to an anchor, each issued by the next one, and what is said to them. */
+static const struct { RTestTrustCert spec[4]; ruint count; RTrustResult res; } r_test_trust_paths[] = {
+  /* The names in all that are below count. */
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca", NULL, NULL, NULL, 0 }, { "CN=root", NULL, NULL, "+dns:a.b", 0 } }, 3, R_TRUST_OK },
+  { { { "CN=x", NULL, "dns:c", NULL, 0 }, { "CN=ca", NULL, NULL, NULL, 0 }, { "CN=root", NULL, NULL, "+dns:a.b", 0 } }, 3, R_TRUST_NAME_CONSTRAINT },
+  { { { "CN=x", NULL, "dns:c", NULL, 0 }, { "CN=ca", NULL, NULL, "+dns:a.b", 0 }, { "CN=root", NULL, NULL, NULL, 0 } }, 3, R_TRUST_NAME_CONSTRAINT },
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca", NULL, "dns:c", NULL, 0 }, { "CN=root", NULL, NULL, "+dns:a.b", 0 } }, 3, R_TRUST_NAME_CONSTRAINT },
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca", NULL, "dns:c", "+dns:a.b", 0 }, { "CN=root", NULL, NULL, NULL, 0 } }, 3, R_TRUST_OK },
+  { { { "CN=x", NULL, "dns:c.a.b", NULL, 0 }, { "CN=ca2", NULL, NULL, "+dns:c.a.b", 0 }, { "CN=ca", NULL, NULL, "+dns:a.b", 0 }, { "CN=root", NULL, NULL, NULL, 0 } }, 4, R_TRUST_OK },
+  { { { "CN=x", NULL, "dns:c", NULL, 0 }, { "CN=ca2", NULL, NULL, "+dns:c", 0 }, { "CN=ca", NULL, NULL, "+dns:a.b", 0 }, { "CN=root", NULL, NULL, NULL, 0 } }, 4, R_TRUST_NAME_CONSTRAINT },
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca2", NULL, "dns:c", NULL, 0 }, { "CN=ca", NULL, NULL, "+dns:a.b", 0 }, { "CN=root", NULL, NULL, NULL, 0 } }, 4, R_TRUST_NAME_CONSTRAINT },
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca2", NULL, "dns:c", NULL, 0 }, { "CN=ca", NULL, NULL, NULL, 0 }, { "CN=root", NULL, NULL, "+dns:a.b", 0 } }, 4, R_TRUST_NAME_CONSTRAINT },
+  /* But not those in a certificate that a CA gives itself, unless it's the last one. */
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=root", NULL, "dns:c", NULL, 1 }, { "CN=root", NULL, NULL, "+dns:a.b", 0 } }, 3, R_TRUST_OK },
+  { { { "CN=x", NULL, "dns:c", NULL, 0 }, { "CN=root", NULL, NULL, NULL, 1 }, { "CN=root", NULL, NULL, "+dns:a.b", 0 } }, 3, R_TRUST_NAME_CONSTRAINT },
+  { { { "CN=root", NULL, "dns:c", NULL, 0 }, { "CN=root", NULL, NULL, "+dns:a.b", 0 } }, 2, R_TRUST_NAME_CONSTRAINT },
+  /* It is all of the path. */
+  { { { "CN=x", NULL, "dns:c", "+dns:a.b", 0 } }, 1, R_TRUST_OK },
+  /* GeneralSubtree with a minimum of 0, a minimum of 1, a maximum, and both */
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca", "0603551d1e0101ff040e300ca00a30088203612e62800100", NULL, NULL, 0 } }, 2, R_TRUST_OK },
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca", "0603551d1e0101ff040e300ca00a30088203612e62800101", NULL, NULL, 0 } }, 2, R_TRUST_UNPROCESSED },
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca", "0603551d1e0101ff040e300ca00a30088203612e62810100", NULL, NULL, 0 } }, 2, R_TRUST_UNPROCESSED },
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca", "0603551d1e0101ff0411300fa00d300b8203612e62800100810105", NULL, NULL, 0 } }, 2, R_TRUST_UNPROCESSED },
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca", "0603551d1e0101ff040f300da00b30098203612e6280020005", NULL, NULL, 0 } }, 2, R_TRUST_UNPROCESSED },
+  /* permittedSubtrees {}, and something else than subtrees */
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca", "0603551d1e0101ff04043002a000", NULL, NULL, 0 } }, 2, R_TRUST_UNPROCESSED },
+  { { { "CN=x", NULL, "dns:a.b", NULL, 0 }, { "CN=ca", "0603551d1e0101ff040b3009300730058203612e62", NULL, NULL, 0 } }, 2, R_TRUST_UNPROCESSED },
+};
+
+RTEST_LOOP (rtruststore, name_constraints_path, RTEST_FAST, 0, R_N_ELEMENTS (r_test_trust_paths))
+{
+  r_assert_cmpint (r_test_trust_verify_made (r_test_trust_paths[__i].spec, r_test_trust_paths[__i].count), ==,
+      r_test_trust_paths[__i].res);
+}
+RTEST_END;
+
+/* Verify the certificates in @chain, of which the last one is the anchor, and drop them. */
+static RTrustResult
+r_test_trust_verify_and_unref (RCryptoCert ** chain, ruint count)
+{
+  RTrustStore * store = r_test_store_with (NULL);
+  RTrustResult ret;
+
+  r_assert (r_trust_store_add_cert (store, chain[count - 1]));
+  ret = r_trust_store_verify (store, chain, count - 1, RTEST_NOW, R_X509_EXT_KEY_USAGE_NONE);
+  while (count-- > 0)
+    r_crypto_cert_unref (chain[count]);
+  r_trust_store_unref (store);
+  return ret;
+}
+
+/* That a name isn't allowed on one path doesn't rule out another one. */
+RTEST (rtruststore, name_constraints_other_path, RTEST_FAST)
+{
+  static const RTestTrustCert leaf = { "CN=x", NULL, "dns:c", NULL, 0 }, ca = { "CN=ca", NULL, NULL, NULL, 0 },
+    ca_named = { "CN=ca", NULL, "dns:d", NULL, 0 }, ca_constrained = { "CN=ca", NULL, NULL, "+dns:a.b", 0 },
+    above = { "CN=above", NULL, NULL, "+dns:c", 0 }, root = { "CN=root", NULL, NULL, NULL, 0 };
+  RCryptoCert * chain[5];
+  ruint i;
+
+  /* Of two certificates of the CA one has a constraint. */
+  for (i = 0; i < 2; i++) {
+    chain[0] = r_test_trust_cert_new (&leaf, &ca, FALSE);
+    chain[1 + i] = r_test_trust_cert_new (&ca_constrained, &root, TRUE);
+    chain[2 - i] = r_test_trust_cert_new (&ca, &root, TRUE);
+    chain[3] = r_test_trust_cert_new (&root, &root, TRUE);
+    r_assert_cmpint (r_test_trust_verify_and_unref (chain, 4), ==, R_TRUST_OK);
+  }
+
+  /* One has a name that the CA above both of them mustn't issue for. */
+  for (i = 0; i < 2; i++) {
+    chain[0] = r_test_trust_cert_new (&leaf, &ca, FALSE);
+    chain[1 + i] = r_test_trust_cert_new (&ca_named, &above, TRUE);
+    chain[2 - i] = r_test_trust_cert_new (&ca, &above, TRUE);
+    chain[3] = r_test_trust_cert_new (&above, &root, TRUE);
+    chain[4] = r_test_trust_cert_new (&root, &root, TRUE);
+    r_assert_cmpint (r_test_trust_verify_and_unref (chain, 5), ==, R_TRUST_OK);
+  }
+}
+RTEST_END;
+
+/* A trust anchor bounds the names below it whatever else it says, and a certificate that is the
+ * anchor itself is known as such without its data. */
+RTEST (rtruststore, name_constraints_anchor, RTEST_FAST)
+{
+  static const RTestTrustCert leaf = { "CN=x", NULL, "dns:c", NULL, 0 }, root = { "CN=root", NULL, NULL, "+dns:a.b", 0 },
+    self = { "CN=x", NULL, "dns:c", "+dns:a.b", 0 };
+  RCryptoCert * chain[2];
+  ruint8 * der;
+  rsize size;
+  ruint i;
+
+  for (i = 0; i < 2; i++) {
+    chain[0] = r_test_trust_cert_new (&leaf, &root, FALSE);
+    chain[1] = r_test_trust_cert_new (&root, &root, i > 0);
+    r_assert_cmpint (r_test_trust_verify_and_unref (chain, 2), ==, R_TRUST_NAME_CONSTRAINT);
+  }
+
+  for (i = 0; i < 4; i++) {
+    chain[0] = r_test_trust_cert_new (&self, &self, TRUE);
+    r_assert_cmpptr ((der = r_crypto_cert_dup_data (chain[0], &size)), !=, NULL);
+    r_assert_cmpptr ((chain[1] = r_crypto_x509_cert_new_take (der, size)), !=, NULL);
+    if (i & 1)
+      r_crypto_cert_clear_data (chain[0]);
+    if (i & 2)
+      r_crypto_cert_clear_data (chain[1]);
+    r_assert_cmpint (r_test_trust_verify_and_unref (chain, 2), ==, R_TRUST_OK);
+  }
+}
+RTEST_END;
+
+/* The issuer that a certificate names, and a CA with the same key and another name. */
+static const struct { const rchar * issuer, * subject; RTrustResult res; } r_test_trust_issuers[] = {
+  { "CN=a,O=b", "CN=a,O=b", R_TRUST_OK },
+  { "CN=a,O=b", "CN=a\\,O\\=b", R_TRUST_UNTRUSTED },
+  { "CN=a\\,O\\=b", "CN=a,O=b", R_TRUST_UNTRUSTED },
+  { "CN=a", "CN=a+O=b", R_TRUST_UNTRUSTED },
+  { "CN=a+O=b", "CN=a\\+O\\=b", R_TRUST_UNTRUSTED },
+  { "CN=a+O=b", "CN=a,O=b", R_TRUST_UNTRUSTED },
+};
+
+RTEST_LOOP (rtruststore, issuer_name, RTEST_FAST, 0, R_N_ELEMENTS (r_test_trust_issuers))
+{
+  const RTestTrustCert leaf = { "CN=x", NULL, NULL, NULL, 0 }, ca = { r_test_trust_issuers[__i].subject, NULL, NULL, NULL, 0 },
+    issuer = { r_test_trust_issuers[__i].issuer, NULL, NULL, NULL, 0 };
+  RCryptoCert * chain[2];
+
+  chain[0] = r_test_trust_cert_new (&leaf, &issuer, FALSE);
+  chain[1] = r_test_trust_cert_new (&ca, &ca, TRUE);
+  r_assert_cmpint (r_test_trust_verify_and_unref (chain, 2), ==, r_test_trust_issuers[__i].res);
+}
+RTEST_END;
+
+/* The peer chooses how many names and constraints there are, and isn't to keep us busy. */
+static const struct {
+  const rchar * name;
+  ruint nnames;
+  rsize pad;                /* characters before "@a" after each name */
+  const rchar * first;
+  const rchar * constraint;
+  ruint nconstraints;
+  RTrustResult res;
+} r_test_trust_many[] = {
+  { "dns:x.a", 1000, 0, "+dns:a", "-dns:b", 100, R_TRUST_OK },
+  { "dns:x.a", 100, 0, "+dns:a", "-dns:b", 1000, R_TRUST_OK },
+  { "dns:x.a", 3000, 0, "+dns:a", "-dns:b", 3000, R_TRUST_NAME_CONSTRAINT },
+  { "mail:", 10, 1000, "", "-mail:y@b", 10, R_TRUST_OK },
+  { "mail:", 300, 1000, "", "-mail:y@b", 300, R_TRUST_NAME_CONSTRAINT },
+  /* of different forms, so none is compared to another one */
+  { "rid:2a03", 6000, 0, "", "-dns:b", 6000, R_TRUST_NAME_CONSTRAINT },
+  { "dir:O=a", 10, 0, "", "-dir:O=b", 10, R_TRUST_OK },
+  { "dir:O=a", 1500, 0, "", "-dir:O=b", 1500, R_TRUST_NAME_CONSTRAINT },
+};
+
+RTEST_LOOP (rtruststore, name_constraints_many, RTEST_FAST, 0, R_N_ELEMENTS (r_test_trust_many))
+{
+  RTestTrustCert spec[] = { { "CN=x", NULL, NULL, NULL, 0 }, { "CN=ca", NULL, NULL, NULL, 0 } };
+  RString * str;
+  rchar * pad, * names, * constraints;
+  ruint i;
+
+  r_assert_cmpptr ((pad = r_malloc (r_test_trust_many[__i].pad + 1)), !=, NULL);
+  r_memset (pad, 'y', r_test_trust_many[__i].pad);
+  pad[r_test_trust_many[__i].pad] = 0;
+  r_assert_cmpptr ((str = r_string_new (r_test_trust_many[__i].first)), !=, NULL);
+  for (i = 0; i < r_test_trust_many[__i].nconstraints; i++)
+    r_string_append_printf (str, "%s%s", (i > 0 || r_test_trust_many[__i].first[0] != 0) ? ";" : "", r_test_trust_many[__i].constraint);
+  constraints = r_string_free_keep (str);
+  r_assert_cmpptr ((str = r_string_new ("")), !=, NULL);
+  for (i = 0; i < r_test_trust_many[__i].nnames; i++) {
+    r_string_append_printf (str, "%s%s", i > 0 ? ";" : "", r_test_trust_many[__i].name);
+    if (r_test_trust_many[__i].pad > 0)
+      r_string_append_printf (str, "%s@a", pad);
+  }
+  names = r_string_free_keep (str);
+
+  spec[0].names = names;
+  spec[1].constraints = constraints;
+  r_assert_cmpint (r_test_trust_verify_made (spec, R_N_ELEMENTS (spec)), ==, r_test_trust_many[__i].res);
+  r_free (names);
+  r_free (constraints);
+  r_free (pad);
 }
 RTEST_END;
 
