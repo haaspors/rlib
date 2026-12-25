@@ -4203,7 +4203,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
         if (!r_dtls13_replay_check (rk, parser.seqno))
           continue;
         rk->seq = MAX (rk->seq, parser.seqno + 1);     /* RFC 9147 4.2.2 */
-      } else if (client->rk_read.cipher != NULL ||
+      } else if (client->rk_read.cipher != NULL || parser.epoch != 0 ||
           parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC) {
         /* All that follows the ServerHello is protected, so this can come from anyone. */
         R_LOG_TRACE ("Unprotected DTLS 1.3 record, type %u (dropped)", (ruint) parser.content);
@@ -4342,6 +4342,9 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
     } else if (dtls && !client->dtls13 && client->state <= R_TLS_CLIENT_CHANGE_CIPHER &&
         parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC) {
       err = r_tls_client_recv_dtls12_change_cipher (client, &parser);
+    } else if (dtls && client->state < R_TLS_CLIENT_APPDATA) {
+      /* Nothing else has a place in the handshake, and it can come from anyone. */
+      R_LOG_TRACE ("DTLS record of type %u in the handshake (dropped)", (ruint) parser.content);
     } else if (client->hsreasm.size > 0) {
       /* Nothing can come between the records of a message (RFC 8446 5.1). */
       r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
