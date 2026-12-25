@@ -177,6 +177,8 @@ R_API_HIDDEN RTLSError r_dtls_reassembler_add (RDtlsReassembler * r,
     const RTLSParser * parser);
 /* How much of the next message there is before the first gap in it. */
 R_API_HIDDEN ruint32 r_dtls_reassembler_prefix (const RDtlsReassembler * r);
+/* Whether nothing is there of messages that are still to come. */
+R_API_HIDDEN rboolean r_dtls_reassembler_is_empty (const RDtlsReassembler * r);
 /* Set up @msg over the next message in order once all of it is there, in a record of
  * @version. BUF_TOO_SMALL if it isn't. r_tls_parser_clear releases it. */
 R_API_HIDDEN RTLSError r_dtls_reassembler_next (RDtlsReassembler * r,

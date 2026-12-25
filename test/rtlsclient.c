@@ -3607,9 +3607,9 @@ r_test_tls_relay (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server)
   }
 }
 
-/* Answer the ClientHello at the head of the queue as a server that wants a cookie. */
+/* Answer the ClientHello in record @seqno as a server that wants a cookie. */
 static void
-r_test_dtls_hello_verify (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, ruint16 msgseq,
+r_test_dtls_hello_verify (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, ruint64 seqno, ruint16 msgseq,
     const ruint8 * cookie, ruint8 cookielen, rssize lenoff)
 {
   ruint8 rec[R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE + 3 + RUINT8_MAX];
@@ -3619,7 +3619,7 @@ r_test_dtls_hello_verify (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, ruint16 m
 
   /* The version can be that of DTLS 1.0, and says nothing of the one that comes. */
   r_assert_cmpint (r_dtls_write_handshake (rec, sizeof (rec), &hdrlen, R_TLS_VERSION_DTLS_1_0,
-        R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST, (ruint16) len, 0, 0, msgseq, 0,
+        R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST, (ruint16) len, 0, seqno, msgseq, 0,
         (ruint32) len), ==, R_TLS_ERROR_OK);
   r_store_be16 (body, R_TLS_VERSION_DTLS_1_0);
   body[2] = (ruint8) (cookielen + lenoff);
@@ -3684,16 +3684,16 @@ RTEST_LOOP_F (rtlsclient, dtls12_hello_verify_request, RTEST_FAST, 0, R_N_ELEMEN
         R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
   r_assert_cmpptr ((first = r_queue_pop (&fixture->cli_out)), !=, NULL);
 
-  r_test_dtls_hello_verify (fixture, 0, cookie, size, 0);
+  r_test_dtls_hello_verify (fixture, 0, 0, cookie, size, 0);
   r_test_dtls_expect_hello ((buf = r_queue_pop (&fixture->cli_out)), first, 1, cookie, size);
 
   /* A copy of the request asks for nothing new. */
-  r_test_dtls_hello_verify (fixture, 0, cookie, size, 0);
+  r_test_dtls_hello_verify (fixture, 0, 0, cookie, size, 0);
   r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 0);
 
   if (r_test_dtls_cookies[__i].twice) {
     r_buffer_unref (buf);
-    r_test_dtls_hello_verify (fixture, 0, other, sizeof (other), 0);
+    r_test_dtls_hello_verify (fixture, 1, 0, other, sizeof (other), 0);
     r_test_dtls_expect_hello ((buf = r_queue_pop (&fixture->cli_out)), first, 2, other, sizeof (other));
   }
 
@@ -3740,7 +3740,7 @@ RTEST_LOOP_F (rtlsclient, dtls12_bad_hello_verify_request, RTEST_FAST, 0, R_N_EL
   }
   r_queue_clear (&fixture->cli_out, r_buffer_unref);
 
-  r_test_dtls_hello_verify (fixture, 0, cookie, sizeof (cookie), r_test_dtls_bad_requests[__i].extra);
+  r_test_dtls_hello_verify (fixture, 0, 0, cookie, sizeof (cookie), r_test_dtls_bad_requests[__i].extra);
   if (r_test_dtls_bad_requests[__i].late) {
     r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 0);
     r_test_tls_loopback_pump (fixture);
@@ -13106,7 +13106,7 @@ RTEST_LOOP_F (rtlsclient, dtls13_hello_verify_request, RTEST_FAST, 0, R_N_ELEMEN
   r_assert (r_test_tls_hello_has_ext (first, R_TLS_EXT_TYPE_KEY_SHARE));
   r_assert (r_test_tls_hello_has_ext (first, R_TLS_EXT_TYPE_CONNECTION_ID));
 
-  r_test_dtls_hello_verify (fixture, 0, cookie, sizeof (cookie), 0);
+  r_test_dtls_hello_verify (fixture, 0, 0, cookie, sizeof (cookie), 0);
   r_assert_cmpptr ((second = r_queue_pop (&fixture->cli_out)), !=, NULL);
   r_assert (!r_test_tls_hello_has_ext (second, R_TLS_EXT_TYPE_SUPPORTED_VERSIONS));
   r_assert (!r_test_tls_hello_has_ext (second, R_TLS_EXT_TYPE_KEY_SHARE));
@@ -13123,9 +13123,9 @@ RTEST_LOOP_F (rtlsclient, dtls13_hello_verify_request, RTEST_FAST, 0, R_N_ELEMEN
   r_tls_parser_clear (&p0);
   r_tls_parser_clear (&p1);
 
-  r_test_dtls_hello_verify (fixture, 0, cookie, sizeof (cookie), 0);      /* a copy */
+  r_test_dtls_hello_verify (fixture, 0, 0, cookie, sizeof (cookie), 0);      /* a copy */
   r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 0);
-  r_test_dtls_hello_verify (fixture, 0, other, sizeof (other), 0);
+  r_test_dtls_hello_verify (fixture, 1, 0, other, sizeof (other), 0);
   r_assert_cmpptr ((third = r_queue_pop (&fixture->cli_out)), !=, NULL);
 
   r_test_tls_deliver_buffer (fixture, TRUE, third);
@@ -13141,6 +13141,70 @@ RTEST_LOOP_F (rtlsclient, dtls13_hello_verify_request, RTEST_FAST, 0, R_N_ELEMEN
     r_assert_cmphex (r_tls_client_get_version (fixture->client), ==, R_TLS_VERSION_DTLS_1_2);
     r_test_dtls_assert_settles (fixture);
   }
+}
+RTEST_END;
+
+/* When the request comes, and what of it. */
+static const struct {
+  ruint64 seqno;
+  rboolean resent, answering;   /* the last ClientHello went out again, and the server has begun to answer it */
+  rboolean taken;
+} r_test_dtls_late_requests[] = {
+  { 1, FALSE, FALSE, FALSE },
+  { 1, TRUE, FALSE, FALSE },
+  { 1, TRUE, TRUE, FALSE },
+  { 0, FALSE, FALSE, FALSE },
+  { 0, TRUE, FALSE, TRUE },
+  { 0, TRUE, TRUE, FALSE },
+};
+
+/* The first ClientHello went out twice, and the server has made another cookie for the second
+ * one. Its request comes late, for a ClientHello that the server may have taken already. It is
+ * only for the last one if the server gives them all the same number. */
+RTEST_LOOP_F (rtlsclient, dtls_late_hello_verify_request, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions) * R_N_ELEMENTS (r_test_dtls_late_requests))
+{
+  static const ruint8 cookie[] = { 1, 2, 3, 4 }, other[] = { 5, 6, 7, 8 };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_dtls_versions);
+  RBuffer * hello, * sh = NULL, * cert;
+
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
+  r_buffer_unref (r_test_tls_client_hello (fixture, version));
+  r_test_tls_wait (fixture, 2 * R_SECOND);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+
+  r_test_dtls_hello_verify (fixture, 0, 0, cookie, sizeof (cookie), 0);
+  r_assert_cmpptr ((hello = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  if (r_test_dtls_late_requests[left].resent) {
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+    r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
+    r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  }
+  if (r_test_dtls_late_requests[left].answering) {
+    r_test_tls_deliver_buffer (fixture, TRUE, hello);
+    r_assert_cmpptr ((sh = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_assert_cmpptr ((cert = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_test_tls_deliver_buffer (fixture, FALSE, cert);
+    r_buffer_unref (cert);
+  }
+
+  r_test_dtls_hello_verify (fixture, r_test_dtls_late_requests[left].seqno, 0, other, sizeof (other), 0);
+  r_assert (!fixture->cli_error);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, r_test_dtls_late_requests[left].taken);
+  if (r_test_dtls_late_requests[left].taken) {
+    r_buffer_unref (hello);
+    hello = r_queue_pop (&fixture->cli_out);
+  }
+
+  r_test_tls_deliver_buffer (fixture, sh == NULL, sh != NULL ? sh : hello);
+  if (sh != NULL)
+    r_buffer_unref (sh);
+  r_buffer_unref (hello);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
 }
 RTEST_END;
 
@@ -13210,7 +13274,7 @@ RTEST_F (rtlsclient, dtls13_early_data_hello_verify_request, RTEST_FAST)
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
   r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 2);
 
-  r_test_dtls_hello_verify (fixture, 0, cookie, sizeof (cookie), 0);
+  r_test_dtls_hello_verify (fixture, 0, 0, cookie, sizeof (cookie), 0);
   r_assert (fixture->cli_error);
   r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
   r_tls_client_session_unref (session);
