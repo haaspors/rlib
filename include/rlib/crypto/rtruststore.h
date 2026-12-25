@@ -51,7 +51,8 @@
  *   (intermediates must be CAs within their @c pathLenConstraint), @c keyUsage
  *   (CAs need @c keyCertSign) and an optional leaf @c extendedKeyUsage. The
  *   matched anchor is trusted by inclusion (only its validity and pathLen bound
- *   the path).
+ *   the path). One good path is enough: if a CA has certificates of several
+ *   issuers, all that are in the chain are tried.
  * - @ref r_trust_store_new_pinned_spki — certificate pinning: trusted only when
  *   the leaf's SubjectPublicKeyInfo matches a registered SHA-256 pin.
  *
@@ -175,7 +176,8 @@ R_API rboolean r_trust_store_pin_cert_spki (RTrustStore * store,
  * @param required_eku An @c extendedKeyUsage the leaf must carry (e.g.
  *                     @c R_X509_EXT_KEY_USAGE_SERVER_AUTH), or
  *                     @c R_X509_EXT_KEY_USAGE_NONE to skip the check.
- * @return @ref R_TRUST_OK if trusted, otherwise the reason it was rejected.
+ * @return @ref R_TRUST_OK if trusted, otherwise the reason it was rejected: the first that
+ *         was met if there are several.
  */
 R_API RTrustResult r_trust_store_verify (RTrustStore * store,
     RCryptoCert * const * chain, ruint count, ruint64 now,

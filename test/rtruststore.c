@@ -9,25 +9,33 @@
 
 #define cert_of(pem)  r_pem_parse_cert_from_data (pem, -1)
 
+/* The certificates are those at @pem up to the first NULL. */
 static RTrustResult
-r_test_verify (RTrustStore * store, ruint64 now, RX509ExtKeyUsage eku,
-    const rchar * leaf, const rchar * a, const rchar * b)
+r_test_verify_chain (RTrustStore * store, ruint64 now, RX509ExtKeyUsage eku,
+    const rchar * const * pem, rsize size)
 {
-  RCryptoCert * chain[3];
-  ruint n = 0;
+  RCryptoCert * chain[8];
+  ruint n;
   RTrustResult res;
 
-  r_assert_cmpptr ((chain[n++] = cert_of (leaf)), !=, NULL);
-  if (a != NULL)
-    r_assert_cmpptr ((chain[n++] = cert_of (a)), !=, NULL);
-  if (b != NULL)
-    r_assert_cmpptr ((chain[n++] = cert_of (b)), !=, NULL);
+  r_assert_cmpuint (size, <=, R_N_ELEMENTS (chain));
+  for (n = 0; n < size && pem[n] != NULL; n++)
+    r_assert_cmpptr ((chain[n] = cert_of (pem[n])), !=, NULL);
 
   res = r_trust_store_verify (store, chain, n, now, eku);
 
   while (n-- > 0)
     r_crypto_cert_unref (chain[n]);
   return res;
+}
+
+static RTrustResult
+r_test_verify (RTrustStore * store, ruint64 now, RX509ExtKeyUsage eku,
+    const rchar * leaf, const rchar * a, const rchar * b)
+{
+  const rchar * pem[] = { leaf, a, b };
+
+  return r_test_verify_chain (store, now, eku, pem, R_N_ELEMENTS (pem));
 }
 
 static RTrustStore *
@@ -174,6 +182,91 @@ RTEST (rtruststore, reject_pathlen_exceeded, RTEST_FAST)
   r_assert_cmpint (r_test_verify (store, RTEST_NOW,
         R_X509_EXT_KEY_USAGE_SERVER_AUTH, rtest_leaf_sub_pem,
         rtest_subinter_pem, rtest_inter_pem), ==, R_TRUST_PATHLEN);
+  r_trust_store_unref (store);
+}
+RTEST_END;
+
+/* An intermediate CA with one key, but certificates of two issuers. All keys are P-256. Made with
+ * openssl, valid 2015-01-01..2125-01-01 except for cross_old, which expired 2016-01-01:
+ *   cross_root -> cross_old -> cross_inter_old -> cross_leaf
+ *   cross_root -> cross_inter_root -> cross_leaf */
+static const rchar cross_root_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBTTCB9aADAgECAhQVxurneZMwM5mqLBwudaU/Trj7ozAKBggqhkjOPQQDAjAU\n"
+  "MRIwEAYDVQQDDAlybGliIHJvb3QwIBcNMTUwMTAxMDAwMDAwWhgPMjEyNTAxMDEw\n"
+  "MDAwMDBaMBQxEjAQBgNVBAMMCXJsaWIgcm9vdDBZMBMGByqGSM49AgEGCCqGSM49\n"
+  "AwEHA0IABPYbr/Zrva/mXr2z5bw/t1qhan1JQAyih2mzYjz8/18pthp7s8HwVaqA\n"
+  "FJhmeujnAzLBxSjrR8IShnByG/tdE+2jIzAhMA8GA1UdEwEB/wQFMAMBAf8wDgYD\n"
+  "VR0PAQH/BAQDAgIEMAoGCCqGSM49BAMCA0cAMEQCIFKoiPorxro7IgjQaENcLOLJ\n"
+  "6a9XDq2h9dea5ElyX3C8AiA4NGsAAz9HwI91mQCV/qbhdh62+0mbnFjtkMwQ45ga\n"
+  "EA==\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar cross_old_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBODCB36ADAgECAgECMAoGCCqGSM49BAMCMBQxEjAQBgNVBAMMCXJsaWIgcm9v\n"
+  "dDAeFw0xNTAxMDEwMDAwMDBaFw0xNjAxMDEwMDAwMDBaMBMxETAPBgNVBAMMCHJs\n"
+  "aWIgb2xkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7gyyD0ArzBEhNxUkzjs5\n"
+  "bQppUpc1EGJh3XxxcZR7R5lLSW/T8KU1jfYIMZ3+6+e/7UjLUMWPqhizKOCrtaJq\n"
+  "P6MjMCEwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAgQwCgYIKoZIzj0E\n"
+  "AwIDSAAwRQIgcZLtsQEncm1SMUsbv2SpO97n93bZtYZajEVmuiSTH1ACIQDk5KJO\n"
+  "esLOKbxzfYoHftN1MT5UzRNaG2SDpqdUJtORjQ==\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar cross_inter_old_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBOzCB4qADAgECAgEEMAoGCCqGSM49BAMCMBMxETAPBgNVBAMMCHJsaWIgb2xk\n"
+  "MCAXDTE1MDEwMTAwMDAwMFoYDzIxMjUwMTAxMDAwMDAwWjAVMRMwEQYDVQQDDApy\n"
+  "bGliIGludGVyMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVCYBMG2G5EyHGS+b\n"
+  "hTZ3TUjL1/ht8/le/Mc2L4BhLCou0fvRzKy/DxHMsPHygfMgtXRGVtP8ASpQwU4l\n"
+  "qW/j66MjMCEwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAgQwCgYIKoZI\n"
+  "zj0EAwIDSAAwRQIgQ7x6koLaWVubycpOY08IAVCo47eNmj1+cBlWB+qawYMCIQDO\n"
+  "Vl1LYbKUmmBhKwdiwu95cM/2OcR8yNoGCxQJlm5DdQ==\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar cross_inter_root_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBPDCB46ADAgECAgEGMAoGCCqGSM49BAMCMBQxEjAQBgNVBAMMCXJsaWIgcm9v\n"
+  "dDAgFw0xNTAxMDEwMDAwMDBaGA8yMTI1MDEwMTAwMDAwMFowFTETMBEGA1UEAwwK\n"
+  "cmxpYiBpbnRlcjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABFQmATBthuRMhxkv\n"
+  "m4U2d01Iy9f4bfP5XvzHNi+AYSwqLtH70cysvw8RzLDx8oHzILV0RlbT/AEqUMFO\n"
+  "Jalv4+ujIzAhMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIEMAoGCCqG\n"
+  "SM49BAMCA0gAMEUCIBX4GeEwxr0+A1pFukxPnIhIGAABTDjkGO/QBRFI4FrbAiEA\n"
+  "2Zje/5j4bTqdXqx6+FQwF193gjfGnzP/uqlpwwLdgR4=\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar cross_leaf_pem[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBPzCB5aADAgECAgEHMAoGCCqGSM49BAMCMBUxEzARBgNVBAMMCnJsaWIgaW50\n"
+  "ZXIwIBcNMTUwMTAxMDAwMDAwWhgPMjEyNTAxMDEwMDAwMDBaMBQxEjAQBgNVBAMM\n"
+  "CWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABPB9X2vgxjyC3oI8\n"
+  "UkwTClzNjhp7uE5CJfM80wQzhrSGn37gkZrYWLU/z/GV4h4lv84i6ExAQks7PGjW\n"
+  "W692R5mjJTAjMAwGA1UdEwEB/wQCMAAwEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYI\n"
+  "KoZIzj0EAwIDSQAwRgIhAMjGjVh1Vq9j/9Kheh4RYBZwyP3mq92tDkPZDbRlE/Et\n"
+  "AiEAxGYCoZcWm0UJU4ioUgM8bs00mZEbMFVtaCGD3kHvs5k=\n"
+  "-----END CERTIFICATE-----\n";
+
+static const struct {
+  const rchar * chain[6];
+  RTrustResult expected;
+} r_test_cross_signed[] = {
+  { { cross_leaf_pem, cross_inter_root_pem }, R_TRUST_OK },
+  /* The one that is no good comes first, last, and alone. */
+  { { cross_leaf_pem, cross_inter_old_pem, cross_old_pem, cross_inter_root_pem }, R_TRUST_OK },
+  { { cross_leaf_pem, cross_inter_root_pem, cross_inter_old_pem, cross_old_pem }, R_TRUST_OK },
+  { { cross_leaf_pem, cross_inter_old_pem, cross_old_pem }, R_TRUST_EXPIRED },
+  /* Without its issuer it leads nowhere. */
+  { { cross_leaf_pem, cross_inter_old_pem, cross_inter_root_pem }, R_TRUST_OK },
+  { { cross_leaf_pem, cross_inter_old_pem }, R_TRUST_UNTRUSTED },
+  { { cross_leaf_pem, cross_inter_old_pem, cross_inter_old_pem, cross_inter_old_pem }, R_TRUST_UNTRUSTED },
+  /* The root is in there too. */
+  { { cross_leaf_pem, cross_inter_old_pem, cross_old_pem, cross_root_pem }, R_TRUST_EXPIRED },
+  { { cross_leaf_pem, cross_inter_old_pem, cross_old_pem, cross_root_pem, cross_inter_root_pem }, R_TRUST_OK },
+};
+
+RTEST_LOOP (rtruststore, cross_signed, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cross_signed))
+{
+  RTrustStore * store = r_test_store_with (cross_root_pem);
+
+  r_assert_cmpint (r_test_verify_chain (store, RTEST_NOW, R_X509_EXT_KEY_USAGE_SERVER_AUTH,
+        r_test_cross_signed[__i].chain, R_N_ELEMENTS (r_test_cross_signed[__i].chain)),
+      ==, r_test_cross_signed[__i].expected);
   r_trust_store_unref (store);
 }
 RTEST_END;

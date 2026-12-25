@@ -113,65 +113,67 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
     ruint count, ruint64 now, RX509ExtKeyUsage required_eku)
 {
   RTrustCerts * store = (RTrustCerts *) base;
-  const RCryptoCert * cur = chain[0];
+  struct { const RCryptoCert * cert; ruint ncabelow; } reached[R_TRUST_MAX_CHAIN];
   ruint32 used = 1u;                /* chain[0] (leaf) consumed */
-  ruint ncabelow = 0, step;
+  ruint i, j, n = 0;
   rsize na, ai;
+  RTrustResult ret = R_TRUST_UNTRUSTED;
 
   if (count > R_TRUST_MAX_CHAIN)
     count = R_TRUST_MAX_CHAIN;
 
   /* Leaf checks: validity and -- when a purpose is required -- a matching
    * extendedKeyUsage (an absent EKU is rejected when a purpose is demanded). */
-  if (!r_trust_cert_time_valid (cur, now))
+  if (!r_trust_cert_time_valid (chain[0], now))
     return R_TRUST_EXPIRED;
   if (required_eku != R_X509_EXT_KEY_USAGE_NONE) {
-    RX509ExtKeyUsage eku = r_crypto_x509_cert_ext_key_usage (cur);
+    RX509ExtKeyUsage eku = r_crypto_x509_cert_ext_key_usage (chain[0]);
     if (!(eku & (required_eku | R_X509_EXT_KEY_USAGE_ANY)))
       return R_TRUST_BAD_USAGE;
   }
 
   na = r_ptr_array_size (store->anchors);
 
-  for (step = 0; step < count; step++) {
-    ruint j;
+  /* A CA can have certificates of several issuers, so one that is no good or leads nowhere
+   * doesn't rule out the others. Go through all that a path from the leaf leads to, the nearest
+   * first: each one is then reached with the fewest CAs below it. */
+  reached[n].cert = chain[0];
+  reached[n++].ncabelow = 0;
+  for (i = 0; i < n; i++) {
+    const RCryptoCert * cur = reached[i].cert;
+    RTrustResult res;
 
     /* A trust anchor that issued cur ends the path. */
     for (ai = 0; ai < na; ai++) {
       const RCryptoCert * a = r_ptr_array_get (store->anchors, ai);
-      if (r_trust_issued_by (cur, a)) {
-        RTrustResult res = r_trust_check_ca (a, now, ncabelow);
-        /* The anchor is trusted by inclusion, so a missing CA flag / keyUsage
-         * on it is not fatal -- only its validity and pathLen bound the path. */
-        if (res == R_TRUST_EXPIRED || res == R_TRUST_PATHLEN)
-          return res;
+
+      if (!r_trust_issued_by (cur, a))
+        continue;
+      /* The anchor is trusted by inclusion, so a missing CA flag / keyUsage
+       * on it is not fatal -- only its validity and pathLen bound the path. */
+      res = r_trust_check_ca (a, now, reached[i].ncabelow);
+      if (res != R_TRUST_EXPIRED && res != R_TRUST_PATHLEN)
         return R_TRUST_OK;
+      if (ret == R_TRUST_UNTRUSTED)
+        ret = res;
+    }
+
+    /* Otherwise an intermediate from the peer chain must have issued cur. */
+    for (j = 1; j < count; j++) {
+      if ((used & (1u << j)) != 0 || !r_trust_issued_by (cur, chain[j]))
+        continue;
+
+      used |= 1u << j;
+      if ((res = r_trust_check_ca (chain[j], now, reached[i].ncabelow)) == R_TRUST_OK) {
+        reached[n].cert = chain[j];
+        reached[n++].ncabelow = reached[i].ncabelow + 1;
+      } else if (ret == R_TRUST_UNTRUSTED) {
+        ret = res;
       }
     }
-
-    /* Otherwise an intermediate from the peer chain must issue cur. */
-    for (j = 1; j < count; j++) {
-      const RCryptoCert * c;
-      RTrustResult res;
-
-      if (used & (1u << j))
-        continue;
-      c = chain[j];
-      if (!r_trust_issued_by (cur, c))
-        continue;
-
-      if ((res = r_trust_check_ca (c, now, ncabelow)) != R_TRUST_OK)
-        return res;
-      used |= (1u << j);
-      ncabelow++;
-      cur = c;
-      break;
-    }
-    if (j == count)             /* no issuer found in chain or anchors */
-      return R_TRUST_UNTRUSTED;
   }
 
-  return R_TRUST_UNTRUSTED;      /* path longer than R_TRUST_MAX_CHAIN */
+  return ret;
 }
 
 static void
