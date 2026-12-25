@@ -310,6 +310,8 @@ R_API RClockTimeDiff r_http_client_sync_get_request_timeout (RHttpClientSync * c
 R_API void r_http_client_sync_set_trust_store (RHttpClientSync * client, RTrustStore * store);
 /** @brief @ref r_http_client_set_insecure on the underlying client. */
 R_API void r_http_client_sync_set_insecure (RHttpClientSync * client, rboolean insecure);
+/** @brief @ref r_http_client_get_insecure on the underlying client. */
+R_API rboolean r_http_client_sync_get_insecure (RHttpClientSync * client);
 /** @brief @ref r_http_client_set_min_rsa_bits on the underlying client. */
 R_API rboolean r_http_client_sync_set_min_rsa_bits (RHttpClientSync * client, ruint bits);
 /** @brief @ref r_http_client_get_min_rsa_bits on the underlying client. */

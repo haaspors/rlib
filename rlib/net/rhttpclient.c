@@ -1372,6 +1372,12 @@ r_http_client_sync_set_insecure (RHttpClientSync * sync, rboolean insecure)
 }
 
 rboolean
+r_http_client_sync_get_insecure (RHttpClientSync * sync)
+{
+  return sync != NULL ? r_http_client_get_insecure (sync->client) : FALSE;
+}
+
+rboolean
 r_http_client_sync_set_min_rsa_bits (RHttpClientSync * sync, ruint bits)
 {
   return sync != NULL ? r_http_client_set_min_rsa_bits (sync->client, bits) : FALSE;
