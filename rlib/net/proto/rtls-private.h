@@ -46,7 +46,7 @@ R_BEGIN_DECLS
 #define R_DTLS_RTX_INITIAL      (R_SECOND)        /* initial retransmit timeout */
 #define R_DTLS_RTX_MAX          (60 * R_SECOND)   /* backoff ceiling */
 #define R_DTLS_RTX_TRIES        8                 /* give up after this many */
-#define R_DTLS13_ACK_MAX          16                /* record numbers tracked per ACK */
+#define R_DTLS13_ACK_MAX          64                /* record numbers tracked for ACKs */
 
 /* One captured flight record. It goes out in the same epoch each time, but as a record
  * of its own (RFC 6347 4.2.2, RFC 9147 4.2.1, 5.2): the peer drops a number that it has
@@ -118,6 +118,23 @@ R_API_HIDDEN RBuffer * r_dtls_record_renumber (RBuffer * rec, ruint64 seq);
 /* The epoch of a record that was read with @cur, or with @prev from before that. */
 R_API_HIDDEN ruint64 r_dtls13_record_epoch (const RTLS13RecordKeys * cur,
     const RTLS13RecordKeys * prev, const RTLSParser * parser);
+
+/* What has come of the peer's flight. An ACK is for all of it, so that one that is lost
+ * makes no difference (RFC 9147 7.1). */
+typedef struct {
+  RDtls13RecordNumber nums[R_DTLS13_ACK_MAX];   /* in increasing order */
+  rboolean sent[R_DTLS13_ACK_MAX];              /* has been in an ACK */
+  ruint count;
+} RDtls13AckList;
+
+/* If there is no room for it, one that has been in an ACK makes way. */
+R_API_HIDDEN void r_dtls13_ack_list_add (RDtls13AckList * acks, ruint64 epoch, ruint64 seq);
+/* How many numbers an ACK can have, in a record of up to @recmax that isn't larger than one
+ * with a handshake fragment of @frag, if that is set. When that isn't all of them, those that
+ * have been in an ACK are left out. */
+R_API_HIDDEN rsize r_dtls13_ack_list_fit (RDtls13AckList * acks, rsize recmax, rsize frag);
+/* All of them have been in an ACK. */
+R_API_HIDDEN void r_dtls13_ack_list_sent (RDtls13AckList * acks);
 
 /* --- DTLS handshake reassembly (RFC 6347 4.2.3, RFC 9147 5.5) -----------------
  * Buffers fragmented / out-of-order handshake messages keyed by message_seq and

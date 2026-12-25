@@ -1644,6 +1644,60 @@ r_dtls13_record_epoch (const RTLS13RecordKeys * cur, const RTLS13RecordKeys * pr
   return parser->epoch == (cur->epoch & 0x03) ? cur->epoch : prev->epoch;
 }
 
+/* Take the lowest one that has been in an ACK off the list. */
+static rboolean
+r_dtls13_ack_list_drop (RDtls13AckList * acks)
+{
+  ruint i;
+
+  for (i = 0; i < acks->count && !acks->sent[i]; i++);
+  if (i == acks->count)
+    return FALSE;
+  for (acks->count--; i < acks->count; i++) {
+    acks->nums[i] = acks->nums[i + 1];
+    acks->sent[i] = acks->sent[i + 1];
+  }
+  return TRUE;
+}
+
+void
+r_dtls13_ack_list_add (RDtls13AckList * acks, ruint64 epoch, ruint64 seq)
+{
+  ruint i;
+
+  if (acks->count == R_DTLS13_ACK_MAX && !r_dtls13_ack_list_drop (acks))
+    return;
+  for (i = acks->count++; i > 0 && (acks->nums[i - 1].epoch > epoch ||
+        (acks->nums[i - 1].epoch == epoch && acks->nums[i - 1].seq > seq)); i--) {
+    acks->nums[i] = acks->nums[i - 1];
+    acks->sent[i] = acks->sent[i - 1];
+  }
+  acks->nums[i].epoch = epoch;
+  acks->nums[i].seq = seq;
+  acks->sent[i] = FALSE;
+}
+
+rsize
+r_dtls13_ack_list_fit (RDtls13AckList * acks, rsize recmax, rsize frag)
+{
+  rsize max;
+
+  if (frag > 0)
+    recmax = MIN (recmax, frag + R_DTLS_HS_HDR_SIZE);
+  max = recmax < sizeof (ruint16) + 2 * 16 ? 1 : (recmax - sizeof (ruint16)) / 16;
+  while (acks->count > max && r_dtls13_ack_list_drop (acks));
+  return max;
+}
+
+void
+r_dtls13_ack_list_sent (RDtls13AckList * acks)
+{
+  ruint i;
+
+  for (i = 0; i < acks->count; i++)
+    acks->sent[i] = TRUE;
+}
+
 static rboolean
 r_dtls13_flight_rec_is (const RDtlsFlightRec * fr, RTLSHandshakeType type)
 {

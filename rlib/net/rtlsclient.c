@@ -165,8 +165,7 @@ struct RTLSClient {
 
   /* DTLS flight retransmission (RFC 6347 4.2.4, RFC 9147 5.8) + ACKs (RFC 9147 7). */
   RDtlsRtx rtx;                         /* flight retransmission state */
-  RDtls13RecordNumber rx_acks[R_DTLS13_ACK_MAX]; /* received handshake records to ACK */
-  ruint rx_nacks;
+  RDtls13AckList rx_acks;               /* received handshake records to ACK */
 
   RTLS13Schedule sched13;               /* 1-RTT key schedule */
   RTLS13RecordKeys rk_write, rk_read;   /* installed 1.3 record keys */
@@ -3910,7 +3909,7 @@ r_tls_client_recv_certificate_request13 (RTLSClient * client, const RTLSParser *
             cvd, hlen)) == R_TLS_ERROR_OK)
       err = r_tls_client_send_hs13 (client, R_TLS_HANDSHAKE_TYPE_FINISHED, finbody, finlen);
   }
-  client->rx_nacks = 0;         /* this acknowledges the request (RFC 9147 7.1) */
+  client->rx_acks.count = 0;    /* this acknowledges the request (RFC 9147 7.1) */
 
 beach:
   r_msg_digest_free (client->hshash);
@@ -3969,16 +3968,19 @@ static void
 r_tls_client_send_ack13 (RTLSClient * client)
 {
   ruint8 body[sizeof (ruint16) + R_DTLS13_ACK_MAX * 16];
-  rsize bodylen = 0, i, n, max = (r_tls_client_record_max (client) - sizeof (ruint16)) / 16;
+  RDtls13AckList * acks = &client->rx_acks;
+  rsize bodylen = 0, i, n, max = r_dtls13_ack_list_fit (acks, r_tls_client_record_max (client), client->dtls13_hs_frag);
 
-  if (client->rx_nacks == 0)
-    return;
-  for (i = 0; i < client->rx_nacks; i += n) {
-    n = MIN (client->rx_nacks - i, max);
-    if (r_dtls13_write_ack (body, sizeof (body), &bodylen, client->rx_acks + i, n) == R_TLS_ERROR_OK)
+  for (i = 0; i < acks->count; i += n) {
+    n = MIN (acks->count - i, max);
+    if (r_dtls13_write_ack (body, sizeof (body), &bodylen, acks->nums + i, n) == R_TLS_ERROR_OK)
       r_tls_client_protect_record13 (client, R_TLS_CONTENT_TYPE_ACK, body, bodylen);
   }
-  client->rx_nacks = 0;
+  /* What comes after the handshake is no flight, and acknowledged once (RFC 9147 7). */
+  if (client->state < R_TLS_CLIENT_APPDATA)
+    r_dtls13_ack_list_sent (acks);
+  else
+    acks->count = 0;
 }
 
 /* Hand each handshake message that a TLS record ends to the state that takes it. */
@@ -4073,13 +4075,9 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
   /* Remember the record number for the ACK we may send once processing settles.
    * The epoch is the one it actually decrypted under -- the current read epoch,
    * or the superseded one if it arrived under the previous-epoch key. */
-  if (client->rk_read.cipher != NULL && client->rx_nacks < R_DTLS13_ACK_MAX) {
-    client->rx_acks[client->rx_nacks].epoch =
-        (parser->epoch == (client->rk_read.epoch & 0x03)) ?
-        client->rk_read.epoch : client->rk_read_prev.epoch;
-    client->rx_acks[client->rx_nacks].seq = parser->seqno;
-    client->rx_nacks++;
-  }
+  if (client->rk_read.cipher != NULL)
+    r_dtls13_ack_list_add (&client->rx_acks,
+        r_dtls13_record_epoch (&client->rk_read, &client->rk_read_prev, parser), parser->seqno);
 
   /* What comes after a ChangeCipherSpec has to come under the keys, so it isn't here yet. */
   while (client->state != R_TLS_CLIENT_CHANGE_CIPHER &&
@@ -4097,8 +4095,10 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
     r_tls_parser_clear (&msg);
     if (err < R_TLS_ERROR_OK)
       return err;
-    if (plain && client->rk_read.cipher != NULL)
+    if (plain && client->rk_read.cipher != NULL) {
       r_dtls_reassembler_reset (client->reasm);
+      r_dtls13_ack_list_add (&client->rx_acks, 0, parser->seqno);
+    }
   }
   if (err != R_TLS_ERROR_OK && err != R_TLS_ERROR_BUF_TOO_SMALL)
     return err;
@@ -4112,7 +4112,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
    * covered by the peer's own retransmit timer). Nor can it go out under the keys for
    * early data, as they are older than those of what it is for (RFC 9147 7). */
   if (!done && r_queue_size (&client->qsend) > queued)
-    client->rx_nacks = 0;
+    client->rx_acks.count = 0;
   else if (client->rk_write.epoch > 1 && (!progressed || done) && client->state != R_TLS_CLIENT_CLOSED)
     r_tls_client_send_ack13 (client);
   return R_TLS_ERROR_OK;
