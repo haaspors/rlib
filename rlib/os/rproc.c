@@ -91,9 +91,13 @@ r_proc_get_exe_path (void)
   uint32_t size = 0;
   _NSGetExecutablePath (NULL, &size);
   if (size > 0) {
-    rchar * tmp = r_alloca (size + 1);
-    if (_NSGetExecutablePath (tmp, &size) == 0)
-      ret = realpath (tmp, NULL);
+    rchar * tmp = r_alloca (size + 1), * path;
+    if (_NSGetExecutablePath (tmp, &size) == 0 &&
+        (path = realpath (tmp, NULL)) != NULL) {
+      ret = r_strdup (path);
+      /* realpath has it from malloc, whatever r_free belongs to. */
+      free (path);
+    }
   }
 #elif defined(R_OS_SOLARIS)
   ret = r_strdup (getexename ());
