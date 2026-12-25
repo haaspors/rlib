@@ -1,5 +1,6 @@
 #include "config.h"
 #include <rlib/rcrypto.h>
+#include "oomhook.h"
 
 #include "wycheproof_rsa_oaep.h"
 #include "wycheproof_rsa_pkcs1.h"
@@ -2320,6 +2321,200 @@ RTEST (rrsa, pss_chosen_parameters, RTEST_FAST)
         hash, sizeof (hash), sig, sizeof (sig)), ==, R_CRYPTO_INVAL);
 
   r_crypto_key_unref (key);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+/* A key has all of its values or there is no key. */
+RTEST_LOOP (rrsa, key_new_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  static const struct {
+    rboolean (*get) (const RCryptoKey * key, rmpint * value);
+    ruint value;
+  } getters[] = {
+    { r_rsa_pub_key_get_n, N }, { r_rsa_pub_key_get_e, E }, { r_rsa_priv_key_get_d, D },
+    { r_rsa_priv_key_get_p, P }, { r_rsa_priv_key_get_q, Q }, { r_rsa_priv_key_get_dp, DP },
+    { r_rsa_priv_key_get_dq, DQ }, { r_rsa_priv_key_get_qp, QP },
+  };
+  rmpint v[R_N_ELEMENTS (r_test_rsa_uneven)], got;
+  RCryptoKey * priv, * pub;
+  ruint n = 0, failed;
+  rboolean ret;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (r_test_rsa_uneven); i++)
+    r_mpint_init_str (&v[i], r_test_rsa_uneven[i], NULL, 16);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  do {
+    r_test_oom_arm (n);
+    priv = r_rsa_priv_key_new_full (0, &v[N], &v[E], &v[D],
+        &v[P], &v[Q], &v[DP], &v[DQ], &v[QP]);
+    pub = r_rsa_pub_key_new (&v[N], &v[E]);
+    failed = r_test_oom_disarm ();
+
+    if (failed == 0) {
+      r_assert_cmpptr (priv, !=, NULL);
+      r_assert_cmpptr (pub, !=, NULL);
+    }
+    for (i = 0; priv != NULL && i < R_N_ELEMENTS (getters); i++) {
+      r_mpint_init (&got);
+      r_assert (getters[i].get (priv, &got));
+      r_assert_cmpint (r_mpint_cmp (&got, &v[getters[i].value]), ==, 0);
+      r_mpint_clear (&got);
+
+      r_test_oom_arm (0);
+      r_mpint_init (&got);
+      ret = getters[i].get (priv, &got);
+      r_test_oom_disarm ();
+      r_assert (!ret || r_mpint_cmp (&got, &v[getters[i].value]) == 0);
+      r_mpint_clear (&got);
+    }
+    if (priv != NULL)
+      r_crypto_key_unref (priv);
+    if (pub != NULL)
+      r_crypto_key_unref (pub);
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  for (i = 0; i < R_N_ELEMENTS (r_test_rsa_uneven); i++)
+    r_mpint_clear (&v[i]);
+}
+RTEST_END;
+
+RTEST_LOOP (rrsa, decrypt_out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  rmpint v[R_N_ELEMENTS (r_test_rsa_uneven)];
+  ruint8 in[128] = { 0 }, raw[128], oaep[128], out[128];
+  RCryptoKey * key;
+  RPrng * prng;
+  RCryptoResult ret;
+  ruint n, failed;
+  rsize i, size;
+
+  for (i = 0; i < R_N_ELEMENTS (r_test_rsa_uneven); i++)
+    r_mpint_init_str (&v[i], r_test_rsa_uneven[i], NULL, 16);
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((key = r_rsa_priv_key_new_full (0, &v[N], &v[E], &v[D],
+          &v[P], &v[Q], &v[DP], &v[DQ], &v[QP])), !=, NULL);
+
+  r_memset (&in[1], 0x5a, sizeof (in) - 1);
+  size = sizeof (raw);
+  r_assert_cmpint (r_rsa_raw_encrypt (key, prng, in, sizeof (in), raw, &size), ==, R_CRYPTO_OK);
+  size = sizeof (oaep);
+  r_assert_cmpint (r_rsa_oaep_encrypt (key, prng, &in[1], 16, oaep, &size), ==, R_CRYPTO_OK);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  n = 0;
+  do {
+    size = sizeof (out);
+    r_test_oom_arm (n);
+    ret = r_rsa_raw_decrypt (key, raw, sizeof (raw), out, &size);
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    if (ret == R_CRYPTO_OK) {
+      r_assert_cmpuint (size, ==, sizeof (in));
+      r_assert_cmpmem (out, ==, in, size);
+    }
+    n += 1 + n / 16;
+  } while (failed > 0);
+
+  n = 0;
+  do {
+    size = sizeof (out);
+    r_test_oom_arm (n);
+    ret = r_rsa_oaep_decrypt (key, oaep, sizeof (oaep), out, &size);
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    if (ret == R_CRYPTO_OK) {
+      r_assert_cmpuint (size, ==, 16);
+      r_assert_cmpmem (out, ==, &in[1], size);
+    }
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_crypto_key_unref (key);
+  r_prng_unref (prng);
+  for (i = 0; i < R_N_ELEMENTS (r_test_rsa_uneven); i++)
+    r_mpint_clear (&v[i]);
+}
+RTEST_END;
+
+RTEST_LOOP (rrsa, sign_verify_out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  ruint8 hash[32], other[32], sig[128];
+  RCryptoKey * key;
+  RPrng * prng;
+  RCryptoResult ret;
+  ruint n, failed;
+  rsize size;
+
+  r_memset (hash, 0x5a, sizeof (hash));
+  r_memset (other, 0xa5, sizeof (other));
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  n = 0;
+  do {
+    size = sizeof (sig);
+    r_test_oom_arm (n);
+    ret = r_rsa_pkcs1v1_5_sign_hash (key, prng, hash, sizeof (hash), sig, &size);
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    if (ret == R_CRYPTO_OK)
+      r_assert_cmpint (r_rsa_pkcs1v1_5_verify_hash (key, hash, sizeof (hash), sig, size), ==, R_CRYPTO_OK);
+    n += 1 + n / 16;
+  } while (failed > 0);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n);
+    ret = r_rsa_pkcs1v1_5_verify_hash (key, other, sizeof (other), sig, size);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ret, !=, R_CRYPTO_OK);
+
+    r_test_oom_arm (n);
+    ret = r_rsa_pkcs1v1_5_verify_hash (key, hash, sizeof (hash), sig, size);
+    failed += r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_crypto_key_unref (key);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+static const ruint r_test_rsa_gen_allocs[] = { 0, 1, 2, 5, 10, 20, 50, 100 };
+
+/* Doesn't look for primes for ever. */
+RTEST_LOOP (rrsa, gen_out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_rsa_gen_allocs))
+{
+  RCryptoKey * key;
+  RPrng * prng;
+  ruint failed;
+
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_test_oom_install ();
+  r_test_oom_arm (r_test_rsa_gen_allocs[__i]);
+  key = r_rsa_priv_key_new_gen (1024, 0x10001, prng);
+  failed = r_test_oom_disarm ();
+  if (failed == 0)
+    r_assert_cmpptr (key, !=, NULL);
+  if (key != NULL)
+    r_crypto_key_unref (key);
+  r_test_oom_uninstall ();
   r_prng_unref (prng);
 }
 RTEST_END;

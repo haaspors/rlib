@@ -52,14 +52,17 @@ typedef struct {
 } RRsaBuiltin;
 
 /* q^-1 mod p as q^(p-2), in constant time. */
-static void
+static rboolean
 r_rsa_builtin_invert_q (RRsaBuiltin * pk)
 {
   RMpintFE_Big q_M, p_2;
   rmpint e;
 
   r_mpint_init_secure (&e);
-  r_mpint_sub_i32 (&e, pk->p, 2);
+  if (!r_mpint_sub_i32 (&e, pk->p, 2)) {
+    r_mpint_clear (&e);
+    return FALSE;
+  }
   r_mpint_fe_big_from_mpint (&p_2, &e, pk->ctx_p.n_digits);
   r_mpint_clear (&e);
 
@@ -70,6 +73,7 @@ r_rsa_builtin_invert_q (RRsaBuiltin * pk)
 
   r_memclear_secure (&q_M, sizeof (q_M));
   r_memclear_secure (&p_2, sizeof (p_2));
+  return TRUE;
 }
 
 /* Populate the per-modulus FE_Big context cache (ctx_n / r2_n, plus the
@@ -116,7 +120,8 @@ r_rsa_priv_key_precompute_cache (RRsaBuiltin * pk, const RRsaKeyParams * params)
       return FALSE;
 
     if (swap) {
-      r_rsa_builtin_invert_q (pk);
+      if (!r_rsa_builtin_invert_q (pk))
+        return FALSE;
     } else {
       RMpintFE_Big qInv_fe;
       r_mpint_fe_big_from_mpint (&qInv_fe, params->qp, pk->ctx_p.n_digits);
@@ -285,15 +290,18 @@ r_rsa_builtin_private_op (rconstpointer state, RPrng * prng,
    * gcd(r, n) = 1, compute c' = c * r^e mod n, run the private-key op
    * on c', then unblind via m = m' * r^-1 mod n. For random 2048-bit r
    * and n = p*q the gcd is essentially always 1, but we still iterate
-   * until invmod succeeds rather than silently failing. */
+   * until there is an inverse rather than silently failing. */
   do {
     if (!r_prng_fill (prng, rbuf, size)) {
       ok = FALSE;
       goto done;
     }
     r_mpint_set_binary (&r, rbuf, size);
-    r_mpint_mod (&r, &r, pk->n);
-  } while (r_mpint_iszero (&r) || !r_mpint_invmod (&r_inv, &r, pk->n) || r_mpint_iszero (&r_inv));
+    if (!r_mpint_mod (&r, &r, pk->n) || !r_mpint_invmod (&r_inv, &r, pk->n)) {
+      ok = FALSE;
+      goto done;
+    }
+  } while (r_mpint_iszero (&r_inv));
 
   ok = r_mpint_expmod (&r_e, &r, pk->e, pk->n)
     && r_mpint_mulmod (&c, &c, &r_e, pk->n)
@@ -330,7 +338,9 @@ r_rsa_builtin_check_em (const RRsaBuiltin * pk, const ruint8 * em, rsize size)
   rmpint x;
 
   r_mpint_init_binary (&x, em, size);
-  if (r_mpint_iszero (&x) || r_mpint_cmp (&x, pk->n) >= 0)
+  if (r_mpint_isoom (&x))
+    ret = R_CRYPTO_ERROR;
+  else if (r_mpint_iszero (&x) || r_mpint_cmp (&x, pk->n) >= 0)
     ret = R_CRYPTO_INVAL;
   r_mpint_clear (&x);
   return ret;
