@@ -48,6 +48,8 @@ struct RAsn1BinDecoder
   RAsn1BinDecoderOperation next, into, out;
 };
 
+/* Makes @tlv the one that the decoder is inside of. */
+R_API_HIDDEN RAsn1DecoderStatus r_asn1_bin_decoder_push (RAsn1BinDecoder * dec, const RAsn1BinTLV * tlv);
 
 R_API_HIDDEN RAsn1DecoderStatus r_asn1_ber_decoder_next (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv);
 R_API_HIDDEN RAsn1DecoderStatus r_asn1_ber_decoder_into (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv);

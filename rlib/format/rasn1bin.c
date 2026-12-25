@@ -255,11 +255,11 @@ r_asn1_bin_tlv_parse_integer_mpint (const RAsn1BinTLV * tlv, rmpint * value)
       r_mpint_init (&pow2);
       r_mpint_set_u32 (&pow2, 1);
       r_mpint_shl (&pow2, &pow2, (ruint32) (8 * tlv->len));
-      r_mpint_sub (value, &pow2, value);
-      value->sign = 1;
+      if (r_mpint_sub (value, &pow2, value))
+        value->sign = 1;
       r_mpint_clear (&pow2);
     }
-    return R_ASN1_DECODER_OK;
+    return !r_mpint_isoom (value) ? R_ASN1_DECODER_OK : R_ASN1_DECODER_OOM;
   } else {
     return R_ASN1_DECODER_WRONG_TYPE;
   }
@@ -408,7 +408,8 @@ r_asn1_bin_tlv_parse_oid_to_dot (const RAsn1BinTLV * tlv, rchar ** dot)
     return R_ASN1_DECODER_INVALID_ARG;
 
   if ((ret = r_asn1_bin_tlv_parse_oid (tlv, v, &len)) == R_ASN1_DECODER_OK) {
-    *dot = r_asn1_oid_to_dot (v, len);
+    if ((*dot = r_asn1_oid_to_dot (v, len)) == NULL)
+      ret = R_ASN1_DECODER_OOM;
   }
 
   return ret;
@@ -630,6 +631,7 @@ r_asn1_bin_tlv_parse_attribute_type_and_value (RAsn1BinDecoder * dec,
   const rchar * t, * sep = r_string_length (strbld) > 0 ? "," : "";
   rchar * dot = NULL, * hex = NULL;
   rboolean text = FALSE;
+  rsize added = 0;
 
   /* AttributeType */
   if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
@@ -652,14 +654,14 @@ r_asn1_bin_tlv_parse_attribute_type_and_value (RAsn1BinDecoder * dec,
   /* A type without a name, or a value that isn't text, in the form that RFC 4514 section
    * 2.4 has for them. Text mustn't look like that, so its first '#' is escaped. */
   if (t != NULL && text) {
-    r_string_prepend_printf (strbld, "%s=%s%.*s%s", t,
+    added = r_string_prepend_printf (strbld, "%s=%s%.*s%s", t,
         tlv->len > 0 && tlv->value[0] == '#' ? "\\" : "", (int)tlv->len, (const rchar *)tlv->value, sep);
   } else if ((t != NULL || dot != NULL) && (hex = r_str_mem_hex (tlv->start,
           RPOINTER_TO_SIZE (tlv->value - tlv->start) + tlv->len)) != NULL) {
-    r_string_prepend_printf (strbld, "%s=#%s%s", t != NULL ? t : dot, hex, sep);
-  } else {
-    ret = R_ASN1_DECODER_OOM;
+    added = r_string_prepend_printf (strbld, "%s=#%s%s", t != NULL ? t : dot, hex, sep);
   }
+  if (added == 0)
+    ret = R_ASN1_DECODER_OOM;
 
   r_free (hex);
   r_free (dot);
@@ -675,6 +677,7 @@ r_asn1_bin_tlv_parse_distinguished_name (RAsn1BinDecoder * dec,
   if (R_UNLIKELY (tlv == NULL || name == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
 
+  *name = NULL;
   if ((ret = r_asn1_bin_decoder_into (dec, tlv)) == R_ASN1_DECODER_EOC) {
     if ((*name = r_strdup ("")) == NULL)
       return R_ASN1_DECODER_OOM;
@@ -684,20 +687,20 @@ r_asn1_bin_tlv_parse_distinguished_name (RAsn1BinDecoder * dec,
 
     if (R_UNLIKELY (strbld == NULL)) {
       r_asn1_bin_decoder_out (dec, tlv);
-      *name = NULL;
       return R_ASN1_DECODER_OOM;
     }
 
     while (ret == R_ASN1_DECODER_OK && R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SET)) {
       /* Neither the SET nor the AttributeTypeAndValue may be empty. */
-      if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK) {
-        ret = R_ASN1_DECODER_PARSE_ERROR;
+      if ((ret = r_asn1_bin_decoder_into (dec, tlv)) != R_ASN1_DECODER_OK) {
+        if (ret != R_ASN1_DECODER_OOM)
+          ret = R_ASN1_DECODER_PARSE_ERROR;
         break;
       }
-      if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
+      if ((ret = r_asn1_bin_decoder_into (dec, tlv)) == R_ASN1_DECODER_OK) {
         ret = r_asn1_bin_tlv_parse_attribute_type_and_value (dec, tlv, strbld);
         r_asn1_bin_decoder_out (dec, tlv);
-      } else {
+      } else if (ret != R_ASN1_DECODER_OOM) {
         ret = R_ASN1_DECODER_PARSE_ERROR;
       }
       if (ret != R_ASN1_DECODER_OK) {
@@ -713,7 +716,6 @@ r_asn1_bin_tlv_parse_distinguished_name (RAsn1BinDecoder * dec,
       *name = r_string_free_keep (strbld);
     } else {
       r_string_free (strbld);
-      *name = NULL;
     }
   }
 
@@ -795,6 +797,23 @@ r_asn1_bin_decoder_new_file (RAsn1EncodingRules enc, const rchar * file)
   }
 
   return ret;
+}
+
+RAsn1DecoderStatus
+r_asn1_bin_decoder_push (RAsn1BinDecoder * dec, const RAsn1BinTLV * tlv)
+{
+  RAsn1BinTLV * up;
+  RSList * lst;
+
+  if (R_UNLIKELY ((up = r_memdup (tlv, sizeof (RAsn1BinTLV))) == NULL))
+    return R_ASN1_DECODER_OOM;
+  if (R_UNLIKELY ((lst = r_slist_prepend (dec->stack, up)) == dec->stack)) {
+    r_free (up);
+    return R_ASN1_DECODER_OOM;
+  }
+
+  dec->stack = lst;
+  return R_ASN1_DECODER_OK;
 }
 
 RAsn1DecoderStatus

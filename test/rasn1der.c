@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "oomhook.h"
 
 RTEST (rasn1der, into_out, RTEST_FAST)
 {
@@ -1153,5 +1154,184 @@ RTEST_LOOP (rasn1der, x500_distinguished_name_empty, RTEST_FAST, 0, R_N_ELEMENTS
     }
     r_asn1_bin_decoder_unref (dec);
   }
+}
+RTEST_END;
+
+/* A decoder that can't remember what it goes into stays where it is. */
+RTEST_LOOP (rasn1der, into_out_of_memory, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_asn1_rules) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  /* SEQUENCE { 5 }, 6 */
+  static const ruint8 data[] = { 0x30, 0x03, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06 };
+  RAsn1DecoderStatus ret;
+  ruint n = 0, failed;
+  rint32 v;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
+  do {
+    RAsn1BinDecoder * dec;
+    RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (r_test_asn1_rules[idx], data, sizeof (data))), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+
+    r_test_oom_arm (n++);
+    ret = r_asn1_bin_decoder_into (dec, &tlv);
+    failed = r_test_oom_disarm ();
+
+    if (failed > 0) {
+      r_assert_cmpint (ret, ==, R_ASN1_DECODER_OOM);
+      r_assert_cmpptr (tlv.start, ==, data);
+      r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    } else {
+      r_assert_cmpint (ret, ==, R_ASN1_DECODER_OK);
+    }
+    r_assert_cmpint (r_asn1_bin_tlv_parse_integer_i32 (&tlv, &v), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (v, ==, 5);
+    r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_tlv_parse_integer_i32 (&tlv, &v), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (v, ==, 6);
+    r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_INVALID_ARG);
+
+    r_asn1_bin_decoder_unref (dec);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+/* All of a name or none of it, never one without some of its attributes. */
+RTEST_LOOP (rasn1der, x500_distinguished_name_out_of_memory, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_asn1_rules) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  static const ruint8 cn[] = { 0x31, 0x13, 0x30, 0x11,
+    0x06, 0x03, 0x55, 0x04, 0x03, /* oid 2.5.4.3 */
+    /* "Example CA" */
+    0x13, 0x0a, 0x45, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x20, 0x43, 0x41 };
+  static const ruint8 unnamed[] = { 0x31, 0x09, 0x30, 0x07,
+    0x06, 0x02, 0x2a, 0x03,       /* oid 1.2.3 */
+    0x0c, 0x01, 0x61 };
+  ruint8 data[4 + 20 * sizeof (cn) + sizeof (unnamed)];
+  const rsize size = sizeof (data) - 4;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RAsn1DecoderStatus ret;
+  rchar * expected = NULL, * dn;
+  ruint i, n = 0, failed;
+
+  data[0] = 0x30;
+  data[1] = 0x82;
+  data[2] = (ruint8) (size >> 8);
+  data[3] = (ruint8) (size & 0xff);
+  for (i = 0; i < 20; i++)
+    r_memcpy (&data[4 + i * sizeof (cn)], cn, sizeof (cn));
+  r_memcpy (&data[4 + 20 * sizeof (cn)], unnamed, sizeof (unnamed));
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (r_test_asn1_rules[idx], data, sizeof (data))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_distinguished_name (dec, &tlv, &expected), ==, R_ASN1_DECODER_EOS);
+  r_assert (r_str_has_prefix (expected, "1.2.3=#0c0161,CN=Example CA,CN="));
+  r_asn1_bin_decoder_unref (dec);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
+  do {
+    r_memset (&tlv, 0, sizeof (tlv));
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (r_test_asn1_rules[idx], data, sizeof (data))), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+
+    dn = NULL;
+    r_test_oom_arm (n);
+    ret = r_asn1_bin_tlv_parse_distinguished_name (dec, &tlv, &dn);
+    failed = r_test_oom_disarm ();
+
+    if (failed == 0)
+      r_assert (R_ASN1_DECODER_STATUS_SUCCESS (ret));
+    if (R_ASN1_DECODER_STATUS_SUCCESS (ret)) {
+      r_assert_cmpstr (dn, ==, expected);
+      r_free (dn);
+    } else {
+      r_assert_cmpint (ret, ==, R_ASN1_DECODER_OOM);
+      r_assert_cmpptr (dn, ==, NULL);
+    }
+    r_asn1_bin_decoder_unref (dec);
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_free (expected);
+}
+RTEST_END;
+
+RTEST_LOOP (rasn1der, parse_integer_mpint_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  static const ruint8 first[] = { 0x7f, 0x80 };
+  ruint8 value[256];
+  RAsn1BinTLV tlv;
+  RAsn1DecoderStatus ret;
+  rmpint expected, v;
+  ruint i, n, failed;
+  ruint8 id = R_ASN1_ID_INTEGER;
+
+  tlv.start = &id;
+  tlv.len = sizeof (value);
+  tlv.value = value;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  for (i = 0; i < R_N_ELEMENTS (first); i++) {
+    r_memset (value, 0x5a, sizeof (value));
+    value[0] = first[i];
+    r_mpint_init (&expected);
+    r_assert_cmpint (r_asn1_bin_tlv_parse_integer_mpint (&tlv, &expected), ==, R_ASN1_DECODER_OK);
+
+    n = 0;
+    do {
+      r_test_oom_arm (n++);
+      r_mpint_init (&v);
+      ret = r_asn1_bin_tlv_parse_integer_mpint (&tlv, &v);
+      failed = r_test_oom_disarm ();
+
+      if (failed == 0)
+        r_assert_cmpint (ret, ==, R_ASN1_DECODER_OK);
+      if (ret == R_ASN1_DECODER_OK) {
+        r_assert_cmpint (r_mpint_cmp (&v, &expected), ==, 0);
+      } else {
+        r_assert_cmpint (ret, ==, R_ASN1_DECODER_OOM);
+        r_assert (r_mpint_isoom (&v));
+      }
+      r_mpint_clear (&v);
+    } while (failed > 0);
+    r_mpint_clear (&expected);
+  }
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+RTEST_LOOP (rasn1der, parse_oid_to_dot_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  static const ruint8 data[] = { 0x06, 0x02, 0x2a, 0x03 };
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RAsn1DecoderStatus ret;
+  rchar * dot = NULL;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, data, sizeof (data))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+
+  r_test_oom_arm (0);
+  ret = r_asn1_bin_tlv_parse_oid_to_dot (&tlv, &dot);
+  r_test_oom_disarm ();
+  r_assert_cmpint (ret, ==, R_ASN1_DECODER_OOM);
+  r_assert_cmpptr (dot, ==, NULL);
+
+  r_assert_cmpint (r_asn1_bin_tlv_parse_oid_to_dot (&tlv, &dot), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpstr (dot, ==, "1.2.3");
+  r_free (dot);
+  r_asn1_bin_decoder_unref (dec);
+  r_test_oom_uninstall ();
 }
 RTEST_END;
