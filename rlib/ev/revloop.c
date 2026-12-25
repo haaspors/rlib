@@ -1034,13 +1034,6 @@ r_ev_loop_add_callback (REvLoop * loop, rboolean pri,
 }
 
 void
-r_ev_loop_add_cb_after (REvLoop * loop, RFunc func,
-    rpointer data, RDestroyNotify datanotify, rpointer user, RDestroyNotify usernotify)
-{
-  r_cbqueue_push (&loop->acbs, func, data, datanotify, user, usernotify);
-}
-
-void
 r_ev_loop_add_link_after (REvLoop * loop, RCBList ** link, RFunc func,
     rpointer data, RDestroyNotify datanotify, rpointer user, RDestroyNotify usernotify)
 {
