@@ -179,10 +179,12 @@ R_API RJsonValue * r_json_value_new (RJsonType type);
  * @brief Add a key-value pair to an object.
  * @param obj   Object value.
  * @param key   String value used as the field name.
- * @param value Value associated with @p key (takes ownership).
+ * @param value Value associated with @p key.
+ *
+ * @p obj takes a reference of its own to @p key and @p value.
  */
 R_API RJsonResult r_json_object_add_field (RJsonValue * obj, RJsonValue * key, RJsonValue * value);
-/** @brief Append @p value to @p array (takes ownership). */
+/** @brief Append @p value to @p array, which takes a reference of its own to it. */
 R_API RJsonResult r_json_array_add_value (RJsonValue * array, RJsonValue * value);
 /** @} */
 

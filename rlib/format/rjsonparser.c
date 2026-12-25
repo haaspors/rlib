@@ -154,6 +154,11 @@ r_json_scan_ctx_to_object (const RJsonScanCtx * ctx, RJsonResult * res, rchar **
   if (res == NULL)
     res = &r;
 
+  if (R_UNLIKELY (ret == NULL)) {
+    *res = R_JSON_OOM;
+    return NULL;
+  }
+
   if ((*res = r_json_scan_ctx_parse_object_foreach_field (ctx,
           r_json_parser_object_field_cb, ret, endptr)) == R_JSON_OK)
     return ret;
@@ -197,6 +202,11 @@ r_json_scan_ctx_to_array (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** 
   if (res == NULL)
     res = &r;
 
+  if (R_UNLIKELY (ret == NULL)) {
+    *res = R_JSON_OOM;
+    return NULL;
+  }
+
   if ((*res = r_json_scan_ctx_parse_array_foreach_value (ctx,
           r_json_parser_value_cb, ret, endptr)) == R_JSON_OK)
     return ret;
@@ -208,16 +218,18 @@ r_json_scan_ctx_to_array (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** 
 static RJsonValue *
 r_json_scan_ctx_to_number (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
 {
+  RJsonValue * ret = NULL;
   rdouble number;
   RJsonResult r;
 
   if (res == NULL)
     res = &r;
 
-  if ((*res = r_json_scan_ctx_parse_number_double (ctx, &number, endptr)) == R_JSON_OK)
-    return (RJsonValue *)r_json_number_new_double (number);
+  if ((*res = r_json_scan_ctx_parse_number_double (ctx, &number, endptr)) == R_JSON_OK &&
+      (ret = r_json_number_new_double (number)) == NULL)
+    *res = R_JSON_OOM;
 
-  return NULL;
+  return ret;
 }
 
 static RJsonValue *
@@ -238,34 +250,40 @@ r_json_scan_ctx_to_string (const RJsonScanCtx * ctx, RJsonResult * res, rchar **
 static RJsonValue *
 r_json_scan_ctx_to_true (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
 {
+  RJsonValue * ret = r_json_true_new ();
+
   if (res != NULL)
-    *res = R_JSON_OK;
+    *res = ret != NULL ? R_JSON_OK : R_JSON_OOM;
   if (endptr)
     *endptr = (rchar *)ctx->data.str + 4;
 
-  return (RJsonValue *)r_json_true_new ();
+  return ret;
 }
 
 static RJsonValue *
 r_json_scan_ctx_to_false (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
 {
+  RJsonValue * ret = r_json_false_new ();
+
   if (res != NULL)
-    *res = R_JSON_OK;
+    *res = ret != NULL ? R_JSON_OK : R_JSON_OOM;
   if (endptr)
     *endptr = (rchar *)ctx->data.str + 5;
 
-  return (RJsonValue *)r_json_false_new ();
+  return ret;
 }
 
 static RJsonValue *
 r_json_scan_ctx_to_null (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
 {
+  RJsonValue * ret = r_json_null_new ();
+
   if (res != NULL)
-    *res = R_JSON_OK;
+    *res = ret != NULL ? R_JSON_OK : R_JSON_OOM;
   if (endptr)
     *endptr = (rchar *)ctx->data.str + 4;
 
-  return (RJsonValue *)r_json_null_new ();
+  return ret;
 }
 
 RJsonValue *
