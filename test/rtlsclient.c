@@ -11312,6 +11312,43 @@ RTEST_LOOP_F (rtlsclient, drop_in_timeout, RTEST_FAST, 0, R_N_ELEMENTS (r_test_d
 }
 RTEST_END;
 
+/* A peer that stops answering, and one that says that it has a fault. */
+RTEST_LOOP_F (rtlsclient, dtls_timed_out, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions) * R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_on_off))
+{
+  static const ruint8 alert[] = { R_TLS_CONTENT_TYPE_ALERT, 0xfe, 0xfd, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x02,
+    R_TLS_ALERT_LEVEL_FATAL, R_TLS_ALERT_TYPE_INTERNAL_ERROR };
+  rsize left = __i, i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_dtls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  rboolean silent = R_TEST_PICK (&left, r_test_on_off);
+  rboolean * error = server ? &fixture->srv_error : &fixture->cli_error;
+  RBuffer * buf;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  if (server)
+    r_test_tls_relay (fixture, TRUE);
+  r_assert (!r_tls_client_get_timed_out (fixture->client));
+  r_assert (!r_tls_server_get_timed_out (fixture->server));
+
+  if (silent) {
+    for (i = 0; i < 20 && !*error; i++)
+      r_test_tls_wait (fixture, 70 * R_SECOND);
+  } else {
+    r_assert_cmpptr ((buf = r_buffer_new_dup (alert, sizeof (alert))), !=, NULL);
+    if (server)
+      r_tls_server_incoming_data (fixture->server, buf);
+    else
+      r_tls_client_incoming_data (fixture->client, buf);
+    r_buffer_unref (buf);
+  }
+  r_assert (*error);
+  r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+  r_assert_cmpint (server ? r_tls_server_get_timed_out (fixture->server) :
+      r_tls_client_get_timed_out (fixture->client), ==, silent);
+}
+RTEST_END;
+
 /* A record has the low 16 bits of its number, so what the rest is depends on the last one
  * to arrive and not on how many did (RFC 9147 4.2.2). */
 RTEST_LOOP_F (rtlsclient, dtls13_many_lost_records, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
