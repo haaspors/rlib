@@ -21,6 +21,7 @@
 #include "rev-iocp-private.h"
 #include "../rlib-private.h"
 #include "rev-private.h"
+#include "../concurrency/rtaskqueue-private.h"
 
 #include <rlib/rassert.h>
 #include <rlib/concurrency/ratomic.h>
@@ -1143,6 +1144,16 @@ r_ev_loop_task_proxy (rpointer data, RTaskQueue * q, RTask * t)
   r_ev_loop_task_finish (ctx, t);
 }
 
+static void
+r_ev_loop_task_skipped (rpointer data, RTaskQueue * q, RTask * t)
+{
+  REvLoopTaskCtx * ctx = data;
+  (void) q;
+
+  ctx->done = NULL;
+  r_ev_loop_task_finish (ctx, t);
+}
+
 RTask *
 r_ev_loop_add_task_full (REvLoop * loop, ruint taskgroup,
     RTaskFunc task, REvFunc done, rpointer data, RDestroyNotify datanotify, ...)
@@ -1177,7 +1188,8 @@ r_ev_loop_add_task_full_v (REvLoop * loop, ruint taskgroup,
     ctx->data = data;
     ctx->datanotify = datanotify;
     if ((ctx->link = r_cblist_alloc (r_ev_loop_task_done, ctx, NULL)) != NULL &&
-        (ret = r_task_queue_add_full_v (loop->tq, taskgroup, r_ev_loop_task_proxy, ctx,
+        (ret = r_task_queue_add_with_skip_v (loop->tq, taskgroup,
+            r_ev_loop_task_proxy, r_ev_loop_task_skipped, ctx,
             (RDestroyNotify) r_ev_loop_task_ctx_free, args)) != NULL) {
       r_atomic_uint_fetch_add (&loop->tqitems, 1);
     } else {

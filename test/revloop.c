@@ -669,6 +669,79 @@ THREADS_RTEST (revloop, add_task_no_such_group, RTEST_FAST)
 RTEST_END;
 
 static void
+r_test_loop_wait_task (rpointer data, RTaskQueue * queue, RTask * task)
+{
+  rauint * go = data;
+  (void) queue;
+  (void) task;
+
+  while (r_atomic_uint_load (go) == 0)
+    r_thread_yield ();
+}
+
+typedef struct {
+  ruint done, notified;
+  RThread * notifier;
+} RTestLoopCancelled;
+
+static void
+r_test_loop_cancelled_task (rpointer data, RTaskQueue * queue, RTask * task)
+{
+  (void) data;
+  (void) queue;
+  (void) task;
+  r_assert_not_reached ();
+}
+
+static void
+r_test_loop_cancelled_done (rpointer data, REvLoop * loop)
+{
+  RTestLoopCancelled * c = data;
+  (void) loop;
+  c->done++;
+}
+
+static void
+r_test_loop_cancelled_notify (rpointer data)
+{
+  RTestLoopCancelled * c = data;
+  c->notified++;
+  c->notifier = r_thread_current ();
+}
+
+/* The loop doesn't wait for a task that will not run, whoever still holds it. */
+THREADS_RTEST (revloop, cancel_task, RTEST_FAST)
+{
+  REvLoop * loop;
+  RTaskQueue * tq;
+  RTask * first, * task;
+  RTestLoopCancelled c = { 0, 0, NULL };
+  rauint go;
+
+  r_atomic_uint_store (&go, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (NULL, tq)), !=, NULL);
+  r_assert_cmpptr ((first = r_task_queue_add (tq, r_test_loop_wait_task, (rpointer) &go, NULL)), !=, NULL);
+  r_assert_cmpptr ((task = r_ev_loop_add_task (loop, r_test_loop_cancelled_task,
+          r_test_loop_cancelled_done, &c, r_test_loop_cancelled_notify)), !=, NULL);
+  r_assert (r_task_cancel (task, FALSE));
+  r_atomic_uint_store (&go, 1);
+
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (c.done, ==, 0);
+  r_assert_cmpuint (c.notified, ==, 1);
+  r_assert_cmpptr (c.notifier, ==, r_thread_current ());
+  r_task_unref (task);
+  r_task_unref (first);
+  r_assert_cmpuint (c.notified, ==, 1);
+
+  r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  r_ev_loop_unref (loop);
+  r_task_queue_unref (tq);
+}
+RTEST_END;
+
+static void
 r_test_loop_use_up_memory_task (rpointer data, RTaskQueue * queue, RTask * task)
 {
   (void) data;
