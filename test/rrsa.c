@@ -1838,6 +1838,8 @@ RTEST (rrsa, tiny_modulus_and_oversized_signature, RTEST_FAST)
 
   /* Larger than any stack: refused before it sizes a buffer. */
   r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+  size = sizeof (out);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_encrypt (key, prng, buf, sizeof (buf), out, &size), ==, R_CRYPTO_BUFFER_TOO_SMALL);
   r_assert_cmpptr ((big = r_malloc0 (bigsize)), !=, NULL);
   r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg (key, "msg", 3, big, bigsize), ==, R_CRYPTO_VERIFY_FAILED);
   r_assert_cmpint (r_rsa_pkcs1v1_5_verify_hash (key, buf, 32, big, bigsize), ==, R_CRYPTO_VERIFY_FAILED);
