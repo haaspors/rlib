@@ -336,9 +336,10 @@ typedef struct {
   ruint64 replay_max;                 /**< @brief Highest accepted record seq (anti-replay). */
   ruint64 replay_bitmap;              /**< @brief Sliding-window bitmap; bit i = replay_max - i seen. */
   ruint64 failed;                     /**< @brief Records that failed to authenticate (DTLS 1.3). */
+  ruint64 missed;                     /**< @brief Those of them since the last that didn't, see @ref r_dtls_parser_unprotect13. */
 } RTLS13RecordKeys;
 /** @brief Static initialiser for an empty @ref RTLS13RecordKeys. */
-#define R_TLS13_RECORD_KEYS_INIT    { NULL, { 0, }, 0, 0, 0, { 0, }, 0, 0, 0, 0 }
+#define R_TLS13_RECORD_KEYS_INIT    { NULL, { 0, }, 0, 0, 0, { 0, }, 0, 0, 0, 0, 0 }
 
 /**
  * @brief Fold a handshake message into the 1.3 transcript (RFC 9147, 5.2).
@@ -651,6 +652,11 @@ R_API RTLSError r_dtls_write_protected_record13 (rpointer data, rsize size,
  * plaintext with @c parser->content set to the inner content type and
  * @c parser->seqno to the reconstructed record sequence number. The caller
  * advances @c keys->seq afterwards.
+ *
+ * The record has only the low bits of its sequence number, and it is taken for the one with
+ * them that is closest to @c keys->seq. If it isn't, as that many were lost before it, one that
+ * is further on is tried. Which one is up to @c keys->missed: the caller adds one for each
+ * record that isn't authentic, and sets it to 0 with the next that is.
  *
  * @param parser Parser positioned on a unified-header record.
  * @param keys   DTLS 1.3 read keys (@ref r_dtls13_traffic_keys);

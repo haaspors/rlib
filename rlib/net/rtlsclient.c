@@ -3916,6 +3916,7 @@ r_tls_client_renew_keys13 (RTLSClient * client, rsize n)
 static void
 r_tls_client_count_failure13 (RTLSClient * client, RTLS13RecordKeys * rk)
 {
+  rk->missed++;
   if (++rk->failed <= client->key_failures)
     return;
   if (rk == &client->rk_read) {
@@ -4379,6 +4380,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
         if (!r_dtls13_replay_check (rk, parser.seqno))
           continue;
         rk->seq = MAX (rk->seq, parser.seqno + 1);     /* RFC 9147 4.2.2 */
+        rk->missed = 0;
         heard = TRUE;
         if (rk->epoch >= R_DTLS13_EPOCH_APPLICATION &&
             (parser.content == R_TLS_CONTENT_TYPE_APPLICATION_DATA || parser.content == R_TLS_CONTENT_TYPE_HANDSHAKE))
