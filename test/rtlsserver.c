@@ -2310,6 +2310,8 @@ static rsize
 r_test_tls_build_client_hello (RPrng * prng, ruint8 * ch, rsize chcap,
     RTLSCipherSuite suite, const ruint8 * ticket, rsize ticketlen, ruint8 * crand)
 {
+  /* status_request for ocsp, and signed_certificate_timestamp */
+  static const ruint8 asks[] = { 0x00, 0x05, 0x00, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x00, 0x00 };
   ruint8 body[512];
   ruint8 * p = body;
   ruint8 * extlenp;
@@ -2332,6 +2334,7 @@ r_test_tls_build_client_hello (RPrng * prng, ruint8 * ch, rsize chcap,
   r_store_be16 (p, (ruint16) R_TLS_EXT_TYPE_SESSION_TICKET); p += 2;
   r_store_be16 (p, (ruint16) ticketlen); p += 2;
   if (ticketlen > 0) { r_memcpy (p, ticket, ticketlen); p += ticketlen; }
+  r_memcpy (p, asks, sizeof (asks)); p += sizeof (asks);
   r_store_be16 (extlenp, (ruint16) (p - (extlenp + 2)));
   bodylen = (rsize) (p - body);
 
@@ -2550,9 +2553,13 @@ r_test_tls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
     RTLSError e;
     rboolean seen_st = FALSE;
     for (e = r_tls_hello_msg_extension_first (&hello, &ext); e == R_TLS_ERROR_OK;
-        e = r_tls_hello_msg_extension_next (&hello, &ext))
+        e = r_tls_hello_msg_extension_next (&hello, &ext)) {
+      /* These go with a Certificate. */
+      r_assert_cmpuint (ext.type, !=, R_TLS_EXT_TYPE_STATUS_REQUEST);
+      r_assert_cmpuint (ext.type, !=, R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP);
       if (ext.type == R_TLS_EXT_TYPE_SESSION_TICKET)
         seen_st = TRUE;
+    }
     r_assert (seen_st);
   }
 
@@ -2674,6 +2681,7 @@ r_test_tls_client_resume_assert_full (RTLSServer * server, RPrng * prng,
  * handshake, with the negotiated parameters preserved. */
 RTEST_F (rtlsserver, tls_session_resume, RTEST_FAST)
 {
+  static const ruint8 staple[] = { 0x00, 0x03, 0x00, 0x01, 0x00 };
   RTLSServer * srv2;
   ruint8 ms[48], * ticket = NULL;
   rsize ticketlen = 0;
@@ -2693,6 +2701,8 @@ RTEST_F (rtlsserver, tls_session_resume, RTEST_FAST)
   r_assert_cmpptr ((srv2 = r_test_tls_server_new_cfg (fixture)), !=, NULL);
   r_assert_cmpint (r_tls_server_set_session_ticket_keys (srv2, fixture->ticket_keys),
       ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_ocsp_response (srv2, staple, sizeof (staple)), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_sct_list (srv2, staple, sizeof (staple)), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (srv2, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
 

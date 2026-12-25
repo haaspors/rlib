@@ -444,28 +444,29 @@ R_API RTLSError r_tls_server_set_alpn_protocols (RTLSServer * server,
 R_API RTLSError r_tls_server_set_record_size_limit (RTLSServer * server,
     ruint16 limit);
 /**
- * @brief Staple a DER-encoded OCSP response to the certificate (RFC 6066 /
+ * @brief Staple a DER-encoded OCSP response to the certificate (RFC 6066, 8 /
  * RFC 8446 4.4.2.1).
  *
- * When a TLS 1.3 client offers the @c status_request extension, the server
- * carries @p der (a complete @c OCSPResponse, @p len bytes, copied) as a
- * @c CertificateStatus in the leaf @c CertificateEntry extensions, saving the
- * client a separate OCSP round-trip. With none configured (the default), or when
- * the client did not ask, no status is stapled. Must be set before the handshake
- * starts; pass @c NULL / @p len 0 to clear. Applies to TLS 1.3 only.
+ * When a client offers the @c status_request extension, the server sends @p der
+ * (a complete @c OCSPResponse, @p len bytes, copied) as a @c CertificateStatus:
+ * in the extensions of the leaf @c CertificateEntry with TLS 1.3, and after the
+ * @c Certificate with TLS 1.2. That saves the client a separate OCSP round-trip.
+ * With none configured (the default), or when the client did not ask, no status
+ * is stapled. Must be set before the handshake starts; pass @c NULL / @p len 0
+ * to clear.
  */
 R_API RTLSError r_tls_server_set_ocsp_response (RTLSServer * server,
     const ruint8 * der, rsize len);
 /**
  * @brief Attach Signed Certificate Timestamps to the certificate (RFC 6962).
  *
- * When a TLS 1.3 client offers the @c signed_certificate_timestamp extension,
- * the server carries @p der -- a serialized @c SignedCertificateTimestampList,
- * @p len bytes, copied -- verbatim in the leaf @c CertificateEntry extensions,
- * evidencing certificate-transparency log inclusion. With none configured (the
- * default), or when the client did not ask, no SCTs are sent. Must be set before
- * the handshake starts; pass @c NULL / @p len 0 to clear. Applies to TLS 1.3
- * only.
+ * When a client offers the @c signed_certificate_timestamp extension, the server
+ * sends @p der -- a serialized @c SignedCertificateTimestampList, @p len bytes,
+ * copied -- verbatim, evidencing certificate-transparency log inclusion: in the
+ * extensions of the leaf @c CertificateEntry with TLS 1.3, and in those of the
+ * @c ServerHello with TLS 1.2. With none configured (the default), or when the
+ * client did not ask, no SCTs are sent. Must be set before the handshake starts;
+ * pass @c NULL / @p len 0 to clear.
  */
 R_API RTLSError r_tls_server_set_sct_list (RTLSServer * server,
     const ruint8 * der, rsize len);
