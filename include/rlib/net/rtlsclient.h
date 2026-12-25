@@ -251,10 +251,10 @@ R_API RTLSError r_tls_client_set_version_range (RTLSClient * client,
  *
  * A certificate with a shorter one is refused with a @c bad_certificate alert, before
  * @c verify_cert is called. The default is @ref R_TLS_MIN_RSA_BITS_DEFAULT, as RFC 9325,
- * section 4.5 requires. Certificates of the issuers aren't checked for this, and other
- * types of keys aren't affected. Nor is a session from @ref r_tls_client_set_session
- * that the server resumes, since it sends no certificate then: drop those from before
- * when raising this.
+ * section 4.5 requires. The keys of the issuers are up to @c verify_cert, see
+ * @ref r_trust_store_set_min_rsa_bits, and other types of keys aren't affected. Nor is a
+ * session from @ref r_tls_client_set_session that the server resumes, since it sends no
+ * certificate then: drop those from before when raising this.
  *
  * @warning Set less only for old devices that can't get a longer key, and only on the
  * sessions with them. Whoever breaks the key can pose as the server, and without ECDHE

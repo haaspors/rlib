@@ -49,10 +49,12 @@
  *   chain is path-built to an anchor and each intermediate hop validated with
  *   rlib's own engine: signatures, validity window, @c BasicConstraints
  *   (intermediates must be CAs within their @c pathLenConstraint), @c keyUsage
- *   (CAs need @c keyCertSign) and an optional leaf @c extendedKeyUsage. The
- *   matched anchor is trusted by inclusion (only its validity and pathLen bound
- *   the path). One good path is enough: if a CA has certificates of several
- *   issuers, all that are in the chain are tried.
+ *   (CAs need @c keyCertSign), the length of the issuers' RSA keys
+ *   (@ref r_trust_store_set_min_rsa_bits) and an optional leaf
+ *   @c extendedKeyUsage. The matched anchor is trusted by inclusion (only its
+ *   validity, pathLen and key length bound the path). One good path is enough:
+ *   if a CA has certificates of several issuers, all that are in the chain are
+ *   tried.
  * - @ref r_trust_store_new_pinned_spki — certificate pinning: trusted only when
  *   the leaf's SubjectPublicKeyInfo matches a registered SHA-256 pin.
  *
@@ -74,6 +76,7 @@ typedef enum {
   R_TRUST_BAD_USAGE,    /**< keyUsage / extendedKeyUsage forbids the certificate's role. */
   R_TRUST_PATHLEN,      /**< A CA's pathLenConstraint is exceeded. */
   R_TRUST_INVALID,      /**< Bad arguments or an unusable certificate. */
+  R_TRUST_WEAK_KEY,     /**< An issuer's RSA key is too short, see @ref r_trust_store_set_min_rsa_bits. */
 } RTrustResult;
 
 /** @brief Opaque, refcounted trust store. */
@@ -105,6 +108,30 @@ R_API rssize r_trust_store_add_pem (RTrustStore * store, const rchar * pem, rssi
  * @return The number of certificates added, or @c -1 if the file can't be read.
  */
 R_API rssize r_trust_store_add_pem_file (RTrustStore * store, const rchar * filename);
+
+/** @brief Shortest RSA key of an issuer unless set otherwise, as RFC 9325, section 4.5
+ *  has it for the peer's own. */
+#define R_TRUST_MIN_RSA_BITS_DEFAULT  2048
+/** @brief The lowest that it can be set to. Shorter keys have been factored in public. */
+#define R_TRUST_MIN_RSA_BITS_LOWEST   1024
+/**
+ * @brief Set how long the RSA keys of the issuers must be: whoever breaks one can issue
+ * certificates.
+ *
+ * A path with a shorter one, be it of an intermediate or of the anchor, gives
+ * @ref R_TRUST_WEAK_KEY. Other types of keys aren't affected. Neither is the peer's own
+ * key, which TLS judges (@ref r_tls_client_set_min_rsa_bits), also if its certificate is
+ * self-signed and the anchor.
+ *
+ * @param store The store, which has to be certs-backed (@ref r_trust_store_new_certs).
+ *              An operating system that verifies by itself has its own rules.
+ * @param bits  Bits in the modulus, at least @ref R_TRUST_MIN_RSA_BITS_LOWEST.
+ * @return @c FALSE if @p store is another kind of store, or @p bits is too low.
+ */
+R_API rboolean r_trust_store_set_min_rsa_bits (RTrustStore * store, ruint bits);
+/** @brief What @ref r_trust_store_set_min_rsa_bits set, or 0 if @p store is another
+ *  kind of store. */
+R_API ruint r_trust_store_get_min_rsa_bits (const RTrustStore * store);
 
 /**
  * @brief Create a trust store populated from the operating system's CA bundle.

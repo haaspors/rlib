@@ -68,6 +68,7 @@ r_trust_store_verify (RTrustStore * store, RCryptoCert * const * chain,
 typedef struct {
   RTrustStore base;
   RPtrArray * anchors;      /* RCryptoCert *, leaf-to-root path-built against */
+  ruint min_rsa_bits;       /* shortest RSA key of an issuer */
 } RTrustCerts;
 
 static rboolean
@@ -84,6 +85,38 @@ r_trust_issued_by (const RCryptoCert * cert, const RCryptoCert * issuer)
   return r_strcmp (r_crypto_x509_cert_subject (issuer),
           r_crypto_x509_cert_issuer (cert)) == 0 &&
       r_crypto_x509_cert_verify_signature (cert, issuer) == R_CRYPTO_OK;
+}
+
+/* TRUE if @issuer is @cert itself, which then issues nothing else in the path. */
+static rboolean
+r_trust_is_self (const RCryptoCert * cert, const RCryptoCert * issuer)
+{
+  ruint8 * a, * b;
+  rsize asize, bsize;
+  rboolean ret;
+
+  if (cert == issuer)
+    return TRUE;
+  a = r_crypto_cert_dup_data (cert, &asize);
+  b = r_crypto_cert_dup_data (issuer, &bsize);
+  ret = a != NULL && b != NULL && asize == bsize && r_memcmp (a, b, asize) == 0;
+  r_free (a);
+  r_free (b);
+  return ret;
+}
+
+static rboolean
+r_trust_has_weak_key (const RTrustCerts * store, const RCryptoCert * issuer)
+{
+  RCryptoKey * pk;
+  rboolean ret;
+
+  if ((pk = r_crypto_cert_get_public_key (issuer)) == NULL)
+    return TRUE;
+  ret = r_crypto_key_get_algo (pk) == R_CRYPTO_ALGO_RSA &&
+      r_crypto_key_get_bitsize (pk) < store->min_rsa_bits;
+  r_crypto_key_unref (pk);
+  return ret;
 }
 
 /* Checks a certificate that sits above the leaf as a CA in the path: validity,
@@ -150,9 +183,13 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
       if (!r_trust_issued_by (cur, a))
         continue;
       /* The anchor is trusted by inclusion, so a missing CA flag / keyUsage
-       * on it is not fatal -- only its validity and pathLen bound the path. */
-      res = r_trust_check_ca (a, now, reached[i].ncabelow);
-      if (res != R_TRUST_EXPIRED && res != R_TRUST_PATHLEN)
+       * on it is not fatal -- only the length of its key, its validity and
+       * pathLen bound the path. */
+      if (r_trust_has_weak_key (store, a) && !r_trust_is_self (cur, a))
+        res = R_TRUST_WEAK_KEY;
+      else
+        res = r_trust_check_ca (a, now, reached[i].ncabelow);
+      if (res != R_TRUST_WEAK_KEY && res != R_TRUST_EXPIRED && res != R_TRUST_PATHLEN)
         return R_TRUST_OK;
       if (ret == R_TRUST_UNTRUSTED)
         ret = res;
@@ -164,7 +201,11 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
         continue;
 
       used |= 1u << j;
-      if ((res = r_trust_check_ca (chain[j], now, reached[i].ncabelow)) == R_TRUST_OK) {
+      if (r_trust_has_weak_key (store, chain[j]))
+        res = R_TRUST_WEAK_KEY;
+      else
+        res = r_trust_check_ca (chain[j], now, reached[i].ncabelow);
+      if (res == R_TRUST_OK) {
         reached[n].cert = chain[j];
         reached[n++].ncabelow = reached[i].ncabelow + 1;
       } else if (ret == R_TRUST_UNTRUSTED) {
@@ -193,6 +234,7 @@ r_trust_store_new_certs (void)
     return NULL;
   r_ref_init (store, r_trust_certs_free);
   store->base.verify = r_trust_certs_verify;
+  store->min_rsa_bits = R_TRUST_MIN_RSA_BITS_DEFAULT;
   if ((store->anchors = r_ptr_array_new ()) == NULL) {
     r_free (store);
     return NULL;
@@ -257,6 +299,27 @@ r_trust_store_add_pem_file (RTrustStore * base, const rchar * filename)
   added = r_trust_store_add_pem (base, (const rchar *) data, (rssize) size);
   r_free (data);
   return added;
+}
+
+rboolean
+r_trust_store_set_min_rsa_bits (RTrustStore * store, ruint bits)
+{
+  if (R_UNLIKELY (store == NULL || store->verify != r_trust_certs_verify))
+    return FALSE;
+  if (R_UNLIKELY (bits < R_TRUST_MIN_RSA_BITS_LOWEST))
+    return FALSE;
+
+  ((RTrustCerts *) store)->min_rsa_bits = bits;
+  return TRUE;
+}
+
+ruint
+r_trust_store_get_min_rsa_bits (const RTrustStore * store)
+{
+  if (R_UNLIKELY (store == NULL || store->verify != r_trust_certs_verify))
+    return 0;
+
+  return ((const RTrustCerts *) store)->min_rsa_bits;
 }
 
 /* --- system trust: load the OS CA bundle / directory --------------------- */
