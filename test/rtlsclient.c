@@ -7015,6 +7015,147 @@ RTEST_LOOP_F (rtlsclient, dtls13_partial_ack_retransmits_remainder, RTEST_FAST, 
 }
 RTEST_END;
 
+/* How many milliseconds there are between records. */
+static const ruint r_test_dtls13_paces[] = { 100, 200, 240 };
+
+/* Leave one record out of the flight that an end is to get, where a negative @lost counts from
+ * the last. */
+static void
+r_test_dtls_relay_without (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server, rssize lost)
+{
+  RQueue * q = server ? &fixture->cli_out : &fixture->srv_out;
+  RBuffer * buf;
+  rssize i = lost < 0 ? -(rssize) r_queue_size (q) : 0;
+
+  for (; (buf = r_queue_pop (q)) != NULL; i++) {
+    if (i != lost)
+      r_test_tls_deliver_buffer (fixture, server, buf);
+    r_buffer_unref (buf);
+  }
+}
+
+static const rssize r_test_dtls13_client_gaps[] = { 0, 1 };
+
+/* The server tells of a gap in the client's Certificate, CertificateVerify and Finished in
+ * the same way. */
+RTEST_LOOP_F (rtlsclient, dtls13_server_acks_gap, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls13_client_gaps))
+{
+  r_test_dtls_start_handshake (fixture, 2);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 3);
+  r_test_dtls_relay_without (fixture, TRUE, r_test_dtls13_client_gaps[__i]);
+  r_assert (!fixture->srv_hs_done);
+
+  r_test_tls_relay (fixture, FALSE);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* If a flight stops before its end nothing shows a gap, so what has come is acknowledged
+ * after a while. That is sooner than the other end would send all of it again. */
+RTEST_LOOP_F (rtlsclient, dtls13_stopped_flight_is_acked, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  RQueue * in = server ? &fixture->cli_out : &fixture->srv_out;
+
+  r_test_dtls_start_handshake (fixture, 2);
+  r_test_tls_relay (fixture, TRUE);
+  if (server)
+    r_test_tls_relay (fixture, FALSE);
+  r_test_dtls_relay_without (fixture, server, -1);
+
+  r_test_tls_wait (fixture, 249 * R_MSECOND);
+  r_assert (r_queue_is_empty (out));
+  r_test_tls_wait (fixture, R_MSECOND);
+  r_assert_cmpuint (r_queue_size (out), ==, 1);
+  r_assert (r_queue_is_empty (in));
+  r_test_tls_relay (fixture, !server);
+  r_assert (r_queue_is_empty (in));
+  r_test_tls_wait (fixture, 250 * R_MSECOND);
+  r_assert_cmpuint (r_queue_size (in), ==, 1);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* What takes longer to arrive than the timeout is not sent again, as the ACKs tell that it
+ * goes on arriving. */
+RTEST_LOOP_F (rtlsclient, dtls13_slow_flight, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_dtls13_paces))
+{
+  rsize left = __i;
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  rboolean * done = server ? &fixture->srv_hs_done : &fixture->cli_hs_done;
+  RQueue * in = server ? &fixture->cli_out : &fixture->srv_out;
+  RQueue flight = R_QUEUE_INIT;
+  RBuffer * buf;
+
+  r_assert_cmpint (r_tls_client_set_dtls_handshake_fragment (fixture->client, 100), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_dtls_handshake_fragment (fixture->server, 100), ==, R_TLS_ERROR_OK);
+  r_test_dtls_start_handshake (fixture, 2);
+  r_test_tls_relay (fixture, TRUE);
+  if (server)
+    r_test_tls_relay (fixture, FALSE);
+  while ((buf = r_queue_pop (in)) != NULL)
+    r_queue_push (&flight, buf);
+  r_assert_cmpuint (r_queue_size (&flight), >, 10);
+
+  while ((buf = r_queue_pop (&flight)) != NULL) {
+    r_assert (!*done);
+    r_test_tls_wait (fixture, r_test_dtls13_paces[left] * R_MSECOND);
+    r_test_tls_deliver_buffer (fixture, server, buf);
+    r_buffer_unref (buf);
+    if (!*done)
+      r_test_tls_relay (fixture, !server);
+    r_assert (r_queue_is_empty (in));
+  }
+  r_assert (*done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* A fragment that is the next one of its message shows no gap, so there is no ACK for it, but
+ * only every now and then while they go on arriving. */
+RTEST_LOOP_F (rtlsclient, dtls13_no_ack_for_next_fragment, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  rboolean server = r_test_tls_ends[__i];
+  rboolean * done = server ? &fixture->srv_hs_done : &fixture->cli_hs_done;
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  RQueue flight = R_QUEUE_INIT;
+  RBuffer * buf;
+  rsize i = 0;
+
+  r_assert_cmpint (r_tls_client_set_dtls_handshake_fragment (fixture->client, 100), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_dtls_handshake_fragment (fixture->server, 100), ==, R_TLS_ERROR_OK);
+  r_test_dtls_start_handshake (fixture, 2);
+  r_test_tls_relay (fixture, TRUE);
+  if (server)
+    r_test_tls_relay (fixture, FALSE);
+  while ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)) != NULL)
+    r_queue_push (&flight, buf);
+  r_assert_cmpuint (r_queue_size (&flight), >, 10);
+
+  while ((buf = r_queue_pop (&flight)) != NULL) {
+    r_assert (!*done);
+    r_assert (r_queue_is_empty (out));
+    r_test_tls_deliver_buffer (fixture, server, buf);
+    r_buffer_unref (buf);
+    if (!r_queue_is_empty (&flight)) {
+      r_assert (r_queue_is_empty (out));
+      r_test_tls_wait (fixture, 90 * R_MSECOND);
+      r_assert_cmpuint (r_queue_size (out), ==, ++i % 3 == 0 ? 1 : 0);
+      r_queue_clear (out, r_buffer_unref);
+    }
+  }
+  r_assert (*done);
+}
+RTEST_END;
+
 /* RFC 9147 4.2.1: a record for the next epoch can arrive before its keys are
  * installed. Deliver the client's epoch-3 application data ahead of the epoch-2
  * Finished that installs the server's read key: the server must buffer it and
@@ -7463,6 +7604,7 @@ RTEST_F (rtlsclient, dtls13_early_data_no_ack, RTEST_FAST)
   r_buffer_unref (buf);
   r_assert (!r_queue_is_empty (&fixture->srv_out));
   r_test_tls_relay (fixture, FALSE);
+  r_test_tls_wait (fixture, 250 * R_MSECOND);
   r_assert (r_queue_is_empty (&fixture->cli_out));
 
   r_test_tls_wait (fixture, 2 * R_SECOND);
