@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "../rlib-private.h"
+#include "../rclock-private.h"
 #include "../ev/rev-private.h"
 #include "proto/rhttp-private.h"
 #include <rlib/net/rhttpserver.h>
@@ -96,7 +97,10 @@ typedef enum {
   R_HTTP_CLIENT_CTX_CLOSING,    /* nothing that still comes is for a handler */
 } RHttpClientCtxState;
 
-typedef struct {
+typedef struct RHttpClientCtx RHttpClientCtx;
+typedef void (*RHttpClientCtxFunc) (RHttpClientCtx * ctx);
+
+struct RHttpClientCtx {
   RRef ref;
   RHttpServer * server;
   REvTCP * evtcp;
@@ -112,7 +116,8 @@ typedef struct {
   RHttpChunkDecoder chunks;
   RBuffer * inbuf;
   ruint unsent;         /* buffers on their way to the socket */
-  RClockEntry * timer;  /* set while waiting for the client */
+  RClockEntry * timer;  /* there from the start, for a client to be let go without memory too */
+  RHttpClientCtxFunc timeout; /* what @timer is set for, or NULL */
   rboolean begun;       /* there is a part of a request; as of when @timer was set */
   RClockTimeDiff interval;  /* between two looks at how much of a response it has taken */
   ruint64 taken;        /* as of the last one ... */
@@ -122,7 +127,7 @@ typedef struct {
   rboolean expect;      /* the client waits for a word before it sends the body */
   rboolean keepalive;
   rboolean http_1_1;    /* or else the client expects a close */
-} RHttpClientCtx;
+};
 
 #define R_LOG_CAT_DEFAULT &httpsrvcat
 R_LOG_CATEGORY_DEFINE_STATIC (httpsrvcat, "httpserver", "RLib HTTP server",
@@ -144,16 +149,35 @@ static void r_http_client_ctx_error (rpointer data, REvTCP * evtcp, RSocketStatu
 static void
 r_http_client_ctx_stop_timer (RHttpClientCtx * ctx)
 {
-  if (ctx->timer != NULL) {
+  if (ctx->timeout != NULL)
     r_ev_loop_cancel_timer (ctx->server->loop, ctx->timer);
-    ctx->timer = NULL;
-  }
+  ctx->timeout = NULL;
+}
+
+static void
+r_http_client_ctx_start_timer (RHttpClientCtx * ctx, RClockTimeDiff delay, RHttpClientCtxFunc timeout)
+{
+  r_http_client_ctx_stop_timer (ctx);
+  ctx->timeout = timeout;
+  r_ev_loop_add_entry_later (ctx->server->loop, ctx->timer, delay);
+}
+
+static void
+r_http_client_ctx_timer_cb (rpointer data, rpointer user)
+{
+  RHttpClientCtx * ctx = data;
+  RHttpClientCtxFunc timeout = ctx->timeout;
+  (void) user;
+
+  ctx->timeout = NULL;
+  timeout (ctx);
 }
 
 static void
 r_http_client_ctx_free (RHttpClientCtx * ctx)
 {
   r_http_client_ctx_stop_timer (ctx);
+  r_clock_entry_unref (ctx->timer);
   if (ctx->inbuf != NULL)
     r_buffer_unref (ctx->inbuf);
   r_http_chunk_decoder_clear (&ctx->chunks);
@@ -177,6 +201,10 @@ r_http_client_ctx_new (RHttpServer * server, REvTCP * evtcp)
   if (R_UNLIKELY (evtcp == NULL)) return NULL;
 
   if ((ret = r_mem_new0 (RHttpClientCtx)) != NULL) {
+    if (R_UNLIKELY ((ret->timer = r_clock_entry_new (r_http_client_ctx_timer_cb, ret, NULL)) == NULL)) {
+      r_free (ret);
+      return NULL;
+    }
     r_ref_init (ret, r_http_client_ctx_free);
 
     ret->server = r_http_server_ref (server);
@@ -197,25 +225,13 @@ r_http_client_ctx_closed (rpointer data, REvIO * evio)
   r_ptr_array_remove_first_fast (ctx->server->clients, ctx);
 }
 
-static void r_http_client_ctx_check_sending (rpointer data, REvLoop * loop);
-
-static void
-r_http_client_ctx_check_later (RHttpClientCtx * ctx)
-{
-  r_ev_loop_add_callback_later (ctx->server->loop, &ctx->timer, ctx->interval,
-      r_http_client_ctx_check_sending, ctx, NULL);
-}
-
 /* A client may take as long as it likes for a response, but has to go on with it. The
  * reset tells it that this isn't the end of the response. */
 static void
-r_http_client_ctx_check_sending (rpointer data, REvLoop * loop)
+r_http_client_ctx_check_sending (RHttpClientCtx * ctx)
 {
-  RHttpClientCtx * ctx = data;
   ruint64 taken = r_ev_tcp_get_taken (ctx->evtcp);
-  (void) loop;
 
-  ctx->timer = NULL;
   if (taken != ctx->taken) {
     ctx->taken = taken;
     ctx->checks = 0;
@@ -227,7 +243,7 @@ r_http_client_ctx_check_sending (rpointer data, REvLoop * loop)
     r_ev_tcp_abort (ctx->evtcp, r_http_client_ctx_closed, r_ref_ref (ctx), r_ref_unref);
     return;
   }
-  r_http_client_ctx_check_later (ctx);
+  r_http_client_ctx_start_timer (ctx, ctx->interval, r_http_client_ctx_check_sending);
 }
 
 /* Something is on its way to the client. */
@@ -239,7 +255,7 @@ r_http_client_ctx_sending (RHttpClientCtx * ctx)
     ctx->interval = MAX (ctx->server->send_timeout / R_HTTP_SERVER_SEND_CHECKS, 1);
     ctx->taken = r_ev_tcp_get_taken (ctx->evtcp);
     ctx->checks = 0;
-    r_http_client_ctx_check_later (ctx);
+    r_http_client_ctx_start_timer (ctx, ctx->interval, r_http_client_ctx_check_sending);
   }
 }
 
@@ -273,7 +289,7 @@ r_http_client_ctx_error (rpointer data, REvTCP * evtcp, RSocketStatus error)
 }
 
 static void r_http_client_ctx_next (RHttpClientCtx * ctx);
-static void r_http_client_ctx_timeout (rpointer data, REvLoop * loop);
+static void r_http_client_ctx_timeout (RHttpClientCtx * ctx);
 static rboolean r_http_client_ctx_recv_start (RHttpClientCtx * ctx);
 
 static void
@@ -288,10 +304,8 @@ r_http_client_ctx_sent (rpointer data, RBuffer * buf, REvTCP * evtcp)
     r_http_client_ctx_stop_timer (ctx);
     r_http_client_ctx_next (ctx);
   } else if (ctx->state == R_HTTP_CLIENT_CTX_LINGERING) {
-    r_http_client_ctx_stop_timer (ctx);
     r_socket_shutdown (r_ev_tcp_get_socket (evtcp), FALSE, TRUE);
-    r_ev_loop_add_callback_later (ctx->server->loop, &ctx->timer, R_HTTP_SERVER_LINGER_TIMEOUT,
-        r_http_client_ctx_timeout, ctx, NULL);
+    r_http_client_ctx_start_timer (ctx, R_HTTP_SERVER_LINGER_TIMEOUT, r_http_client_ctx_timeout);
   }
 }
 
@@ -466,12 +480,8 @@ r_http_client_ctx_refuse (RHttpClientCtx * ctx, RHttpStatus status)
 }
 
 static void
-r_http_client_ctx_timeout (rpointer data, REvLoop * loop)
+r_http_client_ctx_timeout (RHttpClientCtx * ctx)
 {
-  RHttpClientCtx * ctx = data;
-  (void) loop;
-
-  ctx->timer = NULL;
   if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING && ctx->begun)
     r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_REQUEST_TIMEOUT);
   else
@@ -486,14 +496,13 @@ r_http_client_ctx_wait (RHttpClientCtx * ctx)
   rboolean begun = ctx->req != NULL || ctx->inbuf != NULL;
   RClockTimeDiff timeout = begun ? ctx->server->request_timeout : ctx->server->idle_timeout;
 
-  if (ctx->timer != NULL && ctx->begun == begun)
+  if (ctx->timeout != NULL && ctx->begun == begun)
     return;
 
   r_http_client_ctx_stop_timer (ctx);
   ctx->begun = begun;
   if (timeout > 0)
-    r_ev_loop_add_callback_later (ctx->server->loop, &ctx->timer, timeout,
-        r_http_client_ctx_timeout, ctx, NULL);
+    r_http_client_ctx_start_timer (ctx, timeout, r_http_client_ctx_timeout);
 }
 
 /* Hand the request to its handler. */
