@@ -811,6 +811,24 @@ FILES_RTEST (rbitset, set_from_human_readable_file, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+FILES_RTEST (rbitset, set_from_human_readable_file_invalid, RTEST_FAST | RTEST_SYSTEM)
+{
+  /* Out of range, a range that is, and one that ends ahead of its start. */
+  static const rchar * const specs[] = { "80", "4-80", "10-4" };
+  RBitset * a;
+  rchar * tmpfile;
+  rsize i;
+
+  r_assert (r_bitset_init_stack (a, 76));
+  for (i = 0; i < R_N_ELEMENTS (specs); i++) {
+    r_assert_cmpptr ((tmpfile = r_fs_path_new_tmpname_full (NULL, "rbitset", NULL)), !=, NULL);
+    r_assert (r_file_write_all (tmpfile, specs[i], r_strlen (specs[i])));
+    r_assert (!r_bitset_set_from_human_readable_file (a, tmpfile, NULL));
+    r_free (tmpfile);
+  }
+}
+RTEST_END;
+
 RTEST (rbitset, to_human_readable, RTEST_FAST)
 {
   RBitset * a;
