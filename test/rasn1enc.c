@@ -224,6 +224,42 @@ RTEST (rasn1enc_der, utc_time_with_seconds, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct { ruint64 time; const rchar * str; } r_test_asn1enc_utc_times[] = {
+  { 0, "700101000000Z" },
+  { 1224083021, "081015150341Z" },
+  { 1735689600, "250101000000Z" },
+  { RUINT64_CONSTANT (2524607999), "491231235959Z" },
+  { RUINT64_CONSTANT (2524608000), NULL },
+  /* The year 67560, which is 2024 in 16 bits */
+  { RUINT64_CONSTANT (2069820481680), NULL },
+  { RUINT64_MAX, NULL },
+};
+
+RTEST_LOOP (rasn1enc_der, utc_time, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1enc_utc_times))
+{
+  const rchar * str = r_test_asn1enc_utc_times[__i].str;
+  RAsn1BinEncoder * enc;
+  ruint8 * out;
+  rsize size = 0;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_add_utc_time (enc, r_test_asn1enc_utc_times[__i].time), ==,
+      str != NULL ? R_ASN1_ENCODER_OK : R_ASN1_ENCODER_INVALID_ARG);
+  out = r_asn1_bin_encoder_get_data (enc, &size);
+  if (str != NULL) {
+    r_assert_cmpuint (size, ==, 2 + r_strlen (str));
+    r_assert_cmphex (out[0], ==, R_ASN1_ID_UTC_TIME);
+    r_assert_cmpuint (out[1], ==, r_strlen (str));
+    r_assert_cmpmem (out + 2, ==, str, r_strlen (str));
+  } else {
+    r_assert_cmpuint (size, ==, 0);
+  }
+
+  r_free (out);
+  r_asn1_bin_encoder_unref (enc);
+}
+RTEST_END;
+
 RTEST (rasn1enc_der, integer_roundtrip_u32, RTEST_FAST)
 {
   /* Roundtrip various unsigned 32-bit values through encoder/decoder. */

@@ -387,7 +387,11 @@ R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_integer_mpint (RAsn1BinEncoder *
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_oid_rawsz (RAsn1BinEncoder * enc, const rchar * rawsz);
 /** @brief Append a @c BIT @c STRING of whole octets, @p size of them at @p bits. */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_bit_string_raw (RAsn1BinEncoder * enc, const ruint8 * bits, rsize size);
-/** @brief Append a @c UTCTime from a Unix timestamp. */
+/**
+ * @brief Append a @c UTCTime from a Unix timestamp.
+ *
+ * @return @c R_ASN1_ENCODER_INVALID_ARG from the year 2050, which a @c UTCTime can't hold.
+ */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_utc_time (RAsn1BinEncoder * enc, ruint64 time);
 /** @brief Append an @c IA5String; pass @c -1 for @p size to use @c strlen. */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_ia5_string (RAsn1BinEncoder * enc, const rchar * dn, rssize size);
