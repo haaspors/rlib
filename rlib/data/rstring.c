@@ -264,7 +264,7 @@ r_string_insert_len (RString * str, rsize pos, const rchar * cstr, rsize len)
     return 0;
 
   if (R_UNLIKELY (pos >= str->len))
-    return r_string_append (str, cstr);
+    return r_string_append_len (str, cstr, len);
 
   if (R_UNLIKELY (!r_string_ensure_additional_size (str, len)))
     return 0;
@@ -291,7 +291,7 @@ r_string_overwrite_len (RString * str, rsize pos, const rchar * cstr, rsize len)
     return 0;
 
   if (R_UNLIKELY (pos >= str->len))
-    return r_string_append (str, cstr);
+    return r_string_append_len (str, cstr, len);
 
   if (pos + len > str->len) {
     if (R_UNLIKELY (!r_string_ensure_additional_size (str, pos + len - str->len)))
