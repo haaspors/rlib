@@ -58,7 +58,39 @@ RTEST (rstring, reset, RTEST_FAST)
   r_assert_cmpint (r_string_cmp_cstr (str, "test"), !=, 0);
   r_assert_cmpint (r_string_reset (str, "test"), ==, 4);
   r_assert_cmpint (r_string_cmp_cstr (str, "test"), ==, 0);
+  r_assert_cmpuint (r_string_length (str), ==, 4);
+  r_assert_cmpuint (r_string_append (str, "ing"), ==, 3);
+  r_assert_cmpint (r_string_cmp_cstr (str, "testing"), ==, 0);
 
+  r_assert_cmpuint (r_string_reset (str, ""), ==, 0);
+  r_assert_cmpuint (r_string_length (str), ==, 0);
+  r_assert_cmpint (r_string_cmp_cstr (str, ""), ==, 0);
+
+  r_assert_cmpuint (r_string_reset (str, "test"), ==, 4);
+  r_assert_cmpuint (r_string_reset (str, NULL), ==, 0);
+  r_assert_cmpuint (r_string_length (str), ==, 0);
+  r_assert_cmpint (r_string_cmp_cstr (str, ""), ==, 0);
+
+  r_string_free (str);
+}
+RTEST_END;
+
+RTEST (rstring, reset_to_alloc_size, RTEST_FAST)
+{
+  RString * str = r_string_new (NULL);
+  rsize size = r_string_alloc_size (str);
+  rchar * cstr;
+
+  r_assert_cmpptr ((cstr = r_malloc (size + 1)), !=, NULL);
+  r_memset (cstr, 'a', size);
+  cstr[size] = 0;
+
+  r_assert_cmpuint (r_string_reset (str, cstr), ==, size);
+  r_assert_cmpuint (r_string_alloc_size (str), >, size);
+  r_assert_cmpuint (r_string_length (str), ==, size);
+  r_assert_cmpint (r_string_cmp_cstr (str, cstr), ==, 0);
+
+  r_free (cstr);
   r_string_free (str);
 }
 RTEST_END;

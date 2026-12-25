@@ -125,13 +125,14 @@ r_string_reset (RString * str, const rchar * cstr)
 {
   rsize ret;
 
-  if (R_UNLIKELY (cstr == NULL))
-    return 0;
+  if (cstr == NULL)
+    cstr = "";
   ret = r_strlen (cstr);
-  if (R_UNLIKELY (!r_string_ensure_size (str, ret)))
+  if (R_UNLIKELY (!r_string_ensure_size (str, ret + 1)))
     return 0;
 
   r_memcpy (str->cstr, cstr, ret + 1);
+  str->len = ret;
 
   return ret;
 }
