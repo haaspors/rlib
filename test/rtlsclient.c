@@ -2821,6 +2821,7 @@ typedef struct {
   rsize certtailsize;
   ruint8 sidlen;              /* octets of zero for the session id of its hello */
   ruint8 comp;                /* and the compression that it chooses */
+  ruint16 selected;           /* and the version, if that isn't its own */
 } RTestTls13Peer;
 
 static void
@@ -2974,7 +2975,7 @@ r_test_tls13_peer_send_hello (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_store_be16 (body + size, (ruint16) (6 + extsize));
   r_store_be16 (body + size + 2, R_TLS_EXT_TYPE_SUPPORTED_VERSIONS);
   r_store_be16 (body + size + 4, 2);
-  r_store_be16 (body + size + 6, (ruint16) peer->version);
+  r_store_be16 (body + size + 6, peer->selected != 0 ? peer->selected : (ruint16) peer->version);
   if (extsize > 0)
     r_memcpy (body + size + 8, ext, extsize);
   r_test_tls13_peer_send (fixture, peer, R_TLS_HANDSHAKE_TYPE_SERVER_HELLO, body, size + 8 + extsize);
@@ -10856,9 +10857,9 @@ RTEST_END;
 
 #define R_TEST_TLS_EXT_UNKNOWN      0xfafa
 
-/* Give an extension of a ClientHello another type, which takes it away. */
+/* Give an extension of a hello another type, which takes it away. */
 static void
-r_test_tls_client_hello_rename_ext (RBuffer * ch, ruint16 from, ruint16 to)
+r_test_tls_hello_rename_ext (RBuffer * ch, ruint16 from, ruint16 to)
 {
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
   RTLSParser parser = R_TLS_PARSER_INIT;
@@ -10925,13 +10926,13 @@ RTEST_LOOP_F (rtlsclient, tls13_client_hello_missing_extension, RTEST_FAST, 0, R
     r_assert (!fixture->srv_error && !fixture->cli_error);
     r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
   }
-  r_test_tls_client_hello_rename_ext (ch, missing[0], R_TEST_TLS_EXT_UNKNOWN);
+  r_test_tls_hello_rename_ext (ch, missing[0], R_TEST_TLS_EXT_UNKNOWN);
   if (missing[1] != missing[0])
-    r_test_tls_client_hello_rename_ext (ch, missing[1], R_TEST_TLS_EXT_UNKNOWN);
+    r_test_tls_hello_rename_ext (ch, missing[1], R_TEST_TLS_EXT_UNKNOWN);
   if (psk != R_TEST_TLS13_NO_PSK)
-    r_test_tls_client_hello_rename_ext (ch, R_TLS_EXT_TYPE_PSK_KEY_EXCHANGE_MODES, R_TLS_EXT_TYPE_PRE_SHARED_KEY);
+    r_test_tls_hello_rename_ext (ch, R_TLS_EXT_TYPE_PSK_KEY_EXCHANGE_MODES, R_TLS_EXT_TYPE_PRE_SHARED_KEY);
   if (psk == R_TEST_TLS13_PSK)
-    r_test_tls_client_hello_rename_ext (ch, R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP, R_TLS_EXT_TYPE_PSK_KEY_EXCHANGE_MODES);
+    r_test_tls_hello_rename_ext (ch, R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP, R_TLS_EXT_TYPE_PSK_KEY_EXCHANGE_MODES);
   r_tls_server_incoming_data (fixture->server, ch);
   r_buffer_unref (ch);
 
@@ -10963,7 +10964,7 @@ RTEST_LOOP_F (rtlsclient, tls13_retry_missing_extension, RTEST_FAST, 0, R_N_ELEM
   r_tls_client_incoming_data (fixture->client, hrr);
   r_buffer_unref (hrr);
   r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
-  r_test_tls_client_hello_rename_ext (ch, r_test_tls13_missing_retry_exts[left], R_TEST_TLS_EXT_UNKNOWN);
+  r_test_tls_hello_rename_ext (ch, r_test_tls13_missing_retry_exts[left], R_TEST_TLS_EXT_UNKNOWN);
   r_tls_server_incoming_data (fixture->server, ch);
   r_buffer_unref (ch);
 
@@ -11439,6 +11440,114 @@ RTEST_LOOP_F (rtlsclient, tls12_server_hello_compression, RTEST_FAST, 0, R_N_ELE
   *p = 1;
   r_assert (r_buffer_unmap (sh, &info));
   r_test_tls_client_refuses (fixture, sh, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+}
+RTEST_END;
+
+/* A client that only has 1.3 comes to a server that only has 1.2. Its ClientHello says 1.2,
+ * but that isn't an offer when there is a supported_versions (RFC 8446 4.2.1). */
+RTEST_F (rtlsclient, tls_server_version_not_offered, RTEST_FAST)
+{
+  r_assert_cmpint (r_tls_client_set_version_range (fixture->client, R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_3),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server, R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_2),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls_server_refuses (fixture, r_test_tls_client_hello (fixture, R_TLS_VERSION_TLS_1_3),
+      R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
+}
+RTEST_END;
+
+/* The list of versions is shorter or longer than the extension. */
+RTEST_LOOP_F (rtlsclient, tls13_server_malformed_versions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_on_off))
+{
+  static const ruint8 type[] = { 0x00, 0x2b, 0x00 };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  RBuffer * ch = r_test_tls_client_hello (fixture, version);
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint8 * p;
+
+  r_assert (r_buffer_map (ch, &info, R_MEM_MAP_WRITE));
+  r_assert_cmpptr ((p = r_mem_scan_data (info.data, info.size, type, sizeof (type))), !=, NULL);
+  r_assert_cmpuint (p[4], ==, p[3] - 1);
+  p[4] = r_test_on_off[left] ? p[4] + 2 : p[4] - 2;
+  r_assert (r_buffer_unmap (ch, &info));
+  r_test_tls_server_refuses (fixture, ch, R_TLS_ALERT_TYPE_DECODE_ERROR);
+}
+RTEST_END;
+
+static const ruint16 r_test_tls13_bad_selected[] = { 0x0303, 0x0305, 0xfefd, 0xfefb };
+
+/* A server that has a supported_versions can only have chosen 1.3 with it. */
+RTEST_LOOP_F (rtlsclient, tls13_client_version_not_offered, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_on_off) * R_N_ELEMENTS (r_test_tls13_bad_selected))
+{
+  static const ruint8 random[R_TLS_HELLO_RANDOM_BYTES] = { 0x17 };
+  static const ruint8 cookie[] = { 0x00, 0x2c, 0x00, 0x03, 0x00, 0x01, 0xaa };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean retry = R_TEST_PICK (&left, r_test_on_off);
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, version);
+
+  peer.selected = r_test_tls13_bad_selected[left];
+  if (retry)
+    r_test_tls13_peer_send_hrr (fixture, &peer, ch, cookie, sizeof (cookie));
+  else
+    r_test_tls13_peer_send_hello (fixture, &peer, random, NULL, 0);
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* After a HelloRetryRequest the ServerHello has to be for 1.3 too (RFC 8446 4.1.4), and
+ * that has to say so as well. */
+RTEST_LOOP_F (rtlsclient, tls13_client_retry_without_version, RTEST_FAST, 0, R_N_ELEMENTS (r_test_on_off))
+{
+  rboolean retry = r_test_on_off[__i];
+  RBuffer * buf = r_test_tls13_hrr_drive (fixture);
+
+  if (!retry) {
+    r_tls_client_incoming_data (fixture->client, buf);
+    r_buffer_unref (buf);
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+    r_tls_server_incoming_data (fixture->server, buf);
+    r_buffer_unref (buf);
+    r_assert (!fixture->cli_error && !fixture->srv_error);
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  }
+  r_test_tls_hello_rename_ext (buf, R_TLS_EXT_TYPE_SUPPORTED_VERSIONS, R_TEST_TLS_EXT_UNKNOWN);
+  r_test_tls_client_refuses (fixture, buf, retry ? R_TLS_ALERT_TYPE_MISSING_EXTENSION : R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+}
+RTEST_END;
+
+/* A client that has sent early data can't go back to 1.2 (RFC 8446 D.3). */
+RTEST_LOOP_F (rtlsclient, tls13_early_data_version, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions))
+{
+  static const ruint8 early[] = { '0', 'r', 't', 't' };
+  RTLSVersion version = r_test_tls13_versions[__i];
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  fixture->early_data_size = 0x4000;
+  session = r_test_tls13_session (fixture, version, keys);
+  r_assert_cmpint (r_tls_client_set_session (fixture->client, session), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (early, sizeof (early))), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_early_data (fixture->client, buf), ==, R_TLS_ERROR_OK);
+  r_buffer_unref (buf);
+
+  buf = r_test_tls_client_hello (fixture, version);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), >, 0);
+  r_tls_server_incoming_data (fixture->server, buf);
+  r_buffer_unref (buf);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  r_test_tls_hello_rename_ext (buf, R_TLS_EXT_TYPE_SUPPORTED_VERSIONS, R_TEST_TLS_EXT_UNKNOWN);
+  r_test_tls_client_refuses (fixture, buf, R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
+
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
 }
 RTEST_END;
 
