@@ -2,6 +2,8 @@
 #include <rlib/ros.h>
 
 #ifdef RLIB_HAVE_THREADS
+#include "oomhook.h"
+
 RTEST_FIXTURE_STRUCT (rthreadpool)
 {
   RCond startcond;
@@ -119,6 +121,56 @@ RTEST_F (rthreadpool, specific_user_data, RTEST_FAST)
 
   r_assert_cmpuint (magic, ==, 42);
   r_thread_pool_unref (pool);
+}
+RTEST_END;
+
+static rpointer
+r_test_thread_pool_slow_count (rpointer common, rpointer spec)
+{
+  (void) spec;
+  r_thread_usleep (20 * 1000);
+  r_atomic_uint_fetch_add ((rauint *) common, 1);
+  return NULL;
+}
+
+/* Each thread that was started is joined, even when there is no memory left. */
+RTEST (rthreadpool, out_of_memory, RTEST_FAST)
+{
+  RThreadPool * pool;
+  RBitset * cpuset;
+  rauint done;
+  ruint n = 0, failed, started = 0;
+
+  r_test_oom_install ();
+  r_atomic_uint_store (&done, 0);
+  do {
+    r_test_oom_arm (n++);
+    pool = r_thread_pool_new (NULL, r_test_thread_pool_slow_count, (rpointer) &done);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (pool == NULL, ==, failed > 0);
+  } while (failed > 0);
+
+  r_assert (r_bitset_init_stack (cpuset, r_sys_cpu_max_count ()));
+  r_assert (r_sys_cpuset_allowed (cpuset));
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    if (r_thread_pool_start_thread (pool, NULL, NULL, NULL))
+      started++;
+    if (r_thread_pool_start_thread_on_cpuset (pool, cpuset, NULL))
+      started++;
+    failed = r_test_oom_disarm ();
+  } while (failed > 0);
+  r_assert_cmpuint (started, >, 0);
+  r_assert_cmpuint (started, <, 2 * n);
+
+  r_test_oom_arm (0);
+  r_thread_pool_join (pool);
+  r_test_oom_disarm ();
+  r_assert_cmpuint (r_atomic_uint_load (&done), ==, started);
+  r_assert_cmpuint (r_thread_pool_running_threads (pool), ==, 0);
+  r_thread_pool_unref (pool);
+  r_test_oom_uninstall ();
 }
 RTEST_END;
 

@@ -39,7 +39,7 @@ struct RThreadPool
   RMutex mutex;
   RCond cond;
   RThread * waiting_for_thread;
-  RSList * active, * done;
+  RSList * threads;   /* all that were started, the last one first; only added to */
 };
 
 static void
@@ -48,9 +48,9 @@ r_thread_pool_free (RThreadPool * pool)
   if (R_LIKELY (pool != NULL)) {
     r_mutex_lock (&pool->mutex);
     r_assert_cmpptr (pool->waiting_for_thread, ==, NULL);
-    r_assert_cmpptr (pool->active, ==, NULL);
-    r_slist_destroy_full (pool->done, r_thread_unref);
-    pool->done = NULL;
+    r_assert_cmpuint (r_atomic_uint_load (&pool->running), ==, 0);
+    r_slist_destroy_full (pool->threads, r_thread_unref);
+    pool->threads = NULL;
     r_mutex_unlock (&pool->mutex);
     r_mutex_clear (&pool->mutex);
     r_cond_clear (&pool->cond);
@@ -75,14 +75,15 @@ r_thread_pool_new (const rchar * prefix, RThreadPoolFunc func, rpointer data)
     }
 
     r_ref_init (ret, r_thread_pool_free);
-    ret->prefix = r_strdup (prefix != NULL ? prefix : "rthreadpool");
+    if (R_UNLIKELY ((ret->prefix = r_strdup (prefix != NULL ? prefix : "rthreadpool")) == NULL)) {
+      r_thread_pool_unref (ret);
+      return NULL;
+    }
     ret->func = func;
     ret->data = data;
 
     r_atomic_uint_store (&ret->counter, 0);
     r_atomic_uint_store (&ret->running, 0);
-    ret->waiting_for_thread = NULL;
-    ret->active = ret->done = NULL;
   }
 
   return ret;
@@ -97,7 +98,6 @@ r_thread_pool_proxy (rpointer data)
 
   r_mutex_lock (&pool->mutex);
   r_assert_cmpptr (pool->waiting_for_thread, ==, t);
-  pool->active = r_slist_prepend (pool->active, t);
   pool->waiting_for_thread = NULL;
   r_cond_signal (&pool->cond);
   r_atomic_uint_fetch_add (&pool->running, 1);
@@ -107,8 +107,6 @@ r_thread_pool_proxy (rpointer data)
 
   r_mutex_lock (&pool->mutex);
   r_atomic_uint_fetch_sub (&pool->running, 1);
-  pool->active = r_slist_remove (pool->active, t);
-  pool->done = r_slist_prepend (pool->done, t);
   r_mutex_unlock (&pool->mutex);
 
   return ret;
@@ -119,10 +117,15 @@ r_thread_pool_start_thread_internal (RThreadPool * pool,
     const rchar * fullname, const RBitset * affinity, rpointer data)
 {
   RThread * ret;
+  RSList * link;
   rpointer p[] = { pool, data };
 
   if (affinity != NULL)
     r_assert_cmpuint (r_bitset_popcount (affinity), >, 0);
+
+  /* Beforehand, as there is no way back once the thread runs. */
+  if (R_UNLIKELY ((link = r_slist_alloc0 ()) == NULL))
+    return NULL;
 
   r_mutex_lock (&pool->mutex);
   r_assert_cmpptr (pool->waiting_for_thread, ==, NULL);
@@ -130,10 +133,15 @@ r_thread_pool_start_thread_internal (RThreadPool * pool,
     if (affinity != NULL)
       r_thread_set_affinity (ret, affinity);
 
+    link->data = ret;
+    link->next = pool->threads;
+    pool->threads = link;
     pool->waiting_for_thread = ret;
     do {
       r_cond_wait (&pool->cond, &pool->mutex);
     } while (pool->waiting_for_thread != NULL);
+  } else {
+    r_slist_free1 (link);
   }
   r_mutex_unlock (&pool->mutex);
   return ret;
@@ -207,7 +215,7 @@ r_thread_pool_start_thread_on_cpuset (RThreadPool * pool,
 
   r_atomic_uint_fetch_add (&pool->counter, 1);
   setstr = r_bitset_to_human_readable (cpuset);
-  fullname = r_strprintf ("%s-set-%s", pool->prefix, setstr);
+  fullname = setstr != NULL ? r_strprintf ("%s-set-%s", pool->prefix, setstr) : NULL;
   r_free (setstr);
   t = r_thread_pool_start_thread_internal (pool, fullname, cpuset, data);
   r_free (fullname);
@@ -247,19 +255,15 @@ r_thread_pool_start_thread_on_each_cpu (RThreadPool * pool,
 void
 r_thread_pool_join (RThreadPool * pool)
 {
-  RSList * copy = NULL, * it;
+  RSList * it;
 
+  /* Those started from here on come in front, so what follows stays as it is. */
   r_mutex_lock (&pool->mutex);
-  /* Take a fresh ref per thread on the copy so the destroy_full path
-   * can use r_thread_join_unref -- pool->active / pool->done retain
-   * their own refs which r_thread_pool_free unrefs later. */
-  for (it = pool->active; it != NULL; it = it->next)
-    copy = r_slist_prepend (copy, r_thread_ref (it->data));
-  for (it = pool->done; it != NULL; it = it->next)
-    copy = r_slist_prepend (copy, r_thread_ref (it->data));
+  it = pool->threads;
   r_mutex_unlock (&pool->mutex);
 
-  r_slist_destroy_full (copy, r_thread_join_unref);
+  for (; it != NULL; it = it->next)
+    r_thread_join (it->data);
 }
 
 ruint
