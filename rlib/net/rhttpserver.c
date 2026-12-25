@@ -589,11 +589,14 @@ r_http_client_ctx_parse_chunks (RHttpClientCtx * ctx)
     return FALSE;
   }
 
-  /* For the handler the body has a length like any other (RFC 9112 7.1.3). */
+  /* For the handler the body has a length like any other (RFC 9112 7.1.3). A field that is
+   * still there couldn't be removed for lack of memory. */
   r_sprintf (len, "%"RSIZE_FMT, r_buffer_get_size (body));
   r_http_request_remove_header (ctx->req, "Transfer-Encoding", -1);
   r_http_request_remove_header (ctx->req, "Trailer", -1);
-  if (!r_http_request_set_header (ctx->req, "Content-Length", -1, len, -1)) {
+  if (r_http_request_has_header (ctx->req, "Transfer-Encoding", -1) ||
+      r_http_request_has_header (ctx->req, "Trailer", -1) ||
+      !r_http_request_set_header (ctx->req, "Content-Length", -1, len, -1)) {
     r_buffer_unref (body);
     r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_INTERNAL_SERVER_ERROR);
     return FALSE;

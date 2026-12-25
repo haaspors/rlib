@@ -75,6 +75,7 @@
  * | 408    | Not complete within @ref r_http_server_set_request_timeout |
  * | 413    | Body larger than @ref r_http_server_set_max_body_size |
  * | 431    | Header fields of more than 64 KiB |
+ * | 500    | One that there is no memory for |
  * | 501    | A @c Transfer-Encoding with more than @c chunked |
  * | 505    | Of another major version than HTTP/1 |
  *
