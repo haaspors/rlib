@@ -50,15 +50,16 @@
  *   rlib's own engine: signatures, which mustn't use MD5 or SHA-1 (RFC 8446,
  *   section 4.4.2.4), validity window, @c BasicConstraints
  *   (intermediates must be CAs within their @c pathLenConstraint), @c keyUsage
- *   (CAs need @c keyCertSign), the length of the issuers' RSA keys
- *   (@ref r_trust_store_set_min_rsa_bits) and an optional leaf
- *   @c extendedKeyUsage. A certificate with a critical extension that isn't
- *   processed is refused (RFC 5280, section 4.2), and that includes a
- *   @c PolicyConstraints that asks for explicit policies; one that isn't critical
- *   has no effect. The matched anchor is trusted by inclusion (only its validity,
- *   critical extensions, pathLen and key length bound the path). One good path is
- *   enough: if a CA has certificates of several issuers, all that are in the chain
- *   are tried.
+ *   (CAs need @c keyCertSign), @c NameConstraints (RFC 5280, section 4.2.1.10),
+ *   the length of the issuers' RSA keys (@ref r_trust_store_set_min_rsa_bits)
+ *   and an optional leaf @c extendedKeyUsage. A certificate with a critical
+ *   extension that isn't processed is refused (RFC 5280, section 4.2), and that
+ *   includes a @c PolicyConstraints that asks for explicit policies; one that isn't
+ *   critical has no effect. The matched anchor is trusted by inclusion (only its
+ *   validity, critical extensions, pathLen, name constraints and key length bound
+ *   the path). One good path is enough: if a CA has certificates of several issuers,
+ *   all that are in the chain are tried. Certificates after the 16th of a chain are
+ *   ignored.
  * - @ref r_trust_store_new_pinned_spki — certificate pinning: trusted only when
  *   the leaf's SubjectPublicKeyInfo matches a registered SHA-256 pin.
  *
@@ -83,6 +84,9 @@ typedef enum {
   R_TRUST_WEAK_KEY,     /**< An issuer's RSA key is too short, see @ref r_trust_store_set_min_rsa_bits. */
   R_TRUST_WEAK_SIGNATURE, /**< A signature in the path is made with MD5 or SHA-1. */
   R_TRUST_UNPROCESSED,  /**< A certificate in the path has a critical extension, or a part of one, that isn't processed. */
+  R_TRUST_NAME_CONSTRAINT, /**< A certificate in the path has a name that a CA above it mustn't issue for.
+                         *   That is also for a name or a constraint that can't be judged: malformed, of a
+                         *   form without rules, or more of them than are compared in one evaluation. */
 } RTrustResult;
 
 /** @brief Opaque, refcounted trust store. */

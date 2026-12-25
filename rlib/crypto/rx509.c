@@ -28,6 +28,7 @@
 #include <rlib/data/rmpint.h>
 #include <rlib/data/rptrarray.h>
 
+#include <rlib/charset/rascii.h>
 #include <rlib/rmem.h>
 #include <rlib/rstr.h>
 
@@ -57,6 +58,7 @@ typedef struct {
   ruint8 seriallen;
   rchar * issuer;
   rchar * subject;
+  RX509Buf subjectName;             /* DER of subject */
 
   RX509Buf issuerUniqueID;
   RX509Buf subjectUniqueID;
@@ -607,6 +609,7 @@ r_crypto_x509_name_constraints (RCryptoX509Cert * cert,
       arr = NULL;
 
     if (arr == NULL || (st = r_asn1_bin_decoder_into (dec, tlv)) == R_ASN1_DECODER_EOC) {
+      cert->unprocessed = TRUE;
       st = r_asn1_bin_decoder_next (dec, tlv);
     } else if (st != R_ASN1_DECODER_OK) {
       return FALSE;
@@ -619,6 +622,14 @@ r_crypto_x509_name_constraints (RCryptoX509Cert * cert,
         if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
             r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
             !r_x509_add_general_name (*arr, tlv))
+          return FALSE;
+        /* minimum [0] DEFAULT 0, maximum [1] OPTIONAL. Others aren't used (RFC 5280). */
+        if ((st = r_asn1_bin_decoder_next (dec, tlv)) == R_ASN1_DECODER_OK) {
+          if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | 0) || tlv->len != 1 || tlv->value[0] != 0 ||
+              (st = r_asn1_bin_decoder_next (dec, tlv)) == R_ASN1_DECODER_OK)
+            cert->unprocessed = TRUE;
+        }
+        if (R_ASN1_DECODER_STATUS_ERROR (st))
           return FALSE;
       } while ((st = r_asn1_bin_decoder_out (dec, tlv)) == R_ASN1_DECODER_OK);
       if (st != R_ASN1_DECODER_EOC)
@@ -879,6 +890,9 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
           r_asn1_bin_decoder_out (dec, &tlv) != R_ASN1_DECODER_OK)
         goto beach;
       /* subject */
+      cert->subjectName.size = RPOINTER_TO_SIZE (tlv.value - tlv.start) + tlv.len;
+      if ((cert->subjectName.value = r_memdup (tlv.start, cert->subjectName.size)) == NULL)
+        goto beach;
       if (r_asn1_bin_tlv_parse_distinguished_name (dec, &tlv, &cert->subject) != R_ASN1_DECODER_OK)
         goto beach;
       /* subjectPublicKeyInfo */
@@ -1599,6 +1613,7 @@ r_crypto_x509_cert_free (RCryptoX509Cert * cert)
   r_crypto_cert_destroy ((RCryptoCert *)cert);
   r_free (cert->issuer);
   r_free (cert->subject);
+  r_free (cert->subjectName.value);
   r_free (cert->issuerUniqueID.value);
   r_free (cert->subjectUniqueID.value);
   r_free (cert->subjectKeyID.value);
@@ -1827,13 +1842,32 @@ r_crypto_x509_cert_has_policy (const RCryptoCert * cert, const rchar * policy)
   return FALSE;
 }
 
+/* Without the case that ASCII has. What the locale says of it is no matter: in some 'i' isn't the
+ * lower case of 'I'. */
+static rboolean
+r_x509_ascii_equals (const rchar * a, rsize asize, const rchar * b, rsize bsize)
+{
+  rsize i;
+
+  if (asize != bsize)
+    return FALSE;
+  for (i = 0; i < asize; i++) {
+    if ((r_ascii_lower (a[i])) != (r_ascii_lower (b[i])))
+      return FALSE;
+  }
+
+  return TRUE;
+}
+
 /* Match a presented dNSName @pattern against @host (RFC 6125): exact and
  * case-insensitive, with a single leftmost-label '*' wildcard that matches
  * exactly one label and never spans a dot. */
 static rboolean
 r_x509_host_match_dns (const rchar * host, rsize size, const rchar * pattern)
 {
-  if (r_strcasecmp_size (host, size, pattern, -1) == 0)
+  const rsize patsize = r_strlen (pattern);
+
+  if (r_x509_ascii_equals (host, size, pattern, patsize))
     return TRUE;
 
   if (pattern[0] == '*' && pattern[1] == '.') {
@@ -1841,7 +1875,7 @@ r_x509_host_match_dns (const rchar * host, rsize size, const rchar * pattern)
     /* host's first label must be non-empty and the remainder must equal the
      * pattern's suffix (the part from the dot after '*'). */
     if (hdot != NULL && hdot != host &&
-        r_strcasecmp_size (hdot, size - (rsize)(hdot - host), pattern + 1, -1) == 0)
+        r_x509_ascii_equals (hdot, size - (rsize)(hdot - host), pattern + 1, patsize - 1))
       return TRUE;
   }
 
@@ -1919,6 +1953,420 @@ static rsize
 r_x509_ptr_array_count (const RPtrArray * arr)
 {
   return (arr != NULL) ? r_ptr_array_size (arr) : 0;
+}
+
+/* The functions below tell whether a name is in a subtree of nameConstraints (RFC 5280 section
+ * 4.2.1.10). If there is no telling the answer is @unsure, which is TRUE for a subtree that is
+ * excluded and FALSE for one that is permitted, so that the name isn't allowed either way. */
+
+static rboolean
+r_x509_is_hostname (const rchar * str, rsize size)
+{
+  rsize i;
+
+  if (size == 0 || size > 255)
+    return FALSE;
+  for (i = 0; i < size; i++) {
+    if (str[i] == '.') {
+      if (i == 0 || i == size - 1 || str[i - 1] == '.')
+        return FALSE;
+    } else if (!r_ascii_isalnum (str[i]) && str[i] != '-' && str[i] != '_') {
+      return FALSE;
+    }
+  }
+
+  return TRUE;
+}
+
+/* Both are hostnames. */
+static rboolean
+r_x509_host_in_domain (const rchar * host, rsize size, const rchar * domain, rsize domsize)
+{
+  return size >= domsize && r_x509_ascii_equals (host + size - domsize, domsize, domain, domsize) &&
+      (size == domsize || host[size - domsize - 1] == '.');
+}
+
+static rboolean
+r_x509_dns_in_subtree (const rchar * name, rsize size, const rchar * base, rsize basesize, rboolean unsure)
+{
+  rboolean wildcard, below;
+
+  if (basesize == 0)
+    return TRUE;
+  if ((wildcard = size > 2 && name[0] == '*' && name[1] == '.')) {
+    name += 2;
+    size -= 2;
+  }
+  /* That a '.' comes first isn't in the RFC, but is said to leave out the domain itself. */
+  if ((below = base[0] == '.')) {
+    base++;
+    basesize--;
+  }
+  if (!r_x509_is_hostname (name, size) || !r_x509_is_hostname (base, basesize))
+    return unsure;
+
+  if (r_x509_host_in_domain (name, size, base, basesize))
+    return wildcard || !below || size > basesize;
+  /* "*.b" is good for "a.b", and for others that aren't in "a.b". */
+  return wildcard && !below && unsure && r_x509_host_in_domain (base, basesize, name, size) &&
+      r_mem_scan_byte (base, basesize - size - 1, '.') == NULL;
+}
+
+/* For mail addresses and URIs, @base is a host, or all that is below a domain if a '.' comes
+ * first. */
+static rboolean
+r_x509_host_in_subtree (const rchar * host, rsize size, const rchar * base, rsize basesize, rboolean unsure)
+{
+  rboolean below;
+
+  if (basesize == 0)
+    return TRUE;
+  if ((below = base[0] == '.')) {
+    base++;
+    basesize--;
+  }
+  if (!r_x509_is_hostname (host, size) || !r_x509_is_hostname (base, basesize))
+    return unsure;
+  return below ? size > basesize && r_x509_host_in_domain (host, size, base, basesize) :
+      r_x509_ascii_equals (host, size, base, basesize);
+}
+
+/* Whether there are only letters, digits and @others in it. */
+static rboolean
+r_x509_is_made_of (const rchar * str, rsize size, const rchar * others)
+{
+  for (; size > 0 && (r_ascii_isalnum (*str) || (*str != 0 && r_strchr (others, *str) != NULL)); str++, size--);
+  return size == 0;
+}
+
+/* What comes before the '@' of a mail address (RFC 5321 section 4.1.2). With anything else in
+ * there, others may take the address for one of another host. */
+static rboolean
+r_x509_is_local_part (const rchar * str, rsize size)
+{
+  rsize i;
+
+  if (size == 0)
+    return FALSE;
+  if (*str != '"')
+    return r_x509_is_made_of (str, size, "!#$%&'*+-/=?^_`{|}~.");
+
+  for (i = 1; i < size && str[i] != '"'; i++) {
+    if (str[i] == '\\')
+      i++;
+    if (i >= size || (str[i] != ' ' && !r_ascii_isgraph (str[i])))
+      return FALSE;
+  }
+  return i == size - 1;
+}
+
+static rboolean
+r_x509_mail_in_subtree (const rchar * name, rsize size, const rchar * base, rsize basesize, rboolean unsure)
+{
+  const rchar * at, * baseat;
+  rsize local, baselocal;
+
+  if (basesize == 0)
+    return TRUE;
+  if ((at = r_strnrchr (name, '@', size)) == NULL ||
+      !r_x509_is_local_part (name, (local = RPOINTER_TO_SIZE (at - name))))
+    return unsure;
+  if ((baseat = r_strnrchr (base, '@', basesize)) == NULL)
+    return r_x509_host_in_subtree (at + 1, size - local - 1, base, basesize, unsure);
+
+  /* A mailbox */
+  baselocal = RPOINTER_TO_SIZE (baseat - base);
+  if (!r_x509_is_local_part (base, baselocal) ||
+      !r_x509_is_hostname (at + 1, size - local - 1) ||
+      !r_x509_is_hostname (baseat + 1, basesize - baselocal - 1))
+    return unsure;
+  if (!r_x509_ascii_equals (at + 1, size - local - 1, baseat + 1, basesize - baselocal - 1))
+    return FALSE;
+  if (local == baselocal && r_memcmp (name, base, local) == 0)
+    return TRUE;
+  /* The case matters to the host alone, and there are several ways to quote. */
+  return unsure && (r_x509_ascii_equals (name, local, base, baselocal) || *name == '"' || *base == '"');
+}
+
+static rboolean
+r_x509_uri_in_subtree (const rchar * name, rsize size, const rchar * base, rsize basesize, rboolean unsure)
+{
+  const rchar * end = name + size, * host, * ptr, * label;
+
+  /* scheme "://" [ userinfo "@" ] host [ ":" port ], up to a '/', '?' or '#' (RFC 3986). With
+   * anything else in there, others may find another host in it. */
+  if ((host = r_mem_scan_byte (name, size, ':')) == NULL ||
+      end - host < 3 || host[1] != '/' || host[2] != '/' ||
+      !r_ascii_isalpha (*name) || !r_x509_is_made_of (name, RPOINTER_TO_SIZE (host - name), "+-."))
+    return unsure;
+  host += 3;
+  for (ptr = host; ptr < end && *ptr != '/' && *ptr != '?' && *ptr != '#'; ptr++);
+  end = ptr;
+  if ((ptr = r_strnrchr (host, '@', RPOINTER_TO_SIZE (end - host))) != NULL) {
+    if (!r_x509_is_made_of (host, RPOINTER_TO_SIZE (ptr - host), "-._~%!$&'()*+,;=:"))
+      return unsure;
+    host = ptr + 1;
+  }
+  if (host < end && (ptr = r_mem_scan_byte (host, RPOINTER_TO_SIZE (end - host), ':')) != NULL) {
+    for (label = ptr + 1; label < end; label++) {
+      if (!r_ascii_isdigit (*label))
+        return unsure;
+    }
+    end = ptr;
+  }
+
+  /* It has to be a full domain name. The last label of an IPv4 address starts with a digit. */
+  if (host == end || (label = r_strnrchr (host, '.', RPOINTER_TO_SIZE (end - host))) == NULL ||
+      label + 1 == end || r_ascii_isdigit (label[1]) || !r_x509_is_hostname (host, RPOINTER_TO_SIZE (end - host)))
+    return unsure;
+  return r_x509_host_in_subtree (host, RPOINTER_TO_SIZE (end - host), base, basesize, unsure);
+}
+
+static rboolean
+r_x509_ip_in_subtree (const ruint8 * ip, rsize size, const ruint8 * base, rsize basesize, rboolean unsure)
+{
+  static const ruint8 mapped[] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
+  rsize i;
+
+  if ((size != 4 && size != 16) || (basesize != 8 && basesize != 32))
+    return unsure;
+  /* ::ffff:a.b.c.d leads to the IPv4 address (RFC 4291 section 2.5.5.2). */
+  if (unsure && size == 16 && basesize == 8 && r_memcmp (ip, mapped, sizeof (mapped)) == 0) {
+    ip += sizeof (mapped);
+    size -= sizeof (mapped);
+  }
+  if (basesize != size * 2)
+    return FALSE;
+  for (i = 0; i < size; i++) {
+    if (((ip[i] ^ base[i]) & base[size + i]) != 0)
+      return FALSE;
+  }
+
+  return TRUE;
+}
+
+/* The AttributeTypeAndValue of an RDN, if it's the only one. */
+static rboolean
+r_x509_rdn_single (const RAsn1BinTLV * rdn, RAsn1BinTLV * type, RAsn1BinTLV * value)
+{
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  rboolean ret = FALSE;
+
+  if ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, rdn->value, rdn->len)) != NULL) {
+    if (r_asn1_bin_decoder_next (dec, &tlv) == R_ASN1_DECODER_OK &&
+        R_ASN1_BIN_TLV_NEXT (&tlv) == rdn->value + rdn->len &&
+        r_asn1_bin_decoder_into (dec, &tlv) == R_ASN1_DECODER_OK) {
+      *type = tlv;
+      ret = r_asn1_bin_decoder_next (dec, &tlv) == R_ASN1_DECODER_OK;
+      *value = tlv;
+    }
+    r_asn1_bin_decoder_unref (dec);
+  }
+
+  return ret;
+}
+
+/* Neither the case nor how many spaces there are makes a difference (RFC 5280 section 7.1). What
+ * else can be the same outside of ASCII isn't looked into. */
+static rboolean
+r_x509_text_equals (const RAsn1BinTLV * a, const RAsn1BinTLV * b, rboolean unsure)
+{
+  const ruint8 * ap = a->value, * aend = ap + a->len, * bp = b->value, * bend = bp + b->len;
+
+  for (; ap < aend && *ap == ' '; ap++);
+  for (; bp < bend && *bp == ' '; bp++);
+  while (ap < aend && bp < bend && (r_ascii_lower (*ap)) == (r_ascii_lower (*bp))) {
+    if (*ap == ' ') {
+      for (; ap < aend && *ap == ' '; ap++);
+      for (; bp < bend && *bp == ' '; bp++);
+    } else {
+      ap++;
+      bp++;
+    }
+  }
+  for (; ap < aend && *ap == ' '; ap++);
+  for (; bp < bend && *bp == ' '; bp++);
+  if (ap == aend && bp == bend)
+    return TRUE;
+
+  for (ap = a->value; ap < aend && *ap >= ' ' && *ap < 0x7f; ap++);
+  for (bp = b->value; bp < bend && *bp >= ' ' && *bp < 0x7f; bp++);
+  return unsure && (ap < aend || bp < bend);
+}
+
+static rboolean
+r_x509_is_text (const RAsn1BinTLV * tlv)
+{
+  return R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_UTF8_STRING) ||
+      R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_PRINTABLE_STRING) ||
+      R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_IA5_STRING);
+}
+
+static rboolean
+r_x509_rdn_equals (const RAsn1BinTLV * a, const RAsn1BinTLV * b, rboolean unsure)
+{
+  RAsn1BinTLV atype, avalue, btype, bvalue;
+
+  if (a->len == b->len && r_memcmp (a->value, b->value, a->len) == 0)
+    return TRUE;
+  if (!r_x509_rdn_single (a, &atype, &avalue) || !r_x509_rdn_single (b, &btype, &bvalue))
+    return unsure;
+  if (!r_asn1_oid_bin_equals_full (atype.value, atype.len, btype.value, btype.len))
+    return FALSE;
+  return r_x509_is_text (&avalue) && r_x509_is_text (&bvalue) ?
+      r_x509_text_equals (&avalue, &bvalue, unsure) : unsure;
+}
+
+/* Whether the RDNs of @base are the first ones of @name. */
+static rboolean
+r_x509_dn_in_subtree (const ruint8 * name, rsize size, const ruint8 * base, rsize basesize, rboolean unsure)
+{
+  const ruint8 seq = R_ASN1_UNIVERSAL_ID (R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
+  RAsn1BinDecoder * dec, * basedec = NULL;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT, basetlv = R_ASN1_BIN_TLV_INIT;
+  RAsn1DecoderStatus st, basest;
+  rboolean ret = unsure;
+
+  if ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, name, size)) != NULL &&
+      (basedec = r_asn1_bin_decoder_new (R_ASN1_DER, base, basesize)) != NULL &&
+      r_asn1_bin_decoder_next (dec, &tlv) == R_ASN1_DECODER_OK &&
+      r_asn1_bin_decoder_next (basedec, &basetlv) == R_ASN1_DECODER_OK &&
+      R_ASN1_BIN_TLV_IS_ID (&tlv, seq) && R_ASN1_BIN_TLV_IS_ID (&basetlv, seq)) {
+    st = r_asn1_bin_decoder_into (dec, &tlv);
+    basest = r_asn1_bin_decoder_into (basedec, &basetlv);
+    for (ret = TRUE; ret && basest == R_ASN1_DECODER_OK && st == R_ASN1_DECODER_OK;
+        st = r_asn1_bin_decoder_next (dec, &tlv), basest = r_asn1_bin_decoder_next (basedec, &basetlv))
+      ret = r_x509_rdn_equals (&tlv, &basetlv, unsure);
+    if (R_ASN1_DECODER_STATUS_ERROR (st) || R_ASN1_DECODER_STATUS_ERROR (basest))
+      ret = unsure;
+    else if (basest == R_ASN1_DECODER_OK)
+      ret = FALSE;
+  }
+
+  if (basedec != NULL)
+    r_asn1_bin_decoder_unref (basedec);
+  if (dec != NULL)
+    r_asn1_bin_decoder_unref (dec);
+  return ret;
+}
+
+static rboolean
+r_x509_name_in_subtree (RX509GeneralNameType type, rconstpointer name, rsize size,
+    rconstpointer base, rsize basesize, rboolean unsure)
+{
+  switch (type) {
+    case R_X509_GENERAL_NAME_RFC822:
+      return r_x509_mail_in_subtree (name, size, base, basesize, unsure);
+    case R_X509_GENERAL_NAME_DNS:
+      return r_x509_dns_in_subtree (name, size, base, basesize, unsure);
+    case R_X509_GENERAL_NAME_URI:
+      return r_x509_uri_in_subtree (name, size, base, basesize, unsure);
+    case R_X509_GENERAL_NAME_IP:
+      return r_x509_ip_in_subtree (name, size, base, basesize, unsure);
+    case R_X509_GENERAL_NAME_DIRECTORY:
+      return r_x509_dn_in_subtree (name, size, base, basesize, unsure);
+    default:
+      return unsure;
+  }
+}
+
+/* A directoryName that couldn't be read is nothing, which is in no subtree for sure. */
+static rsize
+r_x509_general_name_size (const RX509GeneralName * gn)
+{
+  return r_x509_general_name_type (gn) == R_X509_GENERAL_NAME_DIRECTORY && gn->str == NULL ? 0 : gn->rawsize;
+}
+
+/* An excluded subtree counts whatever is permitted, and those that are permitted only count for
+ * names of their type. */
+static rboolean
+r_x509_name_allowed (const RCryptoX509Cert * ca, RX509GeneralNameType type,
+    rconstpointer name, rsize size, rsize * budget)
+{
+  const RPtrArray * const subtrees[] = { ca->ncExcluded, ca->ncPermitted };
+  rboolean restricted = FALSE;
+  rsize i, n, cost;
+  ruint permitted;
+
+  for (permitted = 0; permitted < R_N_ELEMENTS (subtrees); permitted++) {
+    n = r_x509_ptr_array_count (subtrees[permitted]);
+    for (i = 0; i < n; i++) {
+      const RX509GeneralName * gn = r_ptr_array_get_const (subtrees[permitted], i);
+      const rboolean same = r_x509_general_name_type (gn) == type;
+      const rsize basesize = r_x509_general_name_size (gn);
+
+      cost = same ? 64 + size + basesize : 1;
+      /* These have to be decoded. */
+      if (same && type == R_X509_GENERAL_NAME_DIRECTORY)
+        cost *= 8;
+      if (*budget < cost)
+        return FALSE;
+      *budget -= cost;
+      if (!same)
+        continue;
+
+      restricted = permitted != 0;
+      if (r_x509_name_in_subtree (type, size > 0 ? name : "", size,
+            basesize > 0 ? (rconstpointer)gn->raw : "", basesize, permitted == 0))
+        return permitted != 0;
+    }
+  }
+
+  return !restricted;
+}
+
+/* Mail addresses can be in the subject of a certificate without a subjectAltName. */
+static rboolean
+r_x509_subject_mail_allowed (const RCryptoX509Cert * cert, const RCryptoX509Cert * ca, rsize * budget)
+{
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RAsn1DecoderStatus st, attr;
+  rboolean ret = TRUE;
+
+  if ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, cert->subjectName.value, cert->subjectName.size)) == NULL)
+    return FALSE;
+
+  if ((st = r_asn1_bin_decoder_next (dec, &tlv)) == R_ASN1_DECODER_OK)
+    st = r_asn1_bin_decoder_into (dec, &tlv);
+  for (; ret && st == R_ASN1_DECODER_OK; st = r_asn1_bin_decoder_out (dec, &tlv)) {
+    for (attr = r_asn1_bin_decoder_into (dec, &tlv); ret && attr == R_ASN1_DECODER_OK;
+        attr = r_asn1_bin_decoder_out (dec, &tlv)) {
+      if (r_asn1_bin_decoder_into (dec, &tlv) != R_ASN1_DECODER_OK)
+        ret = FALSE;
+      else if (r_asn1_oid_bin_equals (tlv.value, tlv.len, R_PKCS9_OID_EMAIL_ADDRESS))
+        ret = r_asn1_bin_decoder_next (dec, &tlv) == R_ASN1_DECODER_OK &&
+            r_x509_name_allowed (ca, R_X509_GENERAL_NAME_RFC822, tlv.value, tlv.len, budget);
+    }
+    if (R_ASN1_DECODER_STATUS_ERROR (attr))
+      ret = FALSE;
+  }
+
+  r_asn1_bin_decoder_unref (dec);
+  return ret && !R_ASN1_DECODER_STATUS_ERROR (st);
+}
+
+rboolean
+r_crypto_x509_cert_names_allowed (const RCryptoCert * cert, const RCryptoCert * ca, rsize * budget)
+{
+  const RCryptoX509Cert * x509 = (const RCryptoX509Cert *)cert, * issuer = (const RCryptoX509Cert *)ca;
+  rsize i, n = r_x509_ptr_array_count (x509->sans);
+
+  if (r_x509_ptr_array_count (issuer->ncPermitted) + r_x509_ptr_array_count (issuer->ncExcluded) == 0)
+    return TRUE;
+
+  if (!r_str_equals (x509->subject, "") && !r_x509_name_allowed (issuer, R_X509_GENERAL_NAME_DIRECTORY,
+        x509->subjectName.value, x509->subjectName.size, budget))
+    return FALSE;
+  for (i = 0; i < n; i++) {
+    const RX509GeneralName * gn = r_ptr_array_get_const (x509->sans, i);
+
+    if (!r_x509_name_allowed (issuer, r_x509_general_name_type (gn), gn->raw, r_x509_general_name_size (gn), budget))
+      return FALSE;
+  }
+
+  return n > 0 || r_x509_subject_mail_allowed (x509, issuer, budget);
 }
 
 static const RX509GeneralName *
