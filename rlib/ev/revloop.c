@@ -20,6 +20,7 @@
 /* Before rlib-private.h: pulls in <winsock2.h> ahead of any <windows.h>. */
 #include "rev-iocp-private.h"
 #include "../rlib-private.h"
+#include "../rclock-private.h"
 #include "rev-private.h"
 #include "../concurrency/rtaskqueue-private.h"
 
@@ -1069,6 +1070,12 @@ r_ev_loop_add_callback_later (REvLoop * loop, RClockEntry ** timer,
   if (R_UNLIKELY (loop == NULL)) return FALSE;
   return r_ev_loop_add_callback_at (loop, timer, r_clock_get_time (loop->clock) + delay,
       cb, data, datanotify);
+}
+
+void
+r_ev_loop_add_entry_later (REvLoop * loop, RClockEntry * entry, RClockTimeDiff delay)
+{
+  r_clock_add_entry (loop->clock, entry, r_clock_get_time (loop->clock) + delay);
 }
 
 rboolean
