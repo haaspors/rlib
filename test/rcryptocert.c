@@ -1459,6 +1459,87 @@ RTEST_LOOP (rcryptocert, x509_signature_algorithms, RTEST_FAST, 0, R_N_ELEMENTS 
 }
 RTEST_END;
 
+/* The element with that content, all of it in hex. */
+static rchar *
+r_test_cert_hex_element (ruint8 id, const rchar * content)
+{
+  rsize size = r_strlen (content) / 2;
+
+  r_assert_cmpuint (size, <=, RUINT16_MAX);
+  return r_strprintf (size < 0x80 ? "%02x%02x%s" : size < 0x100 ? "%02x81%02x%s" : "%02x82%04x%s",
+      id, (ruint)size, content);
+}
+
+/* A certificate for a 1024-bit RSA key, with more after the RSAPublicKey, after the BIT STRING
+ * which that is in and after the SubjectPublicKeyInfo. Its signature isn't one. */
+static RCryptoCert *
+r_test_cert_new_with (const rchar * afterkey, const rchar * afterbits, const rchar * afterspki)
+{
+  static const ruint8 params[] = { 0x05, 0x00 }, sig[128] = { 0x01 };
+  RCryptoCert * cert;
+  rchar modulus[2 * 128 + 1], * key, * bits, * spki, * tbs, * tmp;
+  ruint8 * der;
+  rsize size;
+
+  r_memset (modulus, 'b', sizeof (modulus) - 1);
+  modulus[sizeof (modulus) - 1] = 0;
+  /* n, e */
+  tmp = r_strprintf ("02818100%s0203010001", modulus);
+  key = r_test_cert_hex_element (0x30, tmp);
+  r_free (tmp);
+  tmp = r_strprintf ("00%s%s", key, afterkey);
+  bits = r_test_cert_hex_element (0x03, tmp);
+  r_free (tmp);
+  /* rsaEncryption */
+  tmp = r_strprintf ("300d06092a864886f70d0101010500%s%s", bits, afterbits);
+  spki = r_test_cert_hex_element (0x30, tmp);
+  r_free (tmp);
+  /* v3, 1, sha256WithRSAEncryption, CN=a, 2025-01-01 to 2035-01-01, CN=b */
+  tmp = r_strprintf ("a003020102" "020101" "300d06092a864886f70d01010b0500" "300c310a300806035504030c0161"
+      "301e170d3235303130313030303030305a170d3335303130313030303030305a"
+      "300c310a300806035504030c0162" "%s%s", spki, afterspki);
+  tbs = r_test_cert_hex_element (0x30, tmp);
+  r_free (tmp);
+
+  r_assert_cmpptr ((der = r_str_hex_mem (tbs, &size)), !=, NULL);
+  cert = r_test_cert_new_signed (der, size, R_RSA_OID_SHA256_WITH_RSA, params, sizeof (params), sig, sizeof (sig));
+  r_free (der);
+  r_free (key);
+  r_free (bits);
+  r_free (spki);
+  r_free (tbs);
+  return cert;
+}
+
+/* [3] { SEQUENCE { basicConstraints, critical, cA TRUE } } */
+#define R_TEST_CERT_CA_EXTENSION  "a3133011300f0603551d130101ff040530030101ff"
+
+/* The one asking for a certificate chooses the key, and an issuer may sign it as it is. What is
+ * in there, but not part of the key, mustn't be taken for extensions. */
+RTEST (rcryptocert, x509_extensions_in_public_key, RTEST_FAST)
+{
+  static const struct { const rchar * afterkey, * afterbits, * afterspki; rboolean ca; } cases[] = {
+    { "", "", "", FALSE },
+    { "", "", R_TEST_CERT_CA_EXTENSION, TRUE },
+    { R_TEST_CERT_CA_EXTENSION, "", "", FALSE },
+    { "", R_TEST_CERT_CA_EXTENSION, "", FALSE },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RCryptoCert * cert = r_test_cert_new_with (cases[i].afterkey, cases[i].afterbits, cases[i].afterspki);
+
+    /* Refusing it is as good. */
+    if (cert == NULL) {
+      r_assert_cmpuint (r_strlen (cases[i].afterkey) + r_strlen (cases[i].afterbits), >, 0);
+      continue;
+    }
+    r_assert_cmpint (r_crypto_x509_cert_is_ca (cert), ==, cases[i].ca);
+    r_crypto_cert_unref (cert);
+  }
+}
+RTEST_END;
+
 /* RSASSA-PSS needs an RSA key, and the padding set on a key doesn't matter. */
 RTEST (rcryptocert, x509_rsassa_pss_issuer_key, RTEST_FAST)
 {

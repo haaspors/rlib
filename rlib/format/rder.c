@@ -91,7 +91,9 @@ r_asn1_der_decoder_next (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     return R_ASN1_DECODER_INVALID_ARG;
 
   lst = dec->stack;
-  if (tlv->value == NULL) {
+  if (tlv->value == NULL && lst != NULL) {
+    ret = R_ASN1_DECODER_EOC;
+  } else if (tlv->value == NULL) {
     ret = r_asn1_der_tlv_init (tlv, dec->data, dec->size);
   } else if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_EOC)) {
     if (lst != NULL) {
@@ -107,10 +109,12 @@ r_asn1_der_decoder_next (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     }
   } else if (lst != NULL &&
       R_ASN1_BIN_TLV_NEXT (tlv) >= R_ASN1_BIN_TLV_NEXT ((RAsn1BinTLV *)lst->data)) {
-    if (R_ASN1_BIN_TLV_NEXT (tlv) == R_ASN1_BIN_TLV_NEXT ((RAsn1BinTLV *)lst->data))
+    if (R_ASN1_BIN_TLV_NEXT (tlv) == R_ASN1_BIN_TLV_NEXT ((RAsn1BinTLV *)lst->data)) {
+      r_memset (tlv, 0, sizeof (RAsn1BinTLV));
       ret = R_ASN1_DECODER_EOC;
-    else
+    } else {
       ret = R_ASN1_DECODER_OVERFLOW;
+    }
   } else {
     if (R_ASN1_BIN_TLV_NEXT (tlv) > dec->data + dec->size) {
       ret = R_ASN1_DECODER_OVERFLOW;
@@ -193,6 +197,7 @@ r_asn1_der_decoder_out (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
       ret = r_asn1_der_tlv_init (tlv, R_ASN1_BIN_TLV_NEXT (up),
               dec->data + dec->size - R_ASN1_BIN_TLV_NEXT (up));
     } else {
+      r_memset (tlv, 0, sizeof (RAsn1BinTLV));
       ret = R_ASN1_DECODER_EOC;
     }
   } else {
