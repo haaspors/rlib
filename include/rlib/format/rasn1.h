@@ -396,8 +396,16 @@ R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_utf8_string (RAsn1BinEncoder * e
 /** @brief Append a @c PrintableString. */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_printable_string (RAsn1BinEncoder * enc, const rchar * dn, rssize size);
 /**
- * @brief Append an X.500 distinguished name parsed from a
- * comma-separated string (e.g. @c "CN=foo,O=Acme,C=US").
+ * @brief Append an X.500 distinguished name parsed from a string as RFC 4514 section 3 has
+ * it (e.g. @c "CN=foo,O=Acme,C=US").
+ *
+ * That is what @ref r_asn1_bin_tlv_parse_distinguished_name gives for DER. A value is encoded
+ * as a @c UTF8String, unless it is written as @c # and the hex of its DER encoding. The names
+ * of attribute types are the same in upper and lower case, and the empty string is a name
+ * without attributes.
+ *
+ * @return @c R_ASN1_ENCODER_INVALID_ARG if the string isn't such a name, or has an attribute
+ *         type that is neither known by its name nor an OID. Nothing is added then.
  */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_distinguished_name (RAsn1BinEncoder * enc, const rchar * dn);
 /** @} */

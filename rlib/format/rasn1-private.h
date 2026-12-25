@@ -71,6 +71,10 @@ struct RAsn1BinEncoder
   rboolean oom;     /* parts of the encoding are missing */
 };
 
+/* An OBJECT IDENTIFIER such as "2.5.4.3", which is all of @dot if @size is -1. */
+R_API_HIDDEN RAsn1EncoderStatus r_asn1_bin_encoder_add_oid_dot (RAsn1BinEncoder * enc,
+    const rchar * dot, rssize size);
+
 R_END_DECLS
 
 #endif /* __R_ASN1_PRIVATE_H__ */
