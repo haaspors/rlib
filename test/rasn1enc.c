@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "oomhook.h"
 
 RTEST (rasn1enc_ber, add, RTEST_FAST)
 {
@@ -396,5 +397,133 @@ RTEST (rasn1enc_der, integer_roundtrip_negative_mpint, RTEST_FAST)
     r_mpint_clear (&v);
     r_mpint_clear (&round);
   }
+}
+RTEST_END;
+
+static const RAsn1EncodingRules r_test_asn1enc_rules[] = { R_ASN1_DER, R_ASN1_BER };
+
+/* Checks nothing but the outcome, as most users of an encoder do. */
+static ruint8 *
+r_test_asn1enc_encode (RAsn1EncodingRules rules, const rmpint * value, rsize * size)
+{
+  static const ruint8 raw[5000] = { 0x2a };
+  const ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
+  RAsn1BinEncoder * enc;
+  ruint8 * ret;
+
+  if ((enc = r_asn1_bin_encoder_new (rules)) == NULL)
+    return NULL;
+
+  r_asn1_bin_encoder_begin_constructed (enc, id, 0);
+  r_asn1_bin_encoder_add_boolean (enc, TRUE);
+  r_asn1_bin_encoder_begin_constructed (enc, id, 64);
+  r_asn1_bin_encoder_add_oid_rawsz (enc, R_RSA_OID_SHA1_WITH_RSA);
+  r_asn1_bin_encoder_add_null (enc);
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_asn1_bin_encoder_add_distinguished_name (enc, "CN=Example CA,DC=example,DC=com");
+  r_asn1_bin_encoder_add_integer_mpint (enc, value);
+  r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_OCTET_STRING, raw, sizeof (raw));
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_asn1_bin_encoder_add_integer_i32 (enc, 42);
+
+  ret = r_asn1_bin_encoder_get_data (enc, size);
+  r_asn1_bin_encoder_unref (enc);
+  return ret;
+}
+
+RTEST_LOOP (rasn1enc, out_of_memory, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_asn1enc_rules) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  ruint8 * expected, * out;
+  rsize expected_size, size;
+  rmpint value;
+  ruint sign, n, failed;
+
+  r_mpint_init_str (&value, "1099511627776", NULL, 10);
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
+  for (sign = 0; sign < 2; sign++) {
+    value.sign = sign;
+    r_assert_cmpptr ((expected = r_test_asn1enc_encode (r_test_asn1enc_rules[idx], &value, &expected_size)), !=, NULL);
+
+    n = 0;
+    do {
+      size = 0;
+      r_test_oom_arm (n);
+      out = r_test_asn1enc_encode (r_test_asn1enc_rules[idx], &value, &size);
+      failed = r_test_oom_disarm ();
+
+      if (failed == 0)
+        r_assert_cmpptr (out, !=, NULL);
+      if (out != NULL) {
+        r_assert_cmpuint (size, ==, expected_size);
+        r_assert_cmpmem (out, ==, expected, size);
+        r_free (out);
+      }
+      n += 1 + n / 16;
+    } while (failed > 0);
+    r_free (expected);
+  }
+  r_test_oom_uninstall ();
+  r_mpint_clear (&value);
+}
+RTEST_END;
+
+RTEST_LOOP (rasn1enc, get_buffer_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  static const ruint8 encoded[] = { 0x02, 0x01, 0x2a };
+  RAsn1BinEncoder * enc;
+  RAsn1EncoderStatus ret;
+  RBuffer * buf;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_add_integer_i32 (enc, 42), ==, R_ASN1_ENCODER_OK);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  do {
+    buf = NULL;
+    r_test_oom_arm (n++);
+    ret = r_asn1_bin_encoder_get_buffer (enc, &buf);
+    failed = r_test_oom_disarm ();
+    if (failed == 0 || ret != R_ASN1_ENCODER_OOM) {
+      r_assert_cmpint (ret, ==, R_ASN1_ENCODER_OK);
+      r_assert_cmpbufmem (buf, 0, -1, ==, encoded, sizeof (encoded));
+      r_buffer_unref (buf);
+    } else {
+      r_assert_cmpptr (buf, ==, NULL);
+    }
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_asn1_bin_encoder_unref (enc);
+}
+RTEST_END;
+
+RTEST_LOOP (rasn1enc, integer_without_value, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1enc_rules))
+{
+  RAsn1BinEncoder * enc;
+  RBuffer * buf = NULL;
+  rmpint none;
+  rsize size;
+
+  r_test_oom_install ();
+  r_test_oom_arm (0);
+  r_mpint_init (&none);
+  r_test_oom_disarm ();
+  r_assert (r_mpint_isoom (&none));
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (r_test_asn1enc_rules[__i])), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_add_boolean (enc, TRUE), ==, R_ASN1_ENCODER_OK);
+  r_assert_cmpint (r_asn1_bin_encoder_add_integer_mpint (enc, &none), ==, R_ASN1_ENCODER_OOM);
+  r_assert_cmpint (r_asn1_bin_encoder_add_boolean (enc, TRUE), ==, R_ASN1_ENCODER_OK);
+  r_assert_cmpptr (r_asn1_bin_encoder_get_data (enc, &size), ==, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_get_buffer (enc, &buf), ==, R_ASN1_ENCODER_OOM);
+  r_assert_cmpptr (buf, ==, NULL);
+
+  r_asn1_bin_encoder_unref (enc);
+  r_mpint_clear (&none);
+  r_test_oom_uninstall ();
 }
 RTEST_END;

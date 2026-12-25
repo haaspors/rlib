@@ -46,6 +46,7 @@ r_asn1_bin_encoder_new (RAsn1EncodingRules enc)
     ret->enc = enc;
     ret->stack = NULL;
     ret->offset = 0;
+    ret->oom = FALSE;
     if (R_UNLIKELY ((ret->buf = r_buffer_new ()) == NULL)) {
       r_asn1_bin_encoder_unref (ret);
       return NULL;
@@ -75,6 +76,7 @@ r_asn1_bin_encoder_get_buffer (RAsn1BinEncoder * enc, RBuffer ** buf)
   if (R_UNLIKELY (enc == NULL)) return R_ASN1_ENCODER_INVALID_ARG;
   if (R_UNLIKELY (buf == NULL)) return R_ASN1_ENCODER_INVALID_ARG;
 
+  if (R_UNLIKELY (enc->oom)) return R_ASN1_ENCODER_OOM;
   if (R_UNLIKELY (enc->stack != NULL)) return R_ASN1_ENCODER_INDEFINITE;
   if (R_UNLIKELY ((*buf = r_buffer_new ()) == NULL)) return R_ASN1_ENCODER_OOM;
 
@@ -83,7 +85,7 @@ r_asn1_bin_encoder_get_buffer (RAsn1BinEncoder * enc, RBuffer ** buf)
 
   r_buffer_unref (*buf);
   *buf = NULL;
-  return R_ASN1_ENCODER_INDEFINITE;
+  return R_ASN1_ENCODER_OOM;
 }
 
 static rsize
@@ -112,6 +114,14 @@ r_asn1_bin_write_definite_len (ruint8 * ptr, rsize len)
   return 1 + n;
 }
 
+/* What couldn't be added is missing from the encoding, so nobody may have it. */
+static RAsn1EncoderStatus
+r_asn1_bin_encoder_set_oom (RAsn1BinEncoder * enc)
+{
+  enc->oom = TRUE;
+  return R_ASN1_ENCODER_OOM;
+}
+
 static ruint8 *
 r_asn1_bin_encoder_map (RAsn1BinEncoder * enc, rsize size)
 {
@@ -131,6 +141,8 @@ r_asn1_bin_encoder_map (RAsn1BinEncoder * enc, rsize size)
       ret = enc->info.data;
   }
 
+  if (R_UNLIKELY (ret == NULL))
+    r_asn1_bin_encoder_set_oom (enc);
   return ret;
 }
 
@@ -145,6 +157,7 @@ RAsn1EncoderStatus
 r_asn1_bin_encoder_begin_constructed (RAsn1BinEncoder * enc, ruint8 id, rsize sizehint)
 {
   ruint8 * ptr;
+  RSList * lst;
 
   if (R_UNLIKELY (enc == NULL)) return R_ASN1_ENCODER_INVALID_ARG;
 
@@ -155,7 +168,10 @@ r_asn1_bin_encoder_begin_constructed (RAsn1BinEncoder * enc, ruint8 id, rsize si
     ptr[0] = id;
     ptr[1] = R_ASN1_BIN_LENGTH_INDEFINITE;
     r_asn1_bin_encoder_unmap (enc, 2);
-    enc->stack = r_slist_prepend (enc->stack, r_buffer_ref (enc->buf));
+    if ((lst = r_slist_prepend (enc->stack, enc->buf)) == enc->stack)
+      return r_asn1_bin_encoder_set_oom (enc);
+    r_buffer_ref (enc->buf);
+    enc->stack = lst;
   } else /*if (enc->enc == R_ASN1_DER)*/ {
     RBuffer * buf;
 
@@ -163,7 +179,7 @@ r_asn1_bin_encoder_begin_constructed (RAsn1BinEncoder * enc, ruint8 id, rsize si
      * to have already advanced enc->offset past a placeholder we
      * can no longer finalize. */
     if ((buf = r_buffer_new ()) == NULL)
-      return R_ASN1_ENCODER_OOM;
+      return r_asn1_bin_encoder_set_oom (enc);
     if (sizehint > 0) {
       RMem * mem = r_mem_allocator_alloc_full (NULL, sizehint, &g__r_asn1_bin_encoder_params);
       if (mem != NULL) {
@@ -182,7 +198,11 @@ r_asn1_bin_encoder_begin_constructed (RAsn1BinEncoder * enc, ruint8 id, rsize si
     r_asn1_bin_encoder_unmap (enc, 2 + sizeof (rsize));
 
     r_buffer_set_size (enc->buf, enc->offset);
-    enc->stack = r_slist_prepend (enc->stack, enc->buf);
+    if ((lst = r_slist_prepend (enc->stack, enc->buf)) == enc->stack) {
+      r_buffer_unref (buf);
+      return r_asn1_bin_encoder_set_oom (enc);
+    }
+    enc->stack = lst;
     enc->buf = buf;
     enc->offset = 0;
   }
@@ -236,6 +256,7 @@ r_asn1_bin_encoder_end_constructed (RAsn1BinEncoder * enc)
     RBuffer * buf;
     RMemMapInfo info;
     rsize size;
+    rboolean added;
 
     r_buffer_set_size (enc->buf, enc->offset);
     buf = enc->buf;
@@ -250,12 +271,14 @@ r_asn1_bin_encoder_end_constructed (RAsn1BinEncoder * enc)
 
       r_buffer_set_size (enc->buf, size);
 
-      r_buffer_append_mem_from_buffer (enc->buf, buf);
+      added = r_buffer_append_mem_from_buffer (enc->buf, buf);
       enc->offset += size;
       r_buffer_unref (buf);
+      if (R_UNLIKELY (!added))
+        return r_asn1_bin_encoder_set_oom (enc);
     } else {
       r_buffer_unref (buf);
-      return R_ASN1_ENCODER_INDEFINITE;
+      return r_asn1_bin_encoder_set_oom (enc);
     }
   }
 
@@ -589,6 +612,7 @@ r_asn1_bin_encoder_add_integer_mpint (RAsn1BinEncoder * enc, const rmpint * valu
 
   if (R_UNLIKELY (enc == NULL)) return R_ASN1_ENCODER_INVALID_ARG;
   if (R_UNLIKELY (value == NULL)) return R_ASN1_ENCODER_INVALID_ARG;
+  if (R_UNLIKELY (r_mpint_isoom (value))) return r_asn1_bin_encoder_set_oom (enc);
 
   len = r_mpint_bytes_used (value);
 
@@ -599,7 +623,7 @@ r_asn1_bin_encoder_add_integer_mpint (RAsn1BinEncoder * enc, const rmpint * valu
     rsize n = (len > 0) ? len + 1 : 1;
     ruint8 * tmpbuf;
     rmpint absval, pow2, encoded;
-    RAsn1EncoderStatus status = R_ASN1_ENCODER_OOM;
+    RAsn1EncoderStatus status;
 
     r_mpint_init_copy (&absval, value);
     absval.sign = 0;
@@ -610,8 +634,7 @@ r_asn1_bin_encoder_add_integer_mpint (RAsn1BinEncoder * enc, const rmpint * valu
     r_mpint_sub (&encoded, &pow2, &absval);
 
     tmpbuf = r_alloca (n);
-    r_mpint_to_binary_with_size (&encoded, tmpbuf, n);
-    {
+    if (r_mpint_to_binary_with_size (&encoded, tmpbuf, n)) {
       rsize emit = n;
       ruint8 * payload = tmpbuf;
 
@@ -627,7 +650,11 @@ r_asn1_bin_encoder_add_integer_mpint (RAsn1BinEncoder * enc, const rmpint * valu
         r_memcpy (&ptr[act], payload, emit);
         r_asn1_bin_encoder_unmap (enc, act + emit);
         status = R_ASN1_ENCODER_OK;
+      } else {
+        status = R_ASN1_ENCODER_OOM;
       }
+    } else {
+      status = r_asn1_bin_encoder_set_oom (enc);
     }
 
     r_mpint_clear (&absval);
@@ -785,7 +812,7 @@ r_asn1_bin_encoder_add_type_and_value (RAsn1BinEncoder * enc,
    * '\\' is kept verbatim. */
   unescaped = r_malloc (vsize);
   if (unescaped == NULL && vsize > 0)
-    return R_ASN1_ENCODER_OOM;
+    return r_asn1_bin_encoder_set_oom (enc);
   for (i = 0, j = 0; i < vsize; i++) {
     if (v[i] == '\\' && i + 1 < vsize)
       unescaped[j++] = v[++i];
