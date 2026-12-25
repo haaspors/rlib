@@ -69,7 +69,8 @@ typedef enum {
   R_RTC_ICE_STATE_CONNECTED,          /**< A usable pair was found. */
   R_RTC_ICE_STATE_COMPLETED,          /**< Checks finished on all components. */
   R_RTC_ICE_STATE_DISCONNECTED,       /**< Connectivity lost; may recover. */
-  R_RTC_ICE_STATE_FAILED,             /**< Checks failed; no usable pair. */
+  R_RTC_ICE_STATE_FAILED,             /**< Checks failed; no usable pair, unless a new candidate or
+                                       * the peer brings one. */
   R_RTC_ICE_STATE_CLOSED,             /**< Transport closed. */
 } RRtcIceState;
 
