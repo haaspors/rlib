@@ -1171,20 +1171,24 @@ RTEST_F (rtlsserver, dtls_renegotiation_info_scsv, RTEST_FAST)
 }
 RTEST_END;
 
-/* A TLS 1.2 ClientHello (RSA-AES128-CBC-SHA, null compression, empty
+static const RTLSVersion r_test_tls12_versions[] = { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_DTLS_1_2 };
+
+/* A TLS or DTLS 1.2 ClientHello (RSA-AES128-CBC-SHA, null compression, empty
  * renegotiation_info) that additionally lists TLS_FALLBACK_SCSV, marking the
  * offer as a deliberate downgrade (RFC 7507). */
 static rsize
-r_test_tls_build_client_hello_fallback (RPrng * prng, ruint8 * ch, rsize chcap)
+r_test_tls_build_client_hello_fallback (RPrng * prng, RTLSVersion version, ruint8 * ch, rsize chcap)
 {
   ruint8 body[256];
   ruint8 * p = body;
   ruint8 * extlenp;
   rsize bodylen, hssz;
 
-  *p++ = 0x03; *p++ = 0x03;                  /* client_version TLS 1.2 */
+  r_store_be16 (p, (ruint16) version); p += 2;
   r_prng_fill (prng, p, R_TLS_HELLO_RANDOM_BYTES); p += R_TLS_HELLO_RANDOM_BYTES;
   *p++ = 0;                                  /* session id length */
+  if (r_tls_version_is_dtls (version))
+    *p++ = 0;                                /* cookie length */
   r_store_be16 (p, 4); p += 2;               /* cipher-suites length (2 entries) */
   r_store_be16 (p, (ruint16) R_TLS_CS_RSA_WITH_AES_128_CBC_SHA); p += 2;
   r_store_be16 (p, (ruint16) R_TLS_CS_FALLBACK_SCSV); p += 2;
@@ -1195,17 +1199,21 @@ r_test_tls_build_client_hello_fallback (RPrng * prng, ruint8 * ch, rsize chcap)
   r_store_be16 (extlenp, (ruint16) (p - (extlenp + 2)));
   bodylen = (rsize) (p - body);
 
-  r_assert_cmpint (r_tls_write_handshake (ch, chcap, &hssz, R_TLS_VERSION_TLS_1_2,
-        R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO, (ruint16) bodylen), ==, R_TLS_ERROR_OK);
+  if (r_tls_version_is_dtls (version))
+    r_assert_cmpint (r_dtls_write_handshake (ch, chcap, &hssz, version,
+          R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO, (ruint16) bodylen, 0, 0, 0, 0, (ruint32) bodylen), ==, R_TLS_ERROR_OK);
+  else
+    r_assert_cmpint (r_tls_write_handshake (ch, chcap, &hssz, version,
+          R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO, (ruint16) bodylen), ==, R_TLS_ERROR_OK);
   r_memcpy (ch + hssz, body, bodylen);
   return hssz + bodylen;
 }
 
 /* RFC 7507: a ClientHello that lists TLS_FALLBACK_SCSV while offering only
- * TLS 1.2 to a server that also speaks 1.3 has been downgraded below the
+ * 1.2 to a server that also speaks 1.3 has been downgraded below the
  * highest common version; the server aborts with a fatal inappropriate_fallback
  * alert. */
-RTEST_F (rtlsserver, tls_fallback_scsv_rejected, RTEST_FAST)
+RTEST_LOOP_F (rtlsserver, tls_fallback_scsv_rejected, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
 {
   ruint8 ch[256];
   rsize chlen;
@@ -1217,7 +1225,7 @@ RTEST_F (rtlsserver, tls_fallback_scsv_rejected, RTEST_FAST)
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
 
-  chlen = r_test_tls_build_client_hello_fallback (fixture->prng, ch, sizeof (ch));
+  chlen = r_test_tls_build_client_hello_fallback (fixture->prng, r_test_tls12_versions[__i], ch, sizeof (ch));
   r_test_tls_server_feed (fixture->server, ch, chlen);
 
   r_assert (fixture->got_error);
@@ -1238,7 +1246,7 @@ RTEST_END;
 /* When the server's own maximum is TLS 1.2 the fallback SCSV is not a downgrade
  * signal -- the client offered the server's best version -- so the handshake
  * proceeds to a ServerHello rather than aborting (RFC 7507). */
-RTEST_F (rtlsserver, tls_fallback_scsv_at_max_version_ok, RTEST_FAST)
+RTEST_LOOP_F (rtlsserver, tls_fallback_scsv_at_max_version_ok, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
 {
   ruint8 ch[256];
   rsize chlen;
@@ -1251,7 +1259,7 @@ RTEST_F (rtlsserver, tls_fallback_scsv_at_max_version_ok, RTEST_FAST)
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
 
-  chlen = r_test_tls_build_client_hello_fallback (fixture->prng, ch, sizeof (ch));
+  chlen = r_test_tls_build_client_hello_fallback (fixture->prng, r_test_tls12_versions[__i], ch, sizeof (ch));
   r_test_tls_server_feed (fixture->server, ch, chlen);
 
   r_assert (!fixture->got_error);
@@ -1259,6 +1267,26 @@ RTEST_F (rtlsserver, tls_fallback_scsv_at_max_version_ok, RTEST_FAST)
   r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
   r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
   r_assert_cmpint (r_tls_parser_parse_hello (&parser, &msg), ==, R_TLS_ERROR_OK);
+  r_assert (!r_tls13_random_is_downgrade (msg.random));
+  r_tls_parser_clear (&parser);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+/* RFC 9147 5.3: a server that does DTLS 1.3 says so in the random of a 1.2 ServerHello. */
+RTEST_F (rtlsserver, dtls_downgrade_sentinel, RTEST_FAST)
+{
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSHelloMsg msg;
+  RBuffer * buf;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_test_tls_server_incoming_data (pkt_dtls_client_hallo);
+
+  r_assert_cmpptr ((buf = r_test_tls_server_queue_agg (&fixture->qout)), !=, NULL);
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_hello (&parser, &msg), ==, R_TLS_ERROR_OK);
+  r_assert_cmpmem (msg.random + R_TLS_HELLO_RANDOM_BYTES - 8, ==, "DOWNGRD\x01", 8);
   r_tls_parser_clear (&parser);
   r_buffer_unref (buf);
 }
@@ -2962,6 +2990,7 @@ r_test_tls_dtls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
   r_msg_digest_update (md, parser.fragment.data, parser.fragment.size);
   r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
   r_assert_cmpuint (hello.sidlen, ==, 0);    /* as in the ClientHello (RFC 5077 3.4) */
+  r_assert (r_tls13_random_is_downgrade (hello.random));
   r_memcpy (srand, hello.random, sizeof (srand));
   {
     /* A fresh ticket is reissued on resume, so the ServerHello advertises a

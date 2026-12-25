@@ -768,13 +768,13 @@ R_API rboolean r_tls13_random_is_hrr (const ruint8 * random);
 
 /**
  * @brief Stamp the downgrade-protection sentinel into a ServerHello @p random
- * (RFC 8446, section 4.1.3).
+ * (RFC 8446, section 4.1.3, and RFC 9147, section 5.3).
  *
  * A server that supports TLS 1.3 but settles on a lower version overwrites the
  * last eight bytes of its ServerHello.random with a fixed sentinel so that a
  * 1.3-capable client can detect a forced downgrade: @c "DOWNGRD\x01"
- * (@c 44 4F 57 4E 47 52 44 01) when negotiating TLS 1.2, or @c "DOWNGRD\x00"
- * when negotiating TLS 1.1 or below. For any other @p negotiated version
+ * (@c 44 4F 57 4E 47 52 44 01) when negotiating TLS 1.2 or DTLS 1.2, or
+ * @c "DOWNGRD\x00" when negotiating TLS 1.1 or below or DTLS 1.0. For any other @p negotiated version
  * (including 1.3 itself) @p random is left unchanged.
  *
  * @param random     ServerHello random to stamp; @ref R_TLS_HELLO_RANDOM_BYTES

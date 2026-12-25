@@ -771,10 +771,17 @@ RTEST (rtls13, downgrade_random, R_TEST_TYPE_FAST)
   r_tls13_downgrade_random (r, R_TLS_VERSION_TLS_1_0);
   r_assert_cmpmem (r + 24, ==, "\x44\x4f\x57\x4e\x47\x52\x44\x00", 8);
 
+  /* DTLS uses the same two (RFC 9147 5.3). */
+  r_tls13_downgrade_random (r, R_TLS_VERSION_DTLS_1_2);
+  r_assert_cmpmem (r + 24, ==, "\x44\x4f\x57\x4e\x47\x52\x44\x01", 8);
+  r_tls13_downgrade_random (r, R_TLS_VERSION_DTLS_1_0);
+  r_assert_cmpmem (r + 24, ==, "\x44\x4f\x57\x4e\x47\x52\x44\x00", 8);
+
   /* 1.3 (and unknown) leave the random untouched. */
   for (i = 0; i < sizeof (r); i++)
     r[i] = (ruint8) i;
   r_tls13_downgrade_random (r, R_TLS_VERSION_TLS_1_3);
+  r_tls13_downgrade_random (r, R_TLS_VERSION_DTLS_1_3);
   for (i = 0; i < sizeof (r); i++)
     r_assert_cmpuint (r[i], ==, (ruint8) i);
   r_assert (!r_tls13_random_is_downgrade (r));

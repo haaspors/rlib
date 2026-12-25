@@ -418,7 +418,6 @@ r_tls_server_set_version_range (RTLSServer * server,
   if (R_UNLIKELY (server == NULL)) return R_TLS_ERROR_INVAL;
   /* The range gates version negotiation in the ServerHello; fix it first. */
   if (R_UNLIKELY (server->state > R_TLS_SERVER_HELLO)) return R_TLS_ERROR_WRONG_STATE;
-  /* Only the TLS 1.2..1.3 window is configurable; DTLS is fixed at 1.2. */
   if (R_UNLIKELY (min < R_TLS_VERSION_TLS_1_2 || max > R_TLS_VERSION_TLS_1_3 ||
         min > max))
     return R_TLS_ERROR_VERSION;
@@ -1053,11 +1052,9 @@ r_tls_server_write_hello (RTLSServer * server)
     if ((ret = r_tls_generate_hello_random (server->servrandom, server->prng)) != R_TLS_ERROR_OK)
       return ret;
     /* This path only writes a <= 1.2 ServerHello. Stamp the downgrade
-     * sentinel (RFC 8446 4.1.3) only when the server is actually 1.3-capable;
-     * a range-capped 1.2 server is a genuine 1.2 peer and must not. DTLS is
-     * excluded -- the stack has no DTLS 1.3 to be downgraded from. */
-    if (!r_tls_version_is_dtls (server->version) &&
-        server->max_version >= R_TLS_VERSION_TLS_1_3)
+     * sentinel (RFC 8446 4.1.3, RFC 9147 5.3) only when the server is actually
+     * 1.3-capable; a range-capped 1.2 server is a genuine 1.2 peer and must not. */
+    if (server->max_version >= R_TLS_VERSION_TLS_1_3)
       r_tls13_downgrade_random (server->servrandom, server->version);
     server->servrandompinned = TRUE;
   }
@@ -3106,8 +3103,7 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
    * of the client's own retry. Having landed below the highest version we
    * support, that fallback was forced by a meddler -- refuse it. Pairs with the
    * RFC 8446 4.1.3 ServerHello.random sentinel, which guards the reverse path. */
-  if (!r_tls_version_is_dtls (server->version) &&
-      server->version < server->max_version &&
+  if (server->max_version > R_TLS_VERSION_TLS_1_2 &&
       r_tls_hello_msg_has_cipher_suite (&server->hello, R_TLS_CS_FALLBACK_SCSV))
     return R_TLS_ERROR_INAPPROPRIATE_FALLBACK;
 
@@ -3782,8 +3778,7 @@ r_tls_server_try_resume (RTLSServer * server)
       return r;
     /* Resuming a <= 1.2 session still warrants the downgrade sentinel when the
      * server is 1.3-capable (RFC 8446 4.1.3), matching r_tls_server_write_hello. */
-    if (!r_tls_version_is_dtls (server->version) &&
-        server->max_version >= R_TLS_VERSION_TLS_1_3)
+    if (server->max_version >= R_TLS_VERSION_TLS_1_3)
       r_tls13_downgrade_random (server->servrandom, server->version);
     server->servrandompinned = TRUE;
   }
