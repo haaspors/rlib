@@ -205,6 +205,8 @@ struct RTLSClient {
 
 /* A stored TLS 1.3 resumption session: the server's ticket, the PSK derived
  * from it, and the parameters needed to offer it again (RFC 8446 4.6.1). */
+#define R_TLS13_TICKET_LIFETIME_MAX     (7 * 24 * 3600u)  /* seconds */
+
 struct RTLSClientSession {
   RRef ref;
   ruint8 * ticket;              /* opaque NewSessionTicket identity */
@@ -217,6 +219,7 @@ struct RTLSClientSession {
   ruint32 age_add;
   ruint32 max_early_data;       /* early_data max_early_data_size, 0 if no 0-RTT */
   RClockTime obtained;          /* when the ticket arrived, for obfuscated age */
+  RClockTime expires;
 };
 
 static void
@@ -1763,7 +1766,8 @@ r_tls_client_start (RTLSClient * client, REvLoop * loop, RPrng * prng,
   client->version = client->max_version;
   client->dtls13 = (client->version == R_TLS_VERSION_DTLS_1_3);
 
-  if (client->resume != NULL && client->resume->version != client->version) {
+  if (client->resume != NULL && (client->resume->version != client->version ||
+        r_tls_client_now (client) >= client->resume->expires)) {
     r_tls_client_session_unref (client->resume);
     client->resume = NULL;
   }
@@ -3646,9 +3650,9 @@ r_tls_client_state_finished (RTLSClient * client, const RTLSParser * parser)
 
 /* Store a post-handshake NewSessionTicket (RFC 8446 4.6.1) as a resumption
  * session: keep the ticket and derive its PSK from our resumption master
- * secret and the ticket nonce. A malformed ticket or allocation failure is
- * ignored (resumption is best-effort). */
-static void
+ * secret and the ticket nonce. One that we can't keep is ignored (resumption is
+ * best-effort). */
+static RTLSError
 r_tls_client_store_ticket13 (RTLSClient * client, const RTLSParser * parser)
 {
   ruint32 lifetime, age_add, max_early_data;
@@ -3656,17 +3660,20 @@ r_tls_client_store_ticket13 (RTLSClient * client, const RTLSParser * parser)
   ruint8 noncelen;
   ruint16 ticketsize;
   RTLSClientSession * s;
+  RTLSError err;
 
-  if (r_tls_parser_parse_new_session_ticket13 (parser, &lifetime, &age_add,
-        &nonce, &noncelen, &ticket, &ticketsize, &max_early_data) != R_TLS_ERROR_OK)
-    return;
-  if (ticketsize > R_TLS_CLIENT_HELLO_TICKET_MAX)
-    return;
+  if ((err = r_tls_parser_parse_new_session_ticket13 (parser, &lifetime, &age_add,
+        &nonce, &noncelen, &ticket, &ticketsize, &max_early_data)) != R_TLS_ERROR_OK) {
+    r_tls_client_send_alert (client, r_tls_alert_for_error (err));
+    return err;
+  }
+  if (lifetime == 0 || ticketsize > R_TLS_CLIENT_HELLO_TICKET_MAX)
+    return R_TLS_ERROR_OK;
   if ((s = r_mem_new0 (RTLSClientSession)) == NULL)
-    return;
+    return R_TLS_ERROR_OK;
   if ((s->ticket = r_memdup (ticket, ticketsize)) == NULL) {
     r_free (s);
-    return;
+    return R_TLS_ERROR_OK;
   }
   s->ticketlen = ticketsize;
   s->version = client->version;
@@ -3675,12 +3682,13 @@ r_tls_client_store_ticket13 (RTLSClient * client, const RTLSParser * parser)
   s->age_add = age_add;
   s->max_early_data = max_early_data;
   s->obtained = r_tls_client_now (client);
+  s->expires = s->obtained + MIN (lifetime, R_TLS13_TICKET_LIFETIME_MAX) * R_SECOND;
   if (!r_tls13_resumption_psk_full (client->cs13_hash, client->version,
         client->sched13.res_master, nonce, noncelen, s->psk)) {
     r_memclear_secure (s->psk, sizeof (s->psk));
     r_free (s->ticket);
     r_free (s);
-    return;
+    return R_TLS_ERROR_OK;
   }
   s->psklen = r_msg_digest_type_size (client->cs13_hash);
   r_ref_init (s, r_tls_client_session_free);
@@ -3688,6 +3696,7 @@ r_tls_client_store_ticket13 (RTLSClient * client, const RTLSParser * parser)
   if (client->new_session != NULL)
     r_tls_client_session_unref (client->new_session);
   client->new_session = s;
+  return R_TLS_ERROR_OK;
 }
 
 static RTLSError
@@ -3882,7 +3891,7 @@ r_tls_client_state_appdata (RTLSClient * client, const RTLSParser * parser)
     if (client->tls13 &&
         r_tls_parser_parse_handshake_peek_type (parser, &type) == R_TLS_ERROR_OK) {
       if (type == R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET)
-        r_tls_client_store_ticket13 (client, parser);
+        return r_tls_client_store_ticket13 (client, parser);
       else if (type == R_TLS_HANDSHAKE_TYPE_KEY_UPDATE)
         return r_tls_client_recv_key_update13 (client, parser);
       else if (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST &&
