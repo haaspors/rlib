@@ -1310,7 +1310,7 @@ r_tls_client_apply_record_size_limit (RTLSClient * client, const RTLSHelloExt * 
   if (R_UNLIKELY (r_load_be16 (ext->data) < 64))
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
 
-  client->peer_record_size_limit = MIN (r_load_be16 (ext->data), R_TLS_MAX_PLAINTEXT);
+  client->peer_record_size_limit = r_load_be16 (ext->data);
   return R_TLS_ERROR_OK;
 }
 
@@ -4115,6 +4115,8 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
   for (err = r_tls_parser_init_buffer (&parser, client->inbuf);
       err == R_TLS_ERROR_OK;
       err = r_tls_parser_init_next (&parser, &client->inbuf)) {
+    rsize size = parser.fragment.size, inner = 0;
+
     r_buffer_unref (client->inbuf);
     client->inbuf = NULL;
     client->more = r_buffer_get_size (parser.buf) > parser.recsize;
@@ -4163,6 +4165,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
           err = R_TLS_ERROR_OK;
           continue;
         }
+        inner = size - R_TLS13_AEAD_TAG_SIZE;
         /* Drop replays / too-old records once authenticated (RFC 9147 4.5.1). */
         if (!r_dtls13_replay_check (rk, parser.seqno))
           continue;
@@ -4187,6 +4190,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
           continue;
         }
         client->rk_read.seq++;
+        inner = size - R_TLS13_AEAD_TAG_SIZE;
       } else if (client->rk_read.cipher != NULL) {
         /* All that follows the ServerHello is protected, so this can come from anyone. */
         r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
@@ -4233,7 +4237,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
 
     client->server.seqno++;
 
-    if (parser.fragment.size > R_TLS_MAX_PLAINTEXT) {
+    if (inner > R_TLS_MAX_PLAINTEXT + 1 || parser.fragment.size > R_TLS_MAX_PLAINTEXT) {
       if (!dtls)
         r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
       continue;
@@ -4247,12 +4251,12 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
     }
 
     /* Honour a negotiated record_size_limit (RFC 8449): a post-handshake record
-     * whose plaintext -- in 1.3 with the content-type byte -- exceeds the limit we
-     * advertised is a fatal record_overflow. The handshake flight is exempt (see
+     * whose plaintext -- in 1.3 with the content-type byte and padding -- exceeds the
+     * limit we advertised is a fatal record_overflow. The handshake flight is exempt (see
      * r_tls_client_protect_record13). */
     if (client->state == R_TLS_CLIENT_APPDATA &&
         client->record_size_limit != 0 && client->peer_record_size_limit != 0 &&
-        parser.fragment.size + (client->tls13 ? 1 : 0) > (rsize) client->record_size_limit) {
+        MAX (inner, parser.fragment.size) > (rsize) client->record_size_limit) {
       r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
       err = R_TLS_ERROR_RECORD_OVERFLOW;
       break;
