@@ -694,12 +694,8 @@ r_rsa_pkcs1v1_5_recover (const RCryptoKey * key, rconstpointer sig,
 {
   RCryptoResult ret;
 
-  if ((ret = r_rsa_check_representative ((const RRsaPubKey *)key, sig, sigsize)) == R_CRYPTO_OK) {
-    if (key->backend == NULL)
-      ret = R_CRYPTO_NOT_AVAILABLE;
-    else
-      ret = R_RSA_KEY_OPS (key)->pkcs1_recover (key->state, sig, sigsize, t, tsize);
-  }
+  if ((ret = r_rsa_check_representative ((const RRsaPubKey *)key, sig, sigsize)) == R_CRYPTO_OK)
+    ret = R_RSA_KEY_OPS (key)->pkcs1_recover (key->state, sig, sigsize, t, tsize);
   return r_rsa_verify_result (ret);
 }
 
@@ -1234,6 +1230,8 @@ r_rsa_pkcs1v1_5_verify_msg (const RCryptoKey * key,
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
 
+  if (key->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
   if (sigsize != r_rsa_modulus_size ((const RRsaPubKey *)key))
     return R_CRYPTO_VERIFY_FAILED;
   buffer = r_alloca (sigsize);
@@ -1293,6 +1291,8 @@ r_rsa_pkcs1v1_5_verify_msg_with_hash (const RCryptoKey * key,
   if (R_UNLIKELY (hashsize == 0 || hashsize != r_msg_digest_type_size (mdtype)))
     return R_CRYPTO_INVAL;
 
+  if (key->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
   if (sigsize != r_rsa_modulus_size ((const RRsaPubKey *)key))
     return R_CRYPTO_VERIFY_FAILED;
   buffer = r_alloca (sigsize);
@@ -1338,6 +1338,8 @@ r_rsa_pkcs1v1_5_verify_hash (const RCryptoKey * key,
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
 
+  if (key->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
   if (sigsize != r_rsa_modulus_size ((const RRsaPubKey *)key))
     return R_CRYPTO_VERIFY_FAILED;
   buffer = r_alloca (sigsize);
@@ -1401,6 +1403,9 @@ r_rsa_pss_verify_hash (const RCryptoKey * key,
   if (R_UNLIKELY (hlen == 0 || hashsize != hlen))
     return R_CRYPTO_INVAL;
 
+  if (key->backend == NULL)
+    return R_CRYPTO_NOT_AVAILABLE;
+
   modbits = r_mpint_bits_used (&((const RRsaPubKey *)key)->n);
   k = (modbits + 7) / 8;
   embits = modbits - 1;
@@ -1408,12 +1413,8 @@ r_rsa_pss_verify_hash (const RCryptoKey * key,
   if (R_UNLIKELY (sigsize != k || emlen > k))
     return R_CRYPTO_VERIFY_FAILED;
 
-  if ((ret = r_rsa_check_representative ((const RRsaPubKey *) key, sig, k)) == R_CRYPTO_OK) {
-    if (key->backend == NULL)
-      ret = R_CRYPTO_NOT_AVAILABLE;
-    else
-      ret = R_RSA_KEY_OPS (key)->pss_verify (key->state, mdtype, hash, hlen, sig, k);
-  }
+  if ((ret = r_rsa_check_representative ((const RRsaPubKey *) key, sig, k)) == R_CRYPTO_OK)
+    ret = R_RSA_KEY_OPS (key)->pss_verify (key->state, mdtype, hash, hlen, sig, k);
   return r_rsa_verify_result (ret);
 }
 

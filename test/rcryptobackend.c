@@ -78,6 +78,54 @@ RTEST (rcryptobackend, refused_key, RTEST_FAST)
 }
 RTEST_END;
 
+/* There is no telling whether a signature is good when the key can't be used, so whatever
+ * the signature looks like, that is the result. */
+RTEST (rcryptobackend, verify_with_refused_key, RTEST_FAST)
+{
+  static const struct { rsize size; ruint8 sig[8]; } sigs[] = {
+    { 8, { 0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x05 } },  /* well-formed Dss-Sig-Value */
+    { 8, { 0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x7f } },  /* s out of range */
+    { 4, { 0xff, 0xff, 0xff, 0xff } },
+    { 1, { 0x05 } }, { 1, { 0x00 } }, { 1, { 0xff } },
+  };
+  static const ruint8 hash[20] = { 1 }, small[] = { 2 };
+  /* A SubjectPublicKeyInfo for DSA with y but no parameters, which are the issuer's then. */
+  static const ruint8 spki[] = { 0x30, 0x11, 0x30, 0x09, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x01,
+    0x03, 0x04, 0x00, 0x02, 0x01, 0x05 };
+  ruint8 buf[2056];
+  RCryptoKey * dsa, * bare, * rsa;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  rsize i;
+
+  /* Both backends refuse to work with numbers this long. */
+  r_memset (buf, 0xff, sizeof (buf));
+  r_assert_cmpptr ((dsa = r_dsa_pub_key_new_binary (buf, sizeof (buf), buf, 32, small, 1, small, 1)), !=, NULL);
+  r_assert_cmpptr ((rsa = r_rsa_pub_key_new_binary (buf, sizeof (buf), buf, 9)), !=, NULL);
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, spki, sizeof (spki))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpptr ((bare = r_crypto_key_from_asn1_public_key (dec, &tlv)), !=, NULL);
+  r_asn1_bin_decoder_unref (dec);
+  for (i = 0; i < R_N_ELEMENTS (sigs); i++) {
+    r_assert_cmpint (r_dsa_verify_msg_with_hash (dsa, R_MSG_DIGEST_TYPE_SHA1, hash, sizeof (hash),
+          sigs[i].sig, sigs[i].size), ==, R_CRYPTO_NOT_AVAILABLE);
+    r_assert_cmpint (r_dsa_verify_msg_with_hash (bare, R_MSG_DIGEST_TYPE_SHA1, hash, sizeof (hash),
+          sigs[i].sig, sigs[i].size), ==, R_CRYPTO_NOT_AVAILABLE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg (rsa, hash, sizeof (hash),
+          sigs[i].sig, sigs[i].size), ==, R_CRYPTO_NOT_AVAILABLE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_verify_hash (rsa, hash, sizeof (hash),
+          sigs[i].sig, sigs[i].size), ==, R_CRYPTO_NOT_AVAILABLE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg_with_hash (rsa, R_MSG_DIGEST_TYPE_SHA1,
+          hash, sizeof (hash), sigs[i].sig, sigs[i].size), ==, R_CRYPTO_NOT_AVAILABLE);
+    r_assert_cmpint (r_rsa_pss_verify_hash (rsa, R_MSG_DIGEST_TYPE_SHA1, hash, sizeof (hash),
+          sigs[i].sig, sigs[i].size), ==, R_CRYPTO_NOT_AVAILABLE);
+  }
+  r_crypto_key_unref (dsa);
+  r_crypto_key_unref (bare);
+  r_crypto_key_unref (rsa);
+}
+RTEST_END;
+
 #ifdef R_CRYPTO_BACKEND_OPENSSL
 /* Failures that are an expected outcome must not leave errors on the
  * calling thread's OpenSSL error queue. */

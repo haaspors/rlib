@@ -185,25 +185,21 @@ r_dsa_verify (const RCryptoKey * key, RMsgDigestType mdtype,
 
   if (R_UNLIKELY (hash == NULL || hashsize == 0 || sig == NULL || sigsize == 0))
     return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (r_mpint_iszero (&pk->p) || r_mpint_iszero (&pk->q) ||
-        r_mpint_iszero (&pk->g) || r_mpint_iszero (&pk->y)))
+  if (R_UNLIKELY (key->backend == NULL))
+    return R_CRYPTO_NOT_AVAILABLE;
+  if (R_UNLIKELY (r_mpint_iszero (&pk->y)))
     return R_CRYPTO_INVAL;
 
   if (!r_dsa_decode_sig (sig, sigsize, &r, &s))
     return R_CRYPTO_VERIFY_FAILED;
 
   /* Both have to be in [1, q-1]; a DER INTEGER can be negative too. */
-  if (r_mpint_cmp_i32 (&r, 1) < 0 || r_mpint_cmp (&r, &pk->q) >= 0 ||
-      r_mpint_cmp_i32 (&s, 1) < 0 || r_mpint_cmp (&s, &pk->q) >= 0)
-    goto out;
-
-  if (R_UNLIKELY (key->backend == NULL))
-    ret = R_CRYPTO_NOT_AVAILABLE;
-  else
+  if (r_mpint_cmp_i32 (&r, 1) >= 0 && r_mpint_cmp (&r, &pk->q) < 0 &&
+      r_mpint_cmp_i32 (&s, 1) >= 0 && r_mpint_cmp (&s, &pk->q) < 0) {
     ret = R_DSA_KEY_OPS (key)->verify (key->state, hash, hashsize,
         sig, sigsize, &r, &s);
+  }
 
-out:
   r_mpint_clear (&r);
   r_mpint_clear (&s);
   return ret;
