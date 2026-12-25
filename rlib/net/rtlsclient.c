@@ -412,8 +412,10 @@ r_tls_client_change_state (RTLSClient * client, RTLSClientState state)
   if (state > client->state) {
     R_LOG_DEBUG ("%p - state change %u -> %u", client, client->state, state);
     client->state = state;
-    if (state >= R_TLS_CLIENT_CLOSED)
+    if (state >= R_TLS_CLIENT_CLOSED) {
       r_dtls_rtx_cancel (&client->rtx, client->loop);
+      client->ku_pending = FALSE;     /* nothing follows it */
+    }
     return R_TLS_ERROR_OK;
   }
 

@@ -7644,6 +7644,32 @@ RTEST_LOOP_F (rtlsclient, dtls13_key_update_waits_for_ack, RTEST_FAST, 0, R_N_EL
 }
 RTEST_END;
 
+/* It isn't sent anymore if we have closed the session by then. */
+RTEST_LOOP_F (rtlsclient, dtls13_key_update_after_close, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  RBuffer * ku;
+
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (server ? r_tls_server_key_update (fixture->server, FALSE) :
+      r_tls_client_key_update (fixture->client, FALSE));
+  r_assert_cmpptr ((ku = r_queue_pop (out)), !=, NULL);
+  r_assert (server ? r_tls_client_key_update (fixture->client, TRUE) :
+      r_tls_server_key_update (fixture->server, TRUE));
+  r_test_tls_relay (fixture, server);
+  r_test_tls_deliver_buffer (fixture, !server, ku);
+  r_buffer_unref (ku);
+
+  r_assert (server ? r_tls_server_close (fixture->server) : r_tls_client_close (fixture->client));
+  r_queue_clear (out, r_buffer_unref);
+  r_test_tls_relay (fixture, server);
+  r_test_tls_wait (fixture, 70 * R_SECOND);
+  r_assert (r_queue_is_empty (out));
+}
+RTEST_END;
+
 /* A close_notify is the last that an end sends, so it doesn't ACK what comes after. */
 RTEST_LOOP_F (rtlsclient, dtls13_no_ack_after_close, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
 {
