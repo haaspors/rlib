@@ -407,7 +407,8 @@ typedef struct {
 /**
  * @brief Define a @c main() that parses the standard rlibtest CLI
  * options, runs all registered tests, prints the summary, and
- * returns the failure + error count as the process exit code.
+ * returns the failure + error count as the process exit code, or -1
+ * if the file given with @c --output can't be written.
  *
  * Use at the bottom of your test runner source file; @p version_str
  * is reported by @c --version.
@@ -457,22 +458,22 @@ int main (int argc, rchar ** argv) {                                            
     if (r_arg_parse_ctx_get_option_bool (ctx, "broken"))                        \
       run_flags |= R_TEST_RUN_FLAG_INCLUDE_BROKEN;                              \
                                                                                 \
-    if ((output = r_arg_parse_ctx_get_option_string (ctx, "output")) != NULL && \
-        !r_str_equals (output, "-")) {                                          \
-      f = r_fopen (output, "w");                                                \
+    if ((output = r_arg_parse_ctx_get_option_filename (ctx, "output")) != NULL) {\
+      if (!r_str_equals (output, "-") && (f = r_fopen (output, "w")) == NULL)   \
+        r_printerr ("Can't write to %s\n", output);                             \
       r_free (output);                                                          \
     }                                                                           \
                                                                                 \
     filters = r_arg_parse_ctx_get_option_string_array (ctx, "filter");          \
-    if ((tests = r_test_get_module_tests (NULL, &count)) != NULL &&             \
+    if (f != NULL && (tests = r_test_get_module_tests (NULL, &count)) != NULL &&\
         (report = r_test_run_tests (tests, count, run_flags, f,                 \
             R_TEST_ALL_MASK, filters)) != NULL) {                               \
       r_test_report_print (report, report_flags, f);                            \
       ret = (int) (report->fail + report->error);                               \
       r_test_report_free (report);                                              \
     }                                                                           \
-    if (f != stdout)                                                            \
-      fclose (f);                                                               \
+    if (f != NULL && f != stdout && fclose (f) != 0)                            \
+      ret = -1;                                                                 \
                                                                                 \
     r_strv_free (filters);                                                      \
     r_arg_parse_ctx_unref (ctx);                                                \
