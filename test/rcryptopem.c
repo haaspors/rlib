@@ -1491,6 +1491,121 @@ RTEST (rcryptopem, ec_p256_pkcs8_private_key, RTEST_FAST)
 }
 RTEST_END;
 
+/* EC private keys (RFC 5915) from "openssl ecparam -genkey" and "openssl ec", and what
+ * "openssl pkcs8 -topk8 -nocrypt" makes of them. */
+static const rchar pem_ec_p256[] =
+  "-----BEGIN EC PARAMETERS-----\n"
+  "BggqhkjOPQMBBw==\n"
+  "-----END EC PARAMETERS-----\n"
+  "-----BEGIN EC PRIVATE KEY-----\n"
+  "MHcCAQEEINLWvP0pv8lR8zj8aqj0zVeNZ+SG/vSMUbJeRx8cIycZoAoGCCqGSM49\n"
+  "AwEHoUQDQgAE2rLtjUB++GP6Ai9ypItLF+nggZNWXtG9ukdOKNjBLhzcQmboQsjf\n"
+  "Do00ns9GiVcDtrWZtnC10SAgGM4urvEL5w==\n"
+  "-----END EC PRIVATE KEY-----\n";
+static const rchar pem_ec_p256_no_public[] =
+  "-----BEGIN EC PRIVATE KEY-----\n"
+  "MDECAQEEINLWvP0pv8lR8zj8aqj0zVeNZ+SG/vSMUbJeRx8cIycZoAoGCCqGSM49\n"
+  "AwEH\n"
+  "-----END EC PRIVATE KEY-----\n";
+static const rchar pem_ec_p256_encrypted[] =
+  "-----BEGIN EC PRIVATE KEY-----\n"
+  "Proc-Type: 4,ENCRYPTED\n"
+  "DEK-Info: AES-128-CBC,65DAAFF50E79986A4542DB8D3E251001\n"
+  "\n"
+  "Bk04p3NyObyaevdOdf+GK/FhytxsXMmknDIrS78JMGaj7WX50NwpLIKl3E2pDYNg\n"
+  "U8TCNgjaCIViUDhf3Qx+CbGbUTOmv9fp/vsK8YF59V+Z6/T6sxJYrRCvG/oDcX3g\n"
+  "5XXebS+63ZlI4VzIiV9N/5Dnzh96M4hFIwF6ZB/vgXc=\n"
+  "-----END EC PRIVATE KEY-----\n";
+static const rchar pem_ec_p256_as_pkcs8[] =
+  "-----BEGIN PRIVATE KEY-----\n"
+  "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg0ta8/Sm/yVHzOPxq\n"
+  "qPTNV41n5Ib+9IxRsl5HHxwjJxmhRANCAATasu2NQH74Y/oCL3Kki0sX6eCBk1Ze\n"
+  "0b26R04o2MEuHNxCZuhCyN8OjTSez0aJVwO2tZm2cLXRICAYzi6u8Qvn\n"
+  "-----END PRIVATE KEY-----\n";
+static const rchar pem_ec_p384[] =
+  "-----BEGIN EC PRIVATE KEY-----\n"
+  "MIGkAgEBBDBer/fLv9kjkJtV4xwjs80psrshM6Vpn7wFgF3RKTs4GZGWBtKI8hTG\n"
+  "16VbXRz6C2GgBwYFK4EEACKhZANiAASAzQ3cNIf3w3Yfd0YhDd+yINDLB8908KoF\n"
+  "oEawl5B2m5C3vciZ1mHpZHcA99ohaN+5ZKfkOfTLxHcXbP9W9d0b2euxo9X1CA97\n"
+  "lBZB1pCP9dQkQSYHkjmwX4scB1Hj3Bk=\n"
+  "-----END EC PRIVATE KEY-----\n";
+static const rchar pem_ec_p384_as_pkcs8[] =
+  "-----BEGIN PRIVATE KEY-----\n"
+  "MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDBer/fLv9kjkJtV4xwj\n"
+  "s80psrshM6Vpn7wFgF3RKTs4GZGWBtKI8hTG16VbXRz6C2GhZANiAASAzQ3cNIf3\n"
+  "w3Yfd0YhDd+yINDLB8908KoFoEawl5B2m5C3vciZ1mHpZHcA99ohaN+5ZKfkOfTL\n"
+  "xHcXbP9W9d0b2euxo9X1CA97lBZB1pCP9dQkQSYHkjmwX4scB1Hj3Bk=\n"
+  "-----END PRIVATE KEY-----\n";
+static const rchar pem_ec_p521[] =
+  "-----BEGIN EC PRIVATE KEY-----\n"
+  "MIHcAgEBBEIAs24KdKw7cDcP07VJJgQfzlfMkZFbZymA09w+sw74ExsiC48tmTR8\n"
+  "jnXoOCYU7WkleFwrotWLNbAPOe5/6iS6LvagBwYFK4EEACOhgYkDgYYABAEHBrxk\n"
+  "kiLB9Gbkh6Cc2P4vnOGqriGYnlFc8J/z3aKK4xq8N+kkYgdLxOAb1Bf4HPpcZyJQ\n"
+  "Zlx5BErlHPqG52FKZQB95PneyavHe6Qv+s5veR02aUmObQB2VebCOZID9VPn0Xuh\n"
+  "dkh2sj78XjLd4xAa44RkkWmEwy2XqMSAx4QJWv39MA==\n"
+  "-----END EC PRIVATE KEY-----\n";
+static const rchar pem_ec_p521_as_pkcs8[] =
+  "-----BEGIN PRIVATE KEY-----\n"
+  "MIHuAgEAMBAGByqGSM49AgEGBSuBBAAjBIHWMIHTAgEBBEIAs24KdKw7cDcP07VJ\n"
+  "JgQfzlfMkZFbZymA09w+sw74ExsiC48tmTR8jnXoOCYU7WkleFwrotWLNbAPOe5/\n"
+  "6iS6LvahgYkDgYYABAEHBrxkkiLB9Gbkh6Cc2P4vnOGqriGYnlFc8J/z3aKK4xq8\n"
+  "N+kkYgdLxOAb1Bf4HPpcZyJQZlx5BErlHPqG52FKZQB95PneyavHe6Qv+s5veR02\n"
+  "aUmObQB2VebCOZID9VPn0Xuhdkh2sj78XjLd4xAa44RkkWmEwy2XqMSAx4QJWv39\n"
+  "MA==\n"
+  "-----END PRIVATE KEY-----\n";
+
+static const struct { const rchar * pem, * passphrase, * pkcs8; } r_test_pem_ec[] = {
+  { pem_ec_p256, NULL, pem_ec_p256_as_pkcs8 },
+  { pem_ec_p256_no_public, NULL, pem_ec_p256_as_pkcs8 },
+  { pem_ec_p256_encrypted, "secret", pem_ec_p256_as_pkcs8 },
+  { pem_ec_p384, NULL, pem_ec_p384_as_pkcs8 },
+  { pem_ec_p521, NULL, pem_ec_p521_as_pkcs8 },
+};
+
+RTEST_LOOP (rcryptopem, ec_private_key, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_ec))
+{
+  const rchar * passphrase = r_test_pem_ec[__i].passphrase;
+  RCryptoKey * key;
+  rchar * pem;
+
+  r_assert_cmpptr ((key = r_pem_parse_key_from_data (r_test_pem_ec[__i].pem, -1,
+          passphrase, passphrase != NULL ? r_strlen (passphrase) : 0)), !=, NULL);
+  r_assert_cmpint (r_crypto_key_get_type (key), ==, R_CRYPTO_PRIVATE_KEY);
+  r_assert_cmpint (r_crypto_key_get_algo (key), ==, R_CRYPTO_ALGO_ECDSA);
+  r_assert_cmpptr ((pem = r_pem_write_private_key_dup (key, 64, NULL)), !=, NULL);
+  r_assert_cmpstr (pem, ==, r_test_pem_ec[__i].pkcs8);
+  r_free (pem);
+  r_crypto_key_unref (key);
+}
+RTEST_END;
+
+/* A key that doesn't tell its curve, or by its parameters rather than its name. */
+static const rchar pem_ec_p256_no_curve[] =
+  "-----BEGIN EC PRIVATE KEY-----\n"
+  "MGsCAQEEINLWvP0pv8lR8zj8aqj0zVeNZ+SG/vSMUbJeRx8cIycZoUQDQgAE2rLt\n"
+  "jUB++GP6Ai9ypItLF+nggZNWXtG9ukdOKNjBLhzcQmboQsjfDo00ns9GiVcDtrWZ\n"
+  "tnC10SAgGM4urvEL5w==\n"
+  "-----END EC PRIVATE KEY-----\n";
+static const rchar pem_ec_p256_explicit[] =
+  "-----BEGIN EC PRIVATE KEY-----\n"
+  "MIIBaAIBAQQgU+ooWNjEO4dz0SRFo7KqirOtfY/4ZBOnQVm1ashi9pCggfowgfcC\n"
+  "AQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAAAAAAAAAAAAAA////////////////\n"
+  "MFsEIP////8AAAABAAAAAAAAAAAAAAAA///////////////8BCBaxjXYqjqT57Pr\n"
+  "vVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSdNgiG5wSTamZ44ROdJreBn36QBEEE\n"
+  "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54W\n"
+  "K84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA//////////+85vqtpxeehPO5ysL8\n"
+  "YyVRAgEBoUQDQgAEgvGJvSkT/gs/DMZeGLFGvozYnlmByb/oWybD9cBwf2fGIQKJ\n"
+  "wAEEG5kWnPduGgZyndkBQz08WgVLy/gh9dbO9g==\n"
+  "-----END EC PRIVATE KEY-----\n";
+
+static const rchar * const r_test_pem_ec_bad[] = { pem_ec_p256_no_curve, pem_ec_p256_explicit };
+
+RTEST_LOOP (rcryptopem, ec_private_key_without_curve_name, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_ec_bad))
+{
+  r_assert_cmpptr (r_pem_parse_key_from_data (r_test_pem_ec_bad[__i], -1, NULL, 0), ==, NULL);
+}
+RTEST_END;
+
 static const rchar pem_ed25519_pkcs8[] =
   "-----BEGIN PRIVATE KEY-----\n"
   "MC4CAQAwBQYDK2VwBCIEIHt7K2fM0GArAkMamRMg/Y18t/UCIUwZJdaW4QqWSIOY\n"

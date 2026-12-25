@@ -75,7 +75,10 @@ typedef struct RPemParser RPemParser;
 typedef struct RPemBlock RPemBlock;
 
 /**
- * @brief Parse a private key out of a single-block PEM buffer.
+ * @brief Parse the first key in a PEM buffer.
+ *
+ * Blocks that aren't a key are skipped, like the @c EC PARAMETERS in front of an
+ * @c EC PRIVATE KEY.
  *
  * @param data        PEM-formatted bytes.
  * @param size        Length of @p data, or @c -1 if NUL-terminated.
@@ -113,9 +116,10 @@ typedef enum {
   R_PEM_TYPE_DSA_PRIVATE_KEY              , /**< Legacy SEC1-style DSA private key. */
   R_PEM_TYPE_PRIVATE_KEY                  , /**< PKCS#8 PrivateKeyInfo. */
   R_PEM_TYPE_ENCRYPTED_PRIVATE_KEY        , /**< PKCS#8 EncryptedPrivateKeyInfo. */
+  R_PEM_TYPE_EC_PRIVATE_KEY               , /**< ECPrivateKey of a named curve (RFC 5915). */
   R_PEM_TYPE_COUNT,
   R_PEM_TYPE_KEY_START = R_PEM_TYPE_PUBLIC_KEY,
-  R_PEM_TYPE_KEY_END   = R_PEM_TYPE_ENCRYPTED_PRIVATE_KEY
+  R_PEM_TYPE_KEY_END   = R_PEM_TYPE_EC_PRIVATE_KEY
 } RPemType;
 
 /** @brief Open a PEM parser reading from a file path. */

@@ -485,11 +485,12 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
  * position.  Caller is responsible for the surrounding into / out, just
  * like the RSA/DSA equivalents -- this helper does a single into to
  * step inside the SEQUENCE and returns without a matching out. */
-static RCryptoKey *
+RCryptoKey *
 r_ecc_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
     REcurveID curve, rboolean is_ecdh)
 {
-  RCryptoKey * ret = NULL;
+  const ruint8 * scalar;
+  rsize size;
   rint32 ec_ver = 0;
 
   /* ECPrivateKey SEQUENCE { INTEGER version, OCTET STRING scalar,
@@ -499,12 +500,21 @@ r_ecc_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
       r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
       R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OCTET_STRING) &&
       tlv->len > 0) {
-    ret = is_ecdh
-        ? r_ecdh_priv_key_new (curve, NULL, 0, tlv->value, tlv->len)
-        : r_ecdsa_priv_key_new (curve, NULL, 0, tlv->value, tlv->len);
+    scalar = tlv->value;
+    size = tlv->len;
+    if (curve == R_ECURVE_ID_NONE &&
+        (r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
+         !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 0) ||
+         r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
+         !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
+         !r_ecurve_id_from_oid (&curve, tlv->value, tlv->len)))
+      return NULL;
+    return is_ecdh
+        ? r_ecdh_priv_key_new (curve, NULL, 0, scalar, size)
+        : r_ecdsa_priv_key_new (curve, NULL, 0, scalar, size);
   }
 
-  return ret;
+  return NULL;
 }
 
 /* A DSA PrivateKeyInfo keeps p, q and g in the algorithm parameters, and x

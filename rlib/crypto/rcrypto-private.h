@@ -111,6 +111,10 @@ R_API_HIDDEN rboolean r_hmac_tls_cbc (RHmac * hmac, const ruint8 * header,
     const ruint8 * data, rsize size, rsize total, ruint8 * out);
 
 R_API_HIDDEN void r_crypto_key_destroy (RCryptoKey * key);
+/* An ECPrivateKey, which has the curve itself (RFC 5915) if that is given as
+ * R_ECURVE_ID_NONE. */
+R_API_HIDDEN RCryptoKey * r_ecc_priv_key_new_from_asn1 (RAsn1BinDecoder * dec,
+    RAsn1BinTLV * tlv, REcurveID curve, rboolean is_ecdh);
 /* A DSA private key from its domain parameters and x alone; y is computed.
  * Returns NULL unless x is in [1, q-1]. */
 R_API_HIDDEN RCryptoKey * r_dsa_priv_key_new_from_x (const rmpint * p,
