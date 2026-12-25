@@ -459,6 +459,7 @@ r_task_queue_add_full_v (RTaskQueue * queue, ruint group,
     RTask * dep = va_arg (args, RTask *);
     if (!r_task_add_dep_v (ret, dep, args) ||
         !r_task_queue_add_task_with_group (queue, ret, group)) {
+      ret->datanotify = NULL;   /* the data stays with the caller */
       r_task_unref (ret);
       ret = NULL;
     }

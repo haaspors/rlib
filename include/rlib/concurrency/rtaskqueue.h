@@ -200,7 +200,9 @@ R_API rboolean r_task_queue_add_task_with_group (RTaskQueue * queue,
  * @param data        Payload forwarded to @p func.
  * @param datanotify  Destructor for @p data; may be @c NULL.
  * @param ...         @c NULL-terminated list of @ref RTask dependencies.
- * @return Refcounted handle to the newly-queued task.
+ * @return Refcounted handle to the newly-queued task, or @c NULL if there
+ *         is no such group or no memory, or if a dependency can't be used;
+ *         see @ref r_task_add_dep. @p datanotify isn't called then.
  */
 R_API RTask * r_task_queue_add_full (RTaskQueue * queue, ruint group,
     RTaskFunc func, rpointer data, RDestroyNotify datanotify,
