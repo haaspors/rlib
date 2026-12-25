@@ -233,11 +233,11 @@ R_API_HIDDEN rboolean r_tls_inbuf_add (RBuffer ** inbuf, RBuffer * buffer);
 R_API_HIDDEN rboolean r_tls_inbuf_hold (RBuffer ** inbuf);
 
 /* --- DTLS record buffering (RFC 6347 4.1, RFC 9147 4.2.1) --------------------
- * A record for the epoch about to be installed can arrive before its keys are
- * derived (reordering). Rather than drop it, buffer the raw record and replay it
- * once the read epoch advances. Bounded so a peer cannot force unbounded growth
- * with unauthenticated future-epoch records. */
-#define R_DTLS_DEFER_MAX        8       /* next-epoch records buffered at once */
+ * A record can arrive before the keys of its epoch are derived (reordering).
+ * Rather than drop it, buffer the raw record and replay it once the read epoch
+ * advances. Bounded so a peer cannot force unbounded growth with unauthenticated
+ * future-epoch records. */
+#define R_DTLS_DEFER_MAX        8       /* future-epoch records buffered at once */
 /* Buffer a copy of @parser's current raw record, dropping the oldest past the
  * cap. */
 R_API_HIDDEN void r_dtls_defer_record (RQueue * q, const RTLSParser * parser);
