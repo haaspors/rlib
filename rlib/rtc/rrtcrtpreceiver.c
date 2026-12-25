@@ -62,7 +62,10 @@ r_rtc_rtp_receiver_new (RPrng * prng, const rchar * mid, rssize size,
 
     r_ref_init (ret, r_rtc_rtp_receiver_free);
 
-    ret->mid = r_strdup_size (mid, size);
+    if (R_UNLIKELY ((ret->mid = r_strdup_size (mid, size)) == NULL && mid != NULL)) {
+      r_free (ret);
+      return NULL;
+    }
     r_memcpy (&ret->cbs, cbs, sizeof (RRtcRtpReceiverCallbacks));
     ret->data = data;
     ret->notify = notify;
@@ -85,21 +88,31 @@ r_rtc_rtp_receiver_get_mid (RRtcRtpReceiver * r)
   return r->mid;
 }
 
+static RRtcError
+r_rtc_rtp_receiver_listen (RRtcRtpReceiver * r, RRtcCryptoTransport * crypto)
+{
+  if (R_UNLIKELY (r_rtc_crypto_transport_add_receiver (crypto, r) == R_RTC_OOM))
+    return R_RTC_OOM;
+  return r_rtc_crypto_transport_update_receiver (crypto, r, r->params);
+}
+
 RRtcError
 r_rtc_rtp_receiver_start (RRtcRtpReceiver * r,
     RRtcRtpParameters * params, REvLoop * loop)
 {
+  RRtcError ret;
+
   if (R_UNLIKELY (params == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (loop == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (r->params != NULL)) return R_RTC_WRONG_STATE;
 
   r->params = r_rtc_rtp_parameters_ref (params);
 
-  r_rtc_crypto_transport_add_receiver (r->rtp, r);
-  r_rtc_crypto_transport_update_receiver (r->rtp, r, params);
-  if (r->rtp != r->rtcp) {
-    r_rtc_crypto_transport_add_receiver (r->rtcp, r);
-    r_rtc_crypto_transport_update_receiver (r->rtcp, r, params);
+  if (R_UNLIKELY ((ret = r_rtc_rtp_receiver_listen (r, r->rtp)) != R_RTC_OK ||
+        (r->rtp != r->rtcp &&
+         (ret = r_rtc_rtp_receiver_listen (r, r->rtcp)) != R_RTC_OK))) {
+    r_rtc_rtp_receiver_stop (r);
+    return ret;
   }
 
   r_rtc_crypto_transport_start (r->rtp, loop);

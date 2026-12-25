@@ -35,13 +35,13 @@
 static void
 r_rtc_rtp_listener_free (RRtcRtpListener * l)
 {
-  r_hash_table_unref (l->send_ssrcmap);
-  r_hash_table_unref (l->recv_ptmap);
-  r_hash_table_unref (l->recv_ridmap);
-  r_hash_table_unref (l->recv_extmap);
-  r_hash_table_unref (l->recv_ssrcmap);
-  r_ptr_array_unref (l->send);
-  r_ptr_array_unref (l->recv);
+  if (l->send_ssrcmap != NULL) r_hash_table_unref (l->send_ssrcmap);
+  if (l->recv_ptmap != NULL)   r_hash_table_unref (l->recv_ptmap);
+  if (l->recv_ridmap != NULL)  r_hash_table_unref (l->recv_ridmap);
+  if (l->recv_extmap != NULL)  r_hash_table_unref (l->recv_extmap);
+  if (l->recv_ssrcmap != NULL) r_hash_table_unref (l->recv_ssrcmap);
+  if (l->send != NULL)         r_ptr_array_unref (l->send);
+  if (l->recv != NULL)         r_ptr_array_unref (l->recv);
   r_free (l);
 }
 
@@ -60,6 +60,13 @@ r_rtc_rtp_listener_new (void)
     ret->recv_ridmap = r_hash_table_new (r_str_hash, r_str_equal);
     ret->recv_ptmap = r_hash_table_new (NULL, NULL);
     ret->send_ssrcmap = r_hash_table_new (NULL, NULL);
+    if (R_UNLIKELY (ret->recv == NULL || ret->send == NULL ||
+          ret->recv_ssrcmap == NULL || ret->recv_extmap == NULL ||
+          ret->recv_ridmap == NULL || ret->recv_ptmap == NULL ||
+          ret->send_ssrcmap == NULL)) {
+      r_rtc_rtp_listener_unref (ret);
+      return NULL;
+    }
   }
 
   return ret;
@@ -409,6 +416,21 @@ r_rtc_rtp_listener_build_sender_rtcp (RRtcRtpListener * l, RRtcRtpSender * s,
   return ret;
 }
 
+/* Takes @buf, also when there is no memory to keep it. The buffer of a target has the
+ * same index as the target itself, which is in @targets already when that is NULL. */
+static rboolean
+r_rtc_rtp_listener_add_target (RPtrArray * targets, RPtrArray * bufs,
+    rpointer target, RBuffer * buf)
+{
+  if ((targets == NULL || r_ptr_array_add (targets, target, NULL) != R_PTR_ARRAY_INVALID_IDX) &&
+      r_ptr_array_add (bufs, buf, NULL) != R_PTR_ARRAY_INVALID_IDX)
+    return TRUE;
+
+  if (buf != NULL)
+    r_buffer_unref (buf);
+  return FALSE;
+}
+
 RRtcError
 r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
     RBuffer * buf, RRtcCryptoTransport * t)
@@ -435,16 +457,19 @@ r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
     RPtrArray * targets = have_send ? r_ptr_array_new () : NULL;
     RPtrArray * sbufs = have_send ? r_ptr_array_new () : NULL;
 
+    have_recv = rtargets != NULL && rbufs != NULL;
+    have_send = targets != NULL && sbufs != NULL;
+
     /* A Sender Report names the remote source it describes in its sender SSRC,
      * which the owning receiver already registered in recv_ssrcmap, so route
      * each SR to that receiver instead of broadcasting it. SDES, BYE and the
      * rest still fan out to every receiver. Snapshot the receivers so a
      * dispatched callback that mutates l->recv cannot misalign the buffers. */
-    for (i = 0, c = r_ptr_array_size (l->recv); i < c; i++) {
+    for (i = 0, c = have_recv ? r_ptr_array_size (l->recv) : 0; i < c; i++) {
       RRtcRtpReceiver * r = r_ptr_array_get (l->recv, i);
-      r_ptr_array_add (rtargets, r, NULL);
-      r_ptr_array_add (rbufs,
-          r_rtc_rtp_listener_build_receiver_rtcp (l, r, &rtcp), NULL);
+      if (R_UNLIKELY (!r_rtc_rtp_listener_add_target (rtargets, rbufs, r,
+              r_rtc_rtp_listener_build_receiver_rtcp (l, r, &rtcp))))
+        break;
     }
 
     /* Feedback about our outbound streams (SR/RR report blocks, RTPFB/PSFB,
@@ -494,14 +519,15 @@ r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
 
       for (i = 0, c = r_ptr_array_size (targets); i < c; i++) {
         RRtcRtpSender * s = r_ptr_array_get (targets, i);
-        r_ptr_array_add (sbufs,
-            r_rtc_rtp_listener_build_sender_rtcp (l, s, &rtcp), NULL);
+        if (R_UNLIKELY (!r_rtc_rtp_listener_add_target (NULL, sbufs, s,
+                r_rtc_rtp_listener_build_sender_rtcp (l, s, &rtcp))))
+          break;
       }
     }
 
     r_rtcp_buffer_unmap (&rtcp, buf);
 
-    for (i = 0, c = have_recv ? r_ptr_array_size (rtargets) : 0; i < c; i++) {
+    for (i = 0, c = have_recv ? r_ptr_array_size (rbufs) : 0; i < c; i++) {
       RRtcRtpReceiver * r = r_ptr_array_get (rtargets, i);
       RBuffer * rbuf = r_ptr_array_get (rbufs, i);
       if (rbuf != NULL) {
@@ -509,7 +535,7 @@ r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
         r_buffer_unref (rbuf);
       }
     }
-    for (i = 0, c = have_send ? r_ptr_array_size (targets) : 0; i < c; i++) {
+    for (i = 0, c = have_send ? r_ptr_array_size (sbufs) : 0; i < c; i++) {
       RRtcRtpSender * s = r_ptr_array_get (targets, i);
       RBuffer * sbuf = r_ptr_array_get (sbufs, i);
       if (sbuf != NULL) {
@@ -572,9 +598,8 @@ r_rtc_rtp_listener_add_receiver (RRtcRtpListener * l, RRtcRtpReceiver * r)
 {
   if (R_UNLIKELY (r_ptr_array_find (l->recv, r) != R_PTR_ARRAY_INVALID_IDX))
     return R_RTC_ALREADY_FOUND;
-  r_ptr_array_add (l->recv, r, NULL);
 
-  return R_RTC_OK;
+  return r_ptr_array_add (l->recv, r, NULL) != R_PTR_ARRAY_INVALID_IDX ? R_RTC_OK : R_RTC_OOM;
 }
 
 RRtcError
@@ -582,9 +607,17 @@ r_rtc_rtp_listener_add_sender (RRtcRtpListener * l, RRtcRtpSender * s)
 {
   if (R_UNLIKELY (r_ptr_array_find (l->send, s) != R_PTR_ARRAY_INVALID_IDX))
     return R_RTC_ALREADY_FOUND;
-  r_ptr_array_add (l->send, s, NULL);
 
-  return R_RTC_OK;
+  return r_ptr_array_add (l->send, s, NULL) != R_PTR_ARRAY_INVALID_IDX ? R_RTC_OK : R_RTC_OOM;
+}
+
+static void
+r_rtc_rtp_listener_unmap_receiver (RRtcRtpListener * l, RRtcRtpReceiver * r)
+{
+  r_hash_table_remove_all_values (l->recv_ssrcmap, r);
+  r_hash_table_remove_all_values (l->recv_extmap, r);
+  r_hash_table_remove_all_values (l->recv_ridmap, r);
+  r_hash_table_remove_all_values (l->recv_ptmap, r);
 }
 
 RRtcError
@@ -593,10 +626,7 @@ r_rtc_rtp_listener_remove_receiver (RRtcRtpListener * l, RRtcRtpReceiver * r)
   /* Drop any ssrc/pt/extension demux mappings that pointed at this
    * receiver before forgetting it -- otherwise the next packet matching
    * one of those keys would dispatch to a now-stale pointer. */
-  r_hash_table_remove_all_values (l->recv_ssrcmap, r);
-  r_hash_table_remove_all_values (l->recv_extmap, r);
-  r_hash_table_remove_all_values (l->recv_ridmap, r);
-  r_hash_table_remove_all_values (l->recv_ptmap, r);
+  r_rtc_rtp_listener_unmap_receiver (l, r);
   r_ptr_array_remove_first_fast (l->recv, r);
   return R_RTC_OK;
 }
@@ -614,28 +644,26 @@ r_rtc_rtp_listener_update_receiver (RRtcRtpListener * l,
     RRtcRtpReceiver * r, RRtcRtpParameters * params)
 {
   rsize i, c;
+  rboolean ok = TRUE;
 
   if (R_UNLIKELY (r == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (params == NULL)) return R_RTC_INVAL;
 
-  r_hash_table_remove_all_values (l->recv_ssrcmap, r);
-  r_hash_table_remove_all_values (l->recv_extmap, r);
-  r_hash_table_remove_all_values (l->recv_ridmap, r);
-  r_hash_table_remove_all_values (l->recv_ptmap, r);
+  r_rtc_rtp_listener_unmap_receiver (l, r);
 
   for (i = 0, c = r_ptr_array_size (&params->encodings); i < c; i++) {
     RRtcRtpEncodingParameters * encp = r_ptr_array_get (&params->encodings, i);
     if (encp->ssrc != 0)
-      r_hash_table_insert (l->recv_ssrcmap, RSIZE_TO_POINTER (encp->ssrc), r);
+      ok &= r_hash_table_insert (l->recv_ssrcmap, RSIZE_TO_POINTER (encp->ssrc), r) == R_HASH_TABLE_OK;
     if (encp->rtx.ssrc != 0)
-      r_hash_table_insert (l->recv_ssrcmap, RSIZE_TO_POINTER (encp->rtx.ssrc), r);
+      ok &= r_hash_table_insert (l->recv_ssrcmap, RSIZE_TO_POINTER (encp->rtx.ssrc), r) == R_HASH_TABLE_OK;
     if (encp->fec.ssrc != 0)
-      r_hash_table_insert (l->recv_ssrcmap, RSIZE_TO_POINTER (encp->fec.ssrc), r);
+      ok &= r_hash_table_insert (l->recv_ssrcmap, RSIZE_TO_POINTER (encp->fec.ssrc), r) == R_HASH_TABLE_OK;
     /* A simulcast encoding is keyed by its RID until its SSRC is learned
      * (see handle_rtp). The id[] buffer lives in params, which the receiver
      * holds for its lifetime, so it is a stable hash key. */
     if (encp->id[0] != 0)
-      r_hash_table_insert (l->recv_ridmap, encp->id, r);
+      ok &= r_hash_table_insert (l->recv_ridmap, encp->id, r) == R_HASH_TABLE_OK;
   }
   /* A negotiated MID header extension lets us demux this receiver's
    * bundled stream before its SSRC is learned (see handle_rtp). The id
@@ -649,7 +677,7 @@ r_rtc_rtp_listener_update_receiver (RRtcRtpListener * l,
     if (r_str_equals (extp->uri, R_RTC_RTP_HDREXT_MID)) {
       l->recv_mid_ext_id = extp->id;
       if (r->mid != NULL)
-        r_hash_table_insert (l->recv_extmap, r->mid, r);
+        ok &= r_hash_table_insert (l->recv_extmap, r->mid, r) == R_HASH_TABLE_OK;
     } else if (r_str_equals (extp->uri, R_RTC_RTP_HDREXT_RID)) {
       l->recv_rid_ext_id = extp->id;
     } else if (r_str_equals (extp->uri, R_RTC_RTP_HDREXT_RRID)) {
@@ -659,7 +687,12 @@ r_rtc_rtp_listener_update_receiver (RRtcRtpListener * l,
 
   for (i = 0, c = r_ptr_array_size (&params->codecs); i < c; i++) {
     RRtcRtpCodecParameters * codecp = r_ptr_array_get (&params->codecs, i);
-    r_hash_table_insert (l->recv_ptmap, RSIZE_TO_POINTER (codecp->pt), r);
+    ok &= r_hash_table_insert (l->recv_ptmap, RSIZE_TO_POINTER (codecp->pt), r) == R_HASH_TABLE_OK;
+  }
+
+  if (R_UNLIKELY (!ok)) {
+    r_rtc_rtp_listener_unmap_receiver (l, r);
+    return R_RTC_OOM;
   }
 
   return R_RTC_OK;
@@ -670,6 +703,7 @@ r_rtc_rtp_listener_update_sender (RRtcRtpListener * l,
     RRtcRtpSender * s, RRtcRtpParameters * params)
 {
   rsize i, c;
+  rboolean ok = TRUE;
 
   if (R_UNLIKELY (s == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (params == NULL)) return R_RTC_INVAL;
@@ -681,11 +715,16 @@ r_rtc_rtp_listener_update_sender (RRtcRtpListener * l,
   for (i = 0, c = r_ptr_array_size (&params->encodings); i < c; i++) {
     RRtcRtpEncodingParameters * encp = r_ptr_array_get (&params->encodings, i);
     if (encp->ssrc != 0)
-      r_hash_table_insert (l->send_ssrcmap, RSIZE_TO_POINTER (encp->ssrc), s);
+      ok &= r_hash_table_insert (l->send_ssrcmap, RSIZE_TO_POINTER (encp->ssrc), s) == R_HASH_TABLE_OK;
     if (encp->rtx.ssrc != 0)
-      r_hash_table_insert (l->send_ssrcmap, RSIZE_TO_POINTER (encp->rtx.ssrc), s);
+      ok &= r_hash_table_insert (l->send_ssrcmap, RSIZE_TO_POINTER (encp->rtx.ssrc), s) == R_HASH_TABLE_OK;
     if (encp->fec.ssrc != 0)
-      r_hash_table_insert (l->send_ssrcmap, RSIZE_TO_POINTER (encp->fec.ssrc), s);
+      ok &= r_hash_table_insert (l->send_ssrcmap, RSIZE_TO_POINTER (encp->fec.ssrc), s) == R_HASH_TABLE_OK;
+  }
+
+  if (R_UNLIKELY (!ok)) {
+    r_hash_table_remove_all_values (l->send_ssrcmap, s);
+    return R_RTC_OOM;
   }
 
   return R_RTC_OK;
