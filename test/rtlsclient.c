@@ -11423,6 +11423,16 @@ r_test_tls_direct_closed (rpointer ctx, rpointer session)
   r_assert_cmpuint (++end->closed, ==, 1);
 }
 
+static void
+r_test_tls_direct_error (rpointer ctx, RTLSAlertType alert, rpointer session)
+{
+  RTestTlsDirect * end = ctx;
+  (void) session;
+
+  r_assert_cmpint (alert, !=, R_TLS_ALERT_TYPE_ACCESS_DENIED);
+  end->errors++;
+}
+
 RTEST_LOOP_F (rtlsclient, close_over_direct_transport, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_ends))
 {
   static const RTLSCallbacks cbs = {
@@ -11462,6 +11472,83 @@ RTEST_LOOP_F (rtlsclient, close_over_direct_transport, RTEST_FAST, 0, R_N_ELEMEN
 
   r_tls_client_unref (cli.session);
   r_tls_server_unref (srv.session);
+}
+RTEST_END;
+
+/* The first member is what r_test_tls_direct_out wants. */
+typedef struct {
+  RTestTlsDirect end;
+  rboolean done;
+  ruint got;
+} RTestTlsDirectEarly;
+
+static void
+r_test_tls_direct_early_done (rpointer ctx, rpointer session)
+{
+  RTestTlsDirectEarly * early = ctx;
+  (void) session;
+
+  r_assert (!early->done);
+  early->done = TRUE;
+}
+
+/* The server answers at once. */
+static rboolean
+r_test_tls_direct_early_appdata (rpointer ctx, RBuffer * buf, rpointer session)
+{
+  RTestTlsDirectEarly * early = ctx;
+
+  r_assert (early->done);
+  early->got++;
+  if (early->end.server)
+    r_assert (r_tls_server_send_appdata (session, buf));
+  return TRUE;
+}
+
+/* What the server answers to the data that was to go out early comes after the handshake. */
+RTEST_LOOP_F (rtlsclient, early_data_over_direct_transport, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_on_off))
+{
+  static const RTLSCallbacks cbs = {
+    NULL, r_test_tls_direct_early_done, r_test_tls_direct_out, r_test_tls_direct_early_appdata, r_test_tls_direct_error, NULL, NULL, NULL,
+  };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  RTestTlsDirectEarly srv = { { NULL, NULL, TRUE, FALSE, 0, 0, R_QUEUE_INIT }, FALSE, 0 };
+  RTestTlsDirectEarly cli = { { &srv.end, NULL, FALSE, FALSE, 0, 0, R_QUEUE_INIT }, FALSE, 0 };
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RBuffer * buf;
+
+  srv.end.peer = &cli.end;
+  r_assert_cmpptr ((srv.end.session = r_tls_server_new (&cbs, &srv, NULL)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_cert (srv.end.session, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  if (r_test_on_off[left])      /* so that a client which offers 1.3 gets 1.2 */
+    r_assert_cmpint (r_tls_server_set_version_range (srv.end.session,
+          R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((cli.end.session = r_tls_client_new (&cbs, &cli, NULL)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_dup ("early", 5)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_early_data (cli.end.session, buf), ==, R_TLS_ERROR_OK);
+  r_buffer_unref (buf);
+
+  srv.end.direct = TRUE;
+  r_assert_cmpint (r_tls_server_start (srv.end.session, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (cli.end.session, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  cli.end.direct = TRUE;
+  while ((buf = r_queue_pop (&cli.end.out)) != NULL) {
+    r_test_tls_direct_deliver (&srv.end, buf);
+    r_buffer_unref (buf);
+  }
+  r_assert (srv.done && cli.done);
+  r_assert_cmpuint (srv.got, ==, 1);
+  r_assert_cmpuint (cli.got, ==, 1);
+  r_assert_cmpuint (srv.end.errors + cli.end.errors, ==, 0);
+
+  r_tls_client_unref (cli.end.session);
+  r_tls_server_unref (srv.end.session);
 }
 RTEST_END;
 
@@ -12942,6 +13029,25 @@ RTEST_F (rtlsclient, dtls_fall_back_lost_records, RTEST_FAST)
 }
 RTEST_END;
 
+/* What was to go out early still does, as ordinary data, if it turns out to be 1.2. */
+RTEST_LOOP_F (rtlsclient, tls_early_data_server12, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions))
+{
+  static const ruint8 early[] = { 'e', 'a', 'r', 'l', 'y' };
+  RBuffer * app;
+
+  r_assert_cmpptr ((app = r_buffer_new_dup (early, sizeof (early))), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_early_data (fixture->client, app), ==, R_TLS_ERROR_OK);
+  r_buffer_unref (app);
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, r_test_tls_versions[__i]);
+  r_assert (!r_test_tls_is_13 (r_tls_client_get_version (fixture->client)));
+  r_assert (!r_tls_client_get_early_data_accepted (fixture->client));
+  r_test_tls_assert_appdata (&fixture->srv_app, early, sizeof (early));
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
 /* Early data was for 1.3, so that is the end of it (RFC 8446 D.3). */
 RTEST_F (rtlsclient, dtls13_early_data_hello_verify_request, RTEST_FAST)
 {
@@ -13055,16 +13161,6 @@ RTEST_LOOP_F (rtlsclient, preferred_suites_versions, RTEST_FAST, 0, R_N_ELEMENTS
   r_tls_client_unref (client);
 }
 RTEST_END;
-
-static void
-r_test_tls_direct_error (rpointer ctx, RTLSAlertType alert, rpointer session)
-{
-  RTestTlsDirect * end = ctx;
-  (void) session;
-
-  r_assert_cmpint (alert, !=, R_TLS_ALERT_TYPE_ACCESS_DENIED);
-  end->errors++;
-}
 
 /* A peer that answers all it gets with an alert, straight away. */
 static rboolean
