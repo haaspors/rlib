@@ -77,11 +77,13 @@ r_socket_err_to_socket_status (int err)
   }
 }
 
+#ifndef HAVE_MOCK_SOCKETS
 static inline RSocketStatus
 r_socket_errno_to_socket_status (void)
 {
   return r_socket_err_to_socket_status (R_SOCKET_ERRNO);
 }
+#endif
 
 RIOHandle
 r_io_socket (RSocketFamily family, RSocketType type, RSocketProtocol proto)
@@ -108,6 +110,7 @@ r_io_socket (RSocketFamily family, RSocketType type, RSocketProtocol proto)
 #endif
   }
 #else
+  (void) family; (void) type; (void) proto;
   ret = R_IO_HANDLE_INVALID;
 #endif
 
@@ -269,18 +272,21 @@ r_io_set_socket_linger (RIOHandle handle, rboolean onoff, ruint16 linger)
 RSocketStatus
 r_io_socket_close (RIOHandle handle)
 {
+#if defined (HAVE_WINSOCK2) || defined (HAVE_POSIX_SOCKETS)
   int res;
   do {
 #if defined (HAVE_WINSOCK2)
     res = closesocket (R_IO_HANDLE_TO_SOCKET_HANDLE (handle));
-#elif defined (HAVE_POSIX_SOCKETS)
-    res = close (handle);
 #else
-    res = ENOTSUP;
+    res = close (handle);
 #endif
   } while (res != 0 && R_SOCKET_ERRNO == EINTR);
 
   return (res == 0) ? R_SOCKET_OK : r_socket_errno_to_socket_status ();
+#else
+  (void) handle;
+  return R_SOCKET_NOT_SUPPORTED;
+#endif
 }
 
 RSocketStatus
