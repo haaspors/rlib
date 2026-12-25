@@ -84,6 +84,7 @@ struct RCryptoCert {
   RCryptoKey * pk;
 
   RMsgDigestType signalgo;
+  RCryptoAlgorithm signkey;     /* the type of key it takes, or R_CRYPTO_ALGO_TYPE_COUNT */
   rboolean signpss;       /* signed with RSASSA-PSS and these parameters */
   RRsaPssParams pss;
   ruint8 signhash[64];

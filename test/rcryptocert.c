@@ -1675,6 +1675,42 @@ RTEST_LOOP (rcryptocert, x509_extensions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_ce
 }
 RTEST_END;
 
+/* Self-signed with ECDSA and a P-256 key, made with openssl. */
+static const rchar pem_p256_root[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBTTCB9aADAgECAhQVxurneZMwM5mqLBwudaU/Trj7ozAKBggqhkjOPQQDAjAU\n"
+  "MRIwEAYDVQQDDAlybGliIHJvb3QwIBcNMTUwMTAxMDAwMDAwWhgPMjEyNTAxMDEw\n"
+  "MDAwMDBaMBQxEjAQBgNVBAMMCXJsaWIgcm9vdDBZMBMGByqGSM49AgEGCCqGSM49\n"
+  "AwEHA0IABPYbr/Zrva/mXr2z5bw/t1qhan1JQAyih2mzYjz8/18pthp7s8HwVaqA\n"
+  "FJhmeujnAzLBxSjrR8IShnByG/tdE+2jIzAhMA8GA1UdEwEB/wQFMAMBAf8wDgYD\n"
+  "VR0PAQH/BAQDAgIEMAoGCCqGSM49BAMCA0cAMEQCIFKoiPorxro7IgjQaENcLOLJ\n"
+  "6a9XDq2h9dea5ElyX3C8AiA4NGsAAz9HwI91mQCV/qbhdh62+0mbnFjtkMwQ45ga\n"
+  "EA==\n"
+  "-----END CERTIFICATE-----\n";
+
+/* A key of another type can't have made the signature, which is something else than a signature
+ * that isn't good. */
+RTEST (rcryptocert, x509_issuer_key_type, RTEST_FAST)
+{
+  static const rchar * const pems[] = { rtest_root_pem, pem_p256_root, rtest_ed448_root_pem, pem_pss_default };
+  static const RCryptoAlgorithm algos[] = {
+    R_CRYPTO_ALGO_RSA, R_CRYPTO_ALGO_ECDSA, R_CRYPTO_ALGO_ED448, R_CRYPTO_ALGO_RSA };
+  RCryptoCert * certs[R_N_ELEMENTS (pems)];
+  rsize i, j;
+
+  for (i = 0; i < R_N_ELEMENTS (pems); i++)
+    r_assert_cmpptr ((certs[i] = cert_of (pems[i])), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (pems); i++) {
+    for (j = 0; j < R_N_ELEMENTS (pems); j++) {
+      r_assert_cmpint (r_crypto_x509_cert_verify_signature (certs[i], certs[j]), ==,
+          i == j ? R_CRYPTO_OK : algos[i] == algos[j] ? R_CRYPTO_VERIFY_FAILED : R_CRYPTO_WRONG_TYPE);
+    }
+  }
+  for (i = 0; i < R_N_ELEMENTS (pems); i++)
+    r_crypto_cert_unref (certs[i]);
+}
+RTEST_END;
+
 /* RSASSA-PSS needs an RSA key, and the padding set on a key doesn't matter. */
 RTEST (rcryptocert, x509_rsassa_pss_issuer_key, RTEST_FAST)
 {
