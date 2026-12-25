@@ -184,10 +184,11 @@ R_API_HIDDEN void r_dtls_reassembler_reset (RDtlsReassembler * r);
 R_API_HIDDEN void r_dtls_reassembler_goto (RDtlsReassembler * r, ruint16 msgseq);
 
 /* What is sent from here on answers the peer's flight that ends with the last message out
- * of @r, which confirms the one that we had out until now (DTLS 1.2). */
+ * of @r, which confirms the one that we had out until now. */
 R_API_HIDDEN void r_dtls_rtx_begin (RDtlsRtx * rtx, REvLoop * loop, const RDtlsReassembler * r);
 /* Whether the peer goes on sending what our flight answers, so that it has to be sent
- * again now rather than when the timer fires (RFC 6347 4.2.4). Stops the timer. */
+ * again now rather than when the timer fires (RFC 6347 4.2.4, RFC 9147 5.8.1). Not once an
+ * ACK was for part of it. Stops the timer. */
 R_API_HIDDEN rboolean r_dtls_rtx_repeat (RDtlsRtx * rtx, REvLoop * loop,
     const RDtlsReassembler * r, const RTLSParser * parser);
 

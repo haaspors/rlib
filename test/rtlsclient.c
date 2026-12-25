@@ -7433,6 +7433,63 @@ RTEST_F (rtlsclient, dtls13_next_epoch_record_buffered, RTEST_FAST)
 }
 RTEST_END;
 
+/* The server goes on with its flight if it doesn't get the client's last one, which the client
+ * sends again then rather than when its own timer fires (RFC 9147 5.8.1). */
+RTEST_F (rtlsclient, dtls13_repeated_flight, RTEST_FAST)
+{
+  r_test_dtls_start_handshake (fixture, 2);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  r_test_tls_wait (fixture, R_SECOND);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
+  r_assert (fixture->cli_hs_done);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 3);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+
+  r_test_tls_wait (fixture, R_SECOND);
+  r_assert (r_queue_is_empty (&fixture->cli_out));
+  r_assert (!r_queue_is_empty (&fixture->srv_out));
+  r_test_tls_relay (fixture, FALSE);
+  r_test_tls_relay (fixture, TRUE);
+  r_assert (fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* What the server sent before it got any of the client's flight can arrive after the ACK for
+ * that, and then there is just an ACK for it. */
+RTEST_F (rtlsclient, dtls13_repeated_flight_after_ack, RTEST_FAST)
+{
+  RBuffer * buf, * late = NULL;
+
+  r_test_dtls_start_handshake (fixture, 2);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 3);
+  r_test_tls_wait (fixture, R_SECOND);
+  while ((buf = r_queue_pop (&fixture->srv_out)) != NULL) {
+    if (late != NULL)
+      r_buffer_unref (late);
+    late = buf;
+  }
+  r_assert_cmpptr (late, !=, NULL);
+
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_test_tls_deliver_buffer (fixture, TRUE, buf);
+  r_buffer_unref (buf);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  r_test_tls_wait (fixture, 500 * R_MSECOND);
+  r_test_tls_relay (fixture, FALSE);
+  r_test_tls_deliver_buffer (fixture, FALSE, late);
+  r_buffer_unref (late);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
+  r_test_tls_wait (fixture, 1500 * R_MSECOND);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
 /* DTLS 1.3 post-handshake KeyUpdate (RFC 8446 4.6.3 over RFC 9147 framing). Each
  * KeyUpdate is a handshake message that must carry the 12-byte DTLS header with a
  * message_seq continuing past the handshake; the peer reassembles it, rotates the
