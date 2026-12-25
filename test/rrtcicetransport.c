@@ -2383,6 +2383,7 @@ typedef struct {
   ruint stale;              /* requests to answer with a 438, once each */
   rboolean unbound;         /* refuses to bind a channel */
   rboolean twice;           /* adds a second, wrong attribute of each kind */
+  ruint forged;             /* responses with another key to send before the real one */
   ruint wrong;              /* requests using a wrong attribute */
   ruint nonces;
   ruint requests;
@@ -2432,9 +2433,11 @@ test_turn_id_payload (TestTurnIdState * st, const ruint8 * data, rsize size)
     st->media++;
 }
 
-/* The response to an Allocate request, with everything in it twice. */
+/* The response to an Allocate request, with everything in it twice or not signed with the
+ * key of the user. */
 static void
-test_turn_id_allocated (TestTurnIdState * st, RSocketAddress * addr, const ruint8 * req)
+test_turn_id_allocated (TestTurnIdState * st, RSocketAddress * addr, const ruint8 * req,
+    rboolean forged)
 {
   RStunMsgCtx msg;
   ruint8 out[256], key[16];
@@ -2442,9 +2445,12 @@ test_turn_id_allocated (TestTurnIdState * st, RSocketAddress * addr, const ruint
 
   r_assert_cmpptr ((wrong = r_socket_address_ipv4_new_from_string ("203.0.113.66", 6666)), !=, NULL);
   test_turn_longterm_key (key);
+  if (forged)
+    key[0] ^= 1;
   r_stun_msg_begin (&msg, out, sizeof (out), R_STUN_CLASS_SUCCESS_RESPONSE,
       R_STUN_METHOD_ALLOCATE, r_stun_msg_transaction_id (req));
-  r_stun_msg_add_xor_address (&msg, R_STUN_ATTR_TYPE_XOR_RELAYED_ADDRESS, st->chan.relayed);
+  if (!forged)
+    r_stun_msg_add_xor_address (&msg, R_STUN_ATTR_TYPE_XOR_RELAYED_ADDRESS, st->chan.relayed);
   r_stun_msg_add_xor_address (&msg, R_STUN_ATTR_TYPE_XOR_RELAYED_ADDRESS, wrong);
   r_stun_msg_add_message_integrity_short_cred (&msg, key, sizeof (key));
   test_ice_send (st->ctx.udp, addr, out, r_stun_msg_end (&msg, TRUE));
@@ -2488,7 +2494,7 @@ test_turn_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
     } else if (r_stun_msg_method_is_allocate (info.data) && st->twice) {
       st->requests++;
       if (test_turn_has_integrity (info.data))
-        test_turn_id_allocated (st, addr, info.data);
+        test_turn_id_allocated (st, addr, info.data, FALSE);
       else
         test_turn_id_reply (st, addr, info.data, 1);
       relay = FALSE;
@@ -2517,6 +2523,11 @@ test_turn_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
         relay = FALSE;
       }
     }
+  }
+  if (st->forged > 0 && r_stun_is_valid_msg (info.data, info.size) &&
+      r_stun_msg_method_is_allocate (info.data) && test_turn_has_integrity (info.data)) {
+    st->forged--;
+    test_turn_id_allocated (st, addr, info.data, TRUE);
   }
   r_buffer_unmap (buf, &info);
 
@@ -2965,6 +2976,21 @@ RTEST (rrtcicetransport, turn_attributes_twice, RTEST_FAST | RTEST_SYSTEM)
   test_ice_id_step (ctx);
   r_assert_cmpuint (st.nonces, >, 3);
   r_assert_cmpuint (st.wrong, ==, 0);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
+/* A response that isn't signed by the server doesn't end the request (RFC 8489 9.2.5). */
+RTEST (rrtcicetransport, turn_forged_response, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestTurnIdState st = { .forged = 1 };
+
+  test_turn_id_setup (&st);
+  test_ice_relay_connect (&st);
+  r_assert_cmpuint (st.forged, ==, 0);
+  r_assert_cmpuint (st.ctx.obs.count, ==, 1);
+  r_assert (r_socket_address_is_equal (st.ctx.obs.addr, st.chan.relayed));
 
   test_turn_id_teardown (&st);
 }
