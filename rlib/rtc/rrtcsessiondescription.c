@@ -827,7 +827,7 @@ r_rtc_session_description_get_media_line (RRtcSessionDescription * sd,
     RRtcMediaLineInfo * mline;
 
     mline = r_rtc_session_description_get_media_line_by_idx (sd, i);
-    if (r_strncasecmp (mline->mid, mid, size) == 0)
+    if (r_strcasecmp_size (mline->mid, -1, mid, size) == 0)
       return mline;
   }
 
