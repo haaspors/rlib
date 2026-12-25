@@ -40,9 +40,6 @@ R_BEGIN_DECLS
 typedef RTLSError (*RTLSPrfFunc) (ruint8 * dst, rsize dsize,
     const ruint8 * secret, rsize secsize, ...);
 
-/** @brief TLS 1.0 / 1.1 PRF (MD5+SHA1) over a @c NULL-terminated seed list. */
-R_API RTLSError r_tls_1_0_prf (ruint8 * dst, rsize dsize,
-    const ruint8 * secret, rsize secsize, ...) R_ATTR_NULL_TERMINATED;
 /** @brief TLS 1.2 PRF based on HMAC-SHA-224 over a @c NULL-terminated seed list. */
 R_API RTLSError r_tls_1_2_prf_sha224 (ruint8 * dst, rsize dsize,
     const ruint8 * secret, rsize secsize, ...) R_ATTR_NULL_TERMINATED;
