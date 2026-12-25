@@ -133,8 +133,10 @@ r_test_thread_pool_slow_count (rpointer common, rpointer spec)
   return NULL;
 }
 
+static const ruint r_test_thread_pool_oom_max[] = { 1, RUINT_MAX };
+
 /* Each thread that was started is joined, even when there is no memory left. */
-RTEST (rthreadpool, out_of_memory, RTEST_FAST)
+RTEST_LOOP (rthreadpool, out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_thread_pool_oom_max))
 {
   RThreadPool * pool;
   RBitset * cpuset;
@@ -142,6 +144,7 @@ RTEST (rthreadpool, out_of_memory, RTEST_FAST)
   ruint n = 0, failed, started = 0;
 
   r_test_oom_install ();
+  r_test_oom_max = r_test_thread_pool_oom_max[__i];
   r_atomic_uint_store (&done, 0);
   do {
     r_test_oom_arm (n++);
@@ -159,10 +162,19 @@ RTEST (rthreadpool, out_of_memory, RTEST_FAST)
       started++;
     if (r_thread_pool_start_thread_on_cpuset (pool, cpuset, NULL))
       started++;
+    if (r_thread_pool_start_thread_on_cpuset (pool, NULL, NULL))
+      started++;
     failed = r_test_oom_disarm ();
   } while (failed > 0);
   r_assert_cmpuint (started, >, 0);
-  r_assert_cmpuint (started, <, 2 * n);
+  r_assert_cmpuint (started, <, 3 * n);
+
+  r_test_oom_max = RUINT_MAX;
+  r_test_oom_arm (0);
+  r_assert (!r_thread_pool_start_thread_on_each_cpu (pool, cpuset, NULL));
+  r_test_oom_disarm ();
+  started += (ruint) r_bitset_popcount (cpuset);
+  r_assert (r_thread_pool_start_thread_on_each_cpu (pool, cpuset, NULL));
 
   r_test_oom_arm (0);
   r_thread_pool_join (pool);

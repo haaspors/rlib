@@ -227,14 +227,16 @@ static void
 r_thread_pool_start_thread_on_cpu_swapped (rsize cpu, rpointer data)
 {
   rpointer * p = data;
-  r_thread_pool_start_thread_on_cpu ((RThreadPool *)p[0], cpu, p[1]);
+  if (R_UNLIKELY (!r_thread_pool_start_thread_on_cpu ((RThreadPool *)p[0], cpu, p[1])))
+    *(rboolean *)p[2] = FALSE;
 }
 
 rboolean
 r_thread_pool_start_thread_on_each_cpu (RThreadPool * pool,
     const RBitset * cpuset, rpointer data)
 {
-  rpointer p[] = { pool, data };
+  rboolean ret = TRUE;
+  rpointer p[] = { pool, data, &ret };
 
   if (R_UNLIKELY (pool == NULL)) return FALSE;
 
@@ -249,7 +251,7 @@ r_thread_pool_start_thread_on_each_cpu (RThreadPool * pool,
     r_bitset_foreach (bitset, TRUE, r_thread_pool_start_thread_on_cpu_swapped, p);
   }
 
-  return TRUE;
+  return ret;
 }
 
 void
