@@ -623,48 +623,134 @@ r_asn1_bin_tlv_parse_bit_string_bits (const RAsn1BinTLV * tlv, rsize * bits)
   return R_ASN1_DECODER_OK;
 }
 
+/* If the decoder got to another element with @ret. In BER the last one can be an
+ * end-of-contents. */
+#define R_ASN1_BIN_IS_ELEMENT(ret, tlv)                                       \
+  ((ret) == R_ASN1_DECODER_OK && !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_EOC))
+
+/* Descend into a constructed element that has to be there, with something in it. */
 static RAsn1DecoderStatus
-r_asn1_bin_tlv_parse_attribute_type_and_value (RAsn1BinDecoder * dec,
-    RAsn1BinTLV * tlv, RString * strbld)
+r_asn1_bin_decoder_into_tag (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, ruint8 tag)
 {
   RAsn1DecoderStatus ret;
-  const rchar * t, * sep = r_string_length (strbld) > 0 ? "," : "";
+
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_UNIVERSAL_ID (R_ASN1_ID_CONSTRUCTED, tag)))
+    return R_ASN1_DECODER_WRONG_TYPE;
+
+  ret = r_asn1_bin_decoder_into (dec, tlv);
+  return R_ASN1_BIN_IS_ELEMENT (ret, tlv) || R_ASN1_DECODER_STATUS_ERROR (ret) ?
+      ret : R_ASN1_DECODER_PARSE_ERROR;
+}
+
+static rboolean
+r_asn1_bin_tlv_is_text (const RAsn1BinTLV * tlv)
+{
+  return (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_PRINTABLE_STRING) ||
+      R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_VISIBLE_STRING) ||
+      R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_IA5_STRING) ||
+      R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_UTF8_STRING)) &&
+      (tlv->len == 0 || (r_mem_scan_byte (tlv->value, tlv->len, 0) == NULL &&
+          r_utf8_validate ((const rchar *)tlv->value, (rssize)tlv->len, NULL) == R_UNICODE_OK));
+}
+
+/* Escape what would be taken for something else than the value (RFC 4514 section 2.4). */
+static rboolean
+r_asn1_string_append_escaped (RString * str, const rchar * value, rsize size)
+{
+  rsize i, done = 0;
+
+  for (i = 0; i < size; i++) {
+    if (((value[i] == ' ' || value[i] == '#') && i == 0) ||
+        (value[i] == ' ' && i == size - 1) || r_strchr ("\"+,;<>\\", value[i]) != NULL) {
+      if (r_string_append_len (str, value + done, i - done) != i - done ||
+          r_string_append_c (str, '\\') == 0)
+        return FALSE;
+      done = i;
+    }
+  }
+
+  return r_string_append_len (str, value + done, size - done) == size - done;
+}
+
+/* Append the AttributeTypeAndValue that the decoder is in to @rdn. */
+static RAsn1DecoderStatus
+r_asn1_bin_tlv_parse_attribute_type_and_value (RAsn1BinDecoder * dec,
+    RAsn1BinTLV * tlv, RString * rdn)
+{
+  RAsn1DecoderStatus ret;
+  RAsn1BinTLV value;
+  const rchar * t;
   rchar * dot = NULL, * hex = NULL;
-  rboolean text = FALSE;
-  rsize added = 0;
+  rboolean added;
 
   /* AttributeType */
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
     return R_ASN1_DECODER_WRONG_TYPE;
   if ((t = r_asn1_x500_name_from_oid (tlv->value, tlv->len)) == NULL &&
       (ret = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &dot)) != R_ASN1_DECODER_OK)
     return ret;
 
-  /* AttributeValue */
-  if ((ret = r_asn1_bin_decoder_next (dec, tlv)) != R_ASN1_DECODER_OK) {
+  /* AttributeValue, and nothing after it */
+  ret = r_asn1_bin_decoder_next (dec, tlv);
+  if (R_ASN1_BIN_IS_ELEMENT (ret, tlv)) {
+    value = *tlv;
+    ret = r_asn1_bin_decoder_next (dec, tlv);
+    if (R_ASN1_BIN_IS_ELEMENT (ret, tlv))
+      ret = R_ASN1_DECODER_PARSE_ERROR;
+  } else if (R_ASN1_DECODER_STATUS_SUCCESS (ret)) {
+    ret = R_ASN1_DECODER_PARSE_ERROR;
+  }
+  if (R_ASN1_DECODER_STATUS_ERROR (ret)) {
     r_free (dot);
     return ret;
   }
-  if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_PRINTABLE_STRING) ||
-      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_VISIBLE_STRING) ||
-      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_IA5_STRING) ||
-      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_UTF8_STRING))
-    text = tlv->len == 0 || r_mem_scan_byte (tlv->value, tlv->len, 0) == NULL;
 
-  /* A type without a name, or a value that isn't text, in the form that RFC 4514 section
-   * 2.4 has for them. Text mustn't look like that, so its first '#' is escaped. */
-  if (t != NULL && text) {
-    added = r_string_prepend_printf (strbld, "%s=%s%.*s%s", t,
-        tlv->len > 0 && tlv->value[0] == '#' ? "\\" : "", (int)tlv->len, (const rchar *)tlv->value, sep);
-  } else if ((t != NULL || dot != NULL) && (hex = r_str_mem_hex (tlv->start,
-          RPOINTER_TO_SIZE (tlv->value - tlv->start) + tlv->len)) != NULL) {
-    added = r_string_prepend_printf (strbld, "%s=#%s%s", t != NULL ? t : dot, hex, sep);
+  added = (r_string_length (rdn) == 0 || r_string_append_c (rdn, '+') > 0) &&
+      r_string_append (rdn, t != NULL ? t : dot) > 0 && r_string_append_c (rdn, '=') > 0;
+  if (added && t != NULL && r_asn1_bin_tlv_is_text (&value)) {
+    added = r_asn1_string_append_escaped (rdn, (const rchar *)value.value, value.len);
+  } else if (added) {
+    /* The form for a type without a name, or a value that isn't text. One of indefinite length
+     * ends where the decoder is, or with what it is in. */
+    const ruint8 * end = tlv->start != NULL ? tlv->start :
+        R_ASN1_BIN_TLV_NEXT ((const RAsn1BinTLV *)dec->stack->data);
+
+    added = (hex = r_str_mem_hex (value.start, RPOINTER_TO_SIZE (end - value.start))) != NULL &&
+        r_string_append_c (rdn, '#') > 0 && r_string_append (rdn, hex) > 0;
   }
-  if (added == 0)
-    ret = R_ASN1_DECODER_OOM;
 
   r_free (hex);
   r_free (dot);
+  return added ? R_ASN1_DECODER_OK : R_ASN1_DECODER_OOM;
+}
+
+/* Put the RelativeDistinguishedName at @tlv in front of @name, and go to the next one. */
+static RAsn1DecoderStatus
+r_asn1_bin_tlv_parse_relative_distinguished_name (RAsn1BinDecoder * dec,
+    RAsn1BinTLV * tlv, RString * name)
+{
+  RAsn1DecoderStatus ret;
+  RString * rdn;
+  rchar * str;
+
+  if ((rdn = r_string_new_sized (64)) == NULL)
+    return R_ASN1_DECODER_OOM;
+
+  ret = r_asn1_bin_decoder_into_tag (dec, tlv, R_ASN1_ID_SET);
+  while (R_ASN1_BIN_IS_ELEMENT (ret, tlv)) {
+    if ((ret = r_asn1_bin_decoder_into_tag (dec, tlv, R_ASN1_ID_SEQUENCE)) == R_ASN1_DECODER_OK &&
+        (ret = r_asn1_bin_tlv_parse_attribute_type_and_value (dec, tlv, rdn)) == R_ASN1_DECODER_OK)
+      ret = r_asn1_bin_decoder_out (dec, tlv);
+  }
+  if (R_ASN1_DECODER_STATUS_SUCCESS (ret) && r_string_length (name) > 0 &&
+      r_string_append_c (rdn, ',') == 0)
+    ret = R_ASN1_DECODER_OOM;
+
+  str = r_string_free_keep (rdn);
+  if (R_ASN1_DECODER_STATUS_SUCCESS (ret))
+    ret = r_string_prepend (name, str) > 0 ? r_asn1_bin_decoder_out (dec, tlv) : R_ASN1_DECODER_OOM;
+  r_free (str);
+
   return ret;
 }
 
@@ -673,51 +759,34 @@ r_asn1_bin_tlv_parse_distinguished_name (RAsn1BinDecoder * dec,
     RAsn1BinTLV * tlv, rchar ** name)
 {
   RAsn1DecoderStatus ret;
+  RString * str;
 
   if (R_UNLIKELY (tlv == NULL || name == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
 
   *name = NULL;
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_UNIVERSAL_ID (R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE)))
+    return R_ASN1_DECODER_WRONG_TYPE;
   if ((ret = r_asn1_bin_decoder_into (dec, tlv)) == R_ASN1_DECODER_EOC) {
-    if ((*name = r_strdup ("")) == NULL)
-      return R_ASN1_DECODER_OOM;
     ret = r_asn1_bin_decoder_next (dec, tlv);
-  } else if (ret == R_ASN1_DECODER_OK) {
-    RString * strbld = r_string_new_sized (256);
-
-    if (R_UNLIKELY (strbld == NULL)) {
-      r_asn1_bin_decoder_out (dec, tlv);
-      return R_ASN1_DECODER_OOM;
-    }
-
-    while (ret == R_ASN1_DECODER_OK && R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SET)) {
-      /* Neither the SET nor the AttributeTypeAndValue may be empty. */
-      if ((ret = r_asn1_bin_decoder_into (dec, tlv)) != R_ASN1_DECODER_OK) {
-        if (ret != R_ASN1_DECODER_OOM)
-          ret = R_ASN1_DECODER_PARSE_ERROR;
-        break;
-      }
-      if ((ret = r_asn1_bin_decoder_into (dec, tlv)) == R_ASN1_DECODER_OK) {
-        ret = r_asn1_bin_tlv_parse_attribute_type_and_value (dec, tlv, strbld);
-        r_asn1_bin_decoder_out (dec, tlv);
-      } else if (ret != R_ASN1_DECODER_OOM) {
-        ret = R_ASN1_DECODER_PARSE_ERROR;
-      }
-      if (ret != R_ASN1_DECODER_OK) {
-        r_asn1_bin_decoder_out (dec, tlv);
-        break;
-      }
-
-      ret = r_asn1_bin_decoder_out (dec, tlv);
-    }
-
-    if (R_ASN1_DECODER_STATUS_SUCCESS (ret)) {
-      ret = r_asn1_bin_decoder_out (dec, tlv);
-      *name = r_string_free_keep (strbld);
-    } else {
-      r_string_free (strbld);
-    }
+    if (R_ASN1_DECODER_STATUS_SUCCESS (ret) && (*name = r_strdup ("")) == NULL)
+      ret = R_ASN1_DECODER_OOM;
+    return ret;
   }
+  if (ret != R_ASN1_DECODER_OK)
+    return ret;
+  if ((str = r_string_new_sized (256)) == NULL)
+    return R_ASN1_DECODER_OOM;
+
+  while (R_ASN1_BIN_IS_ELEMENT (ret, tlv))
+    ret = r_asn1_bin_tlv_parse_relative_distinguished_name (dec, tlv, str);
+
+  if (R_ASN1_DECODER_STATUS_SUCCESS (ret))
+    ret = r_asn1_bin_decoder_out (dec, tlv);
+  if (R_ASN1_DECODER_STATUS_SUCCESS (ret))
+    *name = r_string_free_keep (str);
+  else
+    r_string_free (str);
 
   return ret;
 }
