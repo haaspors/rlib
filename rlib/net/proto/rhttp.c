@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "rhttp-private.h"
+#include "../../ruri-private.h"
 
 #include <rlib/charset/rascii.h>
 
@@ -185,6 +186,34 @@ r_http_version_check (const rchar * p, rsize size)
   return p[5] == '1' ? R_HTTP_OK : R_HTTP_NOT_SUPPORTED;
 }
 
+/* The start line and the header fields are each kept in one piece. To read them takes no
+ * memory then, so a field that is there can't be taken for one that isn't. */
+static RBuffer *
+r_http_buffer_flat_take (RBuffer * buf)
+{
+  RBuffer * ret = NULL;
+  rpointer data;
+  rsize size;
+
+  if (buf == NULL || r_buffer_mem_count (buf) <= 1)
+    return buf;
+
+  size = r_buffer_get_size (buf);
+  if ((data = r_malloc (size)) != NULL) {
+    r_buffer_extract (buf, 0, data, (rssize) size);
+    ret = r_buffer_new_take (data, size);
+  }
+  r_buffer_unref (buf);
+  return ret;
+}
+
+/* Only what is in several pieces takes memory to read. */
+static RHttpError
+r_http_buffer_map_error (const RBuffer * buf)
+{
+  return buf != NULL && r_buffer_mem_count (buf) > 1 ? R_HTTP_OOM : R_HTTP_INVAL;
+}
+
 static void
 r_http_msg_init (RHttpMsg * msg, RDestroyNotify notify,
     RBuffer * start, RBuffer * hdr, RBuffer * body)
@@ -215,7 +244,8 @@ r_http_msg_init_from_buffer (RHttpMsg * msg, RDestroyNotify notify,
   rsize size = hdroff + hdrsize;
 
   r_http_msg_init (msg, notify,
-      r_buffer_view (buf, 0, hdroff), r_buffer_view (buf, hdroff, hdrsize), NULL);
+      r_http_buffer_flat_take (r_buffer_view (buf, 0, hdroff)),
+      r_http_buffer_flat_take (r_buffer_view (buf, hdroff, hdrsize)), NULL);
   if (R_UNLIKELY (msg->start == NULL || msg->hdr == NULL))
     return FALSE;
 
@@ -603,7 +633,7 @@ r_http_msg_add_header (RHttpMsg * msg, const rchar * field, rssize fsize,
     rsize off = r_buffer_get_size (msg->hdr);
     off = off > 2 ? off - 2 : 0;
 
-    buf = r_buffer_replace_byte_range (msg->hdr, off, -1, hdr);
+    buf = r_http_buffer_flat_take (r_buffer_replace_byte_range (msg->hdr, off, -1, hdr));
     r_buffer_unref (hdr);
 
     if (R_UNLIKELY (buf == NULL))
@@ -652,7 +682,8 @@ r_http_msg_remove_all (RHttpMsg * msg, const rchar * field, rssize fsize, rboole
 
     if ((ret = !found))
       break;
-    if ((next = r_buffer_replace_byte_range (msg->hdr, off, (rssize) len, empty)) == NULL)
+    if ((next = r_http_buffer_flat_take (r_buffer_replace_byte_range (msg->hdr,
+              off, (rssize) len, empty))) == NULL)
       break;
     r_buffer_unref (msg->hdr);
     msg->hdr = next;
@@ -828,7 +859,7 @@ r_http_chunk_decoder_feed (RHttpChunkDecoder * dec, RBuffer ** buf)
   if (*buf == NULL)
     return R_HTTP_BUF_TOO_SMALL;
   if (!r_buffer_map (*buf, &info, R_MEM_MAP_READ))
-    return R_HTTP_INVAL;
+    return r_http_buffer_map_error (*buf);
   size = info.size;
   ret = r_http_chunk_decoder_decode (dec, (const rchar *) info.data, size, &used);
   r_buffer_unmap (*buf, &info);
@@ -873,7 +904,7 @@ r_http_chunked_decode (RBuffer * buf, RBuffer ** out, rsize * consumed)
   if (R_UNLIKELY (out == NULL)) return R_HTTP_INVAL;
   *out = NULL;
   if (R_UNLIKELY (buf == NULL)) return R_HTTP_INVAL;
-  if (!r_buffer_map (buf, &info, R_MEM_MAP_READ)) return R_HTTP_INVAL;
+  if (!r_buffer_map (buf, &info, R_MEM_MAP_READ)) return r_http_buffer_map_error (buf);
 
   if ((ret = r_http_chunk_decoder_decode (&dec, (const rchar *) info.data, info.size, &used)) == R_HTTP_OK) {
     if ((*out = r_http_chunk_decoder_finish (&dec)) == NULL)
@@ -1062,21 +1093,30 @@ r_http_is_host (const rchar * p, const rchar * end)
   return p == end;
 }
 
+static RHttpError
+r_http_uri_new_take (rchar * escaped, RUri ** uri)
+{
+  rboolean oom = escaped == NULL;
+
+  *uri = !oom ? r_uri_new_escaped_full (escaped, -1, &oom) : NULL;
+  r_free (escaped);
+  return *uri != NULL ? R_HTTP_OK : oom ? R_HTTP_OOM : R_HTTP_INVALID_URI;
+}
+
 /* The URI that is asked for, from the form of the target (RFC 9112 3.2). */
-static RUri *
+static RHttpError
 r_http_request_create_uri (RHttpMethod method, const RStrChunk * target,
-    const rchar * host, rsize hostsize)
+    const rchar * host, rsize hostsize, RUri ** uri)
 {
   const rchar * path = target->str, * end = path + target->size;
-  RUri * uri;
-  rchar * str;
+  rchar * str, * escaped;
 
   if (method == R_HTTP_METHOD_CONNECT) {
     host = path;
     hostsize = target->size;
     path = end;
     if (!r_http_is_host (host, end))
-      return NULL;
+      return R_HTTP_INVALID_URI;
   } else if (method == R_HTTP_METHOD_OPTIONS && target->size == 1 && *path == '*') {
     path = end;
   } else if (*path != '/') {
@@ -1086,18 +1126,19 @@ r_http_request_create_uri (RHttpMethod method, const RStrChunk * target,
     else if (target->size > 8 && r_strncasecmp (path, "https://", 8) == 0)
       host = path + 8;
     else
-      return NULL;
+      return R_HTTP_INVALID_URI;
     for (path = host; path < end && *path != '/' && *path != '?' && *path != '#'; path++);
     if (!r_http_is_host (host, path))
-      return NULL;
-    return r_uri_new_unescaped (target->str, (rssize) target->size);
+      return R_HTTP_INVALID_URI;
+    escaped = r_uri_escape_str (target->str, (rssize) target->size, NULL);
+    return r_http_uri_new_take (escaped, uri);
   }
 
   if ((str = r_strprintf ("http://%.*s%.*s", (int) hostsize, host, (int) (end - path), path)) == NULL)
-    return NULL;
-  uri = r_uri_new_unescaped (str, -1);
+    return R_HTTP_OOM;
+  escaped = r_uri_escape_str (str, -1, NULL);
   r_free (str);
-  return uri;
+  return r_http_uri_new_take (escaped, uri);
 }
 
 /* The value of the only Host field. Without one it is empty, which goes for a
@@ -1169,8 +1210,8 @@ r_http_request_new_from_buffer (RBuffer * buf, RHttpError * err,
 
     if ((res = r_http_request_parse (info.data, info.size,
           &method, &target, &host, &hostsize, &hdroff, &hdrsize)) == R_HTTP_OK) {
-      if ((uri = r_http_request_create_uri (method, &target, host, hostsize)) == NULL) {
-        res = R_HTTP_INVALID_URI;
+      if ((res = r_http_request_create_uri (method, &target, host, hostsize, &uri)) != R_HTTP_OK) {
+        /* there is no request without it */
       } else if ((ret = r_mem_new (RHttpRequest)) != NULL) {
         ret->method = method;
         ret->uri = uri;
@@ -1191,7 +1232,7 @@ r_http_request_new_from_buffer (RBuffer * buf, RHttpError * err,
 
     r_buffer_unmap (buf, &info);
   } else {
-    res = R_HTTP_INVAL;
+    res = r_http_buffer_map_error (buf);
   }
 
   if (err != NULL)
@@ -1397,7 +1438,7 @@ r_http_response_new_from_buffer (RHttpRequest * req,
 
     r_buffer_unmap (buf, &info);
   } else {
-    res = R_HTTP_INVAL;
+    res = r_http_buffer_map_error (buf);
   }
 
   if (err != NULL)

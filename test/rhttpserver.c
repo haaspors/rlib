@@ -665,28 +665,79 @@ RTEST (rhttpserver, add_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* What a client sends, in two parts, and how many responses that is to get. */
+static const struct {
+  const rchar * first, * rest;
+  ruint responses;
+} r_test_http_oom_reqs[] = {
+  { "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", NULL, 1 },
+  { "GET / HTTP/1.1\r\nHost: 127.", "0.0.1\r\nConnection: close\r\n\r\n", 1 },
+  { "GET http://example.org/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    "\r\n\r\nGET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", 2 },
+  { "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTrailer: X\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nbo",
+    "\r\n2\r\ndy\r\n0\r\nX: y\r\n\r\nGET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", 2 },
+  { "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbo", "dy", 1 },
+};
 static const ruint r_test_http_oom_max[] = { 1, 8 };
 
-/* A client gets a response, or loses its connection if there is no memory for that. It isn't
- * left to wait, and the next one gets its response. */
-RTEST_LOOP (rhttpserver, accept_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_oom_max))
+/* The request is all there, and the response frames its body itself. */
+static RHttpResponse *
+r_test_http_oom_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr, RHttpServer * server)
 {
-  static const rchar req[] = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+  RHttpResponse * res;
+  RBuffer * body;
+  rboolean ok;
+  (void) data;
+  (void) addr;
+  (void) server;
+
+  r_assert (!r_http_request_has_header (req, "Transfer-Encoding", -1));
+  r_assert (!r_http_request_has_header (req, "Trailer", -1));
+  if (r_http_request_get_method (req) == R_HTTP_METHOD_POST) {
+    r_assert_cmpint (r_http_request_calc_body_size (req, NULL), ==, 4);
+    r_assert_cmpptr ((body = r_http_request_get_body_buffer (req)), !=, NULL);
+    r_assert_cmpint (r_buffer_memcmp (body, 0, "body", 4), ==, 0);
+    r_buffer_unref (body);
+  }
+
+  if ((res = r_http_response_new (req, R_HTTP_STATUS_OK, NULL, NULL, NULL)) == NULL)
+    return NULL;
+  ok = r_http_response_add_header (res, "Transfer-Encoding", -1, "chunked", -1);
+  if ((body = r_buffer_new_dup ("2\r\nok\r\n0\r\n\r\n", 12)) != NULL) {
+    ok = r_http_response_set_body_buffer (res, body) == R_HTTP_OK && ok;
+    r_buffer_unref (body);
+  } else {
+    ok = FALSE;
+  }
+  if (!ok) {
+    r_http_response_unref (res);
+    res = NULL;
+  }
+  return res;
+}
+
+/* A client gets a response, or loses its connection if there is no memory for that. It isn't
+ * left to wait or told that its request is wrong, and the next one gets its response. */
+RTEST_LOOP (rhttpserver, accept_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0,
+    R_N_ELEMENTS (r_test_http_oom_max) * R_N_ELEMENTS (r_test_http_oom_reqs))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_http_oom_max);
   REvLoop * loop;
   RHttpServer * srv;
   RSocketAddress * addr;
   RSocket * client;
   RSocketStatus res;
-  ruint8 buf[1024];
+  rchar buf[1024];
+  const rchar * p, * end, * rest;
   rsize size, got;
-  ruint n = 0, i, failed = 1;
+  rssize off;
+  ruint n = 0, i, failed = 1, responses, refused;
 
   r_test_oom_install ();
-  r_test_oom_max = r_test_http_oom_max[__i];
+  r_test_oom_max = r_test_http_oom_max[__i % R_N_ELEMENTS (r_test_http_oom_max)];
   r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
   r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
-  r_assert (r_http_server_set_handler (srv, "/", -1, r_test_http_simple_status_handler,
-        RUINT_TO_POINTER (R_HTTP_STATUS_OK), NULL));
+  r_assert (r_http_server_set_handler (srv, "/", -1, r_test_http_oom_handler, NULL, NULL));
   r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
   r_assert (r_http_server_add_listen_addr (srv, addr));
   r_socket_address_unref (addr);
@@ -698,23 +749,45 @@ RTEST_LOOP (rhttpserver, accept_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N
               R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
       r_assert (r_socket_set_blocking (client, TRUE));
       r_assert_cmpint (r_socket_connect (client, addr), ==, R_SOCKET_OK);
-      r_assert_cmpint (r_socket_send (client, (const ruint8 *) req, sizeof (req) - 1, &size), ==, R_SOCKET_OK);
+      r_assert_cmpint (r_socket_send (client, (const ruint8 *) r_test_http_oom_reqs[idx].first,
+            r_strlen (r_test_http_oom_reqs[idx].first), &size), ==, R_SOCKET_OK);
       r_assert (r_socket_set_blocking (client, FALSE));
+      rest = r_test_http_oom_reqs[idx].rest;
 
+      /* The first one is for a client that can't be accepted. */
+      if (idx > 0)
+        r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
       if (i == 0)
         r_test_oom_arm (n++);
       got = 0;
       do {
-        size = 0;
         r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
-        if ((res = r_socket_receive (client, buf + got, sizeof (buf) - got, &size)) == R_SOCKET_OK)
+        r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+        if (rest != NULL)
+          r_socket_send (client, (const ruint8 *) rest, r_strlen (rest), &size);
+        rest = NULL;
+        size = 0;
+        if ((res = r_socket_receive (client, (ruint8 *) buf + got, sizeof (buf) - got, &size)) == R_SOCKET_OK)
           got += size;
       } while (res == R_SOCKET_WOULD_BLOCK || size > 0);
       if (i == 0)
         failed = r_test_oom_disarm ();
+
+      for (p = buf, responses = refused = 0; p < buf + got; p = end, responses++) {
+        end = (off = r_str_idx_of_str (p + 1, (rssize) (buf + got - p - 1), "HTTP/1.1 ", 9)) >= 0 ?
+          p + 1 + off : buf + got;
+        r_assert_cmpptr (p + 12, <=, end);
+        r_assert_cmpmem (p, ==, "HTTP/1.1 ", 9);
+        if (r_strncmp (p + 9, "500", 3) == 0)
+          refused++;
+        else
+          r_assert_cmpmem (p + 9, ==, "200", 3);
+        r_assert (r_str_idx_of_str (p, (rssize) (end - p), "Transfer-Encoding", 17) < 0 ||
+            r_str_idx_of_str (p, (rssize) (end - p), "Content-Length", 14) < 0);
+      }
       if (i == 1 || failed == 0) {
-        r_assert_cmpuint (got, >, 12);
-        r_assert_cmpmem (buf, ==, "HTTP/1.1 200", 12);
+        r_assert_cmpuint (refused, ==, 0);
+        r_assert_cmpuint (responses, ==, r_test_http_oom_reqs[idx].responses);
       }
       r_socket_unref (client);
     }
