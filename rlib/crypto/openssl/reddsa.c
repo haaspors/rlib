@@ -83,10 +83,8 @@ r_ossl_eddsa_sign (const ROsslEdDsaAlgo * algo, rconstpointer state,
   RCryptoResult ret;
 
   ERR_set_mark ();
-  if ((ctx = EVP_MD_CTX_new ()) == NULL) {
-    r_ossl_err_discard ();
-    return R_CRYPTO_ERROR;
-  }
+  if ((ctx = EVP_MD_CTX_new ()) == NULL)
+    return r_ossl_err_result (R_CRYPTO_ERROR);
   if (EVP_DigestSignInit_ex (ctx, NULL, NULL, NULL, NULL, s->pkey, NULL) != 1)
     ret = R_CRYPTO_NOT_AVAILABLE;
   else if (EVP_DigestSign (ctx, sig, &siglen, msg != NULL ? msg : empty, size) == 1 &&
@@ -94,7 +92,7 @@ r_ossl_eddsa_sign (const ROsslEdDsaAlgo * algo, rconstpointer state,
     ret = R_CRYPTO_OK;
   else
     ret = R_CRYPTO_SIGN_FAILED;
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
   EVP_MD_CTX_free (ctx);
   return ret;
 }
@@ -109,10 +107,8 @@ r_ossl_eddsa_verify (const ROsslEdDsaAlgo * algo, rconstpointer state,
   RCryptoResult ret;
 
   ERR_set_mark ();
-  if ((ctx = EVP_MD_CTX_new ()) == NULL) {
-    r_ossl_err_discard ();
-    return R_CRYPTO_ERROR;
-  }
+  if ((ctx = EVP_MD_CTX_new ()) == NULL)
+    return r_ossl_err_result (R_CRYPTO_ERROR);
   if (EVP_DigestVerifyInit_ex (ctx, NULL, NULL, NULL, NULL, s->pkey, NULL) != 1) {
     ret = R_CRYPTO_NOT_AVAILABLE;
   } else {
@@ -120,7 +116,7 @@ r_ossl_eddsa_verify (const ROsslEdDsaAlgo * algo, rconstpointer state,
         msg != NULL ? msg : empty, size) == 1 ?
       R_CRYPTO_OK : R_CRYPTO_VERIFY_FAILED;
   }
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
   EVP_MD_CTX_free (ctx);
   return ret;
 }

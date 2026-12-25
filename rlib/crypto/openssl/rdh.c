@@ -115,7 +115,7 @@ r_ossl_dh_derive (rconstpointer state, const rmpint * peer_y, ruint8 * out,
     ret = R_CRYPTO_INVAL;
   }
 
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
   EVP_PKEY_CTX_free (ctx);
   EVP_PKEY_free (peer);
   return ret;

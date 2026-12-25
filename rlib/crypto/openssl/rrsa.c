@@ -28,7 +28,7 @@ typedef struct {
   rboolean apart;       /* The private exponent doesn't belong to the public one. */
 } ROsslRsa;
 
-static rboolean r_ossl_rsa_exponents_apart (const ROsslRsa * s);
+static rboolean r_ossl_rsa_try_exponents (ROsslRsa * s);
 
 static rboolean
 r_ossl_rsa_setup (rpointer state, const RRsaKeyParams * params)
@@ -59,7 +59,12 @@ r_ossl_rsa_setup (rpointer state, const RRsaKeyParams * params)
       names, values, count, 2);
   if (s->pkey == NULL)
     return FALSE;
-  s->apart = params->d != NULL && r_ossl_rsa_exponents_apart (s);
+  s->apart = FALSE;
+  if (params->d != NULL && !r_ossl_rsa_try_exponents (s)) {
+    EVP_PKEY_free (s->pkey);
+    s->pkey = NULL;
+    return FALSE;
+  }
   return TRUE;
 }
 
@@ -103,27 +108,36 @@ r_ossl_rsa_op (const ROsslRsa * s, rboolean private_op,
     ret = R_CRYPTO_OK;
   }
 
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
 
   r_memclear_secure (buf, size);
   EVP_PKEY_CTX_free (ctx);
   return ret;
 }
 
-/* OpenSSL decrypts to garbage with such a key, and says nothing about it. To check each
- * result would show in the time it takes, so this is done once, when the key is made. */
+/* OpenSSL decrypts to garbage if they are apart, and says nothing about it. To check each
+ * result would show in the time it takes, so this is done once, when the key is made. FALSE if
+ * there was no memory to find out. */
 static rboolean
-r_ossl_rsa_exponents_apart (const ROsslRsa * s)
+r_ossl_rsa_try_exponents (ROsslRsa * s)
 {
-  rsize size = (rsize) EVP_PKEY_get_size (s->pkey);
-  ruint8 * in = r_alloca0 (size), * out = r_alloca (size);
+  rsize size;
+  ruint8 * in, * out;
+  RCryptoResult ret;
 
+  /* The size is looked up when the key is made, and that too can fail. */
+  ERR_set_mark ();
+  size = (rsize) EVP_PKEY_get_size (s->pkey);
+  ERR_pop_to_mark ();
   if (size == 0)
     return FALSE;
+  in = r_alloca0 (size);
+  out = r_alloca (size);
   in[size - 1] = 2;
-  return r_ossl_rsa_op (s, TRUE, in, out, size, R_CRYPTO_DECRYPT_FAILED) == R_CRYPTO_OK &&
-    r_ossl_rsa_op (s, FALSE, out, out, size, R_CRYPTO_ENCRYPT_FAILED) == R_CRYPTO_OK &&
-    r_memcmp (in, out, size) != 0;
+  if ((ret = r_ossl_rsa_op (s, TRUE, in, out, size, R_CRYPTO_DECRYPT_FAILED)) == R_CRYPTO_OK &&
+      (ret = r_ossl_rsa_op (s, FALSE, out, out, size, R_CRYPTO_ENCRYPT_FAILED)) == R_CRYPTO_OK)
+    s->apart = r_memcmp (in, out, size) != 0;
+  return ret != R_CRYPTO_ERROR;
 }
 
 static RCryptoResult
@@ -242,7 +256,7 @@ r_ossl_rsa_encrypt (const ROsslRsa * s, int padding,
       ret = R_CRYPTO_OK;
     EVP_PKEY_CTX_free (ctx);
   }
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
   return ret;
 }
 
@@ -276,7 +290,7 @@ r_ossl_rsa_decrypt (const ROsslRsa * s, int padding,
     }
     EVP_PKEY_CTX_free (ctx);
   }
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
 
   r_memclear_secure (buf, size);
   return ret;
@@ -329,7 +343,7 @@ r_ossl_rsa_verify (const ROsslRsa * s, int padding, RMsgDigestType mdtype,
       ret = R_CRYPTO_OK;
     EVP_PKEY_CTX_free (ctx);
   }
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
   return ret;
 }
 
@@ -356,7 +370,7 @@ r_ossl_rsa_sign (const ROsslRsa * s, int padding, RMsgDigestType mdtype,
       r_memcpy (sig, buf, size);
     EVP_PKEY_CTX_free (ctx);
   }
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
 
   r_memclear_secure (buf, size);
   return ret;
@@ -393,7 +407,7 @@ r_ossl_rsa_pkcs1_recover (rconstpointer state, const ruint8 * sig,
     }
     EVP_PKEY_CTX_free (ctx);
   }
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
   return ret;
 }
 

@@ -47,6 +47,23 @@ r_ossl_err_discard_from (const rchar * func)
   ERR_pop_to_mark ();
 }
 
+RCryptoResult
+r_ossl_err_result_from (const rchar * func, RCryptoResult ret)
+{
+  int n;
+
+  for (n = ret != R_CRYPTO_OK ? ERR_count_to_mark () : 0; n > 0; n--) {
+    if (ERR_GET_REASON (ERR_peek_last_error ()) == ERR_R_MALLOC_FAILURE) {
+      ret = R_CRYPTO_ERROR;
+      break;
+    }
+    if (n > 1)
+      ERR_pop ();
+  }
+  r_ossl_err_discard_from (func);
+  return ret;
+}
+
 BIGNUM *
 r_ossl_bn_from_mpint (const rmpint * x, rboolean secret)
 {
@@ -225,7 +242,7 @@ r_ossl_pkey_sign_hash (EVP_PKEY * pkey, const ruint8 * hash, rsize hashsize,
     *sigsize = len;
     ret = R_CRYPTO_OK;
   }
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
 
   r_free (buf);
   EVP_PKEY_CTX_free (ctx);
@@ -248,7 +265,7 @@ r_ossl_pkey_verify_hash (EVP_PKEY * pkey, const ruint8 * hash, rsize hashsize,
     ret = R_CRYPTO_OK;
   else
     ret = R_CRYPTO_VERIFY_FAILED;
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
   EVP_PKEY_CTX_free (ctx);
   return ret;
 }

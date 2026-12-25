@@ -132,7 +132,7 @@ r_ossl_xdh_derive (rconstpointer state, const ruint8 * peer_u, ruint8 * out)
 
   EVP_PKEY_CTX_free (ctx);
   EVP_PKEY_free (peer);
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
   return ret;
 }
 

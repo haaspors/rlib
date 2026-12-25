@@ -160,7 +160,7 @@ r_ossl_ecc_derive (rconstpointer state, const REcurveAffinePoint * peer,
   RCryptoResult ret;
 
   if ((peerkey = r_ossl_ecc_pkey (s, peer, NULL)) == NULL)
-    return R_CRYPTO_INVAL;
+    return R_CRYPTO_ERROR;
 
   ERR_set_mark ();
   if ((ctx = EVP_PKEY_CTX_new_from_pkey (NULL, s->pkey, NULL)) == NULL)
@@ -172,7 +172,7 @@ r_ossl_ecc_derive (rconstpointer state, const REcurveAffinePoint * peer,
     ret = R_CRYPTO_OK;
   else
     ret = R_CRYPTO_INVAL;
-  r_ossl_err_discard ();
+  ret = r_ossl_err_result (ret);
 
   EVP_PKEY_CTX_free (ctx);
   EVP_PKEY_free (peerkey);
