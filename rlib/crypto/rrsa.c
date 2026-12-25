@@ -1272,7 +1272,7 @@ r_rsa_pkcs1v1_5_verify_msg (const RCryptoKey * key,
             r_rsa_pkcs1v1_5_check_digest_info (buffer, tsize, mdtype, hash, hashsize) :
             R_CRYPTO_VERIFY_FAILED;
         } else {
-          ret = R_CRYPTO_WRONG_SIZE;
+          ret = R_CRYPTO_VERIFY_FAILED;
         }
 
         r_msg_digest_free (md);
@@ -1321,12 +1321,9 @@ r_rsa_pkcs1v1_5_verify_msg_with_hash (const RCryptoKey * key,
             (r_asn1_bin_decoder_into (dec, &tlv) == R_ASN1_DECODER_OK) &&
             (r_asn1_bin_tlv_parse_oid_to_msg_digest_type (&tlv, &md) == R_ASN1_DECODER_OK) &&
             (r_asn1_bin_decoder_out (dec, &tlv) == R_ASN1_DECODER_OK)) {
-        if (mdtype != md)
-          ret = R_CRYPTO_WRONG_TYPE;
-        else if (hashsize != tlv.len)
-          ret = R_CRYPTO_WRONG_SIZE;
-        else
-          ret = r_rsa_pkcs1v1_5_check_digest_info (buffer, tsize, md, hash, hashsize);
+        ret = mdtype == md && hashsize == tlv.len ?
+          r_rsa_pkcs1v1_5_check_digest_info (buffer, tsize, md, hash, hashsize) :
+          R_CRYPTO_VERIFY_FAILED;
       } else {
         ret = R_CRYPTO_VERIFY_FAILED;
       }

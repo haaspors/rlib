@@ -533,6 +533,9 @@ R_API RCryptoResult r_rsa_pkcs1v1_5_verify_msg (const RCryptoKey * key,
  * refused with @c R_CRYPTO_INVAL.
  * @param sig The signature to verify.
  * @param sigsize Length of @p sig.
+ *
+ * @return @c R_CRYPTO_OK iff the signature is valid. One over another digest
+ * than @p mdtype isn't, and gives @c R_CRYPTO_VERIFY_FAILED.
  */
 R_API RCryptoResult r_rsa_pkcs1v1_5_verify_msg_with_hash (const RCryptoKey * key,
     RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,

@@ -1693,6 +1693,14 @@ RTEST (rrsa, checks_hash_size, RTEST_FAST)
   r_assert_cmpint (r_rsa_pkcs1v1_5_sign_hash (key, prng, cut, sizeof (cut), sig, &size), ==, R_CRYPTO_OK);
   r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg_with_hash (key, R_MSG_DIGEST_TYPE_SHA256,
         cut + sizeof (cut) - 4, 4, sig, size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg_with_hash (key, R_MSG_DIGEST_TYPE_SHA256,
+        hash, 32, sig, size), ==, R_CRYPTO_VERIFY_FAILED);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg (key, hash, 32, sig, size), ==, R_CRYPTO_VERIFY_FAILED);
+
+  /* One of another digest: the key is fine, the signature isn't. */
+  r_assert_cmpint (r_rsa_pkcs1v1_5_sign_msg_hash (key, prng, R_MSG_DIGEST_TYPE_SHA1, hash, 20, sig, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg_with_hash (key, R_MSG_DIGEST_TYPE_SHA256,
+        hash, 32, sig, size), ==, R_CRYPTO_VERIFY_FAILED);
   r_crypto_key_unref (key);
   r_prng_unref (prng);
 }

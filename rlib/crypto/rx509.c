@@ -624,6 +624,44 @@ r_crypto_x509_cert_store_serial (RCryptoX509Cert * cert, const RAsn1BinTLV * tlv
   cert->seriallen = (ruint8) n;
 }
 
+/* The type of key that makes signatures with an algorithm, for those that name one. */
+static RCryptoAlgorithm
+r_crypto_x509_signature_key_algo (const RAsn1BinTLV * tlv)
+{
+  static const struct {
+    const rchar * oid;
+    rsize oidsize;
+    RCryptoAlgorithm algo;
+  } types[] = {
+    { R_STR_WITH_SIZE_ARGS (R_RSA_OID_RSASSA_PSS),      R_CRYPTO_ALGO_RSA },
+    { R_STR_WITH_SIZE_ARGS (R_RSA_OID_MD5_WITH_RSA),    R_CRYPTO_ALGO_RSA },
+    { R_STR_WITH_SIZE_ARGS (R_RSA_OID_SHA1_WITH_RSA),   R_CRYPTO_ALGO_RSA },
+    { R_STR_WITH_SIZE_ARGS (R_RSA_OID_SHA224_WITH_RSA), R_CRYPTO_ALGO_RSA },
+    { R_STR_WITH_SIZE_ARGS (R_RSA_OID_SHA256_WITH_RSA), R_CRYPTO_ALGO_RSA },
+    { R_STR_WITH_SIZE_ARGS (R_RSA_OID_SHA384_WITH_RSA), R_CRYPTO_ALGO_RSA },
+    { R_STR_WITH_SIZE_ARGS (R_RSA_OID_SHA512_WITH_RSA), R_CRYPTO_ALGO_RSA },
+    { R_STR_WITH_SIZE_ARGS (R_OIW_SECSIG_OID_MD5_RSA),  R_CRYPTO_ALGO_RSA },
+    { R_STR_WITH_SIZE_ARGS (R_OIW_SECSIG_OID_MD5_RSA_SIG), R_CRYPTO_ALGO_RSA },
+    { R_STR_WITH_SIZE_ARGS (R_OIW_SECSIG_OID_SHA1_RSA), R_CRYPTO_ALGO_RSA },
+    { R_STR_WITH_SIZE_ARGS (R_X9CM_OID_DSA_WITH_SHA1),  R_CRYPTO_ALGO_DSA },
+    { R_STR_WITH_SIZE_ARGS (R_OIW_SECSIG_OID_SHA1_DSA), R_CRYPTO_ALGO_DSA },
+    { R_STR_WITH_SIZE_ARGS (R_ECDSA_OID_SHA1),          R_CRYPTO_ALGO_ECDSA },
+    { R_STR_WITH_SIZE_ARGS (R_ECDSA_OID_SHA224),        R_CRYPTO_ALGO_ECDSA },
+    { R_STR_WITH_SIZE_ARGS (R_ECDSA_OID_SHA256),        R_CRYPTO_ALGO_ECDSA },
+    { R_STR_WITH_SIZE_ARGS (R_ECDSA_OID_SHA384),        R_CRYPTO_ALGO_ECDSA },
+    { R_STR_WITH_SIZE_ARGS (R_ECDSA_OID_SHA512),        R_CRYPTO_ALGO_ECDSA },
+    { R_STR_WITH_SIZE_ARGS (R_RFC8410_OID_ED25519),     R_CRYPTO_ALGO_ED25519 },
+    { R_STR_WITH_SIZE_ARGS (R_RFC8410_OID_ED448),       R_CRYPTO_ALGO_ED448 },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (types); i++) {
+    if (r_asn1_oid_bin_equals_full (tlv->value, tlv->len, types[i].oid, types[i].oidsize))
+      return types[i].algo;
+  }
+  return R_CRYPTO_ALGO_TYPE_COUNT;
+}
+
 /* [tag] IMPLICIT BIT STRING, which may be absent. Only one of whole bytes is kept. */
 static rboolean
 r_crypto_x509_cert_read_unique_id (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, ruint8 tag, RX509Buf * id)
@@ -654,7 +692,6 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec)
     const ruint8 * tbs = tlv.start, * algo;
     rsize tbssize = RPOINTER_TO_SIZE (tlv.value - tlv.start) + tlv.len, algosize;
     RMsgDigest * md;
-    rboolean is_eddsa;
 
     /* TBSCertificate */
     if (r_asn1_bin_decoder_into (dec, &tlv) == R_ASN1_DECODER_OK) {
@@ -725,8 +762,7 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec)
     /* PureEdDSA (Ed25519 / Ed448) signs the TBSCertificate directly; there is
      * no digest OID and no pre-hash, so keep a copy of the raw TBS for
      * verification instead of the signhash the hashed schemes precompute. */
-    is_eddsa = r_asn1_oid_bin_equals (tlv.value, tlv.len, R_RFC8410_OID_ED25519) ||
-        r_asn1_oid_bin_equals (tlv.value, tlv.len, R_RFC8410_OID_ED448);
+    cert->cert.signkey = r_crypto_x509_signature_key_algo (&tlv);
     if (r_asn1_oid_bin_equals (tlv.value, tlv.len, R_RSA_OID_RSASSA_PSS)) {
       /* A signature can't do without the parameters (RFC 4055 section 3.1). */
       if (!r_rsa_pss_params_read (dec, &tlv, &cert->cert.pss) ||
@@ -739,7 +775,7 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec)
       goto beach;
     }
 
-    if (is_eddsa) {
+    if (cert->cert.signkey == R_CRYPTO_ALGO_ED25519 || cert->cert.signkey == R_CRYPTO_ALGO_ED448) {
       cert->cert.signalgo = R_MSG_DIGEST_TYPE_NONE;
       if ((cert->cert.tbs = r_memdup (tbs, tbssize)) == NULL)
         goto beach;
@@ -1855,6 +1891,8 @@ RCryptoResult
 r_crypto_x509_cert_verify_signature (const RCryptoCert * cert, const RCryptoCert * parent)
 {
   if (R_UNLIKELY (parent->pk == NULL)) return R_CRYPTO_NOT_AVAILABLE;
+  if (cert->signkey != R_CRYPTO_ALGO_TYPE_COUNT && r_crypto_key_get_algo (parent->pk) != cert->signkey)
+    return R_CRYPTO_WRONG_TYPE;
 
   /* PureEdDSA verifies over the raw TBSCertificate (kept at parse time),
    * not a pre-hash; signalgo is NONE for it. */
