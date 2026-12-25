@@ -1,6 +1,6 @@
 #include <rlib/rev.h>
-#ifdef R_OS_LINUX
 #include "oomhook.h"
+#ifdef R_OS_LINUX
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -650,6 +650,72 @@ RTEST (revudp, recv_start_without_buffer, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static void
+r_test_udp_error_count (rpointer data, REvUDP * evudp, RSocketStatus error)
+{
+  (void) evudp;
+  r_assert_cmpint (error, ==, R_SOCKET_OOM);
+  (*(rsize *) data)++;
+}
+
+static void
+r_test_udp_recv_count (rpointer data, RBuffer * buf, RSocketAddress * addr, REvUDP * evudp)
+{
+  (void) evudp;
+  r_assert_cmpbufsstr (buf, 0, -1, ==, "foo");
+  r_assert_cmpptr (addr, !=, NULL);
+  (*(rsize *) data)++;
+}
+
+/* A datagram that there is no memory for is told of, and those after it are received. */
+RTEST (revudp, recv_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  REvUDP * evudp;
+  RSocketAddress * addr;
+  RSocket * sendsock;
+  rsize count = 0, errors = 0, sent;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((sendsock = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((evudp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_ev_udp_bind (evudp, addr, FALSE));
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_udp_get_local_address (evudp)), !=, NULL);
+  r_ev_udp_set_error_handler (evudp, r_test_udp_error_count, &errors, NULL);
+  r_assert (r_ev_udp_recv_start (evudp, NULL, r_test_udp_recv_count, &count, NULL));
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+
+  do {
+    count = errors = 0;
+    r_assert_cmpint (r_socket_send_to (sendsock, addr, (const ruint8 *) "foo", 3, &sent), ==, R_SOCKET_OK);
+    r_test_oom_arm (n++);
+    while (count + errors == 0)
+      r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (errors > 0, ==, failed > 0);
+
+    r_assert_cmpint (r_socket_send_to (sendsock, addr, (const ruint8 *) "foo", 3, &sent), ==, R_SOCKET_OK);
+    for (count = 0; count == 0; )
+      r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  } while (failed > 0);
+  r_assert_cmpuint (n, >, 2);
+
+  r_assert (r_ev_udp_recv_stop (evudp));
+  r_ev_udp_unref (evudp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
+  r_socket_address_unref (addr);
+  r_socket_unref (sendsock);
+}
+RTEST_END;
+
 #ifdef R_OS_LINUX
 typedef struct {
   REvLoop * loop;
@@ -809,14 +875,6 @@ RTEST (revudp, send_blocked_loop_stopped, RTEST_FAST | RTEST_SYSTEM)
   r_test_udp_blocked_clear (&b);
 }
 RTEST_END;
-
-static void
-r_test_udp_error_count (rpointer data, REvUDP * evudp, RSocketStatus error)
-{
-  (void) evudp;
-  r_assert_cmpint (error, ==, R_SOCKET_OOM);
-  (*(rsize *) data)++;
-}
 
 /* Each datagram is either sent or told of. */
 RTEST (revudp, send_blocked_out_of_memory, RTEST_FAST | RTEST_SYSTEM)

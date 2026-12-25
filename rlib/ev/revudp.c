@@ -104,7 +104,8 @@ r_ev_udp_free (REvUDP * evudp)
     r_buffer_unref (evudp->iocp_recv_buf);
   if (evudp->iocp_recv_held != NULL) {
     r_buffer_unref (evudp->iocp_recv_held);
-    r_socket_address_unref (evudp->iocp_recv_held_addr);
+    if (evudp->iocp_recv_held_addr != NULL)
+      r_socket_address_unref (evudp->iocp_recv_held_addr);
   }
   if (evudp->recv_datanotify != NULL)
     evudp->recv_datanotify (evudp->recv_data);
@@ -194,9 +195,13 @@ r_ev_udp_recv_iocb (REvUDP * evudp)
     res = r_socket_receive_message (evudp->socket, &addr, buf, &size);
     switch (res) {
       case R_SOCKET_OK:
-        copy = r_socket_address_copy (&addr);
-        evudp->recv (evudp->recv_data, buf, copy, evudp);
-        r_socket_address_unref (copy);
+        /* Without its sender the datagram is lost. */
+        if ((copy = r_socket_address_copy (&addr)) != NULL) {
+          evudp->recv (evudp->recv_data, buf, copy, evudp);
+          r_socket_address_unref (copy);
+        } else {
+          res = R_SOCKET_OOM;
+        }
         break;
       case R_SOCKET_WOULD_BLOCK:
         break;
@@ -411,8 +416,13 @@ r_ev_udp_iocp_recv_next (REvUDP * evudp)
 static void
 r_ev_udp_iocp_recv_deliver (REvUDP * evudp, RBuffer * buf, RSocketAddress * addr)
 {
-  evudp->recv (evudp->recv_data, buf, addr, evudp);
-  r_socket_address_unref (addr);
+  /* Without its sender the datagram is lost. */
+  if (R_LIKELY (addr != NULL)) {
+    evudp->recv (evudp->recv_data, buf, addr, evudp);
+    r_socket_address_unref (addr);
+  } else if (evudp->error != NULL) {
+    evudp->error (evudp->error_data, evudp, R_SOCKET_OOM);
+  }
   r_buffer_unref (buf);
   r_ev_udp_iocp_recv_next (evudp);
 }
