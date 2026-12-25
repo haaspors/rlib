@@ -607,6 +607,129 @@ RTEST (rhttpserver, https_get, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* Enough for the arrays that keep them to grow. */
+#define R_TEST_HTTP_MANY  40
+
+/* A host or a listener that there is no memory for isn't added, and can be added later. */
+RTEST (rhttpserver, add_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  rboolean ok;
+  rchar host[16];
+  ruint i, n, failed, most = 0;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  for (i = 0; i < R_TEST_HTTP_MANY; i++) {
+    r_snprintf (host, sizeof (host), "host%u", i);
+    n = 0;
+    do {
+      r_test_oom_arm (n++);
+      ok = r_http_server_add_vhost (srv, host, cert, pk);
+      failed = r_test_oom_disarm ();
+      r_assert_cmpint (ok, ==, failed == 0);
+    } while (failed > 0);
+    r_assert (!r_http_server_add_vhost (srv, host, cert, pk));
+    most = MAX (most, n);
+  }
+  r_assert_cmpuint (most, >, 3);
+
+  for (i = 0; i < R_TEST_HTTP_MANY; i++) {
+    n = 0;
+    do {
+      r_test_oom_arm (n++);
+      ok = r_http_server_add_tls_listen_addr (srv, addr, cert, pk);
+      failed = r_test_oom_disarm ();
+      r_assert (ok || failed > 0);
+    } while (!ok);
+  }
+
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_http_server_unref (srv);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
+  r_socket_address_unref (addr);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+}
+RTEST_END;
+
+static const ruint r_test_http_oom_max[] = { 1, 8 };
+
+/* A client gets a response, or loses its connection if there is no memory for that. It isn't
+ * left to wait, and the next one gets its response. */
+RTEST_LOOP (rhttpserver, accept_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_oom_max))
+{
+  static const rchar req[] = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+  REvLoop * loop;
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  RSocket * client;
+  RSocketStatus res;
+  ruint8 buf[1024];
+  rsize size, got;
+  ruint n = 0, i, failed = 1;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_http_oom_max[__i];
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  r_assert (r_http_server_set_handler (srv, "/", -1, r_test_http_simple_status_handler,
+        RUINT_TO_POINTER (R_HTTP_STATUS_OK), NULL));
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_http_server_add_listen_addr (srv, addr));
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_http_server_get_local_address (srv)), !=, NULL);
+
+  while (failed > 0) {
+    for (i = 0; i < 2; i++) {
+      r_assert_cmpptr ((client = r_socket_new (R_SOCKET_FAMILY_IPV4,
+              R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+      r_assert (r_socket_set_blocking (client, TRUE));
+      r_assert_cmpint (r_socket_connect (client, addr), ==, R_SOCKET_OK);
+      r_assert_cmpint (r_socket_send (client, (const ruint8 *) req, sizeof (req) - 1, &size), ==, R_SOCKET_OK);
+      r_assert (r_socket_set_blocking (client, FALSE));
+
+      if (i == 0)
+        r_test_oom_arm (n++);
+      got = 0;
+      do {
+        size = 0;
+        r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+        if ((res = r_socket_receive (client, buf + got, sizeof (buf) - got, &size)) == R_SOCKET_OK)
+          got += size;
+      } while (res == R_SOCKET_WOULD_BLOCK || size > 0);
+      if (i == 0)
+        failed = r_test_oom_disarm ();
+      if (i == 1 || failed == 0) {
+        r_assert_cmpuint (got, >, 12);
+        r_assert_cmpmem (buf, ==, "HTTP/1.1 200", 12);
+      }
+      r_socket_unref (client);
+    }
+  }
+  r_assert_cmpuint (n, >, 10);
+
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_http_server_unref (srv);
+  r_ev_loop_unref (loop);
+  r_socket_address_unref (addr);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
 /* A client that says nothing is let go, whether or not there is memory for that. */
 RTEST (rhttpserver, idle_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 {
