@@ -2731,8 +2731,11 @@ RTEST (rhttpclientsync, https_min_rsa_bits, RTEST_FAST | RTEST_SYSTEM)
 
   r_assert (!r_http_client_sync_set_min_rsa_bits (NULL, 2048));
   r_assert_cmpuint (r_http_client_sync_get_min_rsa_bits (NULL), ==, 0);
+  r_assert (!r_http_client_sync_get_insecure (NULL));
   r_assert_cmpptr ((sync = r_http_client_sync_new ()), !=, NULL);
+  r_assert (!r_http_client_sync_get_insecure (sync));   /* off by default */
   r_http_client_sync_set_insecure (sync, TRUE);
+  r_assert (r_http_client_sync_get_insecure (sync));
   for (i = 0; i < R_N_ELEMENTS (r_test_https_sync_min_rsa_bits); i++) {
     r_assert (r_http_client_sync_set_min_rsa_bits (sync, r_test_https_sync_min_rsa_bits[i].bits));
     r_assert (!r_http_client_sync_set_min_rsa_bits (sync, R_TLS_MIN_RSA_BITS_LOWEST - 1));
