@@ -11042,6 +11042,7 @@ static const struct {
   { FALSE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x00 }, 0, R_TLS_ALERT_TYPE_DECODE_ERROR },
   { FALSE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x00, 0x00 }, 2, R_TLS_ALERT_TYPE_DECODE_ERROR },
   { FALSE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x02 }, 1, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET, { 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1 }, 11, R_TLS_ALERT_TYPE_DECODE_ERROR },
   { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x00, 0x00, 0x04, 0xfa, 0xfa, 0x00, 0x00 }, 7, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
   /* More context than there is, and no room for extensions, or none of them. */
   { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0xff }, 1, R_TLS_ALERT_TYPE_DECODE_ERROR },
@@ -11680,6 +11681,63 @@ RTEST_LOOP_F (rtlsclient, tls12_server_renegotiation_info, RTEST_FAST, 0, R_N_EL
   }
   r_assert_cmpptr ((sh = r_buffer_new_dup (rec, size)), !=, NULL);
   r_test_tls_client_refuses (fixture, sh, malformed ? R_TLS_ALERT_TYPE_DECODE_ERROR : R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+}
+RTEST_END;
+
+static const struct {
+  ruint32 lifetime;
+  RClockTime age;
+  rboolean offered;
+} r_test_tls13_ticket_ages[] = {
+  { 1, 0, TRUE },
+  { 60, 59 * R_SECOND, TRUE },
+  { 60, 60 * R_SECOND, FALSE },
+  { RUINT32_MAX, 7 * 24 * 3600 * R_SECOND - 1, TRUE },
+  { RUINT32_MAX, 7 * 24 * 3600 * R_SECOND, FALSE },
+};
+
+/* A ticket is good for as long as the server says, but no more than a week
+ * (RFC 8446 4.6.1). */
+RTEST_LOOP_F (rtlsclient, tls13_ticket_lifetime, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_ticket_ages))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  ruint8 ticket[] = { 0, 0, 0, 0, 1, 2, 3, 4, 1, 0xaa, 0, 2, 0xbb, 0xcc, 0, 0 };
+  RTestTls13Peer peer;
+  RTLSClientSession * session;
+  RTestTlsOffer offer;
+
+  r_test_tls13_peer_open (fixture, &peer, version, FALSE);
+  r_store_be32 (ticket, r_test_tls13_ticket_ages[left].lifetime);
+  r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET, ticket, sizeof (ticket));
+  r_assert (!fixture->cli_error);
+  r_assert_cmpptr ((session = r_tls_client_get_session (fixture->client)), !=, NULL);
+
+  r_tls_client_unref (fixture->client);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  r_assert (r_test_clock_update_time (fixture->clock, r_clock_get_time (fixture->clock) + r_test_tls13_ticket_ages[left].age));
+  r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_client_set_session (fixture->client, session), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_offer (fixture, &offer);
+  r_assert_cmpint (offer.psk, ==, r_test_tls13_ticket_ages[left].offered);
+
+  r_tls_client_session_unref (session);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* One with no lifetime at all isn't kept. */
+RTEST_LOOP_F (rtlsclient, tls13_ticket_without_lifetime, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions))
+{
+  static const ruint8 ticket[] = { 0, 0, 0, 0, 1, 2, 3, 4, 1, 0xaa, 0, 2, 0xbb, 0xcc, 0, 0 };
+  RTestTls13Peer peer;
+
+  r_test_tls13_peer_open (fixture, &peer, r_test_tls13_versions[__i], FALSE);
+  r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET, ticket, sizeof (ticket));
+  r_assert (!fixture->cli_error);
+  r_assert (!r_test_tls_client_has_session (fixture->client));
+  r_test_tls13_peer_clear (&peer);
 }
 RTEST_END;
 

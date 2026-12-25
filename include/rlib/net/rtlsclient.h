@@ -280,7 +280,8 @@ R_API RTLSError r_tls_client_set_random (RTLSClient * client,
  * @p session came about: the client can't tell. Must be called before
  * @ref r_tls_client_start and only applies when that offers the protocol which
  * @p session came from: @c R_TLS_VERSION_TLS_1_3 or @c R_TLS_VERSION_DTLS_1_3.
- * A pre-shared key is not the same for both, so @p session is dropped if not. The
+ * A pre-shared key is not the same for both, so @p session is dropped if not, and it
+ * is dropped once its ticket has expired. The
  * client takes its own reference; pass @c NULL to clear. A server that declines
  * simply runs a full handshake.
  */
@@ -290,7 +291,8 @@ R_API RTLSError r_tls_client_set_session (RTLSClient * client,
  * @brief The resumption session from the server's NewSessionTicket, or @c NULL.
  *
  * Available once a 1.3 handshake has completed and the server has issued a
- * ticket of no more than 8192 bytes. The caller owns the returned reference
+ * ticket of no more than 8192 bytes. It lasts as long as the server says, but no more
+ * than seven days (RFC 8446 4.6.1). The caller owns the returned reference
  * (release with @ref r_tls_client_session_unref) and may feed it to a future
  * client via @ref r_tls_client_set_session.
  */
