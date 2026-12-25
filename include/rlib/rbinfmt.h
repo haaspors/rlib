@@ -67,8 +67,8 @@
  * @brief Mach Object format - the executable / dylib / object-file
  * format used by macOS and iOS, descended from NeXTSTEP.
  *
- * Single- and fat-binary variants are supported; the latter packs
- * multiple per-architecture Mach-O slices into one file.
+ * A file for one architecture is supported. A fat binary, which packs
+ * multiple of those into one file, is not.
  */
 
 /**
