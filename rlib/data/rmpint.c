@@ -565,8 +565,7 @@ r_mpint_gen_prime_full (rmpint * mpi, rsize bits, rboolean safe, RPrng * prng)
         else if (r_mpint_cmp_i32 (&r, 1))
           r_mpint_add_i32 (mpi, mpi, 4);
 
-        r_mpint_init_copy (&y, mpi);
-        r_mpint_shr (&y, &y, 1);
+        r_mpint_shr (&y, mpi, 1);
         while (TRUE) {
           RMpintPrimeTest t;
           if ((t = r_mpint_isprime_t (mpi, 0)) > R_MPINT_NON_PRIME &&
@@ -583,6 +582,8 @@ r_mpint_gen_prime_full (rmpint * mpi, rsize bits, rboolean safe, RPrng * prng)
           r_mpint_add_i32 (mpi, mpi, 12);
           r_mpint_add_i32 (&y, &y, 6);
         }
+        r_mpint_clear (&r);
+        r_mpint_clear (&y);
       }
     }
   }
