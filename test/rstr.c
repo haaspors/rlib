@@ -1116,6 +1116,113 @@ RTEST (rstr, split, RTEST_FAST)
 }
 RTEST_END;
 
+static RMemVTable r_test_str_mem;
+static ruint r_test_str_oom_left;   /* allocations until one fails */
+static ruint r_test_str_oom_failed;
+static int r_test_str_oom_live;
+
+static rpointer
+r_test_str_oom_malloc (rsize size)
+{
+  rpointer ret;
+
+  if (r_test_str_oom_left-- == 0) {
+    r_test_str_oom_failed++;
+    return NULL;
+  }
+
+  if ((ret = r_test_str_mem.malloc (size)) != NULL)
+    r_test_str_oom_live++;
+  return ret;
+}
+
+static void
+r_test_str_oom_free (rpointer ptr)
+{
+  if (ptr != NULL)
+    r_test_str_oom_live--;
+  r_test_str_mem.free (ptr);
+}
+
+static rboolean
+r_test_str_oom_str (rchar * str)
+{
+  rboolean ret = str != NULL;
+
+  r_free (str);
+  return ret;
+}
+
+static rboolean
+r_test_str_oom_strv (rchar ** strv)
+{
+  rboolean ret = strv != NULL;
+
+  r_strv_free (strv);
+  return ret;
+}
+
+static rboolean
+r_test_str_oom_list (RSList * lst)
+{
+  rboolean ret = lst != NULL;
+
+  r_slist_destroy_full (lst, r_free);
+  return ret;
+}
+
+static rchar * r_test_str_oom_vec[] = { (rchar *)"foo", (rchar *)"bar", (rchar *)"foobar", NULL };
+
+static rboolean r_test_str_oom_dup (void)    { return r_test_str_oom_str (r_strdup (foobar)); }
+static rboolean r_test_str_oom_ndup (void)   { return r_test_str_oom_str (r_strndup (foobar, 3)); }
+static rboolean r_test_str_oom_size (void)   { return r_test_str_oom_str (r_strdup_size (foobar, 3)); }
+static rboolean r_test_str_oom_wstrip (void) { return r_test_str_oom_str (r_strdup_wstrip (foobar_padding)); }
+static rboolean r_test_str_oom_strip (void)  { return r_test_str_oom_str (r_strdup_strip (foobar, "fr")); }
+static rboolean r_test_str_oom_join (void)   { return r_test_str_oom_str (r_strjoin (",", foo, bar, NULL)); }
+static rboolean r_test_str_oom_joinv (void)  { return r_test_str_oom_str (r_strv_join (r_test_str_oom_vec, ",")); }
+static rboolean r_test_str_oom_split (void)  { return r_test_str_oom_strv (r_strsplit ("a,b,c", ",", 42)); }
+static rboolean r_test_str_oom_new (void)    { return r_test_str_oom_strv (r_strv_new (foo, bar, foobar, NULL)); }
+static rboolean r_test_str_oom_copy (void)   { return r_test_str_oom_strv (r_strv_copy (r_test_str_oom_vec)); }
+static rboolean r_test_str_oom_lst (void)    { return r_test_str_oom_list (r_str_list_new (foo, bar, foobar, NULL)); }
+
+static rboolean (* const r_test_str_oom_funcs[]) (void) = {
+  r_test_str_oom_dup, r_test_str_oom_ndup, r_test_str_oom_size, r_test_str_oom_wstrip,
+  r_test_str_oom_strip, r_test_str_oom_join, r_test_str_oom_joinv, r_test_str_oom_split,
+  r_test_str_oom_new, r_test_str_oom_copy, r_test_str_oom_lst,
+};
+
+/* Each allocation fails in turn: all or nothing is returned, and nothing leaks. */
+RTEST_LOOP (rstr, out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_str_oom_funcs))
+{
+  RMemVTable hook;
+  ruint n = 0, failed;
+  int live;
+  rboolean ok;
+
+  r_mem_get_vtable (&r_test_str_mem);
+  hook = r_test_str_mem;
+  hook.malloc = r_test_str_oom_malloc;
+  hook.free = r_test_str_oom_free;
+
+  do {
+    r_test_str_oom_left = n++;
+    r_test_str_oom_failed = 0;
+    r_test_str_oom_live = 0;
+
+    r_mem_set_vtable (&hook);
+    ok = r_test_str_oom_funcs[__i] ();
+    r_mem_set_vtable (&r_test_str_mem);
+
+    failed = r_test_str_oom_failed;
+    live = r_test_str_oom_live;
+    r_assert_cmpint (ok, ==, failed == 0);
+    r_assert_cmpint (live, ==, 0);
+  } while (failed > 0);
+
+  r_assert_cmpuint (n, >, 1);
+}
+RTEST_END;
+
 RTEST (rstr, mem_dump, RTEST_FAST)
 {
   const ruint8 data[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };

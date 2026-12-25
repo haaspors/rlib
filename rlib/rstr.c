@@ -968,41 +968,37 @@ name##_size (const rchar * str, rssize size, const rchar ** endptr,           \
 R_STR_DEFINE_TO_FLOAT_SIZE (r_str_to_float,  rfloat)
 R_STR_DEFINE_TO_FLOAT_SIZE (r_str_to_double, rdouble)
 
-rchar *
-r_strdup (const rchar * str)
+static rchar *
+r_str_dup_len (const rchar * str, rsize len)
 {
   rchar * ret;
 
-  if (R_LIKELY (str != NULL)) {
-    rsize size = strlen (str) + 1;
-    ret = r_malloc (size);
-    memcpy (ret, str, size);
-  } else {
-    ret = NULL;
+  if (R_LIKELY ((ret = r_malloc (len + 1)) != NULL)) {
+    memcpy (ret, str, len);
+    ret[len] = 0;
   }
 
   return ret;
 }
 
 rchar *
+r_strdup (const rchar * str)
+{
+  return R_LIKELY (str != NULL) ? r_str_dup_len (str, strlen (str)) : NULL;
+}
+
+rchar *
 r_strndup (const rchar * str, rsize size)
 {
-  rchar * ret;
+  const rchar * end;
 
-  if (R_LIKELY (str != NULL)) {
-    const rchar * end;
+  if (R_UNLIKELY (str == NULL))
+    return NULL;
 
-    if ((end = r_strnchr (str, 0, size)) != NULL)
-      size = RPOINTER_TO_SIZE (end - str);
+  if ((end = r_strnchr (str, 0, size)) != NULL)
+    size = RPOINTER_TO_SIZE (end - str);
 
-    ret = r_malloc (size + 1);
-    memcpy (ret, str, size);
-    ret[size] = 0;
-  } else {
-    ret = NULL;
-  }
-
-  return ret;
+  return r_str_dup_len (str, size);
 }
 
 rchar *
@@ -1032,9 +1028,7 @@ r_strdup_wstrip (const rchar * str)
     str = r_str_lwstrip (str);
     size = strlen (str);
     while (size > 0 && r_ascii_isspace (str[size - 1])) size--;
-    ret = r_malloc (size + 1);
-    memcpy (ret, str, size);
-    ret[size] = 0;
+    ret = r_str_dup_len (str, size);
   } else {
     ret = NULL;
   }
@@ -1052,9 +1046,7 @@ r_strdup_strip (const rchar * str, const rchar * chars)
     str = r_str_lstrip (str, chars);
     size = strlen (str);
     while (size > 0 && strchr (chars, str[size - 1])) size--;
-    ret = r_malloc (size + 1);
-    memcpy (ret, str, size);
-    ret[size] = 0;
+    ret = r_str_dup_len (str, size);
   } else {
     ret = NULL;
   }
@@ -1250,16 +1242,19 @@ r_str_list_new (const rchar * str0, ...)
 RSList *
 r_str_list_newv (const rchar * str0, va_list args)
 {
-  RSList * cur, * ret;
+  RSList * ret = NULL, ** next = &ret;
   const rchar * arg;
 
-  if (R_UNLIKELY (str0 == NULL))
-    return NULL;
+  for (arg = str0; arg != NULL; arg = va_arg (args, const rchar *)) {
+    rchar * dup;
 
-  ret = cur = r_slist_alloc_copy (r_strdup (str0));
-  for (arg = va_arg (args, const rchar *); arg != NULL;
-      arg = va_arg (args, const rchar *), cur = cur->next) {
-    cur->next = r_slist_alloc_copy (r_strdup (arg));
+    if (R_UNLIKELY ((dup = r_strdup (arg)) == NULL ||
+          (*next = r_slist_alloc_copy (dup)) == NULL)) {
+      r_free (dup);
+      r_slist_destroy_full (ret, r_free);
+      return NULL;
+    }
+    next = &(*next)->next;
   }
 
   return ret;
@@ -1288,7 +1283,10 @@ r_strv_newv (const rchar * str0, va_list args)
   if (R_UNLIKELY ((lst = r_str_list_newv (str0, args)) == NULL))
     return NULL;
 
-  ret = r_mem_new_n (rchar *, r_slist_len (lst) + 1);
+  if (R_UNLIKELY ((ret = r_mem_new_n (rchar *, r_slist_len (lst) + 1)) == NULL)) {
+    r_slist_destroy_full (lst, r_free);
+    return NULL;
+  }
   while (lst) {
     cur = lst;
     lst = cur->next;
@@ -1309,8 +1307,12 @@ r_strv_copy (rchar * const * strv)
 
   if (R_LIKELY ((ret = r_mem_new_n (rchar *, r_strv_len (strv) + 1)) != NULL)) {
     rsize i;
-    for (i = 0; strv[i] != NULL; i++)
-      ret[i] = r_strdup (strv[i]);
+    for (i = 0; strv[i] != NULL; i++) {
+      if (R_UNLIKELY ((ret[i] = r_strdup (strv[i])) == NULL)) {
+        r_strv_free (ret);
+        return NULL;
+      }
+    }
 
     ret[i] = NULL;
   }
@@ -1379,7 +1381,8 @@ r_strv_join (rchar * const * strv, const rchar * delim)
     len += dlen + strlen(strv[i]);
 
   /* join strings */
-  ret = r_malloc (len + 1);
+  if (R_UNLIKELY ((ret = r_malloc (len + 1)) == NULL))
+    return NULL;
   for (i = 1, ptr = r_stpcpy (ret, *strv); strv[i] != NULL; i++)
     ptr = r_stpcpy (r_stpcpy (ptr, delim), strv[i]);
 
@@ -1398,12 +1401,19 @@ r_strsplit (const rchar * str, const rchar * delim, rsize max)
 
     while ((ptr = strstr (ptr + dlen, delim)) != NULL && count < max) count++;
 
-    ret = r_mem_new_n (rchar *, count + 1);
+    if (R_UNLIKELY ((ret = r_mem_new_n (rchar *, count + 1)) == NULL))
+      return NULL;
     for (i = 0, prev = str; i < count - 1; i++, prev = ptr + dlen) {
       ptr = strstr (prev, delim);
-      ret[i] = r_strndup (prev, ptr - prev);
+      if (R_UNLIKELY ((ret[i] = r_str_dup_len (prev, RPOINTER_TO_SIZE (ptr - prev))) == NULL))
+        break;
     }
-    ret[i] = r_strdup (prev);
+    if (i == count - 1)
+      ret[i] = r_strdup (prev);
+    if (R_UNLIKELY (ret[i] == NULL)) {
+      r_strv_free (ret);
+      return NULL;
+    }
     ret[count] = NULL;
   }
 
@@ -1656,10 +1666,11 @@ r_strjoinv (const rchar * delim, va_list args)
       len += dlen + strlen(cur);
 
     /* join strings */
-    ret = r_malloc (len + 1);
-    ptr = r_stpcpy (ret, va_arg (args, const rchar *));
-    while ((cur = va_arg (args, const rchar *)) != NULL)
-      ptr = r_stpcpy (r_stpcpy (ptr, delim), cur);
+    if (R_LIKELY ((ret = r_malloc (len + 1)) != NULL)) {
+      ptr = r_stpcpy (ret, va_arg (args, const rchar *));
+      while ((cur = va_arg (args, const rchar *)) != NULL)
+        ptr = r_stpcpy (r_stpcpy (ptr, delim), cur);
+    }
   } else {
     ret = r_strdup ("");
   }
