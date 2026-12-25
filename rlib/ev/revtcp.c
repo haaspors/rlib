@@ -19,6 +19,7 @@
 #include "config.h"
 /* Before rsocket-private.h / rev-private.h: orders <winsock2.h> first. */
 #include "rev-iocp-private.h"
+#include "../rclock-private.h"
 #include "rev-private.h"
 #include "../net/rsocket-private.h"
 #include "../net/rnet-private.h"
@@ -102,7 +103,8 @@ struct REvTCP {
 
   rpointer accept_data;        /* user data for the connection callback */
   RDestroyNotify accept_datanotify;
-  RClockEntry * accept_retry;  /* set while waiting to accept again */
+  RClockEntry * accept_retry;  /* set when listening, so that trying again can't fail */
+  rboolean accept_waiting;     /* to try again */
 
   RQueue qsend;
   rboolean send_failed;        /* what is queued can never go out */
@@ -144,6 +146,15 @@ struct REvTCP {
 #endif
 };
 
+/* Don't try to accept again. */
+static void
+r_ev_tcp_accept_stop (REvTCP * ltcp)
+{
+  if (ltcp->accept_waiting)
+    r_ev_loop_cancel_timer (ltcp->evio.loop, ltcp->accept_retry);
+  ltcp->accept_waiting = FALSE;
+}
+
 static void
 r_ev_tcp_free (REvTCP * evtcp)
 {
@@ -181,6 +192,9 @@ r_ev_tcp_free (REvTCP * evtcp)
     evtcp->error_datanotify (evtcp->error_data);
   if (evtcp->finish_link != NULL)
     r_cblist_free1 (evtcp->finish_link);
+  r_ev_tcp_accept_stop (evtcp);
+  if (evtcp->accept_retry != NULL)
+    r_clock_entry_unref (evtcp->accept_retry);
   r_socket_unref (evtcp->socket);
   r_ev_io_clear (&evtcp->evio);
   r_free (evtcp);
@@ -205,10 +219,9 @@ static void r_ev_tcp_accept_retry (rpointer data, REvLoop * loop);
 static void
 r_ev_tcp_accept_later (REvTCP * ltcp)
 {
-  if (ltcp->accept_retry == NULL)
-    r_ev_loop_add_callback_later (ltcp->evio.loop, &ltcp->accept_retry,
-        R_EV_TCP_ACCEPT_RETRY, r_ev_tcp_accept_retry,
-        r_ev_tcp_ref (ltcp), r_ev_tcp_unref);
+  if (!ltcp->accept_waiting)
+    r_ev_loop_add_entry_later (ltcp->evio.loop, ltcp->accept_retry, R_EV_TCP_ACCEPT_RETRY);
+  ltcp->accept_waiting = TRUE;
 }
 
 /* Finish a graceful close once its send queue has drained (defined with the
@@ -656,7 +669,7 @@ r_ev_tcp_accept_retry (rpointer data, REvLoop * loop)
   REvTCP * ltcp = data;
   (void) loop;
 
-  ltcp->accept_retry = NULL;
+  ltcp->accept_waiting = FALSE;
   r_ev_tcp_iocp_accept_next (ltcp);
 }
 
@@ -789,10 +802,7 @@ r_ev_tcp_teardown (REvTCP * evtcp, REvIOFunc close_cb, rpointer data,
 #endif
 
   r_ev_tcp_ref (evtcp);
-  if (evtcp->accept_retry != NULL) {
-    r_ev_loop_cancel_timer (evtcp->evio.loop, evtcp->accept_retry);
-    evtcp->accept_retry = NULL;
-  }
+  r_ev_tcp_accept_stop (evtcp);
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
   /* Cancel every in-flight overlapped op on the socket; each completes with
    * ERROR_OPERATION_ABORTED, drops its ref, and the socket is finally closed
@@ -1140,8 +1150,9 @@ r_ev_tcp_accept_retry (rpointer data, REvLoop * loop)
   REvTCP * ltcp = data;
   (void) loop;
 
-  ltcp->accept_retry = NULL;
-  r_ev_tcp_accept_start (ltcp);
+  ltcp->accept_waiting = FALSE;
+  if (!r_ev_tcp_accept_start (ltcp))
+    r_ev_tcp_accept_later (ltcp);
 }
 #endif
 
@@ -1156,25 +1167,30 @@ r_ev_tcp_listen (REvTCP * evtcp, ruint8 backlog,
   if (R_UNLIKELY (evtcp->recv_iocb_ctx != NULL)) return R_SOCKET_INVALID_OP;
   if (R_UNLIKELY (evtcp->send_iocb_ctx != NULL)) return R_SOCKET_INVALID_OP;
   if (R_UNLIKELY (evtcp->connect_iocb_ctx != NULL)) return R_SOCKET_INVALID_OP;
-  if (R_UNLIKELY (evtcp->listen_iocb_ctx != NULL)) return R_SOCKET_INVALID_OP;
   if (R_UNLIKELY (evtcp->accept_retry != NULL)) return R_SOCKET_INVALID_OP;
+#if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
+  if (r_ev_tcp_iocp_acceptex (evtcp->socket) == NULL) return R_SOCKET_NOT_SUPPORTED;
+#endif
+
+  if (R_UNLIKELY ((evtcp->accept_retry = r_clock_entry_new (
+            (RFunc)r_ev_tcp_accept_retry, evtcp, evtcp->evio.loop)) == NULL))
+    return R_SOCKET_OOM;
 
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
-  if (R_UNLIKELY (evtcp->iocp_accept != NULL)) return R_SOCKET_INVALID_OP;
-  if (r_ev_tcp_iocp_acceptex (evtcp->socket) == NULL) return R_SOCKET_NOT_SUPPORTED;
-
   if ((ret = r_socket_listen_full (evtcp->socket, backlog)) >= R_SOCKET_OK) {
-    evtcp->connection = connection;
-    evtcp->accept_data = data;
-    evtcp->accept_datanotify = datanotify;
-    evtcp->iocp_accept = r_mem_new0_n (REvTCPAccept, R_EV_TCP_IOCP_NACCEPT);
-    evtcp->iocp_naccept = R_EV_TCP_IOCP_NACCEPT;
-    R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT,
-        evtcp->evio.loop, R_EV_IO_ARGS (evtcp));
-    r_ev_tcp_iocp_accept_next (evtcp);
+    if (R_LIKELY ((evtcp->iocp_accept = r_mem_new0_n (REvTCPAccept,
+              R_EV_TCP_IOCP_NACCEPT)) != NULL)) {
+      evtcp->connection = connection;
+      evtcp->accept_data = data;
+      evtcp->accept_datanotify = datanotify;
+      evtcp->iocp_naccept = R_EV_TCP_IOCP_NACCEPT;
+      R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT,
+          evtcp->evio.loop, R_EV_IO_ARGS (evtcp));
+      r_ev_tcp_iocp_accept_next (evtcp);
+    } else {
+      ret = R_SOCKET_OOM;
+    }
   }
-
-  return ret;
 #else
   if ((ret = r_socket_listen_full (evtcp->socket, backlog)) >= R_SOCKET_OK) {
     evtcp->connection = connection;
@@ -1192,9 +1208,13 @@ r_ev_tcp_listen (REvTCP * evtcp, ruint8 backlog,
       ret = r_ev_io_start_error (&evtcp->evio);
     }
   }
-
-  return ret;
 #endif
+
+  if (ret < R_SOCKET_OK) {
+    r_clock_entry_unref (evtcp->accept_retry);
+    evtcp->accept_retry = NULL;
+  }
+  return ret;
 }
 
 #define R_EV_TCP_BUFFER_SIZE        4096

@@ -1232,6 +1232,82 @@ RTEST (revtcp, connect_end_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 static void
+r_test_tcp_accept_count (rpointer data, REvTCP * newtcp, REvTCP * listening)
+{
+  (void) listening;
+  (*(ruint *) data)++;
+  r_ev_tcp_abort (newtcp, NULL, NULL, NULL);
+}
+
+static void
+r_test_tcp_run_for_seconds (REvLoop * loop, RClock * clock, ruint n)
+{
+  for (; n > 0; n--) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 1 * R_SECOND));
+  }
+}
+
+/* When there was no memory for accepting a connection, those after it are accepted. */
+RTEST (revtcp, listen_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RClock * clock;
+  RSocketAddress * addr;
+  REvTCP * server;
+  RSocket * peers[2];
+  RSocketStatus res;
+  ruint n = 0, failed, count = 0;
+  rsize i;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((server = r_ev_tcp_new_bind (addr, loop)), !=, NULL);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (server)), !=, NULL);
+
+  do {
+    r_test_oom_arm (n++);
+    res = r_ev_tcp_listen (server, 8, r_test_tcp_accept_count, &count, NULL);
+    failed = r_test_oom_disarm ();
+    /* With some of the accepts missing it listens all the same on Windows. */
+    if (failed == 0)
+      r_assert_cmpint (res, >=, R_SOCKET_OK);
+    else if (res < R_SOCKET_OK)
+      r_assert_cmpint (res, ==, R_SOCKET_OOM);
+  } while (res < R_SOCKET_OK);
+  r_assert_cmpint (r_ev_tcp_listen (server, 8, r_test_tcp_accept_count, &count, NULL), ==, R_SOCKET_INVALID_OP);
+
+  peers[0] = r_test_connect_socket (addr);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  r_test_oom_arm (0);
+  r_test_tcp_run_for_seconds (loop, clock, 4);
+  r_test_oom_disarm ();
+  r_assert_cmpuint (count, ==, 0);
+
+  peers[1] = r_test_connect_socket (addr);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  r_test_tcp_run_for_seconds (loop, clock, 4);
+  r_assert_cmpuint (count, >, 0);
+
+  for (i = 0; i < R_N_ELEMENTS (peers); i++) {
+    r_socket_close (peers[i]);
+    r_socket_unref (peers[i]);
+  }
+  r_socket_address_unref (addr);
+  r_assert (r_ev_tcp_close (server, NULL, NULL, NULL));
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (r_ref_refcount (server), ==, 1);
+  r_ev_tcp_unref (server);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+static void
 r_test_tcp_error_count (rpointer data, REvTCP * evtcp, RSocketStatus error)
 {
   (void) evtcp;

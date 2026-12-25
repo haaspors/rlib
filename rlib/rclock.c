@@ -17,7 +17,7 @@
  */
 
 #include "config.h"
-#include <rlib/rclock.h>
+#include "rclock-private.h"
 
 #include "data/rtimeoutcblist-private.h"
 
@@ -92,6 +92,27 @@ r_clock_add_timeout_callback (RClock * clock,
   }
 
   return ret;
+}
+
+RClockEntry *
+r_clock_entry_new (RFunc cb, rpointer data, rpointer user)
+{
+  RClockEntry * ret;
+
+  if ((ret = r_mem_new (RClockEntry)) != NULL) {
+    r_ref_init (ret, r_clock_entry_free);
+    r_to_cb_init (&ret->tocb, 0, cb, data, NULL, user, NULL);
+    ret->tocb.lst = NULL;
+  }
+
+  return ret;
+}
+
+void
+r_clock_add_entry (RClock * clock, RClockEntry * entry, RClockTime ts)
+{
+  entry->tocb.ts = ts;
+  r_timeout_cblist_internal_insert (&clock->timers, r_to_cb_ref (entry));
 }
 
 rboolean

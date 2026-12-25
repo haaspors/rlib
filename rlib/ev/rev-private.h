@@ -31,6 +31,7 @@
 #include <rlib/data/rqueue.h>
 #include <rlib/os/rsys.h>
 
+#include <rlib/rclock.h>
 #include <rlib/rlog.h>
 
 R_BEGIN_DECLS
@@ -47,6 +48,10 @@ R_API_HIDDEN REvLoop * r_ev_loop_new_private (RClock * clock, RTaskQueue * tq) R
  * the link comes from r_cblist_alloc beforehand. Takes the link and sets it to NULL. */
 R_API_HIDDEN void r_ev_loop_add_link_after (REvLoop * loop, RCBList ** link, RFunc func,
     rpointer data, RDestroyNotify datanotify, rpointer user, RDestroyNotify usernotify);
+
+/* Has @entry, from r_clock_entry_new, call back in a while. */
+R_API_HIDDEN void r_ev_loop_add_entry_later (REvLoop * loop, RClockEntry * entry,
+    RClockTimeDiff delay);
 
 /* I/O readiness event bits (reactor backends: epoll / kqueue / rpoll). */
 typedef enum {
