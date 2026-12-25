@@ -1718,8 +1718,10 @@ r_strnjoinv (rchar * str, rsize size, const rchar * delim, va_list args)
     while ((cur = va_arg (args_dup, const rchar *)) != NULL)
       len += dlen + strlen (cur);
 
-    if (len >= size)
+    if (len >= size) {
+      va_end (args_dup);
       return NULL;
+    }
 
     /* join strings */
     ptr = r_stpcpy (ptr, va_arg (args, const rchar *));
