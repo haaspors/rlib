@@ -3253,6 +3253,49 @@ RTEST_LOOP_F (rtlsclient, tls13_client_bad_certificate_verify, RTEST_FAST, 0, R_
 }
 RTEST_END;
 
+/* A CertificateVerify whose signature, scheme or length of one is cut short. */
+static const struct { rsize size; ruint8 body[6]; } r_test_tls13_cut_verify[] = {
+  { 6, { 0x04, 0x03, 0x00, 0x03, 0xaa, 0xbb } },
+  { 3, { 0x04, 0x03, 0x00 } },
+  { 1, { 0x04 } },
+};
+
+RTEST_LOOP_F (rtlsclient, tls13_client_malformed_verify, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_cut_verify))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, version);
+
+  r_test_tls13_peer_answer (fixture, &peer, ch);
+  r_test_tls13_peer_send_certificate (fixture, &peer, testcertpem_ecdsa, NULL, 0);
+  r_assert (!fixture->cli_error);
+  r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_VERIFY,
+      r_test_tls13_cut_verify[left].body, r_test_tls13_cut_verify[left].size);
+  r_assert (fixture->cli_error && !fixture->cli_hs_done);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* A server can't go without a certificate (RFC 8446 4.4.2.4). */
+RTEST_LOOP_F (rtlsclient, tls13_client_empty_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions))
+{
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, r_test_tls13_versions[__i]);
+
+  r_test_tls13_peer_answer (fixture, &peer, ch);
+  r_assert (!fixture->cli_error);
+  r_test_tls13_peer_send_certificate (fixture, &peer, NULL, NULL, 0);
+  r_assert (fixture->cli_error && !fixture->cli_hs_done);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 /* Both ends of a loopback derive their keys with the same code. So check each against
  * a peer that has a key schedule with the label prefix for its protocol
  * (RFC 9147 5.9). */
@@ -9687,6 +9730,56 @@ RTEST_LOOP_F (rtlsclient, tls12_relabelled_signature, RTEST_FAST, 0, R_N_ELEMENT
   r_assert (seen);
   r_assert (server ? fixture->srv_error : fixture->cli_error);
   r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, r_test_tls_relabelled[left].alert);
+}
+RTEST_END;
+
+/* Nor in 1.2, where the alert that SSL 3.0 had for it must not be sent (RFC 5246 7.2.2). */
+RTEST_LOOP_F (rtlsclient, tls12_client_empty_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+{
+  RTLSVersion version = r_test_tls12_versions[__i];
+  const rsize hs = R_TEST_TLS_HS (version), body = R_TEST_TLS_HS_BODY (version);
+  rboolean seen = FALSE;
+  RBuffer * buf, * empty;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint8 msg[32];
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
+      ==, R_TLS_ERROR_OK);
+  while (!seen) {
+    if ((buf = r_queue_pop (&fixture->cli_out)) != NULL) {
+      r_test_tls_deliver_buffer (fixture, TRUE, buf);
+      r_buffer_unref (buf);
+      continue;
+    }
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+    r_assert_cmpuint (info.size, >=, body);
+    if ((seen = info.data[hs] == R_TLS_HANDSHAKE_TYPE_CERTIFICATE)) {
+      /* The headers with new lengths, and a list of no bytes. */
+      r_memclear (msg, sizeof (msg));
+      r_memcpy (msg, info.data, body);
+      r_store_be16 (msg + hs - 2, (ruint16) (body - hs + 3));
+      r_store_be16 (msg + hs + 1, 0);
+      msg[hs + 3] = 3;
+      if (r_tls_version_is_dtls (version)) {
+        r_store_be16 (msg + body - 3, 0);
+        msg[body - 1] = 3;
+      }
+      r_assert_cmpptr ((empty = r_buffer_new_dup (msg, body + 3)), !=, NULL);
+      r_assert (r_buffer_unmap (buf, &info));
+      r_assert (!fixture->cli_error);
+      r_test_tls_deliver_buffer (fixture, FALSE, empty);
+      r_buffer_unref (empty);
+    } else {
+      r_assert (r_buffer_unmap (buf, &info));
+      r_test_tls_deliver_buffer (fixture, FALSE, buf);
+    }
+    r_buffer_unref (buf);
+  }
+  r_assert (fixture->cli_error && !fixture->cli_hs_done);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
 }
 RTEST_END;
 

@@ -2275,7 +2275,7 @@ r_tls_client_send_certificate13 (RTLSClient * client, RTLSSignatureScheme scheme
 
   if (scheme != 0) {
     if ((certder = r_crypto_cert_get_data_buffer (client->cert)) == NULL)
-      return R_TLS_ERROR_NO_CERTIFICATE;
+      return R_TLS_ERROR_INVAL;
     if (!r_buffer_map (certder, &info, R_MEM_MAP_READ)) {
       r_buffer_unref (certder);
       return R_TLS_ERROR_OOM;
@@ -3287,6 +3287,9 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
           R_TLS_ALERT_TYPE_DECRYPT_ERROR :
           (err == R_TLS_ERROR_CORRUPT_CERTIFICATE) ?
           R_TLS_ALERT_TYPE_BAD_CERTIFICATE :
+          /* RFC 8446 4.4.2.4 for an empty list */
+          (err == R_TLS_ERROR_NO_CERTIFICATE || err == R_TLS_ERROR_CORRUPT_RECORD) ?
+          R_TLS_ALERT_TYPE_DECODE_ERROR :
           (err == R_TLS_ERROR_WRONG_TYPE) ?
           R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE :
           (err == R_TLS_ERROR_ILLEGAL_PARAMETER) ?
@@ -3328,7 +3331,7 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
       r_tls_client_hs_fold (client, parser->fragment.data, parser->fragment.size);
       break;
     case R_TLS_ERROR_NO_CERTIFICATE:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_NO_CERTIFICATE);
+      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_DECODE_ERROR);
       break;
     case R_TLS_ERROR_CORRUPT_CERTIFICATE:
       r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
