@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "rcrypto-private.h"
+#include "../format/rasn1-private.h"
 #include "../net/rnet-private.h"
 #include <rlib/crypto/rx509.h>
 
@@ -850,8 +851,6 @@ beach:
   return FALSE;
 }
 
-static rboolean r_x509_write_oid_from_dot (RAsn1BinEncoder * enc, const rchar * dot);
-
 /* Emit each GeneralName verbatim: its original context tag and the
  * stored content reproduce the CHOICE alternative byte-for-byte. */
 static rboolean
@@ -976,8 +975,8 @@ r_crypto_x509_write_ext_policy_mappings (const RCryptoX509Cert * cert,
             const RX509PolicyMapping * pm = r_ptr_array_get_const (cert->policyMappings, i);
             ret = FALSE;
             if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
-              ret = r_x509_write_oid_from_dot (enc, pm->issuer) &&
-                    r_x509_write_oid_from_dot (enc, pm->subject);
+              ret = r_asn1_bin_encoder_add_oid_dot (enc, pm->issuer, -1) == R_ASN1_ENCODER_OK &&
+                    r_asn1_bin_encoder_add_oid_dot (enc, pm->subject, -1) == R_ASN1_ENCODER_OK;
               r_asn1_bin_encoder_end_constructed (enc);
             }
           }
@@ -1238,62 +1237,6 @@ r_crypto_x509_write_ext_policy_constraints (const RCryptoX509Cert * cert,
   return ret;
 }
 
-/* Encode a dot-notation OID and emit it as a primitive OBJECT IDENTIFIER
- * TLV. Cannot use r_asn1_bin_encoder_add_oid_rawsz here because the
- * encoded binary form may legitimately contain 0x00 bytes (arcs of
- * value zero), which would prematurely terminate r_strlen. */
-static rboolean
-r_x509_write_oid_from_dot (RAsn1BinEncoder * enc, const rchar * dot)
-{
-  ruint32 * arr;
-  ruint8 * buf;
-  rsize len, bufsize = 1, i, j, k;
-  rboolean ret = FALSE;
-
-  if ((arr = r_asn1_oid_from_dot (dot, -1, &len)) == NULL)
-    return FALSE;
-  if (len < 2)
-    goto out_arr;
-
-  for (i = 2; i < len; i++) {
-    ruint32 v = arr[i];
-    bufsize++;
-    while ((v >>= 7) != 0)
-      bufsize++;
-  }
-
-  if ((buf = r_malloc (bufsize)) == NULL)
-    goto out_arr;
-
-  buf[0] = (ruint8)(arr[0] * 40 + arr[1]);
-  j = 1;
-  for (i = 2; i < len; i++) {
-    ruint32 v = arr[i];
-    rsize nbytes = 1;
-    ruint32 tmp = v >> 7;
-    while (tmp != 0) {
-      nbytes++;
-      tmp >>= 7;
-    }
-    for (k = 0; k < nbytes; k++) {
-      ruint8 b = (v >> ((nbytes - 1 - k) * 7)) & 0x7F;
-      if (k + 1 < nbytes)
-        b |= 0x80;
-      buf[j + k] = b;
-    }
-    j += nbytes;
-  }
-
-  ret = r_asn1_bin_encoder_add_raw (enc,
-      R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_PRIMITIVE, R_ASN1_ID_OBJECT_IDENTIFIER),
-      buf, bufsize) == R_ASN1_ENCODER_OK;
-  r_free (buf);
-
-out_arr:
-  r_free (arr);
-  return ret;
-}
-
 static rboolean
 r_crypto_x509_write_ext_certificate_policies (const RCryptoX509Cert * cert,
     RAsn1BinEncoder * enc)
@@ -1321,7 +1264,7 @@ r_crypto_x509_write_ext_certificate_policies (const RCryptoX509Cert * cert,
     for (cur = cert->policies; cur != NULL && ret; cur = cur->next) {
       ret = FALSE;
       if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
-        ret = r_x509_write_oid_from_dot (enc, (const rchar *)cur->data);
+        ret = r_asn1_bin_encoder_add_oid_dot (enc, (const rchar *)cur->data, -1) == R_ASN1_ENCODER_OK;
         r_asn1_bin_encoder_end_constructed (enc);
       }
     }

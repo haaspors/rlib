@@ -70,7 +70,7 @@ r_asn1_x500_name_to_oid (const rchar * name, rsize size)
   rsize i;
   for (i = 0; i < R_N_ELEMENTS (x500_attr_table); i++) {
     if (size == x500_attr_table[i].namesize &&
-        r_strncmp (x500_attr_table[i].name, name, size) == 0)
+        r_strncasecmp (x500_attr_table[i].name, name, size) == 0)
       return x500_attr_table[i].oid;
   }
 

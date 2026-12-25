@@ -420,7 +420,7 @@ r_test_asn1enc_encode (RAsn1EncodingRules rules, const rmpint * value, rsize * s
   r_asn1_bin_encoder_add_oid_rawsz (enc, R_RSA_OID_SHA1_WITH_RSA);
   r_asn1_bin_encoder_add_null (enc);
   r_asn1_bin_encoder_end_constructed (enc);
-  r_asn1_bin_encoder_add_distinguished_name (enc, "CN=Example CA,DC=example,DC=com");
+  r_asn1_bin_encoder_add_distinguished_name (enc, "CN=Example CA+1.2.3=#0500,DC=example,DC=com");
   r_asn1_bin_encoder_add_integer_mpint (enc, value);
   r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_OCTET_STRING, raw, sizeof (raw));
   r_asn1_bin_encoder_end_constructed (enc);
@@ -525,5 +525,117 @@ RTEST_LOOP (rasn1enc, integer_without_value, RTEST_FAST, 0, R_N_ELEMENTS (r_test
   r_asn1_bin_encoder_unref (enc);
   r_mpint_clear (&none);
   r_test_oom_uninstall ();
+}
+RTEST_END;
+
+/* A name, its encoding, and what that is written as. */
+static const struct { const rchar * name, * der, * again; } r_test_asn1enc_names[] = {
+  /* The examples of RFC 4514 section 4 */
+  { "UID=jsmith,DC=example,DC=net", "304631133011060a0992268993f22c6401190c036e657431173015060a0992268993f22c6401190c076578616d706c6531163014060a0992268993f22c6401010c066a736d697468", "UID=jsmith,DC=example,DC=net" },
+  { "OU=Sales+CN=J.  Smith,DC=example,DC=net", "305031133011060a0992268993f22c6401190c036e657431173015060a0992268993f22c6401190c076578616d706c653120300c060355040b0c0553616c6573301006035504030c094a2e2020536d697468", "OU=Sales+CN=J.  Smith,DC=example,DC=net" },
+  { "CN=James \\\"Jim\\\" Smith\\, III,DC=example,DC=net", "304f31133011060a0992268993f22c6401190c036e657431173015060a0992268993f22c6401190c076578616d706c65311f301d06035504030c164a616d657320224a696d2220536d6974682c20494949", "CN=James \\\"Jim\\\" Smith\\, III,DC=example,DC=net" },
+  { "CN=Before\\0dAfter,DC=example,DC=net", "304531133011060a0992268993f22c6401190c036e657431173015060a0992268993f22c6401190c076578616d706c653115301306035504030c0c4265666f72650d4166746572", "CN=Before\015After,DC=example,DC=net" },
+  { "1.3.6.1.4.1.1466.0=#04024869", "30123110300e06082b060104018b3a0004024869", "1.3.6.1.4.1.1466.0=#04024869" },
+  { "CN=Lu\\C4\\8Di\\C4\\87", "30123110300e06035504030c074c75c48d69c487", "CN=Lu\304\215i\304\207" },
+  /* A SET is in the order of the encodings */
+  { "CN=bb+O=a+CN=b+CN=a", "302b3129300806035504030c0161300806035504030c01623008060355040a0c0161300906035504030c026262", "CN=a+CN=b+O=a+CN=bb" },
+  /* What is escaped, and what isn't at its place */
+  { "CN=\\ \\#\\\\\\+\\;\\<\\>\\=a=#\\ ,O=b", "3023310a3008060355040a0c01623115301306035504030c0c20235c2b3b3c3e3d613d2320", "CN=\\ #\\\\\\+\\;\\<\\>=a=#\\ ,O=b" },
+  { "CN=a\\\\,O=b\\\\\\,c", "301c310d300b060355040a0c04625c2c63310b300906035504030c02615c", "CN=a\\\\,O=b\\\\\\,c" },
+  { "CN=a\\00b", "300e310c300a06035504030c03610062", "CN=#0c03610062" },
+  { "CN=\\20a\\20", "300e310c300a06035504030c03206120", "CN=\\ a\\ " },
+  { "2.5.4.0=a", "300c310a300806035504000c0161", "2.5.4.0=#0c0161" },
+  /* Nothing, no value, and an encoded one */
+  { "", "3000", "" },
+  { "CN=,O=", "301631093007060355040a0c003109300706035504030c00", "CN=,O=" },
+  { "CN=#1e020061+O=b", "301731153008060355040a0c0162300906035504031e020061", "O=b+CN=#1e020061" },
+  /* Attribute types in any case, and OIDs */
+  { "cn=a", "300c310a300806035504030c0161", "CN=a" },
+  { "EMAILaddress=a", "30123110300e06092a864886f70d0109010c0161", "emailAddress=a" },
+  { "2.5.4.3=a", "300c310a300806035504030c0161", "CN=a" },
+  { "2.999.4294967295=#0500", "300f310d300b060788378fffffff7f0500", "2.999.4294967295=#0500" },
+  /* What isn't a name */
+  { "CN", NULL, NULL },
+  { "=a", NULL, NULL },
+  { "XX=a", NULL, NULL },
+  { "XX=a,CN=b", NULL, NULL },
+  { "CN=b,XX=a", NULL, NULL },
+  { "CN=a+XX=b", NULL, NULL },
+  { "CN=a,", NULL, NULL },
+  { ",CN=a", NULL, NULL },
+  { "CN=a,,O=b", NULL, NULL },
+  { "CN=a+", NULL, NULL },
+  { "+CN=a", NULL, NULL },
+  { "CN=a\\", NULL, NULL },
+  { "CN=a\\x", NULL, NULL },
+  { "CN=a\\4", NULL, NULL },
+  { "CN=a;O=b", NULL, NULL },
+  { "CN=\"a\"", NULL, NULL },
+  { "CN=a<b", NULL, NULL },
+  { "CN=a>b", NULL, NULL },
+  { "CN=#", NULL, NULL },
+  { "CN=#0", NULL, NULL },
+  { "CN=#0c0161ff", NULL, NULL },
+  { "CN=#0c0261", NULL, NULL },
+  { "CN=#0c0161 ", NULL, NULL },
+  { "CN=#0c01610", NULL, NULL },
+  { "1=a", NULL, NULL },
+  { "3.1=a", NULL, NULL },
+  { "1.40=a", NULL, NULL },
+  { "1.2.=a", NULL, NULL },
+  { "1.2.4294967296=a", NULL, NULL },
+  { "2.4294967295=a", NULL, NULL },
+  { " 2.5.4.3=a", NULL, NULL },
+  { "2. 5.4.3=a", NULL, NULL },
+  { "2.5 .4.3=a", NULL, NULL },
+  { "2.5.4.3\n=a", NULL, NULL },
+  { "2.05.4.3=a", NULL, NULL },
+  { "2.5.4.+3=a", NULL, NULL },
+  { "CN= a", NULL, NULL },
+  { "CN=a ", NULL, NULL },
+  { "CN= ", NULL, NULL },
+  { "CN=a, O=b", NULL, NULL },
+  { "CN=a +O=b", NULL, NULL },
+  { "CN=a\\ff", NULL, NULL },
+  { "CN=a\\00\\ff", NULL, NULL },
+  { "CN=\\c3", NULL, NULL },
+};
+
+RTEST_LOOP (rasn1enc, distinguished_name_string, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_asn1enc_names) * 2)
+{
+  const rsize idx = __i / 2;
+  const RAsn1EncodingRules rules = __i % 2 == 0 ? R_ASN1_DER : R_ASN1_BER;
+  RAsn1BinEncoder * enc;
+  ruint8 * der;
+  rchar * hex, * expected, * dn;
+  rsize size;
+
+  /* If it fails nothing is added. */
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (rules)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_add_distinguished_name (enc, r_test_asn1enc_names[idx].name), ==,
+      r_test_asn1enc_names[idx].der != NULL ? R_ASN1_ENCODER_OK : R_ASN1_ENCODER_INVALID_ARG);
+  r_assert_cmpint (r_asn1_bin_encoder_add_null (enc), ==, R_ASN1_ENCODER_OK);
+  r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  r_assert_cmpptr ((hex = r_str_mem_hex (der, size)), !=, NULL);
+  r_assert_cmpptr ((expected = r_strprintf ("%s0500", r_test_asn1enc_names[idx].der != NULL ?
+          r_test_asn1enc_names[idx].der : "")), !=, NULL);
+  r_assert_cmpstr (hex, ==, expected);
+  r_free (expected);
+  r_free (hex);
+
+  if (r_test_asn1enc_names[idx].der != NULL) {
+    RAsn1BinDecoder * dec;
+    RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (rules, der, size)), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_tlv_parse_distinguished_name (dec, &tlv, &dn), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpstr (dn, ==, r_test_asn1enc_names[idx].again);
+    r_free (dn);
+    r_asn1_bin_decoder_unref (dec);
+  }
+  r_free (der);
 }
 RTEST_END;
