@@ -656,6 +656,38 @@ RTEST (rbitset, set_n_bits_at, RTEST_FAST)
   for (i = 0; i < 5; i++)
     r_assert (r_bitset_is_bit_set (a, i));
   r_assert (!r_bitset_is_bit_set (a, 6));
+
+  /* Too many to add to where they start */
+  r_assert (!r_bitset_set_n_bits_at (a, RSIZE_MAX, 1, TRUE));
+  r_assert (!r_bitset_set_n_bits_at (a, 1, RSIZE_MAX, TRUE));
+  r_assert_cmpuint (r_bitset_popcount (a), ==, 5);
+}
+RTEST_END;
+
+RTEST (rbitset, set_n_bits_at_ranges, RTEST_FAST)
+{
+  RBitset * a;
+  rsize bit, n, i;
+
+  r_assert (r_bitset_init_stack (a, 200));
+
+  for (bit = 0; bit <= 200; bit++) {
+    for (n = 0; n <= 200 - bit; n++) {
+      r_assert (r_bitset_clear (a));
+      r_assert (r_bitset_set_n_bits_at (a, n, bit, TRUE));
+      r_assert_cmpuint (r_bitset_popcount (a), ==, n);
+      i = r_bitset_ctz (a);
+      r_assert_cmpuint (i, ==, n > 0 ? bit : 200);
+
+      r_assert (r_bitset_set_all (a, TRUE));
+      r_assert (r_bitset_set_n_bits_at (a, n, bit, FALSE));
+      r_assert_cmpuint (r_bitset_popcount (a), ==, 200 - n);
+      if (n > 0) {
+        r_assert (!r_bitset_is_bit_set (a, bit));
+        r_assert (!r_bitset_is_bit_set (a, bit + n - 1));
+      }
+    }
+  }
 }
 RTEST_END;
 
