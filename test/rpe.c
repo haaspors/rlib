@@ -209,6 +209,30 @@ RTEST (rpeparser, get_section_by_full_name, RTEST_FAST)
 }
 RTEST_END;
 
+/* A section can end where the addresses do. */
+RTEST (rpeparser, section_at_the_top, RTEST_FAST)
+{
+  RPeParser * parser;
+  RPeSectionHdr * sec;
+  RPe32ImageHdr * hdr;
+  ruint8 * mem;
+
+  r_assert_cmpptr ((mem = r_memdup (pe_32_tiny, sizeof (pe_32_tiny))), !=, NULL);
+  r_assert_cmpptr ((parser = r_pe_parser_new_from_mem (mem, sizeof (pe_32_tiny))), !=, NULL);
+  r_assert_cmpptr ((hdr = r_pe_parser_get_pe32_image_hdr (parser)), !=, NULL);
+  r_assert_cmpptr ((sec = r_pe_parser_get_section_hdr_by_idx (parser, 0)), !=, NULL);
+  sec->vmaddr = 0xfffff000;
+  sec->vmsize = 0x1000;
+
+  hdr->datadir[R_PE_DATA_DIR_EXPORT].vmaddr = RUINT32_MAX;
+  r_assert_cmpptr (r_pe_parser_get_section_hdr_by_data_dir (parser, R_PE_DATA_DIR_EXPORT), ==, sec);
+  hdr->datadir[R_PE_DATA_DIR_EXPORT].vmaddr = 0xffffefff;
+  r_assert_cmpptr (r_pe_parser_get_section_hdr_by_data_dir (parser, R_PE_DATA_DIR_EXPORT), ==, NULL);
+  r_pe_parser_unref (parser);
+  r_free (mem);
+}
+RTEST_END;
+
 RTEST (rpeparser, get_section_by_data_dir, RTEST_FAST)
 {
   /* Drive r_pe_parser_get_section_hdr_by_data_dir against the tiny
