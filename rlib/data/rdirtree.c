@@ -47,6 +47,7 @@ struct RDirTree {
 
 
 static RDirTreeNode * r_dir_tree_node_new (const rchar * name, rsize nsize) R_ATTR_MALLOC;
+static void r_dir_tree_node_free (RDirTreeNode * node);
 
 
 static void
@@ -84,10 +85,16 @@ r_dir_tree_add_node (RDirTree * tree, RDirTreeNode * node, RDirTreeNode * parent
     node->parent = parent;
 
     if (parent->challoc <= parent->chcount) {
-      parent->challoc = MAX ((parent->challoc << 1), 8);
+      rsize challoc = MAX ((parent->challoc << 1), 8);
+      RDirTreeNode ** children;
 
-      parent->children = r_realloc (parent->children,
-           parent->challoc * sizeof (RDirTreeNode *));
+      if (R_UNLIKELY ((children = r_realloc (parent->children,
+                challoc * sizeof (RDirTreeNode *))) == NULL)) {
+        r_dir_tree_node_free (node);
+        return NULL;
+      }
+      parent->children = children;
+      parent->challoc = challoc;
     }
 
     parent->children[parent->chcount++] = node;
