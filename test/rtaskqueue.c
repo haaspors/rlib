@@ -349,6 +349,7 @@ r_test_tq_new_plain (void)
   return r_task_queue_new (2, 2);
 }
 
+#if !defined (R_OS_ANDROID)
 static RTaskQueue *
 r_test_tq_new_group_numa_node (void)
 {
@@ -362,15 +363,16 @@ r_test_tq_new_cpu_group_numa_node (void)
 }
 
 static RTaskQueue *
-r_test_tq_new_each_cpu (void)
-{
-  return r_task_queue_new_pin_on_each_cpu (NULL, 2);
-}
-
-static RTaskQueue *
 r_test_tq_new_each_cpu_group_numa_node (void)
 {
   return r_task_queue_new_pin_on_each_cpu_group_numa_node (NULL);
+}
+#endif
+
+static RTaskQueue *
+r_test_tq_new_each_cpu (void)
+{
+  return r_task_queue_new_pin_on_each_cpu (NULL, 2);
 }
 
 /* With each second CPU, a group picked by the number of the CPU has none. */
@@ -396,14 +398,16 @@ static const struct {
 } r_test_tq_new_oom[] = {
   { r_test_tq_new_plain, 1 },
   { r_test_tq_new_plain, RUINT_MAX },
+  { r_test_tq_new_each_cpu, 1 },
+  { r_test_tq_new_each_cpu, RUINT_MAX },
+#if !defined (R_OS_ANDROID)
   { r_test_tq_new_group_numa_node, 1 },
   { r_test_tq_new_group_numa_node, RUINT_MAX },
   { r_test_tq_new_cpu_group_numa_node, 1 },
   { r_test_tq_new_cpu_group_numa_node, RUINT_MAX },
-  { r_test_tq_new_each_cpu, 1 },
-  { r_test_tq_new_each_cpu, RUINT_MAX },
   { r_test_tq_new_each_cpu_group_numa_node, 1 },
   { r_test_tq_new_each_cpu_group_numa_node, RUINT_MAX },
+#endif
   { r_test_tq_new_some_cpus, 1 },
 };
 
