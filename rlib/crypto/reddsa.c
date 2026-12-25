@@ -24,6 +24,9 @@
 #include <rlib/crypto/red448.h>
 #include <rlib/crypto/recurve-edwards.h>
 
+#include <rlib/format/rasn1.h>
+#include <rlib/format/roid.h>
+
 #include <rlib/rmem.h>
 #include <rlib/rrand.h>
 
@@ -49,6 +52,7 @@ typedef struct {
   rsize size;
   const ruint8 * order;   /* L, big-endian */
   rsize ordersize;
+  const rchar * oid;
 } REdDsaParams;
 
 #define R_EDDSA_KEY_OPS(k) ((const REdDsaOps *) (k)->backend)
@@ -59,6 +63,10 @@ static RCryptoResult r_eddsa_sign_vt (const RCryptoKey * key, RPrng * prng,
 static RCryptoResult r_eddsa_verify_vt (const RCryptoKey * key,
     RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
     rconstpointer sig, rsize sigsize);
+static RCryptoResult r_eddsa_pub_key_export (const RCryptoKey * key,
+    RAsn1BinEncoder * enc);
+static RCryptoResult r_eddsa_priv_key_export (const RCryptoKey * key,
+    RAsn1BinEncoder * enc);
 
 static const ruint8 ed25519_L_be[32] = {
   0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -78,15 +86,21 @@ static const ruint8 ed448_L_be[56] = {
 };
 
 static const REdDsaParams g_ed25519 = {
-  { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, NULL, r_eddsa_verify_vt, NULL, NULL },
-  { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt, NULL, NULL },
+  { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, NULL, r_eddsa_verify_vt,
+    r_eddsa_pub_key_export, r_eddsa_pub_key_export },
+  { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt,
+    r_eddsa_priv_key_export, r_eddsa_pub_key_export },
   R_ECURVE_ID_X25519, 255, R_ED25519_PUB_KEY_SIZE, ed25519_L_be, sizeof (ed25519_L_be),
+  R_RFC8410_OID_ED25519,
 };
 
 static const REdDsaParams g_ed448 = {
-  { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, NULL, r_eddsa_verify_vt, NULL, NULL },
-  { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt, NULL, NULL },
+  { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, NULL, r_eddsa_verify_vt,
+    r_eddsa_pub_key_export, r_eddsa_pub_key_export },
+  { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt,
+    r_eddsa_priv_key_export, r_eddsa_pub_key_export },
   R_ECURVE_ID_X448, 448, R_ED448_PUB_KEY_SIZE, ed448_L_be, sizeof (ed448_L_be),
+  R_RFC8410_OID_ED448,
 };
 
 static const REdDsaOps *
@@ -323,6 +337,49 @@ r_eddsa_verify_vt (const RCryptoKey * key, RMsgDigestType mdtype,
 {
   (void)mdtype;
   return r_eddsa_verify (r_eddsa_params (key), key, hash, hashsize, sig, sigsize);
+}
+
+/* An AlgorithmIdentifier without parameters (RFC 8410 section 3). */
+static rboolean
+r_eddsa_write_algorithm (const REdDsaParams * params, RAsn1BinEncoder * enc)
+{
+  const ruint8 seq = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
+
+  return r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
+    r_asn1_bin_encoder_add_oid_rawsz (enc, params->oid) == R_ASN1_ENCODER_OK &&
+    r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK;
+}
+
+static RCryptoResult
+r_eddsa_pub_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
+{
+  const ruint8 seq = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
+  const REdDsaParams * params = r_eddsa_params (key);
+
+  return r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
+    r_eddsa_write_algorithm (params, enc) &&
+    r_asn1_bin_encoder_add_bit_string_raw (enc, ((const REdDsaPubKey *)key)->pub_enc,
+        params->size) == R_ASN1_ENCODER_OK &&
+    r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK ? R_CRYPTO_OK : R_CRYPTO_ERROR;
+}
+
+/* PKCS#8 whose private key is a CurvePrivateKey, an OCTET STRING with the seed in it
+ * (RFC 8410 section 7). */
+static RCryptoResult
+r_eddsa_priv_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
+{
+  const ruint8 seq = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
+  const ruint8 octet = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_PRIMITIVE, R_ASN1_ID_OCTET_STRING);
+  const REdDsaParams * params = r_eddsa_params (key);
+
+  return r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
+    r_asn1_bin_encoder_add_integer_i32 (enc, 0) == R_ASN1_ENCODER_OK &&
+    r_eddsa_write_algorithm (params, enc) &&
+    r_asn1_bin_encoder_begin_octet_string (enc, 0) == R_ASN1_ENCODER_OK &&
+    r_asn1_bin_encoder_add_raw (enc, octet, ((const REdDsaPrivKey *)key)->seed,
+        params->size) == R_ASN1_ENCODER_OK &&
+    r_asn1_bin_encoder_end_octet_string (enc) == R_ASN1_ENCODER_OK &&
+    r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK ? R_CRYPTO_OK : R_CRYPTO_ERROR;
 }
 
 RCryptoKey *

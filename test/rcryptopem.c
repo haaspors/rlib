@@ -1680,6 +1680,8 @@ static const struct { const rchar * pem; rsize size; } r_test_pem_secrets[] = {
   { pem_rsa_privkey, sizeof (pem_rsa_privkey) },
   { pem_dsa_privkey, sizeof (pem_dsa_privkey) },
   { pem_dh_pkcs8, sizeof (pem_dh_pkcs8) },
+  { pem_ed25519_pkcs8, sizeof (pem_ed25519_pkcs8) },
+  { pem_ed448_pkcs8, sizeof (pem_ed448_pkcs8) },
 };
 
 RTEST_LOOP (rcryptopem, written_privkey_wiped, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_secrets))
@@ -1744,6 +1746,44 @@ RTEST (rcryptopem, exported_ec_privkey_wiped, RTEST_FAST)
 }
 RTEST_END;
 
+/* Keys that openssl wrote, which have to come out the same. */
+static const rchar * const r_test_pem_pkcs8[] = {
+  pem_ec_p256_pkcs8, pem_ed25519_pkcs8, pem_ed448_pkcs8, pem_dh_x942, pem_rsa_pss_any
+};
+
+RTEST_LOOP (rcryptopem, pkcs8_writer, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_pkcs8))
+{
+  RCryptoKey * key;
+  rchar * pem;
+
+  r_assert_cmpptr ((key = r_pem_parse_key_from_data (r_test_pem_pkcs8[__i], -1, NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((pem = r_pem_write_private_key_dup (key, 64, NULL)), !=, NULL);
+  r_assert_cmpstr (pem, ==, r_test_pem_pkcs8[__i]);
+  r_free (pem);
+  r_crypto_key_unref (key);
+}
+RTEST_END;
+
+RTEST (rcryptopem, ecdh_privkey_writer_roundtrip, RTEST_FAST)
+{
+  RPrng * prng;
+  RCryptoKey * orig, * decoded;
+  const ruint8 * a, * b;
+  rsize asize, bsize;
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((orig = r_ecdh_priv_key_new_gen (R_ECURVE_ID_SECP256R1, prng)), !=, NULL);
+  r_assert_cmpptr ((decoded = roundtrip_priv_pem (orig, R_PEM_TYPE_PRIVATE_KEY)), !=, NULL);
+  r_assert_cmpuint (r_crypto_key_get_algo (decoded), ==, R_CRYPTO_ALGO_ECDH);
+  r_assert (r_ecc_priv_key_get_scalar (orig, &a, &asize));
+  r_assert (r_ecc_priv_key_get_scalar (decoded, &b, &bsize));
+  r_assert_cmpmemsize (a, asize, ==, b, bsize);
+  r_crypto_key_unref (decoded);
+  r_crypto_key_unref (orig);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 /* A private key and the SubjectPublicKeyInfo of its public side. */
 static const struct { const rchar * priv, * pub; } r_test_pem_public_sides[] = {
   { pem_rsa_privkey, pem_rsa_pubkey },
@@ -1752,6 +1792,8 @@ static const struct { const rchar * priv, * pub; } r_test_pem_public_sides[] = {
   { pem_dh_x942, pem_dh_x942_pub },
   { pem_rsa_pss_any, pem_rsa_pss_any_pub },
   { pem_ec_p256_pkcs8, pem_ec_p256_spki },
+  { pem_ed25519_pkcs8, pem_ed25519_spki },
+  { pem_ed448_pkcs8, pem_ed448_spki },
 };
 
 RTEST_LOOP (rcryptopem, public_side_of_privkey, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_public_sides))

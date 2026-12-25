@@ -201,6 +201,9 @@ R_API RCryptoResult r_crypto_key_verify (const RCryptoKey * key, RMsgDigestType 
  * | DSA         | version, p, q, g, y, x |
  * | DH          | version, p, g, x, and q if the key has one |
  * | ECDSA, ECDH | @c PrivateKeyInfo (RFC 5208) with an @c ECPrivateKey |
+ * | Ed25519, Ed448 | the same with a @c CurvePrivateKey (RFC 8410) |
+ *
+ * @return @c R_CRYPTO_NOT_AVAILABLE for a key that has no such form in rlib, like X25519 and X448.
  */
 R_API RCryptoResult r_crypto_key_to_asn1 (const RCryptoKey * key, RAsn1BinEncoder * enc);
 /** @brief Shorthand alias for @c r_crypto_key_to_asn1. */
