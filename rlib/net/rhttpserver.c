@@ -1297,6 +1297,18 @@ r_http_client_ctx_tls_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
   r_ref_unref (ctx);
 }
 
+/* The clients array has the reference to @ctx; the recv callback borrows it. Keeping a
+ * second one would leak the ctx (and thus never close the accepted socket) once it
+ * leaves the array. */
+static void
+r_http_client_ctx_begin (RHttpClientCtx * ctx)
+{
+  if (r_http_client_ctx_recv_start (ctx))
+    r_http_client_ctx_wait (ctx);
+  else
+    r_ptr_array_remove_first_fast (ctx->server->clients, ctx);
+}
+
 static void
 r_http_server_tcp_connection_ready_tls (rpointer data,
     REvTCP * newtcp, REvTCP * listening)
@@ -1314,11 +1326,10 @@ r_http_server_tcp_connection_ready_tls (rpointer data,
       (server->vhosts == NULL ||
           r_tls_server_set_server_name_cb (ctx->tls, r_http_client_ctx_tls_sni) == R_TLS_ERROR_OK) &&
       r_tls_server_start (ctx->tls, server->loop, server->prng) == R_TLS_ERROR_OK &&
-      r_http_client_ctx_recv_start (ctx)) {
+      r_ptr_array_add (server->clients, ctx, r_ref_unref) != R_PTR_ARRAY_INVALID_IDX) {
     R_LOG_TRACE ("%p: New TLS connection "R_EV_IO_FORMAT" on "R_EV_IO_FORMAT,
         server, R_EV_IO_ARGS (newtcp), R_EV_IO_ARGS (listening));
-    r_ptr_array_add (server->clients, ctx, r_ref_unref);
-    r_http_client_ctx_wait (ctx);
+    r_http_client_ctx_begin (ctx);
   } else if (ctx != NULL) {
     R_LOG_WARNING ("%p: New TLS connection "R_EV_IO_FORMAT" setup failed",
         server, R_EV_IO_ARGS (newtcp));
@@ -1340,15 +1351,10 @@ r_http_server_tcp_connection_ready (rpointer data,
     R_LOG_TRACE ("%p: New connection "R_EV_IO_FORMAT" on "R_EV_IO_FORMAT,
         server, R_EV_IO_ARGS (newtcp), R_EV_IO_ARGS (listening));
 
-    if (r_http_client_ctx_recv_start (ctx)) {
-      /* Transfer the context's reference to the clients array; the recv
-       * callback borrows it. Keeping a second ref here would leak the ctx
-       * (and thus never close the accepted socket) once it leaves the array. */
-      r_ptr_array_add (server->clients, ctx, r_ref_unref);
-      r_http_client_ctx_wait (ctx);
-    } else {
+    if (r_ptr_array_add (server->clients, ctx, r_ref_unref) != R_PTR_ARRAY_INVALID_IDX)
+      r_http_client_ctx_begin (ctx);
+    else
       r_ref_unref (ctx);
-    }
   } else {
     R_LOG_WARNING ("%p: New connection "R_EV_IO_FORMAT" on "R_EV_IO_FORMAT
         " failed to create context! OOM?",
@@ -1414,13 +1420,17 @@ r_http_server_add_tls_listen_addr (RHttpServer * server, RSocketAddress * addr,
   l->cert = r_crypto_cert_ref (cert);
   l->privkey = r_crypto_key_ref (privkey);
 
-  if (!r_http_server_do_listen (server, addr,
-        r_http_server_tcp_connection_ready_tls, l)) {
+  if (R_UNLIKELY (r_ptr_array_add (server->tls_listeners, l,
+          r_http_tls_listener_free) == R_PTR_ARRAY_INVALID_IDX)) {
     r_http_tls_listener_free (l);
     return FALSE;
   }
+  if (!r_http_server_do_listen (server, addr,
+        r_http_server_tcp_connection_ready_tls, l)) {
+    r_ptr_array_remove_first_fast (server->tls_listeners, l);
+    return FALSE;
+  }
 
-  r_ptr_array_add (server->tls_listeners, l, r_http_tls_listener_free);
   return TRUE;
 }
 
@@ -1493,7 +1503,10 @@ r_http_server_add_vhost (RHttpServer * server, const rchar * host,
   /* has_* flags default FALSE (r_mem_new0): the vhost inherits the whole-server
    * client-cert policy until a per-vhost setter overrides it. */
 
-  r_ptr_array_add (server->vhosts, v, r_http_vhost_free);
+  if (R_UNLIKELY (r_ptr_array_add (server->vhosts, v, r_http_vhost_free) == R_PTR_ARRAY_INVALID_IDX)) {
+    r_http_vhost_free (v);
+    return FALSE;
+  }
   return TRUE;
 }
 
