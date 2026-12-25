@@ -615,8 +615,8 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec)
 
   /* X.509 Certificate */
   if (r_asn1_bin_decoder_into (dec, &tlv) == R_ASN1_DECODER_OK) {
-    const ruint8 * tbs = tlv.start;
-    rsize tbssize = RPOINTER_TO_SIZE (tlv.value - tlv.start) + tlv.len;
+    const ruint8 * tbs = tlv.start, * algo;
+    rsize tbssize = RPOINTER_TO_SIZE (tlv.value - tlv.start) + tlv.len, algosize;
     RMsgDigest * md;
     rboolean is_eddsa;
 
@@ -640,7 +640,9 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec)
       r_crypto_x509_cert_store_serial (cert, &tlv);
       if (r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_OK)
         goto beach;
-      /* signature - Skip */
+      /* signature */
+      algo = tlv.value;
+      algosize = tlv.len;
       if (r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_OK)
         goto beach;
       /* issuer */
@@ -696,8 +698,10 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec)
       r_asn1_bin_decoder_out (dec, &tlv);
     } else goto beach;
 
-    /* signatureAlgorithm */
-    if (r_asn1_bin_decoder_into (dec, &tlv) != R_ASN1_DECODER_OK)
+    /* signatureAlgorithm, which isn't signed itself, but it has to be the same as the
+     * signature field that is (RFC 5280 section 4.1.1.2). */
+    if (tlv.len != algosize || r_memcmp (tlv.value, algo, algosize) != 0 ||
+        r_asn1_bin_decoder_into (dec, &tlv) != R_ASN1_DECODER_OK)
       goto beach;
     /* PureEdDSA (Ed25519 / Ed448) signs the TBSCertificate directly; there is
      * no digest OID and no pre-hash, so keep a copy of the raw TBS for
