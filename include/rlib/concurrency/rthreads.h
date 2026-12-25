@@ -274,7 +274,8 @@ R_API void      r_cond_broadcast    (RCond * cond);
  * @param func    Entry point; its return value is returned by
  *                @ref r_thread_join.
  * @param data    Opaque argument forwarded to @p func.
- * @return New @ref RThread (refcounted), or @c NULL on failure.
+ * @return New @ref RThread (refcounted), or @c NULL on failure, which is also what a
+ * build without @c RLIB_HAVE_THREADS gives.
  */
 R_API RThread * r_thread_new_full   (const rchar * name,
     const RBitset * cpuset, RThreadFunc func, rpointer data);

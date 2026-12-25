@@ -583,7 +583,11 @@ r_test_run_fork (const RTest * test, rsize __i, rboolean notimeout,
   if (g__r_test_nofork_ctx != NULL) abort (); /* Can't use r_assert* here */
 
   g__r_test_fork_ctx = &ctx;
-  ctx.thread = r_thread_new (NULL, r_test_run_pseudo_fork, &win32run);
+  if ((ctx.thread = r_thread_new (NULL, r_test_run_pseudo_fork, &win32run)) == NULL) {
+    /* Without threads the test has to do with this one. */
+    g__r_test_fork_ctx = NULL;
+    return r_test_run_nofork (test, __i, notimeout, lastpos, failpos, NULL, NULL);
+  }
   res = r_thread_join (ctx.thread);
   g__r_test_fork_ctx = NULL;
 
