@@ -1,5 +1,7 @@
 #include <rlib/rlib.h>
 
+#include "oomhook.h"
+
 RTEST (renv, set_get_unset, RTEST_FAST)
 {
   static const rchar key[] = "R_TEST_RENV_VAR";
@@ -58,6 +60,27 @@ RTEST (renv, get_survives_other_lookup, RTEST_FAST)
 
   r_assert (r_unsetenv ("R_TEST_RENV_A"));
   r_assert (r_unsetenv ("R_TEST_RENV_B"));
+}
+RTEST_END;
+
+/* Having had no memory for a value once doesn't make it unset. */
+RTEST (renv, get_out_of_memory, RTEST_FAST)
+{
+  const rchar * val;
+  ruint n = 0, failed;
+
+  r_assert (r_setenv ("R_TEST_RENV_OOM", "value", TRUE));
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_test_oom_arm (n++);
+    val = r_getenv ("R_TEST_RENV_OOM");
+    failed = r_test_oom_disarm ();
+    r_assert (failed > 0 || val != NULL);
+    r_assert_cmpstr (r_getenv ("R_TEST_RENV_OOM"), ==, "value");
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert (r_unsetenv ("R_TEST_RENV_OOM"));
 }
 RTEST_END;
 

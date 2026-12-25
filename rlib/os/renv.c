@@ -42,18 +42,44 @@
  * by name: a name maps to its latest UTF-8 value, and that pointer stays valid
  * until the variable's value actually changes (mirroring getenv, which is only
  * allowed to overwrite on a re-query of the same name). */
-static RMutex       g__r_getenv_mutex;
-static RHashTable * g__r_getenv_cache;
-static ROnce        g__r_getenv_once = R_ONCE_INIT;
+typedef struct {
+  RMutex mutex;
+  RHashTable * values;
+} RGetenvCache;
 
-static rpointer
-r_getenv_cache_init (rpointer data)
+static raptr g__r_getenv_cache;
+
+static void
+r_getenv_cache_free (RGetenvCache * cache)
 {
-  (void) data;
-  if (r_mutex_init (&g__r_getenv_mutex))
-    g__r_getenv_cache = r_hash_table_new_full (r_str_hash, r_str_equal,
-        r_free, r_free);
-  return g__r_getenv_cache;
+  if (cache->values != NULL)
+    r_hash_table_unref (cache->values);
+  r_mutex_clear (&cache->mutex);
+  r_free (cache);
+}
+
+/* Not once for all, as there may be memory for it the next time. */
+static RGetenvCache *
+r_getenv_get_cache (void)
+{
+  RGetenvCache * cache;
+  rpointer old = NULL;
+
+  if ((cache = r_atomic_ptr_load (&g__r_getenv_cache)) != NULL)
+    return cache;
+  if ((cache = r_mem_new0 (RGetenvCache)) == NULL)
+    return NULL;
+  if (R_UNLIKELY (!r_mutex_init (&cache->mutex) ||
+        (cache->values = r_hash_table_new_full (r_str_hash, r_str_equal, r_free, r_free)) == NULL)) {
+    r_getenv_cache_free (cache);
+    return NULL;
+  }
+  if (!r_atomic_ptr_cmp_xchg_strong (&g__r_getenv_cache, &old, cache)) {
+    r_getenv_cache_free (cache);
+    cache = old;
+  }
+
+  return cache;
 }
 #endif
 
@@ -64,6 +90,7 @@ r_getenv (const rchar * key)
 
 #if defined (R_OS_WIN32)
   {
+    RGetenvCache * cache;
     runichar2 * wkey, * wval;
     rchar * val;
     const rchar * ret;
@@ -78,7 +105,10 @@ r_getenv (const rchar * key)
       return NULL;
     }
 
-    wval = r_mem_new_n (runichar2, need);
+    if (R_UNLIKELY ((wval = r_mem_new_n (runichar2, need)) == NULL)) {
+      r_free (wkey);
+      return NULL;
+    }
     got = GetEnvironmentVariableW (wkey, wval, need);
     r_free (wkey);
     /* got == 0: removed under us; got >= need: grew under us. */
@@ -92,19 +122,27 @@ r_getenv (const rchar * key)
     if (R_UNLIKELY (val == NULL))
       return NULL;
 
-    if (R_UNLIKELY (r_call_once (&g__r_getenv_once, r_getenv_cache_init, NULL) == NULL)) {
+    if (R_UNLIKELY ((cache = r_getenv_get_cache ()) == NULL)) {
       r_free (val);
       return NULL;
     }
-    r_mutex_lock (&g__r_getenv_mutex);
-    ret = r_hash_table_lookup (g__r_getenv_cache, key);
+    r_mutex_lock (&cache->mutex);
+    ret = r_hash_table_lookup (cache->values, key);
     if (ret != NULL && r_str_equals (ret, val)) {
       r_free (val);          /* unchanged: keep the already-cached pointer */
     } else {
-      r_hash_table_insert (g__r_getenv_cache, r_strdup (key), val);
-      ret = val;
+      rchar * name;
+
+      if ((name = r_strdup (key)) != NULL &&
+          r_hash_table_insert (cache->values, name, val) == R_HASH_TABLE_OK) {
+        ret = val;
+      } else {
+        r_free (name);
+        r_free (val);
+        ret = NULL;
+      }
     }
-    r_mutex_unlock (&g__r_getenv_mutex);
+    r_mutex_unlock (&cache->mutex);
     return ret;
   }
 #else
