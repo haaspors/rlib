@@ -1558,6 +1558,15 @@ RTEST (rstr, chunk_split, RTEST_FAST)
   r_assert_cmpuint (r[1].size, ==, 4);
   r_assert_cmpptr (r[2].str, ==, orig.str + 9);
   r_assert_cmpuint (r[2].size, ==, 7);
+
+  /* A delimiter longer than one character is left out as a whole. */
+  r_memcpy (&a, &orig, sizeof (RStrChunk));
+  r_assert_cmpuint (r_str_chunk_split (&a, " - ", &r[0], &r[1], &r[2], NULL), ==, 2);
+  r_assert_cmpuint (a.size, ==, 0);
+  r_assert_cmpstrn (r[0].str, ==, "foo-bar", 7);
+  r_assert_cmpuint (r[0].size, ==, 7);
+  r_assert_cmpstrn (r[1].str, ==, "foobar", 6);
+  r_assert_cmpuint (r[1].size, ==, 6);
 }
 RTEST_END;
 
