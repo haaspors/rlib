@@ -862,7 +862,7 @@ r_tls_client_send_out (RTLSClient * client)
 static RTLSError r_tls_client_protect_record13 (RTLSClient * client,
     RTLSContentType ct, const ruint8 * plain, rsize plainlen);
 static rboolean r_tls_client_install_keys13 (RTLSClient * client,
-    RTLS13RecordKeys * rk, const ruint8 * secret, ruint16 epoch);
+    RTLS13RecordKeys * rk, const ruint8 * secret, ruint64 epoch);
 static void r_tls_client_hs_fold (RTLSClient * client,
     const ruint8 * msg, rsize len);
 static rboolean r_tls_client_setup_early_keys13 (RTLSClient * client);
@@ -1833,7 +1833,7 @@ r_tls_client_start (RTLSClient * client, REvLoop * loop, RPrng * prng,
 
 static rboolean
 r_tls_client_install_keys13 (RTLSClient * client, RTLS13RecordKeys * rk,
-    const ruint8 * secret, ruint16 epoch)
+    const ruint8 * secret, ruint64 epoch)
 {
   /* Retain the outgoing key so records still in flight under the previous epoch keep
    * decrypting after the epoch advances (RFC 9147 6.1), and ours can be sent again. */
@@ -3774,7 +3774,7 @@ r_tls_client_rotate_write_keys13 (RTLSClient * client)
   if (!r_tls13_traffic_update_full (client->cs13_hash, client->version,
           client->sched13.cap, client->sched13.cap) ||
       !r_tls_client_install_keys13 (client, &client->rk_write, client->sched13.cap,
-        (ruint16) (client->rk_write.epoch + 1)))
+        client->rk_write.epoch + 1))
     return R_TLS_ERROR_ENCRYPTION_FAILED;
   return R_TLS_ERROR_OK;
 }
@@ -3792,7 +3792,7 @@ r_tls_client_send_key_update13 (RTLSClient * client, rboolean request_peer_updat
   rsize hdrlen;
   RTLSError ret;
 
-  if (client->ku_pending || client->rk_write.epoch == RUINT16_MAX || client->self_closed)
+  if (client->ku_pending || client->rk_write.epoch >= R_DTLS13_EPOCH_MAX || client->self_closed)
     return R_TLS_ERROR_NOT_NEEDED;
 
   /* DTLS carries the 12-byte handshake header (message_seq continues past the
@@ -3874,7 +3874,7 @@ r_tls_client_recv_key_update13 (RTLSClient * client, const RTLSParser * parser)
   if (!r_tls13_traffic_update_full (client->cs13_hash, client->version,
           client->sched13.sap, client->sched13.sap) ||
       !r_tls_client_install_keys13 (client, &client->rk_read, client->sched13.sap,
-        (ruint16) (client->rk_read.epoch + 1))) {
+        client->rk_read.epoch + 1)) {
     r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
     return R_TLS_ERROR_ENCRYPTION_FAILED;
   }

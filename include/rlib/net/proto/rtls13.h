@@ -206,6 +206,7 @@ R_API rboolean r_tls13_record_unprotect (const RCryptoCipher * cipher,
 #define R_DTLS13_EPOCH_EARLY        1  /**< @brief client_early_traffic_secret (0-RTT). */
 #define R_DTLS13_EPOCH_HANDSHAKE    2  /**< @brief [sender]_handshake_traffic_secret. */
 #define R_DTLS13_EPOCH_APPLICATION  3  /**< @brief [sender]_application_traffic_secret_0. */
+#define R_DTLS13_EPOCH_MAX          RUINT64_CONSTANT (0xffffffffffff)  /**< @brief Last one to send in (section 8). */
 /** @} */
 
 /**
@@ -322,7 +323,7 @@ typedef struct {
   ruint8 iv[R_TLS13_AEAD_NONCE_MAX];  /**< @brief Static write/read IV. */
   rsize ivlen;                        /**< @brief IV length in bytes. */
   ruint64 seq;                        /**< @brief Record counter; resets on rekey. */
-  ruint16 epoch;                      /**< @brief DTLS 1.3 epoch (unused for TLS). */
+  ruint64 epoch;                      /**< @brief DTLS 1.3 epoch (unused for TLS). */
   ruint8 sn_key[R_TLS13_AEAD_KEY_MAX];/**< @brief DTLS 1.3 sequence-number key (AEAD-key length). */
   rsize sn_keylen;                    /**< @brief @ref sn_key length; 0 marks the non-DTLS path. */
   ruint64 replay_max;                 /**< @brief Highest accepted record seq (anti-replay). */
@@ -607,7 +608,7 @@ R_API rboolean r_tls13_traffic_keys (RMsgDigestType hash, const ruint8 * secret,
  * @return @c TRUE on success; @c FALSE on a derivation or cipher failure.
  */
 R_API rboolean r_dtls13_traffic_keys (RMsgDigestType hash, const ruint8 * secret,
-    const RCryptoCipherInfo * info, ruint16 epoch, RTLS13RecordKeys * out);
+    const RCryptoCipherInfo * info, ruint64 epoch, RTLS13RecordKeys * out);
 
 /**
  * @brief Build a complete DTLS 1.3 protected record (RFC 9147, sections 4-5).
