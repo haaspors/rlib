@@ -137,8 +137,10 @@ r_ossl_dh_public_from_private (const rmpint * p, const rmpint * g,
 
   buf = r_alloca (size);
   if ((ok = (s.pkey = r_ossl_dh_pkey (p, g, NULL, x)) != NULL &&
-        r_ossl_dh_derive (&s, g, buf, size) == R_CRYPTO_OK))
+        r_ossl_dh_derive (&s, g, buf, size) == R_CRYPTO_OK)) {
     r_mpint_set_binary (y, buf, size);
+    ok = !r_mpint_isoom (y);
+  }
   EVP_PKEY_free (s.pkey);
   return ok;
 }

@@ -97,8 +97,10 @@ r_ossl_bn_to_mpint (const BIGNUM * bn, rmpint * x)
   }
   if ((buf = r_malloc (size)) == NULL)
     return FALSE;
-  if ((ok = BN_bn2binpad (bn, buf, (int) size) == (int) size))
+  if ((ok = BN_bn2binpad (bn, buf, (int) size) == (int) size)) {
     r_mpint_set_binary (x, buf, size);
+    ok = !r_mpint_isoom (x);
+  }
   r_memclear_secure (buf, size);
   r_free (buf);
   return ok;
