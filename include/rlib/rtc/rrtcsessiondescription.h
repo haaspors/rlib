@@ -110,6 +110,7 @@ static inline RRtcTransportInfo * r_rtc_transport_info_new (const rchar * id,
 /**
  * @brief Set the ICE parameters of @p trans: @p ufrag (of @p usize
  * bytes), @p pwd (of @p psize bytes) and the ICE-@p lite flag.
+ * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p trans unchanged.
  */
 R_API RRtcError r_rtc_transport_set_ice_parameters (RRtcTransportInfo * trans,
     const rchar * ufrag, rssize usize, const rchar * pwd, rssize psize,
@@ -117,14 +118,15 @@ R_API RRtcError r_rtc_transport_set_ice_parameters (RRtcTransportInfo * trans,
 /**
  * @brief Set random ICE credentials on @p trans using @p prng, with the
  * ICE-@p lite flag.
- * @return @ref R_RTC_OK, or @ref R_RTC_INCOMPLETE with @p trans unchanged
- *   if @p prng failed.
+ * @return @ref R_RTC_OK, @ref R_RTC_INCOMPLETE if @p prng failed, or
+ *   @ref R_RTC_OOM; @p trans is unchanged then.
  */
 R_API RRtcError r_rtc_transport_set_ice_parameters_random (RRtcTransportInfo * trans,
     RPrng * prng, rboolean lite);
 /**
  * @brief Set the DTLS parameters of @p trans: @p role, fingerprint
  * digest @p md and @p fingerprint (of @p size bytes).
+ * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p trans unchanged.
  */
 R_API RRtcError r_rtc_transport_set_dtls_parameters (RRtcTransportInfo * trans,
     RRtcRole role, RMsgDigestType md, const rchar * fingerprint, rssize size);
@@ -196,7 +198,10 @@ R_API RRtcMediaLineInfo * r_rtc_media_line_info_new_from_str (
 /** @brief Release a reference (alias for @ref r_ref_unref). */
 #define r_rtc_media_line_info_unref     r_ref_unref
 
-/** @brief Append @p candidate to @p mline, taking ownership of it. */
+/**
+ * @brief Append @p candidate to @p mline, taking ownership of it.
+ * @return @ref R_RTC_OK, or @ref R_RTC_OOM: @p candidate is released then.
+ */
 R_API RRtcError r_rtc_media_line_info_take_ice_candidate (RRtcMediaLineInfo * mline,
     RRtcIceCandidate * candidate);
 
@@ -235,6 +240,9 @@ R_API RRtcSessionDescription * r_rtc_session_description_new (RRtcSignalType typ
 /**
  * @brief Parse a session description of signalling @p type from the SDP
  * in @p buf, reporting failures via @p error.
+ *
+ * With @ref R_RTC_OOM there is no description at all, rather than one with
+ * parts missing.
  */
 R_API RRtcSessionDescription * r_rtc_session_description_new_from_sdp (
     RRtcSignalType type, RBuffer * buf, RRtcError * error) R_ATTR_MALLOC;
@@ -264,6 +272,7 @@ R_API RRtcMediaLineInfo * r_rtc_session_description_get_media_line (RRtcSessionD
  * @p username (of @p usize bytes), session id @p sid (of @p sidsize
  * bytes), version @p sver, and address @p nettype / @p addrtype /
  * @p addr (of @p ntsize / @p atsize / @p asize bytes).
+ * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p sd unchanged.
  */
 R_API RRtcError r_rtc_session_description_set_originator_full (RRtcSessionDescription * sd,
     const rchar * username, rssize usize, const rchar * sid, rssize sidsize,
@@ -273,29 +282,45 @@ R_API RRtcError r_rtc_session_description_set_originator_full (RRtcSessionDescri
  * @brief Set the originator of @p sd from @p username (of @p usize
  * bytes), session id @p sid (of @p sidsize bytes), version @p sver and
  * socket @p addr.
+ * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p sd unchanged.
  */
 R_API RRtcError r_rtc_session_description_set_originator_addr (RRtcSessionDescription * sd,
     const rchar * username, rssize usize, const rchar * sid, rssize sidsize,
     ruint64 sver, RSocketAddress * addr);
-/** @brief Set the session name (SDP @c s= line) of @p sd to @p name (of @p size bytes). */
+/**
+ * @brief Set the session name (SDP @c s= line) of @p sd to @p name (of @p size bytes).
+ * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p sd unchanged.
+ */
 R_API RRtcError r_rtc_session_description_set_session_name (RRtcSessionDescription * sd,
     const rchar * name, rssize size);
 /**
  * @brief Set the connection (SDP @c c= line) of @p sd from string parts
  * @p nettype / @p addrtype / @p addr (of @p ntsize / @p atsize /
  * @p asize bytes).
+ * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p sd unchanged.
  */
 R_API RRtcError r_rtc_session_description_set_connection_full (RRtcSessionDescription * sd,
     const rchar * nettype, rssize ntsize,
     const rchar * addrtype, rssize atsize, const rchar * addr, rssize asize);
-/** @brief Set the connection of @p sd from socket @p addr. */
+/**
+ * @brief Set the connection of @p sd from socket @p addr.
+ * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p sd unchanged.
+ */
 R_API RRtcError r_rtc_session_description_set_connection_addr (RRtcSessionDescription * sd,
     RSocketAddress * addr);
 
-/** @brief Add @p transport to @p sd, taking ownership of it. */
+/**
+ * @brief Add @p transport to @p sd, taking ownership of it.
+ * @return @ref R_RTC_OK, @ref R_RTC_OOM if there is no memory for it:
+ *   @p transport is released then, or @ref R_RTC_ALREADY_FOUND if @p sd has one
+ *   with the same id: @p transport is still the caller's then.
+ */
 R_API RRtcError r_rtc_session_description_take_transport (RRtcSessionDescription * sd,
     RRtcTransportInfo * transport);
-/** @brief Add media line @p mline to @p sd, taking ownership of it. */
+/**
+ * @brief Add media line @p mline to @p sd, taking ownership of it.
+ * @return @ref R_RTC_OK, or @ref R_RTC_OOM: @p mline is released then.
+ */
 R_API RRtcError r_rtc_session_description_take_media_line (RRtcSessionDescription * sd,
     RRtcMediaLineInfo * mline);
 

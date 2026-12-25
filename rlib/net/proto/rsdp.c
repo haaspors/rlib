@@ -19,7 +19,8 @@
 #include "config.h"
 #include "../../rstr-private.h"
 #include "../../ruri-private.h"
-#include <rlib/net/proto/rsdp.h>
+#include "rsdp-private.h"
+#include "../rnet-private.h"
 
 #include <rlib/data/rptrarray.h>
 #include <rlib/data/rstring.h>
@@ -2015,23 +2016,27 @@ r_sdp_buffer_unmap (RSdpBuf * sdp, RBuffer * buf)
 RSocketAddress *
 r_sdp_connection_buf_to_socket_address (const RSdpConnectionBuf * conn, ruint port)
 {
-  RSocketAddress * ret = NULL;
+  rboolean oom;
+  return r_sdp_connection_buf_to_socket_address_full (conn, port, &oom);
+}
+
+RSocketAddress *
+r_sdp_connection_buf_to_socket_address_full (const RSdpConnectionBuf * conn,
+    ruint port, rboolean * oom)
+{
+  RSocketFamily family;
 
   if (R_UNLIKELY (conn == NULL)) return NULL;
+  if (r_str_chunk_casecmp (&conn->nettype, "IN", 2) != 0) return NULL;
 
-  if (r_str_chunk_casecmp (&conn->nettype, "IN", 2) == 0) {
-    if (r_str_chunk_casecmp (&conn->addrtype, "IP4", 3) == 0) {
-      rchar * ip = r_str_chunk_dup (&conn->addr);
-      ret = r_socket_address_ipv4_new_from_string (ip, port);
-      r_free (ip);
-    } else if (r_str_chunk_casecmp (&conn->addrtype, "IP6", 3) == 0) {
-      rchar * ip = r_str_chunk_dup (&conn->addr);
-      ret = r_socket_address_ipv6_new_from_string (ip, port);
-      r_free (ip);
-    }
-  }
+  if (r_str_chunk_casecmp (&conn->addrtype, "IP4", 3) == 0)
+    family = R_SOCKET_FAMILY_IPV4;
+  else if (r_str_chunk_casecmp (&conn->addrtype, "IP6", 3) == 0)
+    family = R_SOCKET_FAMILY_IPV6;
+  else
+    return NULL;
 
-  return ret;
+  return r_socket_address_new_from_str_chunk (&conn->addr, family, (ruint16)port, oom);
 }
 
 RSdpBandwidthModifier
@@ -2208,6 +2213,14 @@ r_sdp_media_buf_fmtidx_specific_attrib (const RSdpMediaBuf * media,
 ruint32 *
 r_sdp_media_buf_source_specific_sources (const RSdpMediaBuf * media, rsize * size)
 {
+  rboolean oom;
+  return r_sdp_media_buf_source_specific_sources_full (media, size, &oom);
+}
+
+ruint32 *
+r_sdp_media_buf_source_specific_sources_full (const RSdpMediaBuf * media,
+    rsize * size, rboolean * oom)
+{
   const RStrChunk * res;
   ruint32 * ret = NULL, * tmp;
   rsize i, alloc = 0, count = 0, next = 0;
@@ -2228,6 +2241,7 @@ r_sdp_media_buf_source_specific_sources (const RSdpMediaBuf * media, rsize * siz
           r_free (ret);
           ret = NULL;
           count = 0;
+          *oom = TRUE;
           break;
         }
         ret = tmp;
