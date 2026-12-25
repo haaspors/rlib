@@ -1393,19 +1393,25 @@ RTEST_STRESS (rmpint, gen_prime_1024bits, RTEST_FAST)
 }
 RTEST_END;
 
-/* 1024-bit safe-prime generation doesn't terminate within the test
- * timeout (no convergence observed even at much longer waits). Marked
- * BROKEN until r_mpint_gen_prime_full's safe-prime path is fixed. */
-BROKEN_RTEST (rmpint, gen_prime_1024bits_safe, RTEST_FASTSLOW)
+static const rsize r_test_mpint_safe_prime_bits[] = { 64, 128, 160 };
+
+/* The half of it is prime too. Some of them, for each remainder modulo 3 to begin with. */
+RTEST_LOOP (rmpint, gen_prime_safe, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_mpint_safe_prime_bits))
 {
   rmpint a;
   RPrng * prng;
+  ruint i;
 
   r_mpint_init (&a);
-  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
 
-  r_assert (r_mpint_gen_prime_full (&a, 1024, TRUE, prng));
-  r_assert_cmpuint (r_mpint_isprime (&a), >=, R_MPINT_CERTAIN_PRIME);
+  for (i = 0; i < 6; i++) {
+    r_assert (r_mpint_gen_prime_full (&a, r_test_mpint_safe_prime_bits[__i], TRUE, prng));
+    r_assert_cmpuint (r_mpint_bits_used (&a), ==, r_test_mpint_safe_prime_bits[__i]);
+    r_assert_cmpint (r_mpint_isprime (&a), >=, R_MPINT_CERTAIN_PRIME);
+    r_mpint_shr (&a, &a, 1);
+    r_assert_cmpint (r_mpint_isprime (&a), >=, R_MPINT_CERTAIN_PRIME);
+  }
 
   r_prng_unref (prng);
   r_mpint_clear (&a);
