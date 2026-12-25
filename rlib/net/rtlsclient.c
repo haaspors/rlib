@@ -2442,8 +2442,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
         return R_TLS_ERROR_WRONG_TYPE;
       if ((err = r_tls_parser_parse_certificate_chain (parser, TRUE, &leaf, chain, &n)) != R_TLS_ERROR_OK)
         return err;
-      if (n == 0)
-        return R_TLS_ERROR_NO_CERTIFICATE;
+      if (n == 0)                         /* RFC 8446 4.4.2.4 */
+        return R_TLS_ERROR_CORRUPT_RECORD;
       if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) || (client->cb.verify_cert != NULL &&
             !client->cb.verify_cert (client->userdata, chain, n)))
         err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
@@ -3269,28 +3269,10 @@ r_tls_client_state_server_hello (RTLSClient * client, const RTLSParser * parser)
        * and the handshake-traffic keys installed. */
       if (client->tls13 &&
           (err = r_tls_client_setup_keys13 (client)) != R_TLS_ERROR_OK)
-        r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
-      break;
-    case R_TLS_ERROR_WRONG_TYPE:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
-      break;
-    case R_TLS_ERROR_VERSION:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_PROTOCOL_VERSION);
-      break;
-    case R_TLS_ERROR_ILLEGAL_PARAMETER:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
-      break;
-    case R_TLS_ERROR_MISSING_EXTENSION:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_MISSING_EXTENSION);
-      break;
-    case R_TLS_ERROR_HANDSHAKE_FAILURE:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
-      break;
-    case R_TLS_ERROR_CORRUPT_RECORD:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_DECODE_ERROR);
+        r_tls_client_send_alert (client, r_tls_alert_for_error (err));
       break;
     default:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+      r_tls_client_send_alert (client, r_tls_alert_for_error (err));
       break;
   }
 
@@ -3330,20 +3312,7 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
       if (client->cb.handshake_done != NULL)
         client->cb.handshake_done (client->userdata, client);
     } else if (err != R_TLS_ERROR_OK) {
-      r_tls_client_send_alert (client,
-          (err == R_TLS_ERROR_HS_VERIFICATION_FAILED) ?
-          R_TLS_ALERT_TYPE_DECRYPT_ERROR :
-          (err == R_TLS_ERROR_CORRUPT_CERTIFICATE) ?
-          R_TLS_ALERT_TYPE_BAD_CERTIFICATE :
-          /* RFC 8446 4.4.2.4 for an empty list */
-          (err == R_TLS_ERROR_NO_CERTIFICATE || err == R_TLS_ERROR_CORRUPT_RECORD) ?
-          R_TLS_ALERT_TYPE_DECODE_ERROR :
-          (err == R_TLS_ERROR_WRONG_TYPE) ?
-          R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE :
-          (err == R_TLS_ERROR_MISSING_EXTENSION) ?
-          R_TLS_ALERT_TYPE_MISSING_EXTENSION :
-          (err == R_TLS_ERROR_ILLEGAL_PARAMETER) ?
-          R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER : R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+      r_tls_client_send_alert (client, r_tls_alert_for_error (err));
     }
     return err;
   }
@@ -3356,7 +3325,7 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
 
       err = r_tls_parser_parse_certificate_chain (parser, FALSE, &leaf, chain, &n);
       if (err == R_TLS_ERROR_OK && n == 0)
-        err = R_TLS_ERROR_NO_CERTIFICATE;
+        err = R_TLS_ERROR_CORRUPT_RECORD;
       if (err == R_TLS_ERROR_OK) {
         if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) || (client->cb.verify_cert != NULL &&
               !client->cb.verify_cert (client->userdata, chain, n))) {
@@ -3376,18 +3345,8 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
     case R_TLS_ERROR_OK:
       r_tls_client_hs_fold (client, parser->fragment.data, parser->fragment.size);
       break;
-    case R_TLS_ERROR_NO_CERTIFICATE:
-    case R_TLS_ERROR_CORRUPT_RECORD:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_DECODE_ERROR);
-      break;
-    case R_TLS_ERROR_CORRUPT_CERTIFICATE:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
-      break;
-    case R_TLS_ERROR_WRONG_TYPE:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
-      break;
     default:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+      r_tls_client_send_alert (client, r_tls_alert_for_error (err));
       break;
   }
 
@@ -3475,7 +3434,7 @@ r_tls_client_state_server_hello_done (RTLSClient * client, const RTLSParser * pa
       rsize size;
 
       if ((err = r_tls_parser_parse_certificate_status (parser, &response, &size)) != R_TLS_ERROR_OK) {
-        r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_DECODE_ERROR);
+        r_tls_client_send_alert (client, r_tls_alert_for_error (err));
         return err;
       }
       r_tls_client_take_ocsp_response (client, response, size);
@@ -3485,7 +3444,7 @@ r_tls_client_state_server_hello_done (RTLSClient * client, const RTLSParser * pa
       RTLSCertReq req;
 
       if ((err = r_tls_parser_parse_certificate_request (parser, &req)) != R_TLS_ERROR_OK) {
-        r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_DECODE_ERROR);
+        r_tls_client_send_alert (client, r_tls_alert_for_error (err));
         return err;
       }
       /* Remember to present a (configured or empty) certificate in our flight;
@@ -3499,10 +3458,7 @@ r_tls_client_state_server_hello_done (RTLSClient * client, const RTLSParser * pa
       /* ECDHE: verify the signed EC params before folding into the transcript.
        * The static-RSA path never sends this, so it is unexpected there. */
       if ((err = r_tls_client_parse_server_key_exchange (client, parser)) != R_TLS_ERROR_OK) {
-        r_tls_client_send_alert (client,
-            err == R_TLS_ERROR_HS_VERIFICATION_FAILED ? R_TLS_ALERT_TYPE_DECRYPT_ERROR :
-            err == R_TLS_ERROR_ILLEGAL_PARAMETER ? R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER :
-            R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+        r_tls_client_send_alert (client, r_tls_alert_for_error (err));
         return err;
       }
       r_tls_client_hs_fold (client, parser->fragment.data, parser->fragment.size);
@@ -3520,11 +3476,8 @@ r_tls_client_state_server_hello_done (RTLSClient * client, const RTLSParser * pa
       if (err != R_TLS_ERROR_OK)
         r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
       break;
-    case R_TLS_ERROR_WRONG_TYPE:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
-      break;
     default:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+      r_tls_client_send_alert (client, r_tls_alert_for_error (err));
       break;
   }
 
@@ -3547,11 +3500,8 @@ r_tls_client_state_change_cipher (RTLSClient * client, const RTLSParser * parser
       client->server.epoch++;
       client->server.seqno = 0;
       break;
-    case R_TLS_ERROR_WRONG_TYPE:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
-      break;
     default:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+      r_tls_client_send_alert (client, r_tls_alert_for_error (err));
       break;
   }
 
@@ -3575,15 +3525,8 @@ r_tls_client_state_finished (RTLSClient * client, const RTLSParser * parser)
       if (client->cb.handshake_done != NULL)
         client->cb.handshake_done (client->userdata, client);
       break;
-    case R_TLS_ERROR_HS_VERIFICATION_FAILED:
-    case R_TLS_ERROR_HANDSHAKE_FAILURE:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
-      break;
-    case R_TLS_ERROR_CORRUPT_RECORD:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_DECODE_ERROR);
-      break;
     default:
-      r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+      r_tls_client_send_alert (client, r_tls_alert_for_error (err));
       break;
   }
 
@@ -3723,11 +3666,14 @@ static RTLSError
 r_tls_client_recv_key_update13 (RTLSClient * client, const RTLSParser * parser)
 {
   ruint8 request;
+  RTLSError err;
 
-  if (r_tls_parser_parse_key_update (parser, &request) != R_TLS_ERROR_OK ||
-      request > R_TLS_KEY_UPDATE_REQUESTED) {
-    r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
-    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  if ((err = r_tls_parser_parse_key_update (parser, &request)) == R_TLS_ERROR_OK &&
+      request > R_TLS_KEY_UPDATE_REQUESTED)
+    err = R_TLS_ERROR_ILLEGAL_PARAMETER;
+  if (err != R_TLS_ERROR_OK) {
+    r_tls_client_send_alert (client, r_tls_alert_for_error (err));
+    return err;
   }
 
   if (!r_tls13_traffic_update_full (client->cs13_hash, client->version,
@@ -3739,8 +3685,6 @@ r_tls_client_recv_key_update13 (RTLSClient * client, const RTLSParser * parser)
   }
 
   if (request == R_TLS_KEY_UPDATE_REQUESTED) {
-    RTLSError err;
-
     client->ku_due = client->ku_pending;
     if ((err = r_tls_client_send_key_update13 (client, FALSE)) != R_TLS_ERROR_NOT_NEEDED)
       return err;
@@ -3762,15 +3706,16 @@ r_tls_client_recv_certificate_request13 (RTLSClient * client, const RTLSParser *
 
   if (R_UNLIKELY (client->hshash == NULL))
     return R_TLS_ERROR_WRONG_STATE;
-  if (r_tls_parser_parse_certificate_request13 (parser, &req) != R_TLS_ERROR_OK ||
-      req.contextlen == 0) {
+  if ((err = r_tls_parser_parse_certificate_request13 (parser, &req)) == R_TLS_ERROR_OK) {
     /* The post-handshake context is server-chosen and non-empty (RFC 8446 4.6.2). */
-    r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
-    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+    if (req.contextlen == 0)
+      err = R_TLS_ERROR_ILLEGAL_PARAMETER;
+    else if (req.signscheme == NULL)
+      err = R_TLS_ERROR_MISSING_EXTENSION;
   }
-  if (req.signscheme == NULL) {
-    r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_MISSING_EXTENSION);
-    return R_TLS_ERROR_MISSING_EXTENSION;
+  if (err != R_TLS_ERROR_OK) {
+    r_tls_client_send_alert (client, r_tls_alert_for_error (err));
+    return err;
   }
 
   /* Fold the CertificateRequest; our answering flight signs over it. */
@@ -4264,10 +4209,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
       r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
   } else {
     if (err < R_TLS_ERROR_OK && !dtls)      /* the record layer failed */
-      r_tls_client_send_alert (client,
-          err == R_TLS_ERROR_VERSION ? R_TLS_ALERT_TYPE_PROTOCOL_VERSION :
-          err == R_TLS_ERROR_RECORD_OVERFLOW ? R_TLS_ALERT_TYPE_RECORD_OVERFLOW :
-          R_TLS_ALERT_TYPE_DECODE_ERROR);
+      r_tls_client_send_alert (client, r_tls_alert_for_error (err));
     if (client->inbuf != NULL) {
       r_buffer_unref (client->inbuf);
       client->inbuf = NULL;

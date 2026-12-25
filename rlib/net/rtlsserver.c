@@ -3552,45 +3552,6 @@ r_tls_server_send_alert (RTLSServer * server, RTLSAlertType alert)
     server->cb.error (server->userdata, alert, server);
 }
 
-/* Map a handshake error to the alert the peer should receive (RFC 5246 7.2.2).
- * Errors that reflect a local failure rather than peer behaviour (OOM, bad
- * arguments, encryption failure) fall through to internal_error. */
-static RTLSAlertType
-r_tls_server_alert_for_error (RTLSError err)
-{
-  switch (err) {
-    case R_TLS_ERROR_WRONG_TYPE:        /* message out of turn for its type */
-    case R_TLS_ERROR_WRONG_STATE:       /* message arrived in the wrong state */
-      return R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE;
-    case R_TLS_ERROR_INVALID_MAC:       /* record MAC / AEAD tag check failed */
-      return R_TLS_ALERT_TYPE_BAD_RECORD_MAC;
-    case R_TLS_ERROR_NO_CERTIFICATE:    /* required client certificate missing */
-    case R_TLS_ERROR_HANDSHAKE_FAILURE:
-      return R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE;
-    case R_TLS_ERROR_CORRUPT_CERTIFICATE:
-      return R_TLS_ALERT_TYPE_BAD_CERTIFICATE;
-    case R_TLS_ERROR_INVALID_RECORD:    /* malformed / out-of-spec message */
-    case R_TLS_ERROR_CORRUPT_RECORD:
-      return R_TLS_ALERT_TYPE_DECODE_ERROR;
-    case R_TLS_ERROR_RECORD_OVERFLOW:   /* fragment longer than the limit */
-      return R_TLS_ALERT_TYPE_RECORD_OVERFLOW;
-    case R_TLS_ERROR_ILLEGAL_PARAMETER: /* field value out of range */
-      return R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER;
-    case R_TLS_ERROR_NO_APPLICATION_PROTOCOL: /* no ALPN protocol in common */
-      return R_TLS_ALERT_TYPE_NO_APPLICATION_PROTOCOL;
-    case R_TLS_ERROR_MISSING_EXTENSION:
-      return R_TLS_ALERT_TYPE_MISSING_EXTENSION;
-    case R_TLS_ERROR_INAPPROPRIATE_FALLBACK:  /* RFC 7507 fallback SCSV */
-      return R_TLS_ALERT_TYPE_INAPPROPRIATE_FALLBACK;
-    case R_TLS_ERROR_HS_VERIFICATION_FAILED:  /* could not verify Finished */
-      return R_TLS_ALERT_TYPE_DECRYPT_ERROR;
-    case R_TLS_ERROR_VERSION:
-      return R_TLS_ALERT_TYPE_PROTOCOL_VERSION;
-    default:
-      return R_TLS_ALERT_TYPE_INTERNAL_ERROR;
-  }
-}
-
 static RTLSError
 r_tls_server_state_error (RTLSServer * server, const RTLSParser * parser)
 {
@@ -3770,7 +3731,7 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
         err = r_tls_server_change_state (server, R_TLS_SERVER_FINISHED);
     }
     if (err != R_TLS_ERROR_OK)
-      r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+      r_tls_server_send_alert (server, r_tls_alert_for_error (err));
     return err;
   }
 
@@ -3845,7 +3806,7 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
         if (err == R_TLS_ERROR_OK)
           server->hrr_sent = TRUE;
         else
-          r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+          r_tls_server_send_alert (server, r_tls_alert_for_error (err));
         break;
       }
 
@@ -3858,7 +3819,7 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
         if ((err = r_tls_server_write_flight13 (server)) == R_TLS_ERROR_OK)
           err = r_tls_server_change_state (server, R_TLS_SERVER_FINISHED);
         if (err != R_TLS_ERROR_OK)
-          r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+          r_tls_server_send_alert (server, r_tls_alert_for_error (err));
         break;
       }
 
@@ -3879,10 +3840,10 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
         err = r_tls_server_write_next (server, err, r_tls_server_write_hello_done);
       }
       if (err != R_TLS_ERROR_OK)
-        r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+        r_tls_server_send_alert (server, r_tls_alert_for_error (err));
       break;
     default:
-      r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+      r_tls_server_send_alert (server, r_tls_alert_for_error (err));
       break;
   }
 
@@ -3920,7 +3881,7 @@ r_tls_server_state_certificate (RTLSServer * server, const RTLSParser * parser)
     case R_TLS_ERROR_NOT_NEEDED:
       break;
     default:
-      r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+      r_tls_server_send_alert (server, r_tls_alert_for_error (err));
       break;
   }
 
@@ -3949,7 +3910,7 @@ r_tls_server_state_key_exchange (RTLSServer * server, const RTLSParser * parser)
         r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
       break;
     default:
-      r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+      r_tls_server_send_alert (server, r_tls_alert_for_error (err));
       break;
   }
 
@@ -3981,7 +3942,7 @@ r_tls_server_state_certificate_verify (RTLSServer * server, const RTLSParser * p
       r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
       break;
     default:
-      r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+      r_tls_server_send_alert (server, r_tls_alert_for_error (err));
       break;
   }
 
@@ -4007,7 +3968,7 @@ r_tls_server_state_change_cipher (RTLSServer * server, const RTLSParser * parser
       server->client.seqno = 0;
       break;
     default:
-      r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+      r_tls_server_send_alert (server, r_tls_alert_for_error (err));
       break;
   }
 
@@ -4112,7 +4073,7 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
         if (server->rtx.capturing)
           r_dtls_rtx_begin (&server->rtx, server->loop, server->reasm);
         if ((err = r_tls_server_write_flight_end (server)) != R_TLS_ERROR_OK) {
-          r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+          r_tls_server_send_alert (server, r_tls_alert_for_error (err));
           break;
         }
       }
@@ -4126,7 +4087,7 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
         server->cb.handshake_done (server->userdata, server);
       break;
     default:
-      r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+      r_tls_server_send_alert (server, r_tls_alert_for_error (err));
       break;
   }
 
@@ -4220,11 +4181,14 @@ static RTLSError
 r_tls_server_recv_key_update13 (RTLSServer * server, const RTLSParser * parser)
 {
   ruint8 request;
+  RTLSError err;
 
-  if (r_tls_parser_parse_key_update (parser, &request) != R_TLS_ERROR_OK ||
-      request > R_TLS_KEY_UPDATE_REQUESTED) {
-    r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
-    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  if ((err = r_tls_parser_parse_key_update (parser, &request)) == R_TLS_ERROR_OK &&
+      request > R_TLS_KEY_UPDATE_REQUESTED)
+    err = R_TLS_ERROR_ILLEGAL_PARAMETER;
+  if (err != R_TLS_ERROR_OK) {
+    r_tls_server_send_alert (server, r_tls_alert_for_error (err));
+    return err;
   }
 
   r_memcpy (server->cap13_prev, server->sched13.cap, sizeof (server->cap13_prev));
@@ -4237,8 +4201,6 @@ r_tls_server_recv_key_update13 (RTLSServer * server, const RTLSParser * parser)
   }
 
   if (request == R_TLS_KEY_UPDATE_REQUESTED) {
-    RTLSError err;
-
     server->ku_due = server->ku_pending;
     if ((err = r_tls_server_send_key_update13 (server, FALSE)) != R_TLS_ERROR_NOT_NEEDED)
       return err;
@@ -4409,7 +4371,7 @@ r_tls_server_fail_client_auth13 (RTLSServer * server, RTLSError err)
 {
   r_tls_server_drop_peer_cert (server);
   r_tls_server_send_alert (server, err == R_TLS_ERROR_NO_CERTIFICATE ?
-      R_TLS_ALERT_TYPE_CERTIFICATE_REQUIRED : r_tls_server_alert_for_error (err));
+      R_TLS_ALERT_TYPE_CERTIFICATE_REQUIRED : r_tls_alert_for_error (err));
 }
 
 static rboolean
@@ -5123,7 +5085,7 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
        * update; take the version the parser read so the alert is framed correctly. */
       if (parser.version != 0)
         server->recordver = parser.version;
-      r_tls_server_send_alert (server, r_tls_server_alert_for_error (err));
+      r_tls_server_send_alert (server, r_tls_alert_for_error (err));
     }
     if (server->inbuf != NULL) {
       r_buffer_unref (server->inbuf);

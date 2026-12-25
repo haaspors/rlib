@@ -2244,12 +2244,12 @@ RTEST_LOOP_F (rtlsclient, tls13_hrr_bad_group, RTEST_FAST, 0, R_N_ELEMENTS (r_te
 }
 RTEST_END;
 
-/* The same goes for the curve of a 1.2 ServerKeyExchange. */
-RTEST_LOOP_F (rtlsclient, ske_curve_not_offered, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+/* Have the client read a 1.2 flight until the ServerKeyExchange, and return that. */
+static RBuffer *
+r_test_tls12_server_key_exchange (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion version)
 {
-  RTLSVersion version = r_test_tls12_versions[__i];
   RBuffer * buf = r_test_tls_first_server_record (fixture, version);
-  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint8 type;
   ruint i;
 
   for (i = 0; i < 2; i++) {     /* ServerHello, Certificate */
@@ -2258,12 +2258,39 @@ RTEST_LOOP_F (rtlsclient, ske_curve_not_offered, RTEST_FAST, 0, R_N_ELEMENTS (r_
     r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
   }
   r_assert (!fixture->cli_error);
+  r_assert_cmpuint (r_buffer_extract (buf, R_TEST_TLS_HS (version), &type, 1), ==, 1);
+  r_assert_cmpuint (type, ==, R_TLS_HANDSHAKE_TYPE_SERVER_KEY_EXCHANGE);
+  return buf;
+}
+
+/* The same goes for the curve of a 1.2 ServerKeyExchange. */
+RTEST_LOOP_F (rtlsclient, ske_curve_not_offered, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+{
+  RTLSVersion version = r_test_tls12_versions[__i];
+  RBuffer * buf = r_test_tls12_server_key_exchange (fixture, version);
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+
   r_assert (r_buffer_map (buf, &info, R_MEM_MAP_WRITE));
-  r_assert_cmpuint (info.data[R_TEST_TLS_HS (version)], ==, R_TLS_HANDSHAKE_TYPE_SERVER_KEY_EXCHANGE);
   r_assert_cmpuint (info.data[R_TEST_TLS_HS_BODY (version)], ==, R_TLS_EC_TYPE_NAMED_CURVE);
   r_store_be16 (info.data + R_TEST_TLS_HS_BODY (version) + 1, R_TLS_SUPPORTED_GROUP_SECP256K1);
   r_assert (r_buffer_unmap (buf, &info));
   r_test_tls_client_refuses (fixture, buf, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+}
+RTEST_END;
+
+/* Its signature is longer than the message. */
+RTEST_LOOP_F (rtlsclient, ske_malformed, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+{
+  RTLSVersion version = r_test_tls12_versions[__i];
+  RBuffer * buf = r_test_tls12_server_key_exchange (fixture, version);
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint8 * point;
+
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_WRITE));
+  point = info.data + R_TEST_TLS_HS_BODY (version) + 1 + 2;
+  r_store_be16 (point + 1 + point[0] + 2, RUINT16_MAX);
+  r_assert (r_buffer_unmap (buf, &info));
+  r_test_tls_client_refuses (fixture, buf, R_TLS_ALERT_TYPE_DECODE_ERROR);
 }
 RTEST_END;
 
@@ -10977,6 +11004,58 @@ RTEST_LOOP_F (rtlsclient, tls13_server_message_missing_extension, RTEST_FAST, 0,
 }
 RTEST_END;
 
+/* Complete a handshake with the fixture's server or client, and go over to the keys for data. */
+static void
+r_test_tls13_peer_open (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTestTls13Peer * peer, RTLSVersion version, rboolean server)
+{
+  if (server) {
+    r_test_tls13_peer_connect (fixture, peer, version);
+    r_test_tls13_peer_done (fixture, peer);
+  } else {
+    RBuffer * ch = r_test_tls13_peer_start (fixture, peer, version);
+    r_test_tls13_peer_answer (fixture, peer, ch);
+    r_test_tls13_peer_finish (fixture, peer);
+    r_buffer_unref (ch);
+  }
+}
+
+/* Too short, too long, and with a value that it can't have. */
+static const struct {
+  rboolean server;
+  RTLSHandshakeType type;
+  ruint8 body[4];
+  rsize size;
+  RTLSAlertType alert;
+} r_test_tls13_bad_messages[] = {
+  { TRUE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x00 }, 0, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { TRUE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x00, 0x00 }, 2, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { TRUE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x02 }, 1, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x00 }, 0, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x00, 0x00 }, 2, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x02 }, 1, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x01, 0x17, 0x00 }, 3, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x00, 0x00, 0x00 }, 3, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+};
+
+RTEST_LOOP_F (rtlsclient, tls13_bad_message_after_handshake, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_bad_messages))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean server = r_test_tls13_bad_messages[left].server;
+  RTestTls13Peer peer;
+
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_open (fixture, &peer, version, server);
+  r_assert (!fixture->srv_error && !fixture->cli_error);
+  r_test_tls13_peer_send (fixture, &peer, r_test_tls13_bad_messages[left].type,
+      r_test_tls13_bad_messages[left].body, r_test_tls13_bad_messages[left].size);
+  r_assert (server ? fixture->srv_error : fixture->cli_error);
+  r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, r_test_tls13_bad_messages[left].alert);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 static const struct {
   ruint8 alert[2];
   rboolean error, closed;
@@ -11001,23 +11080,8 @@ RTEST_LOOP_F (rtlsclient, tls13_alert_types, RTEST_FAST, 0, R_N_ELEMENTS (r_test
   rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
   const ruint8 * alert = r_test_tls13_alerts[left].alert;
   RTestTls13Peer peer;
-  RBuffer * ch;
-  ruint8 th[32];
 
-  if (server) {
-    r_test_tls13_peer_connect (fixture, &peer, version);
-    r_assert (r_msg_digest_get_data (peer.md, th, sizeof (th), NULL));
-    r_assert (r_tls13_schedule_master (&peer.sched, th));
-    r_test_tls13_peer_send_finished (fixture, &peer);
-    r_assert (fixture->srv_hs_done);
-    r_test_tls13_peer_set_key (&peer, peer.sched.cap, 3);
-  } else {
-    ch = r_test_tls13_peer_start (fixture, &peer, version);
-    r_test_tls13_peer_answer (fixture, &peer, ch);
-    r_test_tls13_peer_finish (fixture, &peer);
-    r_buffer_unref (ch);
-  }
-
+  r_test_tls13_peer_open (fixture, &peer, version, server);
   r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_ALERT, alert, 2);
   r_assert_cmpint (server ? fixture->srv_error : fixture->cli_error, ==, r_test_tls13_alerts[left].error);
   r_assert_cmpint (server ? fixture->srv_closed : fixture->cli_closed, ==, r_test_tls13_alerts[left].closed);
