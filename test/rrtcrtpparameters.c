@@ -1,4 +1,5 @@
 #include <rlib/rrtc.h>
+#include "oomhook.h"
 
 RTEST (rrtcrtpparameters, new, RTEST_FAST)
 {
@@ -283,3 +284,86 @@ RTEST (rrtcrtpcodecparameters, codecs_by_name, RTEST_FAST)
 }
 RTEST_END;
 
+/* NULL if there is no memory for any part of it. */
+static RRtcRtpParameters *
+r_test_rtc_parameters_new (void)
+{
+  RRtcRtpParameters * ret;
+  RRtcRtpCodecParameters * codec;
+  RRtcRtpHdrExtParameters * ext;
+
+  if ((ret = r_rtc_rtp_parameters_new ("audio", -1)) == NULL)
+    return NULL;
+  if (r_rtc_rtp_parameters_set_rtcp (ret, "cname", -1, 42, R_RTC_RTCP_MUX) == R_RTC_OK &&
+      (codec = r_rtc_rtp_codec_parameters_new ("opus", -1, 111, 48000, 2)) != NULL &&
+      r_rtc_rtp_parameters_take_codec (ret, codec) == R_RTC_OK &&
+      r_rtc_rtp_parameters_add_encoding_simple (ret, 42, 111) == R_RTC_OK &&
+      (ext = r_rtc_rtp_hdrext_parameters_new ("urn:ext", -1, 3)) != NULL &&
+      r_rtc_rtp_parameters_take_hdrext (ret, ext) == R_RTC_OK)
+    return ret;
+
+  r_rtc_rtp_parameters_unref (ret);
+  return NULL;
+}
+
+/* Every part of it is there, or it says that one isn't. */
+RTEST (rrtcrtpparameters, out_of_memory, RTEST_FAST)
+{
+  RRtcRtpParameters * params;
+  RRtcRtpCodecParameters * codec, * codecdup;
+  RRtcRtpHdrExtParameters * ext, * extdup;
+  RRtcError ret;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_test_oom_arm (n++);
+    params = r_test_rtc_parameters_new ();
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (params == NULL, ==, failed > 0);
+  } while (failed > 0);
+
+  r_assert_cmpptr ((codec = r_rtc_rtp_parameters_get_codec (params, 0)), !=, NULL);
+  codec->fmtp = r_strdup ("useinbandfec=1");
+  r_ptr_array_add (&codec->rtcpfb, r_strdup ("nack"), r_free);
+  r_ptr_array_add (&codec->rtcpfb, r_strdup ("transport-cc"), r_free);
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    codecdup = r_rtc_rtp_codec_parameters_dup (codec);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (codecdup == NULL, ==, failed > 0);
+  } while (failed > 0);
+  r_assert_cmpstr (codecdup->name, ==, "opus");
+  r_assert_cmpstr (codecdup->fmtp, ==, "useinbandfec=1");
+  r_assert_cmpuint (r_ptr_array_size (&codecdup->rtcpfb), ==, 2);
+  r_rtc_rtp_codec_parameters_clear (codecdup);
+  r_free (codecdup);
+
+  r_assert_cmpptr ((ext = r_rtc_rtp_parameters_get_hdrext (params, 0)), !=, NULL);
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    extdup = r_rtc_rtp_hdrext_parameters_dup (ext);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (extdup == NULL, ==, failed > 0);
+  } while (failed > 0);
+  r_assert_cmpstr (extdup->uri, ==, "urn:ext");
+  r_rtc_rtp_hdrext_parameters_clear (extdup);
+  r_free (extdup);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    ret = r_rtc_rtp_parameters_set_rtcp (params, "another", -1, 43, R_RTC_RTCP_NONE);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ret, ==, failed > 0 ? R_RTC_OOM : R_RTC_OK);
+    r_assert_cmpstr (r_rtc_rtp_parameters_rtcp_cname (params), ==, failed > 0 ? "cname" : "another");
+    r_assert_cmpuint (r_rtc_rtp_parameters_rtcp_ssrc (params), ==, failed > 0 ? 42 : 43);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_rtc_rtp_parameters_unref (params);
+}
+RTEST_END;
