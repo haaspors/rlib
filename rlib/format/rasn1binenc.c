@@ -297,14 +297,15 @@ r_asn1_bin_encoder_add_raw (RAsn1BinEncoder * enc, ruint8 id,
   ruint8 * ptr;
 
   if (R_UNLIKELY (enc == NULL)) return R_ASN1_ENCODER_INVALID_ARG;
-  if (R_UNLIKELY (data == NULL)) return R_ASN1_ENCODER_INVALID_ARG;
+  if (R_UNLIKELY (data == NULL && size > 0)) return R_ASN1_ENCODER_INVALID_ARG;
 
   if ((ptr = r_asn1_bin_encoder_map (enc, 2 + sizeof (rsize) + size)) != NULL) {
     rsize off = 1;
 
     ptr[0] = id;
     off += r_asn1_bin_write_definite_len (&ptr[off], size);
-    r_memcpy (&ptr[off], data, size);
+    if (size > 0)
+      r_memcpy (&ptr[off], data, size);
     r_asn1_bin_encoder_unmap (enc, off + size);
     return R_ASN1_ENCODER_OK;
   }

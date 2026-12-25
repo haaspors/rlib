@@ -184,8 +184,9 @@ R_API RCryptoCert * r_crypto_x509_cert_new_take (rpointer data, rsize size) R_AT
 /**
  * @brief Parse a DER-encoded X.509 certificate from an @c RBuffer.
  *
- * Shares the buffer's storage; the certificate keeps a reference on
- * @p buf for as long as it lives.
+ * Shares the buffer's storage; the certificate keeps a reference to it
+ * for as long as it lives, and the bytes mustn't change in that time.
+ * What comes after the certificate in @p buf is left out.
  */
 R_API RCryptoCert * r_crypto_x509_cert_new_from_buffer (RBuffer * buf) R_ATTR_MALLOC;
 

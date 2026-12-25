@@ -372,7 +372,8 @@ R_API RAsn1EncoderStatus r_asn1_bin_encoder_end_constructed (RAsn1BinEncoder * e
 
 /** @name Primitive value encoders
  *  @{ */
-/** @brief Append a primitive TLV with arbitrary identifier @p id and raw payload @p data. */
+/** @brief Append a primitive TLV with arbitrary identifier @p id and raw payload @p data, which can
+ *  be @c NULL if @p size is 0. */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_raw (RAsn1BinEncoder * enc, ruint8 id, rconstpointer data, rsize size);
 /** @brief Append a @c NULL value. */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_null (RAsn1BinEncoder * enc);

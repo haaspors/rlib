@@ -444,6 +444,8 @@ static rboolean
 r_crypto_x509_certificate_policies (RCryptoX509Cert * cert,
     RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean critical)
 {
+  RSList * reversed, * cur;
+
   (void) critical;
 
   if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
@@ -475,6 +477,12 @@ r_crypto_x509_certificate_policies (RCryptoX509Cert * cert,
     }
   } while (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK);
   r_asn1_bin_decoder_out (dec, tlv);
+
+  for (reversed = cert->policies, cert->policies = NULL; (cur = reversed) != NULL; ) {
+    reversed = cur->next;
+    cur->next = cert->policies;
+    cert->policies = cur;
+  }
 
   return TRUE;
 }
@@ -726,12 +734,13 @@ r_crypto_x509_cert_read_unique_id (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rui
 }
 
 static rboolean
-r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec)
+r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * size)
 {
   RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
 
   if (R_UNLIKELY (r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_OK))
     return FALSE;
+  *size = RPOINTER_TO_SIZE (tlv.value - tlv.start) + tlv.len;
 
   /* X.509 Certificate */
   if (r_asn1_bin_decoder_into (dec, &tlv) == R_ASN1_DECODER_OK) {
@@ -998,15 +1007,16 @@ r_crypto_x509_write_ext_basic_constraints (const RCryptoX509Cert * cert,
   const ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
   rboolean ret = FALSE;
 
-  if (cert->pathLen == 0 && cert->ca == FALSE)
+  if (!cert->haspathLen && !cert->ca)
     return TRUE;
 
   if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
     if (r_asn1_bin_encoder_add_oid_rawsz (enc, R_ID_CE_OID_BASIC_CONSTRAINTS) == R_ASN1_ENCODER_OK) {
       if (r_asn1_bin_encoder_begin_octet_string (enc, 0) == R_ASN1_ENCODER_OK) {
         if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
-          r_asn1_bin_encoder_add_boolean (enc, cert->ca);
-          if (cert->pathLen > 0)
+          if (cert->ca)
+            r_asn1_bin_encoder_add_boolean (enc, TRUE);
+          if (cert->haspathLen)
             r_asn1_bin_encoder_add_integer_i32 (enc, cert->pathLen);
 
           ret = TRUE;
@@ -1090,7 +1100,8 @@ r_crypto_x509_write_ext_ext_key_usage (const RCryptoX509Cert * cert,
         if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
           ret = TRUE;
           if (cert->extKeyUsage & R_X509_EXT_KEY_USAGE_ANY)
-            r_asn1_bin_encoder_add_oid_rawsz (enc, R_ID_CE_OID_EXT_KEY_USAGE"\x00");
+            r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_OBJECT_IDENTIFIER,
+                R_STR_WITH_SIZE_ARGS (R_ID_CE_OID_EXT_KEY_USAGE"\x00"));
           if (cert->extKeyUsage & R_X509_EXT_KEY_USAGE_SERVER_AUTH)
             r_asn1_bin_encoder_add_oid_rawsz (enc, R_ID_KP_OID_SERVER_AUTH);
           if (cert->extKeyUsage & R_X509_EXT_KEY_USAGE_CLIENT_AUTH)
@@ -1304,11 +1315,19 @@ r_rsa_signalgo_get_asn1_oid (RMsgDigestType signalgo)
 }
 
 static const rchar *
-r_crypto_cert_get_asn1_oid_signalgo (RCryptoAlgorithm cryptoalgo, RMsgDigestType signalgo)
+r_ecdsa_signalgo_get_asn1_oid (RMsgDigestType signalgo)
 {
-  switch (cryptoalgo) {
-    case R_CRYPTO_ALGO_RSA:
-      return r_rsa_signalgo_get_asn1_oid (signalgo);
+  switch (signalgo) {
+    case R_MSG_DIGEST_TYPE_SHA1:
+      return R_ECDSA_OID_SHA1;
+    case R_MSG_DIGEST_TYPE_SHA224:
+      return R_ECDSA_OID_SHA224;
+    case R_MSG_DIGEST_TYPE_SHA256:
+      return R_ECDSA_OID_SHA256;
+    case R_MSG_DIGEST_TYPE_SHA384:
+      return R_ECDSA_OID_SHA384;
+    case R_MSG_DIGEST_TYPE_SHA512:
+      return R_ECDSA_OID_SHA512;
     default:
       break;
   }
@@ -1316,20 +1335,33 @@ r_crypto_cert_get_asn1_oid_signalgo (RCryptoAlgorithm cryptoalgo, RMsgDigestType
   return NULL;
 }
 
+/* The algorithm goes by the key of the issuer, which may be of another type than the one in the
+ * certificate. */
 static rboolean
 r_crypto_x509_cert_write_signalgo (const RCryptoCert * cert, RAsn1BinEncoder * enc)
 {
   const ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
+  const rchar * oid = NULL;
   rboolean ret;
 
   if (cert->signpss)
     return r_rsa_pss_params_write (enc, &cert->pss);
 
-  if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) != R_ASN1_ENCODER_OK)
+  if (cert->signkey == R_CRYPTO_ALGO_RSA)
+    oid = r_rsa_signalgo_get_asn1_oid (cert->signalgo);
+  else if (cert->signkey == R_CRYPTO_ALGO_ECDSA)
+    oid = r_ecdsa_signalgo_get_asn1_oid (cert->signalgo);
+  else if (cert->signkey == R_CRYPTO_ALGO_DSA)
+    oid = R_X9CM_OID_DSA_WITH_SHA1;
+  else if (cert->signkey == R_CRYPTO_ALGO_ED25519)
+    oid = R_RFC8410_OID_ED25519;
+  else if (cert->signkey == R_CRYPTO_ALGO_ED448)
+    oid = R_RFC8410_OID_ED448;
+
+  if (oid == NULL || r_asn1_bin_encoder_begin_constructed (enc, id, 0) != R_ASN1_ENCODER_OK)
     return FALSE;
-  ret = r_asn1_bin_encoder_add_oid_rawsz (enc, r_crypto_cert_get_asn1_oid_signalgo (
-        r_crypto_key_get_algo (cert->pk), cert->signalgo)) == R_ASN1_ENCODER_OK &&
-      r_asn1_bin_encoder_add_null (enc) == R_ASN1_ENCODER_OK;
+  ret = r_asn1_bin_encoder_add_oid_rawsz (enc, oid) == R_ASN1_ENCODER_OK &&
+      (cert->signkey != R_CRYPTO_ALGO_RSA || r_asn1_bin_encoder_add_null (enc) == R_ASN1_ENCODER_OK);
   r_asn1_bin_encoder_end_constructed (enc);
   return ret;
 }
@@ -1534,11 +1566,15 @@ r_crypto_x509_cert_new_from_buffer (RBuffer * buf)
 
     if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
       if ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, info.data, info.size)) != NULL) {
+        rsize size = 0;
+
         ret->cert.type = R_CRYPTO_CERT_X509;
         ret->cert.strtype = "X.509";
-        ret->cert.certdata = r_buffer_ref (buf);
 
-        if (!r_crypto_x509_cert_init (ret, dec)) {
+        /* What comes after it in buf is no part of the certificate. */
+        if (!r_crypto_x509_cert_init (ret, dec, &size) ||
+            (ret->cert.certdata = size == info.size ? r_buffer_ref (buf) :
+             r_buffer_view (buf, 0, (rssize)size)) == NULL) {
           r_crypto_cert_unref (ret);
           ret = NULL;
         }
