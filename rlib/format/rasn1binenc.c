@@ -736,20 +736,16 @@ r_asn1_bin_encoder_add_utc_time (RAsn1BinEncoder * enc, ruint64 time)
   ruint8 y, m, d, hh, mm, ss;
 
   if (R_UNLIKELY (enc == NULL)) return R_ASN1_ENCODER_INVALID_ARG;
-  if (R_UNLIKELY (!r_time_parse_unix_time (time, &yy, &m, &d, &hh, &mm, &ss)))
+  /* From 2050 it is read as another century (RFC 5280 section 4.1.2.5.1) */
+  if (time >= RUINT64_CONSTANT (2524608000) ||
+      !r_time_parse_unix_time (time, &yy, &m, &d, &hh, &mm, &ss))
     return R_ASN1_ENCODER_INVALID_ARG;
-
   y = yy % 100;
 
   if ((ptr = r_asn1_bin_encoder_map (enc, 2 + 13 + 1)) != NULL) {
     ptr[0] = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_PRIMITIVE, R_ASN1_ID_UTC_TIME);
-    if (ss == 0) {
-      ptr[1] = r_sprintf ((rchar *)&ptr[2], "%02hhu%02hhu%02hhu%02hhu%02hhuZ",
-          y, m, d, hh, mm);
-    } else {
-      ptr[1] = r_sprintf ((rchar *)&ptr[2], "%02hhu%02hhu%02hhu%02hhu%02hhu%02hhuZ",
-          y, m, d, hh, mm, ss);
-    }
+    ptr[1] = r_sprintf ((rchar *)&ptr[2], "%02hhu%02hhu%02hhu%02hhu%02hhu%02hhuZ",
+        y, m, d, hh, mm, ss);
 
     r_asn1_bin_encoder_unmap (enc, 2 + ptr[1]);
     return R_ASN1_ENCODER_OK;
