@@ -145,9 +145,7 @@ r_asn1_der_decoder_into (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   if (R_UNLIKELY (dec == NULL || tlv == NULL || tlv->value == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
 
-  if ((size = tlv->len) == 0)
-    size = (rsize)(dec->data + dec->size - tlv->value);
-
+  size = tlv->len;
   if (*tlv->start & R_ASN1_ID_CONSTRUCTED) {
     ptr = tlv->value;
   } else if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OCTET_STRING)) {
@@ -164,6 +162,8 @@ r_asn1_der_decoder_into (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     return R_ASN1_DECODER_NOT_CONSTRUCTED;
   }
 
+  if (size == 0)
+    return R_ASN1_DECODER_EOC;
   if ((ret = r_asn1_der_tlv_init (&inner, ptr, size)) != R_ASN1_DECODER_OK)
     return ret;
 

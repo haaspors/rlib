@@ -910,3 +910,85 @@ RTEST (rasn1der, parse_bit_string_without_bits, RTEST_FAST)
   r_asn1_bin_decoder_unref (dec);
 }
 RTEST_END;
+
+static const RAsn1EncodingRules r_test_asn1_rules[] = { R_ASN1_DER, R_ASN1_BER };
+
+/* What comes after an empty element isn't in it. */
+RTEST_LOOP (rasn1der, into_empty_element, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_rules))
+{
+  static const struct {
+    ruint8 data[8];
+    rsize size;
+  } cases[] = {
+    { { 0x30, 0x00, 0x02, 0x01, 0x2a }, 5 },              /* SEQUENCE */
+    { { 0x04, 0x00, 0x02, 0x01, 0x2a }, 5 },              /* OCTET STRING */
+    { { 0x03, 0x01, 0x00, 0x02, 0x01, 0x2a }, 6 },        /* BIT STRING */
+  };
+  ruint i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RAsn1BinDecoder * dec;
+    RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+    rint32 v = 0;
+
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (r_test_asn1_rules[__i],
+            cases[i].data, cases[i].size)), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_EOC);
+    r_assert_cmpptr (tlv.start, ==, cases[i].data);
+    r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_INVALID_ARG);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_tlv_parse_integer_i32 (&tlv, &v), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (v, ==, 42);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_EOS);
+    r_asn1_bin_decoder_unref (dec);
+  }
+}
+RTEST_END;
+
+RTEST_LOOP (rasn1der, x500_distinguished_name_empty, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_rules))
+{
+  static const struct {
+    ruint8 data[24];
+    rsize size;
+    const rchar * name;
+  } cases[] = {
+    /* RFC 5280 allows an empty subject */
+    { { 0x30, 0x02, 0x30, 0x00 }, 4, "" },
+    { { 0x30, 0x05, 0x30, 0x00, 0x02, 0x01, 0x2a }, 7, "" },
+    /* An empty RelativeDistinguishedName, alone and after CN=a */
+    { { 0x30, 0x04, 0x30, 0x02, 0x31, 0x00 }, 6, NULL },
+    { { 0x30, 0x10, 0x30, 0x0e,
+        0x31, 0x0a, 0x30, 0x08, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x01, 0x61,
+        0x31, 0x00 }, 18, NULL },
+    /* An empty AttributeTypeAndValue */
+    { { 0x30, 0x06, 0x30, 0x04, 0x31, 0x02, 0x30, 0x00 }, 8, NULL },
+  };
+  ruint i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RAsn1BinDecoder * dec;
+    RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+    RAsn1DecoderStatus ret;
+    rchar * dn = NULL;
+
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (r_test_asn1_rules[__i],
+            cases[i].data, cases[i].size)), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    ret = r_asn1_bin_tlv_parse_distinguished_name (dec, &tlv, &dn);
+    if (cases[i].name != NULL) {
+      r_assert (R_ASN1_DECODER_STATUS_SUCCESS (ret));
+      r_assert_cmpstr (dn, ==, cases[i].name);
+      if (cases[i].size > 4) {
+        r_assert_cmpint (ret, ==, R_ASN1_DECODER_OK);
+        r_assert (R_ASN1_BIN_TLV_ID_IS_TAG (&tlv, R_ASN1_ID_INTEGER));
+      }
+      r_free (dn);
+    } else {
+      r_assert (!R_ASN1_DECODER_STATUS_SUCCESS (ret));
+    }
+    r_asn1_bin_decoder_unref (dec);
+  }
+}
+RTEST_END;

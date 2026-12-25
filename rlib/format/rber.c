@@ -171,6 +171,8 @@ r_asn1_ber_decoder_into (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     return R_ASN1_DECODER_NOT_CONSTRUCTED;
   }
 
+  if (size == 0 && !R_ASN1_BER_TLV_IS_INDEFINITE (tlv))
+    return R_ASN1_DECODER_EOC;
   if ((ret = r_asn1_ber_tlv_init (&inner, ptr, size)) != R_ASN1_DECODER_OK)
     return ret;
 

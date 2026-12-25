@@ -285,6 +285,10 @@ R_API RAsn1DecoderStatus r_asn1_bin_decoder_next (RAsn1BinDecoder * dec, RAsn1Bi
 /**
  * @brief Descend into the constructed TLV at @p tlv; subsequent
  * @ref r_asn1_bin_decoder_next calls walk its children.
+ *
+ * @return @c R_ASN1_DECODER_EOC if it is empty. The decoder then stays where it is, so
+ *         there is nothing to ascend from. An empty one of indefinite length (BER) isn't:
+ *         @p tlv is at its end-of-contents then.
  */
 R_API RAsn1DecoderStatus r_asn1_bin_decoder_into (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv);
 /** @brief Ascend back to the enclosing constructed TLV. */
