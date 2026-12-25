@@ -53,6 +53,14 @@
 typedef struct RHttpServerHandlerCtx RHttpServerHandlerCtx;
 typedef struct RHttpVhost RHttpVhost;
 
+typedef struct {
+  RRef ref;
+  RHttpServer * server;
+  RHttpServerStop func;
+  rpointer data;
+  RDestroyNotify notify;
+} RHttpServerStopCtx;
+
 struct RHttpServer {
   RRef ref;
 
@@ -61,6 +69,7 @@ struct RHttpServer {
 
   RPtrArray * clients;
   RPtrArray * listen;
+  RHttpServerStopCtx * stop;  /* for the next stop, so that it doesn't take memory */
 
   rsize max_body_size;      /* 0: no limit */
   RClockTimeDiff idle_timeout;
@@ -772,17 +781,22 @@ r_http_client_ctx_next (RHttpClientCtx * ctx)
 static void
 r_http_server_free (RHttpServer * server)
 {
-  r_dir_tree_unref (server->dt);
+  if (server->dt != NULL)
+    r_dir_tree_unref (server->dt);
   r_ev_loop_unref (server->loop);
-  r_ptr_array_unref (server->clients);
-  r_ptr_array_unref (server->listen);
-  r_ptr_array_unref (server->tls_listeners);
+  if (server->clients != NULL)
+    r_ptr_array_unref (server->clients);
+  if (server->listen != NULL)
+    r_ptr_array_unref (server->listen);
+  if (server->tls_listeners != NULL)
+    r_ptr_array_unref (server->tls_listeners);
   if (server->prng != NULL)
     r_prng_unref (server->prng);
   if (server->client_trust != NULL)
     r_trust_store_unref (server->client_trust);
   if (server->vhosts != NULL)
     r_ptr_array_unref (server->vhosts);
+  r_free (server->stop);
   r_free (server);
 }
 
@@ -795,27 +809,25 @@ r_http_server_new (REvLoop * loop)
     loop = r_ev_loop_default ();
   if (R_UNLIKELY (loop == NULL)) return NULL;
 
-  if ((ret = r_mem_new (RHttpServer)) != NULL) {
+  if ((ret = r_mem_new0 (RHttpServer)) != NULL) {
     r_ref_init (ret, r_http_server_free);
 
     ret->loop = r_ev_loop_ref (loop);
-    ret->dt = r_dir_tree_new ();
-
-    ret->clients = r_ptr_array_new_sized (1024);
-    ret->listen = r_ptr_array_new ();
-
     ret->max_body_size = R_HTTP_SERVER_MAX_BODY_SIZE;
     ret->idle_timeout = R_HTTP_SERVER_IDLE_TIMEOUT;
     ret->request_timeout = R_HTTP_SERVER_REQUEST_TIMEOUT;
     ret->send_timeout = R_HTTP_SERVER_SEND_TIMEOUT;
-
-    ret->tls_listeners = r_ptr_array_new ();
-    ret->prng = NULL;
-    ret->client_trust = NULL;
     ret->client_cert_mode = R_TLS_CLIENT_CERT_MODE_NONE;
     ret->client_min_rsa_bits = R_TLS_MIN_RSA_BITS_DEFAULT;
-    ret->vhosts = NULL;
-    ret->cur = NULL;
+
+    if (R_UNLIKELY ((ret->dt = r_dir_tree_new ()) == NULL ||
+          (ret->clients = r_ptr_array_new_sized (1024)) == NULL ||
+          (ret->listen = r_ptr_array_new ()) == NULL ||
+          (ret->tls_listeners = r_ptr_array_new ()) == NULL ||
+          (ret->stop = r_mem_new (RHttpServerStopCtx)) == NULL)) {
+      r_http_server_unref (ret);
+      return NULL;
+    }
 
     R_LOG_INFO ("New HTTP server %p", ret);
   }
@@ -1588,24 +1600,24 @@ r_http_server_get_local_address (RHttpServer * server)
   return r_ev_tcp_get_local_address (r_ptr_array_get (server->listen, 0));
 }
 
-typedef struct {
-  RRef ref;
-  RHttpServer * server;
-  RHttpServerStop func;
-  rpointer data;
-  RDestroyNotify notify;
-} RHttpServerStopCtx;
-
 static void
 r_http_server_stop_ctx_free (RHttpServerStopCtx * ctx)
 {
-  if (ctx->func != NULL)
-    ctx->func (ctx->data, ctx->server);
-  if (ctx->notify != NULL)
-    ctx->notify (ctx->data);
+  RHttpServer * server = ctx->server;
+  RHttpServerStop func = ctx->func;
+  RDestroyNotify notify = ctx->notify;
+  rpointer data = ctx->data;
 
-  r_http_server_unref (ctx->server);
-  r_free (ctx);
+  if (server->stop == NULL)
+    server->stop = ctx;
+  else
+    r_free (ctx);
+
+  if (func != NULL)
+    func (data, server);
+  if (notify != NULL)
+    notify (data);
+  r_http_server_unref (server);
 }
 
 static void
@@ -1646,21 +1658,23 @@ r_http_server_stop (RHttpServer * server, RHttpServerStop func,
   RHttpServerStopCtx * ctx;
   rsize ret;
 
-  if ((ctx = r_mem_new (RHttpServerStopCtx)) != NULL) {
-    r_ref_init (ctx, r_http_server_stop_ctx_free);
-    ctx->server = r_http_server_ref (server);
-    ctx->func = func;
-    ctx->data = data;
-    ctx->notify = notify;
-
-    r_ptr_array_remove_all_full (server->listen,
-        r_http_server_tcp_close, ctx);
-    ret = r_ptr_array_remove_all_full (server->clients,
-        r_http_server_close_client_ctx, ctx);
-    r_ref_unref (ctx);
-  } else {
-    ret = 0;
+  if ((ctx = server->stop) != NULL) {
+    server->stop = NULL;
+  } else if ((ctx = r_mem_new (RHttpServerStopCtx)) == NULL) {
+    if (notify != NULL)
+      notify (data);
+    return 0;
   }
+
+  r_ref_init (ctx, r_http_server_stop_ctx_free);
+  ctx->server = r_http_server_ref (server);
+  ctx->func = func;
+  ctx->data = data;
+  ctx->notify = notify;
+
+  r_ptr_array_remove_all_full (server->listen, r_http_server_tcp_close, ctx);
+  ret = r_ptr_array_remove_all_full (server->clients, r_http_server_close_client_ctx, ctx);
+  r_ref_unref (ctx);
 
   R_LOG_INFO ("%p: Close %"RSIZE_FMT" client connections", server, ret);
   return ret;
