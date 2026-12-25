@@ -2819,6 +2819,8 @@ typedef struct {
   ruint16 certextsize;
   const ruint8 * certtail;    /* and after that */
   rsize certtailsize;
+  ruint8 sidlen;              /* octets of zero for the session id of its hello */
+  ruint8 comp;                /* and the compression that it chooses */
 } RTestTls13Peer;
 
 static void
@@ -2961,12 +2963,13 @@ static void
 r_test_tls13_peer_send_hello (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
     RTestTls13Peer * peer, const ruint8 * random, const ruint8 * ext, rsize extsize)
 {
+  static const ruint8 sid[32] = { 0, };
   ruint8 body[512];
   rsize size;
 
   r_assert_cmpint (r_tls_write_hs_server_hello (body, sizeof (body), &size,
         r_tls_version_is_dtls (peer->version) ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_TLS_1_2,
-        random, NULL, 0, R_TLS_CS_AES_128_GCM_SHA256, R_TLS_COMPRESSION_NULL), ==, R_TLS_ERROR_OK);
+        random, sid, peer->sidlen, R_TLS_CS_AES_128_GCM_SHA256, (RTLSCompressionMethod) peer->comp), ==, R_TLS_ERROR_OK);
   r_assert_cmpuint (size + 8 + extsize, <=, sizeof (body));
   r_store_be16 (body + size, (ruint16) (6 + extsize));
   r_store_be16 (body + size + 2, R_TLS_EXT_TYPE_SUPPORTED_VERSIONS);
@@ -11275,6 +11278,167 @@ RTEST_LOOP_F (rtlsclient, tls12_client_bad_answer_extension, RTEST_FAST, 0, R_N_
   size = r_test_tls_server_hello_add_ext (rec, size, r_test_tls12_bad_exts[__i].ext, r_test_tls12_bad_exts[__i].size);
   r_assert_cmpptr ((sh = r_buffer_new_dup (rec, size)), !=, NULL);
   r_test_tls_client_refuses (fixture, sh, r_test_tls12_bad_exts[__i].alert);
+}
+RTEST_END;
+
+typedef enum {
+  R_TEST_TLS_SESSION_ID,
+  R_TEST_TLS_COOKIE,
+  R_TEST_TLS_CIPHER_SUITES,
+  R_TEST_TLS_COMPRESSION,
+  R_TEST_TLS_EXTENSIONS,
+} RTestTlsHelloField;
+
+/* Put data at the end of a field of a ClientHello. */
+static RBuffer *
+r_test_tls_client_hello_append (RBuffer * ch, RTLSVersion version, RTestTlsHelloField field,
+    const ruint8 * data, rsize size)
+{
+  rsize hs = R_TEST_TLS_HS (version), pos = R_TEST_TLS_HS_BODY (version) + 2 + R_TLS_HELLO_RANDOM_BYTES;
+  ruint8 rec[2048];
+  rsize recsize = r_buffer_extract (ch, 0, rec, -1), len = 0, width;
+  RTestTlsHelloField f;
+
+  r_buffer_unref (ch);
+  r_assert_cmpuint (recsize + size, <=, sizeof (rec));
+  for (f = R_TEST_TLS_SESSION_ID; ; f++) {
+    if (f == R_TEST_TLS_COOKIE && !r_tls_version_is_dtls (version))
+      continue;
+    width = f == R_TEST_TLS_CIPHER_SUITES || f == R_TEST_TLS_EXTENSIONS ? 2 : 1;
+    len = width == 2 ? r_load_be16 (rec + pos) : rec[pos];
+    if (f == field)
+      break;
+    pos += width + len;
+  }
+  if (width == 2)
+    r_store_be16 (rec + pos, (ruint16) (len + size));
+  else
+    rec[pos] = (ruint8) (len + size);
+  pos += width + len;
+  r_memmove (rec + pos + size, rec + pos, recsize - pos);
+  r_memcpy (rec + pos, data, size);
+
+  r_store_be16 (rec + hs - 2, (ruint16) (r_load_be16 (rec + hs - 2) + size));
+  r_store_be16 (rec + hs + 2, (ruint16) (r_load_be16 (rec + hs + 2) + size));
+  if (r_tls_version_is_dtls (version))
+    r_store_be16 (rec + hs + 10, (ruint16) (r_load_be16 (rec + hs + 10) + size));
+  r_assert_cmpptr ((ch = r_buffer_new_dup (rec, recsize + size)), !=, NULL);
+  return ch;
+}
+
+/* Start both ends, and return the ClientHello. */
+static RBuffer *
+r_test_tls_client_hello (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion version)
+{
+  RBuffer * ch;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  return ch;
+}
+
+static void
+r_test_tls_server_refuses (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RBuffer * buf,
+    RTLSAlertType alert)
+{
+  r_tls_server_incoming_data (fixture->server, buf);
+  r_buffer_unref (buf);
+  r_assert (fixture->srv_error);
+  r_assert_cmpint (fixture->srv_alert, ==, alert);
+  r_assert (!fixture->srv_hs_done);
+}
+
+static const struct { RTLSVersion version; RTestTlsHelloField field; } r_test_tls13_bad_fields[] = {
+  { R_TLS_VERSION_TLS_1_3, R_TEST_TLS_COMPRESSION },
+  { R_TLS_VERSION_DTLS_1_3, R_TEST_TLS_COMPRESSION },
+  { R_TLS_VERSION_DTLS_1_3, R_TEST_TLS_COOKIE },
+};
+
+/* A ClientHello for 1.3 has no compression but none (RFC 8446 4.1.2), and no cookie other
+ * than that in an extension (RFC 9147 5.3). */
+RTEST_LOOP_F (rtlsclient, tls13_client_hello_bad_field, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_bad_fields))
+{
+  static const ruint8 more[] = { 0x01 };
+  RTLSVersion version = r_test_tls13_bad_fields[__i].version;
+  RBuffer * ch = r_test_tls_client_hello (fixture, version);
+
+  ch = r_test_tls_client_hello_append (ch, version, r_test_tls13_bad_fields[__i].field, more, sizeof (more));
+  r_test_tls_server_refuses (fixture, ch, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+}
+RTEST_END;
+
+/* A TLS 1.3 server echoes the session id for a middlebox, but a DTLS one does not
+ * (RFC 9147 5). */
+RTEST_LOOP_F (rtlsclient, tls13_server_session_id, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions))
+{
+  static const ruint8 sid[32] = { 0x51, 0xd0 };
+  RTLSVersion version = r_test_tls13_versions[__i];
+  RBuffer * buf = r_test_tls_client_hello (fixture, version);
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSHelloMsg hello;
+
+  buf = r_test_tls_client_hello_append (buf, version, R_TEST_TLS_SESSION_ID, sid, sizeof (sid));
+  r_tls_server_incoming_data (fixture->server, buf);
+  r_buffer_unref (buf);
+  r_assert (!fixture->srv_error);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
+  if (r_tls_version_is_dtls (version))
+    r_assert_cmpuint (hello.sidlen, ==, 0);
+  else
+    r_assert_cmpmemsize (hello.sid, hello.sidlen, ==, sid, sizeof (sid));
+  r_tls_parser_clear (&parser);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+static const struct { ruint8 sidlen, comp; } r_test_tls13_bad_server_fields[] = {
+  { 32, 0 },
+  { 0, 1 },
+};
+
+/* A 1.3 server echoes the session id of the ClientHello, which has none, and doesn't choose
+ * a compression (RFC 8446 4.1.3). That goes for a HelloRetryRequest too. */
+RTEST_LOOP_F (rtlsclient, tls13_server_hello_bad_field, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_on_off) * R_N_ELEMENTS (r_test_tls13_bad_server_fields))
+{
+  static const ruint8 random[R_TLS_HELLO_RANDOM_BYTES] = { 0x17 };
+  static const ruint8 cookie[] = { 0x00, 0x2c, 0x00, 0x03, 0x00, 0x01, 0xaa };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean retry = R_TEST_PICK (&left, r_test_on_off);
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, version);
+
+  peer.sidlen = r_test_tls13_bad_server_fields[left].sidlen;
+  peer.comp = r_test_tls13_bad_server_fields[left].comp;
+  if (retry)
+    r_test_tls13_peer_send_hrr (fixture, &peer, ch, cookie, sizeof (cookie));
+  else
+    r_test_tls13_peer_send_hello (fixture, &peer, random, NULL, 0);
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* Nor does a 1.2 server, as no compression is all that is offered. */
+RTEST_LOOP_F (rtlsclient, tls12_server_hello_compression, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+{
+  RTLSVersion version = r_test_tls12_versions[__i];
+  RBuffer * sh = r_test_tls_first_server_record (fixture, version);
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint8 * p;
+
+  r_assert (r_buffer_map (sh, &info, R_MEM_MAP_WRITE));
+  p = info.data + R_TEST_TLS_HS_BODY (version) + 2 + R_TLS_HELLO_RANDOM_BYTES;
+  p += 1 + p[0] + 2;
+  r_assert_cmpuint (*p, ==, R_TLS_COMPRESSION_NULL);
+  *p = 1;
+  r_assert (r_buffer_unmap (sh, &info));
+  r_test_tls_client_refuses (fixture, sh, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
 }
 RTEST_END;
 

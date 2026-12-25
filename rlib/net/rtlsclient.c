@@ -1248,6 +1248,15 @@ r_tls_client_check_exts (const RTLSClient * client, const RTLSHelloMsg * msg,
   return R_TLS_ERROR_OK;
 }
 
+/* Our legacy_session_id is empty and the only compression is none, so that is what a 1.3
+ * server has to answer (RFC 8446 4.1.3). */
+static RTLSError
+r_tls_client_check_fields13 (const RTLSHelloMsg * hello)
+{
+  return hello->sidlen == 0 && hello->compression[0] == R_TLS_COMPRESSION_NULL ?
+      R_TLS_ERROR_OK : R_TLS_ERROR_ILLEGAL_PARAMETER;
+}
+
 /* Each certificate in the message can have an answer. */
 static RTLSError
 r_tls_client_check_certificate13_exts (const RTLSClient * client, const RTLSParser * parser)
@@ -2053,7 +2062,8 @@ r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hell
     if (!have_sv || selver != want)
       return R_TLS_ERROR_NOT_NEEDED;
   }
-  if ((r = r_tls_client_check_exts (client, hello, r_tls_client_server_hello13_exts,
+  if ((r = r_tls_client_check_fields13 (hello)) != R_TLS_ERROR_OK ||
+      (r = r_tls_client_check_exts (client, hello, r_tls_client_server_hello13_exts,
           R_N_ELEMENTS (r_tls_client_server_hello13_exts))) != R_TLS_ERROR_OK)
     return r;
 
@@ -2203,7 +2213,8 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
         (r_tls_version_is_dtls (client->version) ? R_TLS_VERSION_DTLS_1_3
                                                  : R_TLS_VERSION_TLS_1_3))
     return R_TLS_ERROR_VERSION;
-  if ((r = r_tls_client_check_exts (client, hello, r_tls_client_hrr_exts,
+  if ((r = r_tls_client_check_fields13 (hello)) != R_TLS_ERROR_OK ||
+      (r = r_tls_client_check_exts (client, hello, r_tls_client_hrr_exts,
           R_N_ELEMENTS (r_tls_client_hrr_exts))) != R_TLS_ERROR_OK)
     return r;
   /* Without either, the second ClientHello would be the same (RFC 8446 4.1.4). */
@@ -2680,6 +2691,8 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
     return R_TLS_ERROR_VERSION;
   if (hello.cslen != sizeof (ruint16))
     return R_TLS_ERROR_CORRUPT_RECORD;
+  if (hello.compression[0] != R_TLS_COMPRESSION_NULL)
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
   if ((r = r_tls_client_check_exts (client, &hello, NULL, 0)) != R_TLS_ERROR_OK)
     return r;
 

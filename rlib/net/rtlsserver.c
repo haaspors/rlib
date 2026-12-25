@@ -1943,7 +1943,8 @@ r_tls_server_choose_cipher_suite13 (RTLSServer * server)
   return R_TLS_CS_NONE;
 }
 
-/* What a ClientHello for 1.3 has to have (RFC 8446, 9.2). */
+/* What a ClientHello for 1.3 has to have (RFC 8446, 9.2), and to have nothing else in
+ * (RFC 8446 4.1.2, RFC 9147 5.3). */
 static RTLSError
 r_tls_server_check_hello13 (const RTLSServer * server)
 {
@@ -1951,6 +1952,9 @@ r_tls_server_check_hello13 (const RTLSServer * server)
   rboolean groups = r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SUPPORTED_GROUPS, &ext);
   rboolean complete;
 
+  if (server->hello.complen != 1 || server->hello.compression[0] != R_TLS_COMPRESSION_NULL ||
+      server->hello.cookielen > 0)
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
   if (r_tls_server_find_ext (server, R_TLS_EXT_TYPE_KEY_SHARE, &ext) != groups)
     return R_TLS_ERROR_MISSING_EXTENSION;
   if (r_tls_server_find_ext (server, R_TLS_EXT_TYPE_PRE_SHARED_KEY, &ext))
@@ -2047,8 +2051,8 @@ r_tls_server_nego_hello13 (RTLSServer * server)
           sa.data + sizeof (ruint16), r_tls_hello_ext_sign_scheme_count (&sa)) :
       R_TLS_SIGN_SCHEME_NONE;
 
-  /* Echo the client's legacy_session_id in the ServerHello. */
-  server->session_id_len =
+  /* Echo the client's legacy_session_id in the ServerHello, but not in DTLS (RFC 9147 5). */
+  server->session_id_len = r_tls_version_is_dtls (server->version) ? 0 :
       MIN (server->hello.sidlen, (ruint8) sizeof (server->session_id));
   if (server->session_id_len > 0)
     r_memcpy (server->session_id, server->hello.sid, server->session_id_len);
