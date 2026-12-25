@@ -104,7 +104,7 @@ static RTss                         g__r_test_last_pos_tss = R_TSS_INIT (NULL);
 R_ATTR_UNUSED static const int g__r_test_sigs[] = {
   SIGABRT, SIGFPE, SIGSEGV, SIGILL
 };
-#elif defined (R_OS_UNIX)
+#elif defined (R_OS_UNIX) && defined (RLIB_HAVE_SIGNALS)
 static const int g__r_test_sigs[] = {
   SIGQUIT, SIGILL, SIGTRAP, SIGABRT,
 #ifdef SIGSTKFLT
@@ -787,7 +787,7 @@ _r_test_nofork_timeout_handler (int sig)
   }
 }
 
-#if defined (R_OS_WIN32)
+#if defined (R_OS_WIN32) && defined (RLIB_HAVE_SIGNALS)
 #define R_TEST_WIN32_STACK_FRAMES 32
 #define R_TEST_WIN32_SYM_MAX_NAME 256
 
@@ -937,8 +937,7 @@ _r_test_win32_exception_filter (PEXCEPTION_POINTERS ep)
   _r_test_win32_abort_current (R_TEST_RUN_STATE_ERROR);
   return EXCEPTION_CONTINUE_SEARCH;
 }
-#elif defined (R_OS_UNIX)
-#ifdef RLIB_HAVE_SIGNALS
+#elif defined (R_OS_UNIX) && defined (RLIB_HAVE_SIGNALS)
 #ifdef HAVE_SIGACTION
 static void
 _r_test_nofork_signalhandler (int sig, siginfo_t * si, rpointer uctx)
@@ -1018,7 +1017,6 @@ _r_test_nofork_signalhandler (int sig, siginfo_t * si, rpointer uctx)
     longjmp (g__r_test_nofork_ctx->jb, val);
   }
 }
-#endif
 #endif
 #endif
 

@@ -38,7 +38,7 @@
 
 #include <errno.h>
 
-#if defined (R_OS_UNIX)
+#if defined (RLIB_HAVE_FILES) && defined (R_OS_UNIX)
 static int
 r_file_permission_get_open_mode (const RFilePermission * perm)
 {
