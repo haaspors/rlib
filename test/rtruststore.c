@@ -501,6 +501,205 @@ RTEST (rtruststore, min_rsa_bits, RTEST_FAST)
 }
 RTEST_END;
 
+#define R_TEST_TRUST_SEQUENCE R_ASN1_UNIVERSAL_ID (R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE)
+
+/* The one P-256 key of all certificates that are made for a test, for them to differ in what they
+ * say alone. */
+static const rchar made_key_pem[] =
+  "-----BEGIN PRIVATE KEY-----\n"
+  "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgnLXrgDk3Mr+wQWyf\n"
+  "pqvmnNpa/n4buvxFRevq3nBmFzyhRANCAAT55jHKTQWM94eaVRvy+wKOFDrsP9bI\n"
+  "KThT98jTABYUgV9GVRvj9JOGk+gzRe+5WebtlS+2d+fYQPjsU7ZqKp6B\n"
+  "-----END PRIVATE KEY-----\n";
+/* What is in its SubjectPublicKeyInfo */
+static const rchar made_key_spki[] =
+  "301306072a8648ce3d020106082a8648ce3d03010703420004f9e631ca4d058cf7879a551bf2fb028e143aec3fd6"
+  "c8293853f7c8d3001614815f46551be3f4938693e83345efb959e6ed952fb677e7d840f8ec53b66a2a9e81";
+
+/* What there is to say about a certificate of a chain that is made for a test. */
+typedef struct {
+  const rchar * subject;
+  const rchar * ext;            /* the content of one more Extension, in hex */
+} RTestTrustCert;
+
+static void
+r_test_trust_add_algorithm (RAsn1BinEncoder * enc)
+{
+  r_asn1_bin_encoder_begin_constructed (enc, R_TEST_TRUST_SEQUENCE, 0);
+  r_asn1_bin_encoder_add_oid_rawsz (enc, R_ECDSA_OID_SHA256);
+  r_asn1_bin_encoder_end_constructed (enc);
+}
+
+/* An element with what is there in hex. */
+static void
+r_test_trust_add_hex (RAsn1BinEncoder * enc, ruint8 id, const rchar * hex)
+{
+  ruint8 * data;
+  rsize size;
+
+  r_assert_cmpptr ((data = r_str_hex_mem (hex, &size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_add_raw (enc, id, data, size), ==, R_ASN1_ENCODER_OK);
+  r_free (data);
+}
+
+/* What is in the TBSCertificate. */
+static ruint8 *
+r_test_trust_dup_tbs (const RTestTrustCert * spec, const rchar * issuer, rboolean ca, rsize * size)
+{
+  RAsn1BinEncoder * enc;
+  ruint8 * ret;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  /* v3 */
+  r_test_trust_add_hex (enc, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 0, "020102");
+  r_asn1_bin_encoder_add_integer_i32 (enc, 1);
+  r_test_trust_add_algorithm (enc);
+  r_assert_cmpint (r_asn1_bin_encoder_add_distinguished_name (enc, issuer), ==, R_ASN1_ENCODER_OK);
+  r_asn1_bin_encoder_begin_constructed (enc, R_TEST_TRUST_SEQUENCE, 0);
+  r_asn1_bin_encoder_add_utc_time (enc, r_time_create_unix_time (2015, 1, 1, 0, 0, 0));
+  r_asn1_bin_encoder_add_utc_time (enc, r_time_create_unix_time (2045, 1, 1, 0, 0, 0));
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_assert_cmpint (r_asn1_bin_encoder_add_distinguished_name (enc, spec->subject), ==, R_ASN1_ENCODER_OK);
+  r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, made_key_spki);
+
+  r_asn1_bin_encoder_begin_constructed (enc, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 3, 0);
+  r_asn1_bin_encoder_begin_constructed (enc, R_TEST_TRUST_SEQUENCE, 0);
+  /* basicConstraints, critical, cA TRUE */
+  if (ca)
+    r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, "0603551d13" "0101ff" "040530030101ff");
+  if (spec->ext != NULL)
+    r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, spec->ext);
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_asn1_bin_encoder_end_constructed (enc);
+
+  r_assert_cmpptr ((ret = r_asn1_bin_encoder_get_data (enc, size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  return ret;
+}
+
+static RCryptoCert *
+r_test_trust_cert_new (const RTestTrustCert * spec, const rchar * issuer, rboolean ca)
+{
+  RAsn1BinEncoder * enc;
+  RCryptoCert * cert;
+  RCryptoKey * priv;
+  RPrng * prng;
+  RMsgDigest * md;
+  ruint8 hash[32], sig[128], * tbs, * der;
+  rsize size, tbssize, sigsize = sizeof (sig);
+
+  r_assert_cmpptr ((tbs = r_test_trust_dup_tbs (spec, issuer, ca, &tbssize)), !=, NULL);
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_asn1_bin_encoder_add_raw (enc, R_TEST_TRUST_SEQUENCE, tbs, tbssize);
+  r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  r_assert_cmpptr ((md = r_msg_digest_new_sha256 ()), !=, NULL);
+  r_assert (r_msg_digest_update (md, der, size));
+  r_assert (r_msg_digest_get_data (md, hash, sizeof (hash), NULL));
+  r_msg_digest_free (md);
+  r_free (der);
+
+  r_assert_cmpptr ((priv = r_pem_parse_key_from_data (made_key_pem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((prng = r_rand_prng_new ()), !=, NULL);
+  r_assert_cmpint (r_crypto_key_sign (priv, prng, R_MSG_DIGEST_TYPE_SHA256,
+        hash, sizeof (hash), sig, &sigsize), ==, R_CRYPTO_OK);
+  r_prng_unref (prng);
+  r_crypto_key_unref (priv);
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_asn1_bin_encoder_begin_constructed (enc, R_TEST_TRUST_SEQUENCE, 0);
+  r_asn1_bin_encoder_add_raw (enc, R_TEST_TRUST_SEQUENCE, tbs, tbssize);
+  r_test_trust_add_algorithm (enc);
+  r_asn1_bin_encoder_add_bit_string_raw (enc, sig, sigsize);
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  r_free (tbs);
+
+  r_assert_cmpptr ((cert = r_crypto_x509_cert_new_take (der, size)), !=, NULL);
+  return cert;
+}
+
+/* Verify the certificates at @spec, each of which is issued by the next one. The last one is
+ * issued by itself, and is the anchor. */
+static RTrustResult
+r_test_trust_verify_made (const RTestTrustCert * spec, ruint count)
+{
+  RCryptoCert * chain[4];
+  RTrustStore * store = r_test_store_with (NULL);
+  RTrustResult ret;
+  ruint i;
+
+  r_assert_cmpuint (count, <=, R_N_ELEMENTS (chain));
+  for (i = 0; i < count; i++)
+    chain[i] = r_test_trust_cert_new (&spec[i], spec[MIN (i + 1, count - 1)].subject, i > 0);
+
+  r_assert (r_trust_store_add_cert (store, chain[count - 1]));
+  ret = r_trust_store_verify (store, chain, MAX (count - 1, 1), RTEST_NOW, R_X509_EXT_KEY_USAGE_NONE);
+
+  for (i = 0; i < count; i++)
+    r_crypto_cert_unref (chain[i]);
+  r_trust_store_unref (store);
+  return ret;
+}
+
+/* One more extension in a certificate, and what is said to it whichever certificate it is in. */
+static const struct { const rchar * ext; RTrustResult res; } r_test_trust_extensions[] = {
+  { NULL, R_TRUST_OK },
+  /* one that is unknown, and that critical */
+  { "06022a03" "04020500", R_TRUST_OK },
+  { "06022a03" "0101ff" "04020500", R_TRUST_UNPROCESSED },
+  /* cRLDistributionPoints {}, critical */
+  { "0603551d1f" "0101ff" "04023000", R_TRUST_UNPROCESSED },
+  /* extKeyUsage { 1.2.3 }, critical */
+  { "0603551d25" "0101ff" "0406300406022a03", R_TRUST_OK },
+  /* certificatePolicies { 1.2.3 }, critical */
+  { "0603551d20" "0101ff" "04083006300406022a03", R_TRUST_OK },
+  /* policyMappings { 1.2.3, 1.2.4 }, critical */
+  { "0603551d21" "0101ff" "040c300a300806022a0306022a04", R_TRUST_OK },
+  /* inhibitAnyPolicy 0, critical */
+  { "0603551d36" "0101ff" "0403020100", R_TRUST_OK },
+  /* certificatePolicies: a CPS pointer, a user notice, and another qualifier, critical */
+  { "0603551d20" "0101ff" "04193017301506022a03300f300d06082b06010505070201160161", R_TRUST_OK },
+  { "0603551d20" "0101ff" "04183016301406022a03300e300c06082b060105050702023000", R_TRUST_OK },
+  { "0603551d20" "0101ff" "0421301f301d06022a033017300d06082b06010505070201160161300606022a030500", R_TRUST_UNPROCESSED },
+  { "0603551d20" "0101ff" "0421301f301d06022a033017300606022a030500300d06082b06010505070201160161", R_TRUST_UNPROCESSED },
+  /* certificatePolicies: the same, not critical */
+  { "0603551d20" "04123010300e06022a033008300606022a030500", R_TRUST_OK },
+  /* certificatePolicies: qualifiers that aren't, critical */
+  { "0603551d20" "0101ff" "040a3008300606022a033000", R_TRUST_UNPROCESSED },
+  { "0603551d20" "0101ff" "040a3008300606022a030500", R_TRUST_UNPROCESSED },
+  { "0603551d20" "0101ff" "040c300a300806022a0330020500", R_TRUST_UNPROCESSED },
+  { "0603551d20" "0101ff" "041b3019301706022a033011300d06082b060105050702011601610500", R_TRUST_UNPROCESSED },
+  /* policyMappings from and to anyPolicy */
+  { "0603551d21" "040e300c300a0604551d200006022a03", R_TRUST_UNPROCESSED },
+  { "0603551d21" "040e300c300a06022a030604551d2000", R_TRUST_UNPROCESSED },
+  /* inhibitAnyPolicy 2^32 */
+  { "0603551d36" "0101ff" "040702050100000000", R_TRUST_OK },
+  /* policyConstraints: inhibitPolicyMapping 0, critical */
+  { "0603551d24" "0101ff" "04053003810100", R_TRUST_OK },
+  /* policyConstraints: requireExplicitPolicy 0, critical and not */
+  { "0603551d24" "0101ff" "04053003800100", R_TRUST_UNPROCESSED },
+  { "0603551d24" "04053003800100", R_TRUST_OK },
+};
+
+RTEST_LOOP (rtruststore, critical_extensions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_trust_extensions))
+{
+  const RTrustResult res = r_test_trust_extensions[__i].res;
+  RTestTrustCert spec[] = { { "CN=leaf", NULL }, { "CN=ca", NULL }, { "CN=root", NULL } };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (spec); i++) {
+    spec[i].ext = r_test_trust_extensions[__i].ext;
+    r_assert_cmpint (r_test_trust_verify_made (spec, R_N_ELEMENTS (spec)), ==, res);
+    /* As the leaf and the anchor at once */
+    r_assert_cmpint (r_test_trust_verify_made (&spec[i], 1), ==, res);
+    spec[i].ext = NULL;
+  }
+}
+RTEST_END;
+
 RTEST (rtruststore, reject_leaf_without_eku, RTEST_FAST)
 {
   RTrustStore * store = r_test_store_with (rtest_root_pem);

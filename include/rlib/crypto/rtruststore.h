@@ -52,10 +52,13 @@
  *   (intermediates must be CAs within their @c pathLenConstraint), @c keyUsage
  *   (CAs need @c keyCertSign), the length of the issuers' RSA keys
  *   (@ref r_trust_store_set_min_rsa_bits) and an optional leaf
- *   @c extendedKeyUsage. The matched anchor is trusted by inclusion (only its
- *   validity, pathLen and key length bound the path). One good path is enough:
- *   if a CA has certificates of several issuers, all that are in the chain are
- *   tried.
+ *   @c extendedKeyUsage. A certificate with a critical extension that isn't
+ *   processed is refused (RFC 5280, section 4.2), and that includes a
+ *   @c PolicyConstraints that asks for explicit policies; one that isn't critical
+ *   has no effect. The matched anchor is trusted by inclusion (only its validity,
+ *   critical extensions, pathLen and key length bound the path). One good path is
+ *   enough: if a CA has certificates of several issuers, all that are in the chain
+ *   are tried.
  * - @ref r_trust_store_new_pinned_spki — certificate pinning: trusted only when
  *   the leaf's SubjectPublicKeyInfo matches a registered SHA-256 pin.
  *
@@ -79,6 +82,7 @@ typedef enum {
   R_TRUST_INVALID,      /**< Bad arguments or an unusable certificate. */
   R_TRUST_WEAK_KEY,     /**< An issuer's RSA key is too short, see @ref r_trust_store_set_min_rsa_bits. */
   R_TRUST_WEAK_SIGNATURE, /**< A signature in the path is made with MD5 or SHA-1. */
+  R_TRUST_UNPROCESSED,  /**< A certificate in the path has a critical extension, or a part of one, that isn't processed. */
 } RTrustResult;
 
 /** @brief Opaque, refcounted trust store. */

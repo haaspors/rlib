@@ -114,7 +114,7 @@ r_trust_has_weak_signature (const RCryptoCert * cert)
 }
 
 /* Checks a certificate that sits above the leaf as a CA in the path: validity,
- * CA flag, keyUsage and its pathLenConstraint against the CAs already below it. */
+ * critical extensions, CA flag, keyUsage and its pathLenConstraint against the CAs already below it. */
 static RTrustResult
 r_trust_check_ca (const RCryptoCert * ca, ruint64 now, ruint ncabelow)
 {
@@ -123,6 +123,8 @@ r_trust_check_ca (const RCryptoCert * ca, ruint64 now, ruint ncabelow)
 
   if (!r_trust_cert_time_valid (ca, now))
     return R_TRUST_EXPIRED;
+  if (r_crypto_x509_cert_has_unprocessed (ca))
+    return R_TRUST_UNPROCESSED;
   if (!r_crypto_x509_cert_is_ca (ca))
     return R_TRUST_NOT_CA;
   /* A CA that declares a keyUsage must allow certificate signing. */
@@ -161,10 +163,12 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
   if (count > R_TRUST_MAX_CHAIN)
     count = R_TRUST_MAX_CHAIN;
 
-  /* Leaf checks: validity and -- when a purpose is required -- a matching
+  /* Leaf checks: validity, critical extensions and -- when a purpose is required -- a matching
    * extendedKeyUsage (an absent EKU is rejected when a purpose is demanded). */
   if (!r_trust_cert_time_valid (chain[0], now))
     return R_TRUST_EXPIRED;
+  if (r_crypto_x509_cert_has_unprocessed (chain[0]))
+    return R_TRUST_UNPROCESSED;
   if (required_eku != R_X509_EXT_KEY_USAGE_NONE) {
     RX509ExtKeyUsage eku = r_crypto_x509_cert_ext_key_usage (chain[0]);
     if (!(eku & (required_eku | R_X509_EXT_KEY_USAGE_ANY)))
@@ -189,8 +193,8 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
       if (!r_trust_issued_by (cur, a))
         continue;
       /* The anchor is trusted by inclusion, so a missing CA flag / keyUsage
-       * on it is not fatal -- only the length of its key, its validity and
-       * pathLen bound the path, and how it signed. */
+       * on it is not fatal -- only the length of its key, its validity,
+       * critical extensions and pathLen bound the path, and how it signed. */
       /* One that is cur itself issues nothing else in the path. */
       if (r_crypto_cert_is_same (cur, a))
         res = r_trust_check_ca (a, now, reached[i].ncabelow);
