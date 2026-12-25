@@ -758,3 +758,21 @@ RTEST (rstun, message_integrity_only, RTEST_FAST)
   r_assert (!r_stun_msg_check_integrity_short_cred (buf, &tlv, "foo", 3));
 }
 RTEST_END;
+
+RTEST (rstun, build_without_room, RTEST_FAST)
+{
+  static const ruint8 txid[R_STUN_TRANSACTION_ID_SIZE] = { 0 };
+  RStunMsgCtx ctx;
+  ruint8 buf[R_STUN_HEADER_SIZE + 8];
+  rsize i;
+
+  for (i = 0; i < R_STUN_HEADER_SIZE; i++)
+    r_assert (!r_stun_msg_begin (&ctx, buf, i, R_STUN_CLASS_REQUEST, R_STUN_METHOD_BINDING, txid));
+  for (i = R_STUN_HEADER_SIZE; i <= sizeof (buf); i++) {
+    r_assert (r_stun_msg_begin (&ctx, buf, i, R_STUN_CLASS_REQUEST, R_STUN_METHOD_BINDING, txid));
+    r_assert_cmpuint (r_stun_msg_end (&ctx, FALSE), ==, R_STUN_HEADER_SIZE);
+    r_assert (r_stun_msg_begin (&ctx, buf, i, R_STUN_CLASS_REQUEST, R_STUN_METHOD_BINDING, txid));
+    r_assert_cmpuint (r_stun_msg_end (&ctx, TRUE), ==, i < sizeof (buf) ? 0 : sizeof (buf));
+  }
+}
+RTEST_END;
