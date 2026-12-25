@@ -21,6 +21,17 @@ RTEST (rcryptopem, invalid, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rcryptopem, end_shares_dashes_with_begin, RTEST_FAST)
+{
+  static const rchar pem[] = "-----BEGIN CERTIFICATE-----END CERTIFICATE-----\n";
+  RPemParser * parser;
+
+  r_assert_cmpptr ((parser = r_pem_parser_new (R_STR_WITH_SIZE_ARGS (pem))), !=, NULL);
+  r_assert_cmpptr (r_pem_parser_next_block (parser), ==, NULL);
+  r_pem_parser_unref (parser);
+}
+RTEST_END;
+
 static const rchar pem_rsa_pubkey[] =
   "-----BEGIN PUBLIC KEY-----\n"
   "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCqGKukO1De7zhZj6+H0qtjTkVxwTCpvKe4eCZ0\n"
