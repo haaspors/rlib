@@ -75,7 +75,8 @@ typedef struct {
  * @brief Stack-allocate an @ref RBitset of @p BITS bits via @c alloca.
  *
  * Use only inside a function; the storage is freed when the
- * function returns.
+ * function returns. @p BITS is evaluated several times, and must
+ * give the same each time.
  */
 #define r_bitset_init_stack(BS, BITS)                                         \
     (((BS) = r_alloca0 (sizeof (RBitset) + sizeof (rbsword) * (1 + (BITS - 1) / (sizeof (rbsword) * 8)))) != NULL && \
@@ -83,7 +84,8 @@ typedef struct {
     ((BS)->words = (1 + (BITS - 1) / (sizeof (rbsword) * 8))) > 0)
 /**
  * @brief Heap-allocate an @ref RBitset of @p BITS bits; caller frees
- * with @c r_free.
+ * with @c r_free. @p BITS is evaluated several times, and must give the
+ * same each time.
  */
 #define r_bitset_init_heap(BS, BITS)                                          \
     (((BS) = r_malloc0 (sizeof (RBitset) + sizeof (rbsword) * (1 + (BITS - 1) / (sizeof (rbsword) * 8)))) != NULL && \

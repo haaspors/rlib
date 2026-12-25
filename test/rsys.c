@@ -1,5 +1,7 @@
 #include <rlib/ros.h>
 
+#include "oomhook.h"
+
 RTEST (rsys, cpu, RTEST_FAST | RTEST_SYSTEM)
 {
   r_assert_cmpuint (r_sys_cpu_packages (), >, 0);
@@ -7,6 +9,21 @@ RTEST (rsys, cpu, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpuint (r_sys_cpu_logical_count (), >, 0);
   r_assert_cmpuint (r_sys_cpu_allowed_count (), >, 0);
   r_assert_cmpuint (r_sys_cpu_max_count (), >=, r_sys_cpu_logical_count ());
+}
+RTEST_END;
+
+/* The sets of CPUs have room for that many, so it is the same whether there is memory or not. */
+RTEST (rsys, cpu_max_count_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  ruint max;
+
+  r_test_oom_install ();
+  r_test_oom_arm (0);
+  max = r_sys_cpu_max_count ();
+  r_test_oom_disarm ();
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (max, >=, r_sys_cpu_logical_count ());
+  r_assert_cmpuint (max, ==, r_sys_cpu_max_count ());
 }
 RTEST_END;
 
