@@ -63,8 +63,9 @@ r_rtc_session_new_full (const rchar * id, rssize size, RPrng * prng)
     r_ref_init (ret, r_rtc_session_free);
 
     ret->prng = r_prng_ref (prng);
-    if (id == NULL || size == 0 || (ret->id = r_strdup_size (id, size)) == NULL) {
-      ret->id = r_malloc (64 + 1);
+    if (id != NULL && size != 0) {
+      ret->id = r_strdup_size (id, size);
+    } else if ((ret->id = r_malloc (64 + 1)) != NULL) {
       if (!r_prng_fill_base64 (prng, ret->id, 64)) {
         r_rtc_session_unref (ret);
         return NULL;
@@ -75,6 +76,11 @@ r_rtc_session_new_full (const rchar * id, rssize size, RPrng * prng)
     ret->transceivers = r_ptr_array_new_sized (16);
     ret->crypto = r_ptr_array_new_sized (16);
     ret->ice = r_ptr_array_new_sized (16);
+    if (R_UNLIKELY (ret->id == NULL || ret->transceivers == NULL ||
+          ret->crypto == NULL || ret->ice == NULL)) {
+      r_rtc_session_unref (ret);
+      return NULL;
+    }
   }
 
   return ret;
@@ -101,38 +107,59 @@ r_rtc_session_create_ice_transport (RRtcSession * s,
   if (R_UNLIKELY (psize == 0)) return NULL;
 
   if ((ice = r_rtc_ice_transport_new (s->prng, ufrag, usize, pwd, psize)) != NULL) {
-    r_ptr_array_add (s->ice, ice, r_rtc_ice_transport_unref);
-    r_rtc_ice_transport_ref (ice);
+    if (R_UNLIKELY (r_rtc_array_take (s->ice, r_rtc_ice_transport_ref (ice),
+            r_rtc_ice_transport_unref) != R_RTC_OK)) {
+      r_rtc_ice_transport_unref (ice);
+      ice = NULL;
+    }
   }
 
   return ice;
+}
+
+/* @idx was added before there was a transport, as one that there is no room for
+ * would close the ICE transport on its way out. */
+static RRtcCryptoTransport *
+r_rtc_session_keep_crypto_transport (RRtcSession * s, rsize idx, RRtcCryptoTransport * crypto)
+{
+  if (crypto != NULL)
+    r_ptr_array_update_idx (s->crypto, idx, r_rtc_crypto_transport_ref (crypto),
+        r_rtc_crypto_transport_unref);
+  else
+    r_ptr_array_remove_idx (s->crypto, idx);
+
+  return crypto;
+}
+
+static rboolean
+r_rtc_session_keep_rtp_transceiver (RRtcSession * s, RRtcRtpTransceiver * t)
+{
+  return r_rtc_array_take (s->transceivers, r_rtc_rtp_transceiver_ref (t),
+      r_rtc_rtp_transceiver_unref) == R_RTC_OK;
 }
 
 RRtcCryptoTransport *
 r_rtc_session_create_dtls_transport (RRtcSession * s, RRtcIceTransport * ice,
     RRtcCryptoRole role, RCryptoCert * cert, RCryptoKey * privkey)
 {
-  RRtcCryptoTransport * crypto;
+  rsize idx;
 
-  if ((crypto = r_rtc_crypto_transport_new_dtls (ice, s->prng, role, cert, privkey)) != NULL) {
-    r_ptr_array_add (s->crypto, crypto, r_rtc_crypto_transport_unref);
-    r_rtc_crypto_transport_ref (crypto);
-  }
+  if (R_UNLIKELY ((idx = r_ptr_array_add (s->crypto, NULL, NULL)) == R_PTR_ARRAY_INVALID_IDX))
+    return NULL;
 
-  return crypto;
+  return r_rtc_session_keep_crypto_transport (s, idx,
+      r_rtc_crypto_transport_new_dtls (ice, s->prng, role, cert, privkey));
 }
 
 RRtcCryptoTransport *
 r_rtc_session_create_raw_transport (RRtcSession * s, RRtcIceTransport * ice)
 {
-  RRtcCryptoTransport * crypto;
+  rsize idx;
 
-  if ((crypto = r_rtc_crypto_transport_new_raw (ice)) != NULL) {
-    r_ptr_array_add (s->crypto, r_rtc_crypto_transport_ref (crypto),
-        r_rtc_crypto_transport_unref);
-  }
+  if (R_UNLIKELY ((idx = r_ptr_array_add (s->crypto, NULL, NULL)) == R_PTR_ARRAY_INVALID_IDX))
+    return NULL;
 
-  return crypto;
+  return r_rtc_session_keep_crypto_transport (s, idx, r_rtc_crypto_transport_new_raw (ice));
 }
 
 static RRtcRtpTransceiver *
@@ -144,9 +171,10 @@ r_rtc_session_get_rtp_transceiver (RRtcSession * s,
   if ((t = r_rtc_session_lookup_rtp_transceiver (s, mid, size)) != NULL)
     return t;
 
-  if ((t = r_rtc_rtp_transceiver_new (s->prng)) != NULL) {
-    r_ptr_array_add (s->transceivers, r_rtc_rtp_transceiver_ref (t),
-        r_rtc_rtp_transceiver_unref);
+  if ((t = r_rtc_rtp_transceiver_new (s->prng)) != NULL &&
+      R_UNLIKELY (!r_rtc_session_keep_rtp_transceiver (s, t))) {
+    r_rtc_rtp_transceiver_unref (t);
+    t = NULL;
   }
 
   return t;
@@ -246,11 +274,9 @@ r_rtc_session_create_rtp_transceiver (RRtcSession * s,
 
   if ((t = r_rtc_session_lookup_rtp_transceiver (s, mid, size)) == NULL) {
     if ((t = r_rtc_rtp_transceiver_new (s->prng)) != NULL) {
-      if ((t->recv = r_rtc_rtp_receiver_new (s->prng, mid, size, rcbs, data, notify, rtp, rtcp)) != NULL &&
-          (t->send = r_rtc_rtp_sender_new (s->prng, mid, size, scbs, data, notify, rtp, rtcp)) != NULL) {
-        r_ptr_array_add (s->transceivers, r_rtc_rtp_transceiver_ref (t),
-            r_rtc_rtp_transceiver_unref);
-      } else {
+      if ((t->recv = r_rtc_rtp_receiver_new (s->prng, mid, size, rcbs, data, notify, rtp, rtcp)) == NULL ||
+          (t->send = r_rtc_rtp_sender_new (s->prng, mid, size, scbs, data, notify, rtp, rtcp)) == NULL ||
+          !r_rtc_session_keep_rtp_transceiver (s, t)) {
         r_rtc_rtp_transceiver_unref (t);
         t = NULL;
       }

@@ -48,14 +48,15 @@ r_rtc_crypto_transport_ice_close (rpointer data, rpointer ctx)
   r_rtc_rtp_listener_notify_close (crypto->listener, crypto);
 }
 
-void
+rboolean
 r_rtc_crypto_transport_init (rpointer rtc, RRtcIceTransport * ice,
     RRtcStart start, RRtcBufferCb recv, RRtcBufferSend send)
 {
   RRtcCryptoTransport * crypto = rtc;
 
   R_LOG_TRACE ("Init RtcCryptoTransport %p", crypto);
-  crypto->listener = r_rtc_rtp_listener_new ();
+  if (R_UNLIKELY ((crypto->listener = r_rtc_rtp_listener_new ()) == NULL))
+    return FALSE;
   crypto->loop = NULL;
   crypto->ice = r_rtc_ice_transport_ref (ice);
   crypto->send = send;
@@ -64,6 +65,7 @@ r_rtc_crypto_transport_init (rpointer rtc, RRtcIceTransport * ice,
   r_rtc_ice_transport_set_cb (crypto->ice,
       r_rtc_crypto_transport_ice_ready, r_rtc_crypto_transport_ice_close,
       recv, crypto, NULL);
+  return TRUE;
 }
 
 void
@@ -75,7 +77,8 @@ r_rtc_crypto_transport_clear (RRtcCryptoTransport * crypto)
     r_rtc_ice_transport_unref (crypto->ice);
   }
 
-  r_rtc_rtp_listener_unref (crypto->listener);
+  if (crypto->listener != NULL)
+    r_rtc_rtp_listener_unref (crypto->listener);
 
   if (crypto->packet_notify != NULL)
     crypto->packet_notify (crypto->packet_data);

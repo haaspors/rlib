@@ -288,6 +288,143 @@ RTEST (rrtc, create_ice_transport, RTEST_FAST)
 }
 RTEST_END;
 
+typedef struct {
+  RRtcSession * session;
+  RRtcIceTransport * ice;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RRtcCryptoTransport * crypto;
+} TestRtcCreateCtx;
+
+static rboolean
+test_rtc_create_ice (TestRtcCreateCtx * ctx)
+{
+  RRtcIceTransport * ice = r_rtc_session_create_ice_transport (ctx->session,
+      R_STR_WITH_SIZE_ARGS ("jane"), R_STR_WITH_SIZE_ARGS ("pwd"));
+  if (ice != NULL)
+    r_rtc_ice_transport_unref (ice);
+  return ice != NULL;
+}
+
+static rboolean
+test_rtc_create_crypto (RRtcCryptoTransport * crypto)
+{
+  if (crypto != NULL)
+    r_rtc_crypto_transport_unref (crypto);
+  return crypto != NULL;
+}
+
+static rboolean
+test_rtc_create_dtls_server (TestRtcCreateCtx * ctx)
+{
+  return test_rtc_create_crypto (r_rtc_session_create_dtls_transport (ctx->session,
+        ctx->ice, R_RTC_CRYPTO_ROLE_SERVER, ctx->cert, ctx->pk));
+}
+
+static rboolean
+test_rtc_create_dtls_client (TestRtcCreateCtx * ctx)
+{
+  return test_rtc_create_crypto (r_rtc_session_create_dtls_transport (ctx->session,
+        ctx->ice, R_RTC_CRYPTO_ROLE_CLIENT, ctx->cert, ctx->pk));
+}
+
+static rboolean
+test_rtc_create_raw (TestRtcCreateCtx * ctx)
+{
+  return test_rtc_create_crypto (r_rtc_session_create_raw_transport (ctx->session, ctx->ice));
+}
+
+static rboolean
+test_rtc_create_transceiver (TestRtcCreateCtx * ctx)
+{
+  static const RRtcRtpReceiverCallbacks rcbs = {
+    test_rtc_recv_ready, test_rtc_recv_close, test_rtc_recv_rtp, test_rtc_recv_rtcp,
+  };
+  static const RRtcRtpSenderCallbacks scbs = {
+    test_rtc_send_ready, test_rtc_send_close, test_rtc_send_rtcp,
+  };
+  RRtcRtpTransceiver * t = r_rtc_session_create_rtp_transceiver (ctx->session,
+      R_STR_WITH_SIZE_ARGS ("audio"), &rcbs, &scbs, NULL, NULL, ctx->crypto, ctx->crypto);
+  if (t != NULL)
+    r_rtc_rtp_transceiver_unref (t);
+  return t != NULL;
+}
+
+static rboolean (* const test_rtc_creates[]) (TestRtcCreateCtx *) = {
+  test_rtc_create_ice, test_rtc_create_dtls_server, test_rtc_create_dtls_client,
+  test_rtc_create_raw, test_rtc_create_transceiver
+};
+
+/* What there is no memory for isn't created, and leaves the session and the ICE transport
+ * as they were, so that it can be created later. */
+RTEST_LOOP (rrtc, create_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (test_rtc_creates))
+{
+  TestRtcCreateCtx ctx;
+  RPrng * prng;
+  ruint n = 0, failed;
+  rboolean created;
+
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((ctx.cert = r_pem_parse_cert_from_data (R_STR_WITH_SIZE_ARGS (pemcert))), !=, NULL);
+  r_assert_cmpptr ((ctx.pk = r_pem_parse_key_from_data (R_STR_WITH_SIZE_ARGS (pempk), NULL, 0)), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_assert_cmpptr ((ctx.session = r_rtc_session_new (prng)), !=, NULL);
+    r_assert_cmpptr ((ctx.ice = r_rtc_session_create_ice_transport (ctx.session,
+            R_STR_WITH_SIZE_ARGS ("joe"), R_STR_WITH_SIZE_ARGS ("pwd"))), !=, NULL);
+    ctx.crypto = NULL;
+    if (test_rtc_creates[__i] == test_rtc_create_transceiver)
+      r_assert_cmpptr ((ctx.crypto = r_rtc_session_create_raw_transport (ctx.session, ctx.ice)), !=, NULL);
+
+    r_test_oom_arm (n++);
+    created = test_rtc_creates[__i] (&ctx);
+    failed = r_test_oom_disarm ();
+    /* The log and the like can do without. */
+    r_assert (created || failed > 0);
+    if (!created) {
+      r_assert_cmpint (r_rtc_ice_transport_get_state (ctx.ice), !=, R_RTC_ICE_STATE_CLOSED);
+      r_assert (test_rtc_creates[__i] (&ctx));
+    }
+
+    if (ctx.crypto != NULL)
+      r_rtc_crypto_transport_unref (ctx.crypto);
+    r_rtc_ice_transport_unref (ctx.ice);
+    r_rtc_session_unref (ctx.session);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 3);
+
+  r_crypto_key_unref (ctx.pk);
+  r_crypto_cert_unref (ctx.cert);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+RTEST (rrtc_session, new_out_of_memory, RTEST_FAST)
+{
+  RRtcSession * session;
+  RPrng * prng;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_test_oom_arm (n++);
+    session = r_rtc_session_new_full ("test", -1, prng);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (session == NULL, ==, failed > 0);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_assert_cmpstr (r_rtc_session_get_id (session), ==, "test");
+  r_rtc_session_unref (session);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 RTEST (rrtc, create_dtls_transport_server, RTEST_FAST)
 {
   RPrng * prng;

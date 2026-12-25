@@ -327,21 +327,28 @@ r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
     return NULL;
 
   if ((ret = r_mem_new0 (RRtcDtlsTransport)) != NULL) {
-    r_ref_init (ret, r_rtc_dtls_transport_free);
-    r_rtc_crypto_transport_init (ret, ice, r_rtc_dtls_transport_start,
-        r_rtc_dtls_transport_ice_packet, r_rtc_dtls_transport_send);
-    ret->crypto.stop = r_rtc_dtls_transport_stop;
+    rboolean ok;
 
+    r_ref_init (ret, r_rtc_dtls_transport_free);
     ret->srtp = r_srtp_ctx_new ();
     ret->role = role;
     if (role == R_RTC_CRYPTO_ROLE_CLIENT) {
-      ret->dtls.cli = r_tls_client_new (&cli_cbs, ret, NULL);
-      r_tls_client_set_cert (ret->dtls.cli, cert, privkey);
+      ok = (ret->dtls.cli = r_tls_client_new (&cli_cbs, ret, NULL)) != NULL &&
+        r_tls_client_set_cert (ret->dtls.cli, cert, privkey) != R_TLS_ERROR_OOM;
     } else {
-      ret->dtls.srv = r_tls_server_new (&srv_cbs, ret, NULL);
-      r_tls_server_set_cert (ret->dtls.srv, cert, privkey);
+      ok = (ret->dtls.srv = r_tls_server_new (&srv_cbs, ret, NULL)) != NULL &&
+        r_tls_server_set_cert (ret->dtls.srv, cert, privkey) != R_TLS_ERROR_OOM;
     }
     ret->prng = r_prng_ref (prng);
+    ret->crypto.stop = r_rtc_dtls_transport_stop;
+
+    /* Last, as letting go of the ICE transport also closes it. */
+    if (R_UNLIKELY (!ok || ret->srtp == NULL ||
+          !r_rtc_crypto_transport_init (ret, ice, r_rtc_dtls_transport_start,
+            r_rtc_dtls_transport_ice_packet, r_rtc_dtls_transport_send))) {
+      r_rtc_crypto_transport_unref (ret);
+      return NULL;
+    }
   }
 
   return (RRtcCryptoTransport *) ret;
