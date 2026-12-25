@@ -738,9 +738,10 @@ r_tls13_downgrade_random (ruint8 * random, RTLSVersion negotiated)
 {
   if (R_UNLIKELY (random == NULL))
     return;
-  if (negotiated == R_TLS_VERSION_TLS_1_2)
+  if (negotiated == R_TLS_VERSION_TLS_1_2 || negotiated == R_TLS_VERSION_DTLS_1_2)
     r_memcpy (random + R_TLS_HELLO_RANDOM_BYTES - 8, r_tls13_downgrade_tls12, 8);
-  else if (negotiated >= R_TLS_VERSION_TLS_1_0 && negotiated < R_TLS_VERSION_TLS_1_2)
+  else if (negotiated == R_TLS_VERSION_TLS_1_0 || negotiated == R_TLS_VERSION_TLS_1_1 ||
+      negotiated == R_TLS_VERSION_DTLS_1_0)
     r_memcpy (random + R_TLS_HELLO_RANDOM_BYTES - 8, r_tls13_downgrade_tls11, 8);
 }
 
