@@ -194,7 +194,7 @@ r_rtcp_packet_sr_get_sender_info (const RRTCPPacket * packet,
     const ruint8 * ptr = packet->data;
 
     srinfo->ssrc    = RUINT32_TO_BE (*(const ruint32 *)&ptr[0 * sizeof (ruint32)]);
-    srinfo->ntptime = RUINT64_TO_BE (*(const ruint64 *)&ptr[1 * sizeof (ruint32)]);
+    srinfo->ntptime = r_load_be64 (&ptr[1 * sizeof (ruint32)]);
     srinfo->rtptime = RUINT32_TO_BE (*(const ruint32 *)&ptr[3 * sizeof (ruint32)]);
     srinfo->packets = RUINT32_TO_BE (*(const ruint32 *)&ptr[4 * sizeof (ruint32)]);
     srinfo->bytes   = RUINT32_TO_BE (*(const ruint32 *)&ptr[5 * sizeof (ruint32)]);
