@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "oomhook.h"
 
 static const rchar json_test_null[] = "null";
 static const rchar json_test_true[] = "true";
@@ -287,5 +288,42 @@ RTEST (rjson_parser, to_value, RTEST_FAST)
   r_assert_cmpptr ((av = r_json_value_get_array_value (v, 2)), ==, NULL);
   r_json_value_unref (v);
   r_json_parser_unref (parser);
+}
+RTEST_END;
+
+static const ruint r_test_json_oom_max[] = { 1, RUINT_MAX };
+
+/* A document that there isn't memory for is none, rather than one with parts missing. */
+RTEST_LOOP (rjson_parser, parse_and_write_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_json_oom_max))
+{
+  static const rchar doc[] = "{\"a\":[1,\"x\\n\",{\"b\":null}],\"c\":true,\"d\":\"\"}";
+  RJsonValue * v;
+  RBuffer * buf;
+  RJsonResult res;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_json_oom_max[__i];
+  do {
+    r_test_oom_arm (n++);
+    v = r_json_parse (doc, sizeof (doc) - 1, &res);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (v == NULL, ==, failed > 0);
+    r_assert_cmpint (res, ==, failed > 0 ? R_JSON_OOM : R_JSON_OK);
+  } while (failed > 0);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    buf = r_json_value_to_buffer (v, R_JSON_COMPACT, &res);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (buf == NULL, ==, failed > 0);
+    r_assert_cmpint (res, ==, failed > 0 ? R_JSON_OOM : R_JSON_OK);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_assert_cmpbufsstr (buf, 0, -1, ==, doc);
+  r_buffer_unref (buf);
+  r_json_value_unref (v);
 }
 RTEST_END;

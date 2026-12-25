@@ -112,6 +112,7 @@ r_json_str_unescape (rchar * dst, const rchar * src, rssize size, rsize * dstsiz
 static RJsonResult
 r_json_str_escape (RString * dst, const rchar * src, rssize size)
 {
+  rboolean oom = FALSE;
   rssize i;
 
   if (size < 0)
@@ -119,21 +120,21 @@ r_json_str_escape (RString * dst, const rchar * src, rssize size)
 
   for (i = 0; i < size && src[i] != 0; i++) {
     switch (src[i]) {
-      case '\"': r_string_append (dst, "\\\"");   break;
-      case '\\': r_string_append (dst, "\\\\");   break;
-      case '\b': r_string_append (dst, "\\b");    break;
-      case '\f': r_string_append (dst, "\\f");    break;
-      case '\n': r_string_append (dst, "\\n");    break;
-      case '\r': r_string_append (dst, "\\r");    break;
-      case '\t': r_string_append (dst, "\\t");    break;
+      case '\"': oom |= r_string_append (dst, "\\\"") == 0;   break;
+      case '\\': oom |= r_string_append (dst, "\\\\") == 0;   break;
+      case '\b': oom |= r_string_append (dst, "\\b") == 0;    break;
+      case '\f': oom |= r_string_append (dst, "\\f") == 0;    break;
+      case '\n': oom |= r_string_append (dst, "\\n") == 0;    break;
+      case '\r': oom |= r_string_append (dst, "\\r") == 0;    break;
+      case '\t': oom |= r_string_append (dst, "\\t") == 0;    break;
       default:
         if ((ruint8)src[i] < 0x80) {
           /* JSON requires every control char below 0x20 to be escaped;
            * the common ones are handled above, the rest go as \u00xx. */
           if ((ruint8)src[i] < 0x20)
-            r_string_append_printf (dst, "\\u%.4x", (ruint8)src[i]);
+            oom |= r_string_append_printf (dst, "\\u%.4x", (ruint8)src[i]) == 0;
           else
-            r_string_append_c (dst, src[i]);
+            oom |= r_string_append_c (dst, src[i]) == 0;
         } else {
           runichar2 * uc2;
           rssize j;
@@ -150,7 +151,7 @@ r_json_str_escape (RString * dst, const rchar * src, rssize size)
           if (r_utf8_to_utf16 (uc2, usize, &src[i], usize, &usize, &end) == R_UNICODE_OK) {
             rsize k;
             for (k = 0; k < usize; k++)
-              r_string_append_printf (dst, "\\u%.4x", uc2[k]);
+              oom |= r_string_append_printf (dst, "\\u%.4x", uc2[k]) == 0;
             i = (rssize)RPOINTER_TO_SIZE (end - src) - 1;
           } else {
             return R_JSON_FAILED_TO_UNESCAPE_STRING;
@@ -160,7 +161,7 @@ r_json_str_escape (RString * dst, const rchar * src, rssize size)
     }
   }
 
-  return R_JSON_OK;
+  return R_LIKELY (!oom) ? R_JSON_OK : R_JSON_OOM;
 }
 
 RJsonValue *
@@ -217,9 +218,9 @@ typedef struct {
   RString * str;
 
   int indent;
-  RJsonResult res;
+  rboolean oom;
 } RJsonAppendCtx;
-#define R_JSON_APPEND_CTX_INIT(flags)   { flags, NULL, 0, R_JSON_OK };
+#define R_JSON_APPEND_CTX_INIT(flags)   { flags, NULL, 0, FALSE }
 
 typedef void (*RJsonValueAppendFunc) (RJsonAppendCtx * ctx, const RJsonValue * value);
 static void r_json_append_ctx_value (RJsonAppendCtx * ctx, const RJsonValue * value);
@@ -229,16 +230,16 @@ r_json_append_ctx_newline (RJsonAppendCtx * ctx)
 {
   if ((ctx->flags & R_JSON_COMPACT) != R_JSON_COMPACT) {
     if (ctx->indent == 0) {
-      r_string_append_c (ctx->str, '\n');
+      ctx->oom |= r_string_append_c (ctx->str, '\n') == 0;
     } else if ((ctx->flags & R_JSON_USE_TABS) == R_JSON_USE_TABS) {
       int i;
       /* "%*c" pads with spaces, so it can't emit a run of tabs - write
        * one tab per indent level explicitly. */
-      r_string_append_c (ctx->str, '\n');
+      ctx->oom |= r_string_append_c (ctx->str, '\n') == 0;
       for (i = 0; i < ctx->indent; i++)
-        r_string_append_c (ctx->str, '\t');
+        ctx->oom |= r_string_append_c (ctx->str, '\t') == 0;
     } else {
-      r_string_append_printf (ctx->str, "\n%*c", ctx->indent * 2, ' ');
+      ctx->oom |= r_string_append_printf (ctx->str, "\n%*c", ctx->indent * 2, ' ') == 0;
     }
   }
 }
@@ -250,26 +251,26 @@ r_json_append_ctx_object (RJsonAppendCtx * ctx, const RJsonValue * value)
   const RJsonValue * k, * v;
   rsize i;
 
-  r_string_append_c (ctx->str, '{');
+  ctx->oom |= r_string_append_c (ctx->str, '{') == 0;
   ctx->indent++;
 
   for (i = 0; i < o->array.nsize; i++) {
     if (i > 0)
-      r_string_append_c (ctx->str, ',');
+      ctx->oom |= r_string_append_c (ctx->str, ',') == 0;
     r_json_append_ctx_newline (ctx);
 
     v = r_kv_ptr_array_get_const (&o->array, i, (rconstpointer *)&k);
     r_json_append_ctx_value (ctx, k);
-    r_string_append_c (ctx->str, ':');
+    ctx->oom |= r_string_append_c (ctx->str, ':') == 0;
     if ((ctx->flags & R_JSON_COMPACT) != R_JSON_COMPACT)
-      r_string_append_c (ctx->str, ' ');
+      ctx->oom |= r_string_append_c (ctx->str, ' ') == 0;
     r_json_append_ctx_value (ctx, v);
   }
 
   ctx->indent--;
   if (o->array.nsize > 0)
     r_json_append_ctx_newline (ctx);
-  r_string_append_c (ctx->str, '}');
+  ctx->oom |= r_string_append_c (ctx->str, '}') == 0;
 }
 
 static void
@@ -278,12 +279,12 @@ r_json_append_ctx_array (RJsonAppendCtx * ctx, const RJsonValue * value)
   const RJsonArray * a = (const RJsonArray *) value;
   rsize i;
 
-  r_string_append_c (ctx->str, '[');
+  ctx->oom |= r_string_append_c (ctx->str, '[') == 0;
   ctx->indent++;
 
   for (i = 0; i < a->array.nsize; i++) {
     if (i > 0)
-      r_string_append_c (ctx->str, ',');
+      ctx->oom |= r_string_append_c (ctx->str, ',') == 0;
     r_json_append_ctx_newline (ctx);
     r_json_append_ctx_value (ctx, r_ptr_array_get_const (&a->array, i));
   }
@@ -291,7 +292,7 @@ r_json_append_ctx_array (RJsonAppendCtx * ctx, const RJsonValue * value)
   ctx->indent--;
   if (a->array.nsize > 0)
     r_json_append_ctx_newline (ctx);
-  r_string_append_c (ctx->str, ']');
+  ctx->oom |= r_string_append_c (ctx->str, ']') == 0;
 }
 
 static void
@@ -302,9 +303,9 @@ r_json_append_ctx_number (RJsonAppendCtx * ctx, const RJsonValue * value)
 
   if (modf (num->v, &intpart) == 0.0 &&
       num->v >= (rdouble)RINT64_MIN && num->v <= (rdouble)RINT64_MAX)
-    r_string_append_printf (ctx->str, "%"RINT64_FMT, (rint64)num->v);
+    ctx->oom |= r_string_append_printf (ctx->str, "%"RINT64_FMT, (rint64)num->v) == 0;
   else
-    r_string_append_printf (ctx->str, "%f", num->v);
+    ctx->oom |= r_string_append_printf (ctx->str, "%f", num->v) == 0;
 }
 
 static void
@@ -312,30 +313,30 @@ r_json_append_ctx_string (RJsonAppendCtx * ctx, const RJsonValue * value)
 {
   const RJsonString * string = (const RJsonString *)value;
 
-  r_string_append_c (ctx->str, '"');
-  r_json_str_escape (ctx->str, string->v, string->len);
-  r_string_append_c (ctx->str, '"');
+  ctx->oom |= r_string_append_c (ctx->str, '"') == 0;
+  ctx->oom |= r_json_str_escape (ctx->str, string->v, string->len) == R_JSON_OOM;
+  ctx->oom |= r_string_append_c (ctx->str, '"') == 0;
 }
 
 static void
 r_json_append_ctx_true (RJsonAppendCtx * ctx, const RJsonValue * value)
 {
   (void) value;
-  r_string_append (ctx->str, "true");
+  ctx->oom |= r_string_append (ctx->str, "true") == 0;
 }
 
 static void
 r_json_append_ctx_false (RJsonAppendCtx * ctx, const RJsonValue * value)
 {
   (void) value;
-  r_string_append (ctx->str, "false");
+  ctx->oom |= r_string_append (ctx->str, "false") == 0;
 }
 
 static void
 r_json_append_ctx_null (RJsonAppendCtx * ctx, const RJsonValue * value)
 {
   (void) value;
-  r_string_append (ctx->str, "null");
+  ctx->oom |= r_string_append (ctx->str, "null") == 0;
 }
 
 
@@ -359,7 +360,7 @@ static RJsonResult
 r_json_value_append_output (const RJsonValue * value, RJsonAppendCtx * ctx)
 {
   r_json_append_ctx_value (ctx, value);
-  return ctx->res;
+  return R_LIKELY (!ctx->oom) ? R_JSON_OK : R_JSON_OOM;
 }
 
 RBuffer *
@@ -395,7 +396,8 @@ r_json_value_to_buffer (const RJsonValue * value,
         r = R_JSON_MAP_FAILED;
       }
     } else {
-      r_string_free (ctx.str);
+      if (ctx.str != NULL)
+        r_string_free (ctx.str);
       r_buffer_unref (ret);
       ret = NULL;
     }
@@ -625,8 +627,11 @@ r_json_object_add_field (RJsonValue * obj, RJsonValue * key, RJsonValue * value)
   if (R_UNLIKELY (obj->type != R_JSON_TYPE_OBJECT || key->type != R_JSON_TYPE_STRING))
     return R_JSON_WRONG_TYPE;
 
-  r_kv_ptr_array_add (&o->array, r_json_value_ref (key), r_json_value_unref,
-      r_json_value_ref (value), r_json_value_unref);
+  if (R_UNLIKELY (r_kv_ptr_array_add (&o->array, key, r_json_value_unref,
+          value, r_json_value_unref) == R_KV_PTR_ARRAY_INVALID_IDX))
+    return R_JSON_OOM;
+  r_json_value_ref (key);
+  r_json_value_ref (value);
   return R_JSON_OK;
 }
 
@@ -640,7 +645,9 @@ r_json_array_add_value (RJsonValue * array, RJsonValue * value)
   if (R_UNLIKELY (array->type != R_JSON_TYPE_ARRAY))
     return R_JSON_WRONG_TYPE;
 
-  r_ptr_array_add (&a->array, r_json_value_ref (value), r_json_value_unref);
+  if (R_UNLIKELY (r_ptr_array_add (&a->array, value, r_json_value_unref) == R_PTR_ARRAY_INVALID_IDX))
+    return R_JSON_OOM;
+  r_json_value_ref (value);
   return R_JSON_OK;
 }
 
@@ -794,11 +801,14 @@ r_json_value_get_string_quoted (const RJsonValue * value)
     RString * str;
 
     if ((str = r_string_new_sized ((string->len * 2) + 4)) != NULL) {
-      const RJsonString * string = (const RJsonString *)value;
+      rboolean oom = r_string_append_c (str, '"') == 0;
 
-      r_string_append_c (str, '"');
-      r_json_str_escape (str, string->v, string->len);
-      r_string_append_c (str, '"');
+      oom |= r_json_str_escape (str, string->v, string->len) == R_JSON_OOM;
+      oom |= r_string_append_c (str, '"') == 0;
+      if (R_UNLIKELY (oom)) {
+        r_string_free (str);
+        return NULL;
+      }
 
       return r_string_free_keep (str);
     }
