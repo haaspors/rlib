@@ -7735,6 +7735,34 @@ RTEST_LOOP_F (rtlsclient, dtls13_key_update_after_close, RTEST_FAST, 0, R_N_ELEM
 }
 RTEST_END;
 
+/* An epoch has 64 bits, as ACKs show (RFC 9147 4), whereas the message_seq of the KeyUpdates
+ * wraps. */
+HEAVY_RTEST_LOOP_F (rtlsclient, dtls13_key_updates_past_16_bits, RTEST_SLOW | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  rboolean client = !r_test_tls_ends[__i];
+  ruint i;
+
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_loopback_pump (fixture);
+
+  for (i = 0; i <= RUINT16_MAX; i++) {
+    r_assert (client ? r_tls_client_key_update (fixture->client, FALSE) :
+        r_tls_server_key_update (fixture->server, FALSE));
+    r_test_tls_relay (fixture, client);
+    if (i > RUINT16_MAX - 8) {
+      /* Around the wrap the ACK is lost, so that the KeyUpdate comes again. */
+      r_queue_clear (client ? &fixture->srv_out : &fixture->cli_out, r_buffer_unref);
+      r_test_tls_wait (fixture, 70 * R_SECOND);
+      r_test_tls_relay (fixture, client);
+    }
+    r_test_tls_relay (fixture, !client);
+  }
+  r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, client), ==, (3 + i) % 4);
+  r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, !client), ==, 3);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
 /* A close_notify is the last that an end sends, so it doesn't ACK what comes after. */
 RTEST_LOOP_F (rtlsclient, dtls13_no_ack_after_close, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
 {

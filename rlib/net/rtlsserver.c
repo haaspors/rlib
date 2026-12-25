@@ -2753,7 +2753,7 @@ r_tls_server_send_hs13 (RTLSServer * server, RTLSHandshakeType type,
 /* Install a fresh traffic key, releasing any previously installed cipher. */
 static rboolean
 r_tls_server_install_keys13 (RTLSServer * server, RTLS13RecordKeys * rk,
-    const ruint8 * secret, ruint16 epoch)
+    const ruint8 * secret, ruint64 epoch)
 {
   /* Retain the outgoing key so records still in flight under the previous epoch keep
    * decrypting after the epoch advances (RFC 9147 6.1), and ours can be sent again. */
@@ -4269,7 +4269,7 @@ r_tls_server_rotate_write_keys13 (RTLSServer * server)
   if (!r_tls13_traffic_update_full (server->cs13_hash, server->version,
           server->sched13.sap, server->sched13.sap) ||
       !r_tls_server_install_keys13 (server, &server->rk_write, server->sched13.sap,
-        (ruint16) (server->rk_write.epoch + 1)))
+        server->rk_write.epoch + 1))
     return R_TLS_ERROR_ENCRYPTION_FAILED;
   return R_TLS_ERROR_OK;
 }
@@ -4287,7 +4287,7 @@ r_tls_server_send_key_update13 (RTLSServer * server, rboolean request_peer_updat
   rsize hdrlen;
   RTLSError ret;
 
-  if (server->ku_pending || server->rk_write.epoch == RUINT16_MAX || server->self_closed)
+  if (server->ku_pending || server->rk_write.epoch >= R_DTLS13_EPOCH_MAX || server->self_closed)
     return R_TLS_ERROR_NOT_NEEDED;
 
   /* DTLS carries the 12-byte handshake header (message_seq continues past the
@@ -4366,7 +4366,7 @@ r_tls_server_recv_key_update13 (RTLSServer * server, const RTLSParser * parser)
   if (!r_tls13_traffic_update_full (server->cs13_hash, server->version,
           server->sched13.cap, server->sched13.cap) ||
       !r_tls_server_install_keys13 (server, &server->rk_read, server->sched13.cap,
-        (ruint16) (server->rk_read.epoch + 1))) {
+        server->rk_read.epoch + 1)) {
     r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
     return R_TLS_ERROR_ENCRYPTION_FAILED;
   }

@@ -1322,15 +1322,16 @@ r_dtls_reassembler_push (RDtlsReassembler * r, ruint8 type, ruint16 msgseq,
     ruint16 epoch, ruint32 len, ruint32 foff, const ruint8 * frag, ruint32 flen)
 {
   RDtlsReasmSlot * s;
+  ruint16 ahead = (ruint16) (msgseq - r->next);     /* it wraps in a session with many KeyUpdates */
   ruint i;
 
-  if (msgseq < r->next)                       /* already delivered / duplicate */
+  if (ahead > RUINT16_MAX / 2)                /* already delivered / duplicate */
     return R_TLS_ERROR_OK;
   if (R_UNLIKELY (len > R_DTLS_MAX_HANDSHAKE ||
         (ruint64) foff + flen > len))
     return R_TLS_ERROR_CORRUPT_RECORD;
   /* The slots are for the messages that come next, which always have one that way. */
-  if (msgseq - r->next >= R_DTLS_REASM_SLOTS)
+  if (ahead >= R_DTLS_REASM_SLOTS)
     return R_TLS_ERROR_QUEUE_FULL;
 
   if ((s = r_dtls_reasm_find (r, msgseq)) == NULL) {
@@ -1852,7 +1853,7 @@ r_dtls_defer_record (RQueue * q, const RTLSParser * parser)
 }
 
 void
-r_dtls13_take_deferred (RQueue * deferred, ruint16 epoch, RQueue * ready)
+r_dtls13_take_deferred (RQueue * deferred, ruint64 epoch, RQueue * ready)
 {
   RBuffer * rec;
   rsize n;

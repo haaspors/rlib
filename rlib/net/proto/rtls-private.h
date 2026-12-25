@@ -262,7 +262,7 @@ R_API_HIDDEN void r_dtls_defer_record (RQueue * q, const RTLSParser * parser);
 /* Move the records in @deferred whose low epoch bits match @epoch into @ready
  * (the caller re-feeds them); records still for a future epoch stay in
  * @deferred. */
-R_API_HIDDEN void r_dtls13_take_deferred (RQueue * deferred, ruint16 epoch,
+R_API_HIDDEN void r_dtls13_take_deferred (RQueue * deferred, ruint64 epoch,
     RQueue * ready);
 /* Low 2 epoch bits of a buffered unified-header record, or 0xff if @rec is not
  * a unified-header record. */

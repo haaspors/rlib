@@ -593,7 +593,7 @@ r_dtls13_replay_check (RTLS13RecordKeys * keys, ruint64 seq)
 
 rboolean
 r_dtls13_traffic_keys (RMsgDigestType hash, const ruint8 * secret,
-    const RCryptoCipherInfo * info, ruint16 epoch, RTLS13RecordKeys * out)
+    const RCryptoCipherInfo * info, ruint64 epoch, RTLS13RecordKeys * out)
 {
   if (!r_tls13_key_and_iv (hash, R_TLS_VERSION_DTLS_1_3, secret, info, out))
     return FALSE;
