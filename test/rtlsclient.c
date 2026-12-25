@@ -11954,6 +11954,53 @@ RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_again, RTEST_FAST, 0, R_N_EL
 }
 RTEST_END;
 
+/* A server that doesn't acknowledge the answers gets no more of them, and the request that
+ * was left comes again once it does. */
+RTEST_F (rtlsclient, dtls13_post_handshake_auth_unacknowledged, RTEST_FAST)
+{
+  RTestTls13Peer peer;
+  ruint8 body[] = { 1, 0, 0x00, 0x08, 0x00, 0x0d, 0x00, 0x04, 0x00, 0x02, 0x04, 0x03 };
+  ruint16 msgseq;
+  rsize i, count;
+
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_open (fixture, &peer, R_TLS_VERSION_DTLS_1_3, FALSE);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+
+  /* An answer is a Certificate and a Finished, each in a record of its own. */
+  msgseq = peer.msgseq;
+  for (i = 0; i < 50; i++) {
+    count = r_queue_size (&fixture->cli_out);
+    body[1] = (ruint8) i;
+    r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, body, sizeof (body));
+    if (r_queue_size (&fixture->cli_out) == count)
+      break;
+    r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, count + 2);
+    msgseq = peer.msgseq;
+  }
+  r_assert_cmpuint (i, >, 1);
+  r_assert_cmpuint (i, <=, 4);
+  r_assert (!fixture->cli_error);
+
+  /* A KeyUpdate that isn't acknowledged yet has no part in that. */
+  r_assert (r_tls_client_key_update (fixture->client, FALSE));
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  r_test_tls13_peer_send_ack (fixture, &peer, 2, 0, 8);
+  /* It takes all of them to be acknowledged. */
+  r_test_tls13_peer_send_ack (fixture, &peer, 3, 0, 2 * i - 1);
+  peer.msgseq = msgseq;
+  r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, body, sizeof (body));
+  r_assert (r_queue_is_empty (&fixture->cli_out));
+  r_test_tls13_peer_send_ack (fixture, &peer, 3, 2 * i - 1, 1);
+  r_assert (r_queue_is_empty (&fixture->cli_out));
+  peer.msgseq = msgseq;
+  r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, body, sizeof (body));
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 2);
+  r_assert (!fixture->cli_error);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 /* Too short, too long, and with a value that it can't have. */
 static const struct {
   rboolean server;
