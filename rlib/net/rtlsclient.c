@@ -2480,6 +2480,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
           case R_TLS_EXT_TYPE_EARLY_DATA:
             if (ext.len != 0)
               return R_TLS_ERROR_CORRUPT_RECORD;
+            if (!client->resumed13)       /* its keys are from the ticket (RFC 8446 4.2.10) */
+              return R_TLS_ERROR_ILLEGAL_PARAMETER;
             client->early13_accepted = TRUE;
             break;
           case R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION:
