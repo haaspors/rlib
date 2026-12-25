@@ -328,13 +328,15 @@ rboolean
 r_arg_option_group_add_entries (RArgOptionGroup * group,
     const RArgOptionEntry * entries, rsize count)
 {
+  rpointer mem;
   rsize i;
 
   if (R_UNLIKELY (entries == NULL))
     return FALSE;
 
-  if ((group->entries = r_realloc (group->entries, (group->count + count) * sizeof (RArgOptionEntry))) == NULL)
+  if ((mem = r_realloc (group->entries, (group->count + count) * sizeof (RArgOptionEntry))) == NULL)
     return FALSE;
+  group->entries = mem;
 
   for (i = 0; i < count; i++) {
     if (r_arg_option_group_has_option (group, &entries[i]) ||

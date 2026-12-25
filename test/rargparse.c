@@ -177,6 +177,43 @@ RTEST (rargparse, group, RTEST_FAST)
 }
 RTEST_END;
 
+static rpointer
+r_test_arg_parse_no_realloc (rpointer ptr, rsize size)
+{
+  (void) ptr;
+  (void) size;
+  return NULL;
+}
+
+RTEST (rargparse, group_out_of_memory, RTEST_FAST)
+{
+  static const RArgOptionEntry foo[] = {
+    { "foo", 'f', R_ARG_OPTION_TYPE_NONE, R_ARG_OPTION_FLAG_NONE, "Do foo", NULL, NULL },
+  };
+  static const RArgOptionEntry bar[] = {
+    { "bar", 'b', R_ARG_OPTION_TYPE_NONE, R_ARG_OPTION_FLAG_NONE, "Do bar", NULL, NULL },
+  };
+  RMemVTable mem, hook;
+  RArgOptionGroup * group;
+  rboolean added;
+
+  r_mem_get_vtable (&mem);
+  hook = mem;
+  hook.realloc = r_test_arg_parse_no_realloc;
+
+  r_assert_cmpptr ((group = r_arg_option_group_new ("foobar", NULL, NULL, NULL, NULL)), !=, NULL);
+  r_assert (r_arg_option_group_add_entries (group, foo, R_N_ELEMENTS (foo)));
+  r_mem_set_vtable (&hook);
+  added = r_arg_option_group_add_entries (group, bar, R_N_ELEMENTS (bar));
+  r_mem_set_vtable (&mem);
+  r_assert (!added);
+  /* What was there still is. */
+  r_assert (!r_arg_option_group_add_entries (group, foo, R_N_ELEMENTS (foo)));
+  r_assert (r_arg_option_group_add_entries (group, bar, R_N_ELEMENTS (bar)));
+  r_arg_option_group_unref (group);
+}
+RTEST_END;
+
 RTEST (rargparse, args_error, RTEST_FAST)
 {
   RArgParser * parser = r_arg_parser_new (NULL, NULL);
