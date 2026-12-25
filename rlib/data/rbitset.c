@@ -590,7 +590,7 @@ r_bitset_xor (RBitset * dest, const RBitset * a, const RBitset * b)
   if (R_UNLIKELY (dest->bits < b->bits)) return FALSE;
 
   if (dest == a) {
-    if (dest == b) return TRUE;
+    if (dest == b) return r_bitset_clear (dest);
     c = b;
   } else if (dest == b) {
     c = a;
@@ -601,8 +601,6 @@ r_bitset_xor (RBitset * dest, const RBitset * a, const RBitset * b)
 
   for (i = 0; i < c->words; i++)
     dest->data[i] ^= c->data[i];
-  for (; i < dest->words; i++)
-    dest->data[i] = 0;
 
   return TRUE;
 }
