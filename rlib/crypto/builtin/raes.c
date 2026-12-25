@@ -2433,8 +2433,8 @@ r_aes_builtin_key_wrap_pad (rconstpointer state, ruint8 * out,
     ok = r_aes_builtin_encrypt_block (state, out, block);
     r_memclear_secure (block, sizeof (block));
   } else {
-    r_memcpy (out, aiv, 8);
     r_memcpy (out + 8, in, insize);
+    r_memcpy (out, aiv, 8);
     r_memclear (out + 8 + insize, padded - insize);
     ok = r_aes_kw_wrap_core (state, out, out + 8, padded / 8);
   }
