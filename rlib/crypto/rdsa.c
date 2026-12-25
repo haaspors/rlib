@@ -78,7 +78,8 @@ r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
   if (r_mpint_iszero (&pub->p) || r_mpint_iszero (&pub->q) ||
       r_mpint_iszero (&pub->g))
     return FALSE;
-  if (priv != NULL && !r_mpint_isodd (&pub->q))
+  if (priv != NULL && (!r_mpint_isodd (&pub->q) ||
+        r_mpint_cmp_i32 (&priv->x, 1) < 0 || r_mpint_cmp (&priv->x, &pub->q) >= 0))
     return FALSE;
   if (r_dsa_key_costs_too_much (pub) ||
       !r_crypto_key_backend_init (&pub->key, &ops->base) ||

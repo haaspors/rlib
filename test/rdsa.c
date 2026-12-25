@@ -428,6 +428,41 @@ RTEST (rdsa, priv_key_new_rejects_null, RTEST_FAST)
 }
 RTEST_END;
 
+/* An x outside [1, q-1] belongs to no key, or to that of another x. */
+RTEST (rdsa, priv_key_new_rejects_x_out_of_range, RTEST_FAST)
+{
+  rmpint p, q, g, y, x;
+  ruint8 pb[64], qb[20], gb[64], yb[64];
+  rsize psize = sizeof (pb), qsize = sizeof (qb), gsize = sizeof (gb), ysize = sizeof (yb);
+  RCryptoKey * key;
+
+  init_dsa_mpints (&p, &q, &g, &y, &x);
+  r_assert (r_mpint_to_binary (&p, pb, &psize));
+  r_assert (r_mpint_to_binary (&q, qb, &qsize));
+  r_assert (r_mpint_to_binary (&g, gb, &gsize));
+  r_assert (r_mpint_to_binary (&y, yb, &ysize));
+
+  r_assert_cmpptr (r_dsa_priv_key_new (&p, &q, &g, &y, &q), ==, NULL);
+  r_assert_cmpptr (r_dsa_priv_key_new_binary (pb, psize, qb, qsize, gb, gsize, yb, ysize, qb, qsize), ==, NULL);
+  r_assert (r_mpint_add (&x, &x, &q));
+  r_assert_cmpptr (r_dsa_priv_key_new (&p, &q, &g, &y, &x), ==, NULL);
+  r_mpint_set_i32 (&x, 0);
+  r_assert_cmpptr (r_dsa_priv_key_new (&p, &q, &g, &y, &x), ==, NULL);
+  r_mpint_set_i32 (&x, -1);
+  r_assert_cmpptr (r_dsa_priv_key_new (&p, &q, &g, &y, &x), ==, NULL);
+
+  r_mpint_set_i32 (&x, 1);
+  r_assert_cmpptr (r_dsa_priv_key_new (&p, &x, &g, &g, &x), ==, NULL);  /* a q of 1 */
+  r_assert_cmpptr ((key = r_dsa_priv_key_new (&p, &q, &g, &g, &x)), !=, NULL);
+  r_crypto_key_unref (key);
+  r_assert (r_mpint_sub_i32 (&x, &q, 1));
+  r_assert_cmpptr ((key = r_dsa_priv_key_new (&p, &q, &g, &y, &x)), !=, NULL);
+  r_crypto_key_unref (key);
+
+  clear_dsa_mpints (&p, &q, &g, &y, &x);
+}
+RTEST_END;
+
 RTEST (rdsa, priv_key_new_rejects_even_q, RTEST_FAST)
 {
   /* Mont setup needs gcd(q, 2)=1, so even q has no Montgomery inverse.
@@ -730,7 +765,6 @@ RTEST_END;
 RTEST (rdsa, sign_gives_up_on_bad_parameters, RTEST_FAST)
 {
   static const struct { const rchar * p, * q, * g; } params[] = {
-    { "10007", "1", "2" },
     { "10007", "5003", "10007" },
     { "1", "5003", "2" },
   };

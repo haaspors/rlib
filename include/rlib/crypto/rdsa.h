@@ -93,6 +93,11 @@ R_API RCryptoKey * r_dsa_pub_key_new_binary (rconstpointer p, rsize psize,
 /**
  * @brief Build a DSA private key from already-parsed @c rmpint
  * components @c (p, q, g, y, x).
+ *
+ * That @p y belongs to @p x is not checked.
+ *
+ * @return The private key, or @c NULL if @p q is even, @p x isn't in @c [1, q-1], or a
+ *         domain parameter is zero.
  */
 R_API RCryptoKey * r_dsa_priv_key_new (const rmpint * p, const rmpint * q,
     const rmpint * g, const rmpint * y, const rmpint * x) R_ATTR_MALLOC;
