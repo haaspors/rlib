@@ -350,6 +350,7 @@ r_rtc_ice_candidate_to_string (const RRtcIceCandidate * candidate)
   RString * str;
   rchar * addr;
   ruint16 port;
+  rboolean oom;
   rsize i;
 
   if (R_UNLIKELY ((str = r_string_new_sized (128)) == NULL)) return NULL;
@@ -359,24 +360,32 @@ r_rtc_ice_candidate_to_string (const RRtcIceCandidate * candidate)
     return NULL;
   }
 
-  r_string_append_printf (str,
+  oom = r_string_append_printf (str,
       "%s %u %s %"RUINT64_FMT" %s %"RUINT16_FMT" typ %s",
       candidate->foundation, candidate->component,
       _r_rtc_ice_proto_tbl[candidate->proto], candidate->pri,
-      addr, port, _r_rtc_ice_type_tbl[candidate->type]);
+      addr, port, _r_rtc_ice_type_tbl[candidate->type]) == 0;
   r_free (addr);
 
-  if (candidate->raddr != NULL &&
-      (addr = r_rtc_ice_addr_to_str (candidate->raddr, &port)) != NULL) {
-    r_string_append_printf (str, " raddr %s rport %"RUINT16_FMT, addr, port);
-    r_free (addr);
+  if (candidate->raddr != NULL) {
+    if ((addr = r_rtc_ice_addr_to_str (candidate->raddr, &port)) != NULL) {
+      oom |= r_string_append_printf (str, " raddr %s rport %"RUINT16_FMT, addr, port) == 0;
+      r_free (addr);
+    } else {
+      oom = TRUE;
+    }
   }
 
   /* Add extensions/properties... */
   for (i = 0; i < r_ptr_array_size (&candidate->extensions); i++) {
     const RStrKV * kv = r_ptr_array_get ((rpointer)&candidate->extensions, i);
-    r_string_append_printf (str, " %.*s %.*s",
-        (int)kv->key.size, kv->key.str, (int)kv->val.size, kv->val.str);
+    oom |= r_string_append_printf (str, " %.*s %.*s",
+        (int)kv->key.size, kv->key.str, (int)kv->val.size, kv->val.str) == 0;
+  }
+
+  if (R_UNLIKELY (oom)) {
+    r_string_free (str);
+    return NULL;
   }
 
   return r_string_free_keep (str);

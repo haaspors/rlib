@@ -957,7 +957,7 @@ r_rtc_session_description_take_media_line (RRtcSessionDescription * sd,
 
 static RSdpMedia *
 r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
-    RRtcMediaLineInfo * mline)
+    RRtcMediaLineInfo * mline, rboolean * oom)
 {
   RRtcTransportInfo * trans;
   RSdpMedia * media;
@@ -983,52 +983,57 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
     rsize i;
 
     if (trans->addr != NULL)
-      r_sdp_media_add_connection_unicast (media, trans->addr);
+      *oom |= r_sdp_media_add_connection_unicast (media, trans->addr) == R_SDP_OOM;
     else
-      r_sdp_media_add_connection_full (media, R_STR_WITH_SIZE_ARGS ("IN"),
-          R_STR_WITH_SIZE_ARGS ("IP4"), R_STR_WITH_SIZE_ARGS ("0.0.0.0"), 0, 1);
+      *oom |= r_sdp_media_add_connection_full (media, R_STR_WITH_SIZE_ARGS ("IN"),
+          R_STR_WITH_SIZE_ARGS ("IP4"), R_STR_WITH_SIZE_ARGS ("0.0.0.0"), 0, 1) == R_SDP_OOM;
 
     /* ICE candidates */
     for (i = 0; i < r_ptr_array_size (&mline->candidates); i++) {
       RRtcIceCandidate * cand = r_ptr_array_get (&mline->candidates, i);
-      rchar * val = r_rtc_ice_candidate_to_string (cand);
-      r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("candidate"), val, -1);
-      r_free (val);
+      rchar * val;
+
+      if (R_LIKELY ((val = r_rtc_ice_candidate_to_string (cand)) != NULL)) {
+        *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("candidate"), val, -1) == R_SDP_OOM;
+        r_free (val);
+      } else {
+        *oom = TRUE;
+      }
     }
     if (mline->endofcandidates) {
-      r_sdp_media_add_attribute (media,
-          R_STR_WITH_SIZE_ARGS ("end-of-candidates"), NULL, 0);
+      *oom |= r_sdp_media_add_attribute (media,
+          R_STR_WITH_SIZE_ARGS ("end-of-candidates"), NULL, 0) == R_SDP_OOM;
     }
     /* ICE params */
     if (trans->rtp.ice.ufrag != NULL) {
-      r_sdp_media_add_ice_credentials (media, trans->rtp.ice.ufrag, -1,
-          trans->rtp.ice.pwd, -1);
+      *oom |= r_sdp_media_add_ice_credentials (media, trans->rtp.ice.ufrag, -1,
+          trans->rtp.ice.pwd, -1) == R_SDP_OOM;
     }
     if (trans->rtp.ice.lite) {
-      r_sdp_media_add_attribute (media,
-          R_STR_WITH_SIZE_ARGS ("ice-lite"), NULL, 0);
+      *oom |= r_sdp_media_add_attribute (media,
+          R_STR_WITH_SIZE_ARGS ("ice-lite"), NULL, 0) == R_SDP_OOM;
     }
     /* DTLS params */
     switch (trans->rtp.dtls.role) {
       case R_RTC_ROLE_AUTO:
-        r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTPASS,
-            trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1);
+        *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTPASS,
+            trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
         break;
       case R_RTC_ROLE_SERVER:
-        r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_PASSIVE,
-            trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1);
+        *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_PASSIVE,
+            trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
         break;
       case R_RTC_ROLE_CLIENT:
-        r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTIVE,
-            trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1);
+        *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTIVE,
+            trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
         break;
       default:
         break;
     }
 
     if (mline->mid != NULL) {
-      r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("mid"),
-          mline->mid, -1);
+      *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("mid"),
+          mline->mid, -1) == R_SDP_OOM;
     }
 
     if (mline->proto == R_RTC_PROTO_SCTP) {
@@ -1039,16 +1044,20 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
        * mistaken for the absent-attribute default. */
       rchar * v;
 
-      r_sdp_media_add_fmt (media, R_STR_WITH_SIZE_ARGS ("webrtc-datachannel"));
+      *oom |= r_sdp_media_add_fmt (media, R_STR_WITH_SIZE_ARGS ("webrtc-datachannel")) == R_SDP_OOM;
       if ((v = r_strprintf ("%"RUINT16_FMT, mline->sctpport)) != NULL) {
-        r_sdp_media_add_attribute (media,
-            R_STR_WITH_SIZE_ARGS ("sctp-port"), v, -1);
+        *oom |= r_sdp_media_add_attribute (media,
+            R_STR_WITH_SIZE_ARGS ("sctp-port"), v, -1) == R_SDP_OOM;
         r_free (v);
+      } else {
+        *oom = TRUE;
       }
       if ((v = r_strprintf ("%"RUINT32_FMT, mline->maxmessagesize)) != NULL) {
-        r_sdp_media_add_attribute (media,
-            R_STR_WITH_SIZE_ARGS ("max-message-size"), v, -1);
+        *oom |= r_sdp_media_add_attribute (media,
+            R_STR_WITH_SIZE_ARGS ("max-message-size"), v, -1) == R_SDP_OOM;
         r_free (v);
+      } else {
+        *oom = TRUE;
       }
     }
 
@@ -1063,52 +1072,54 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
         if (hdrext == NULL || hdrext->uri == NULL) continue;
         v = r_strprintf ("%"RUINT16_FMT" %s", hdrext->id, hdrext->uri);
         if (v != NULL) {
-          r_sdp_media_add_attribute (media,
-              R_STR_WITH_SIZE_ARGS ("extmap"), v, -1);
+          *oom |= r_sdp_media_add_attribute (media,
+              R_STR_WITH_SIZE_ARGS ("extmap"), v, -1) == R_SDP_OOM;
           r_free (v);
+        } else {
+          *oom = TRUE;
         }
       }
 
       switch (mline->dir) {
         case R_RTC_DIR_SEND_RECV:
-          r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("sendrecv"), NULL, 0);
+          *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("sendrecv"), NULL, 0) == R_SDP_OOM;
           break;
         case R_RTC_DIR_RECV_ONLY:
-          r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("recvonly"), NULL, 0);
+          *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("recvonly"), NULL, 0) == R_SDP_OOM;
           break;
         case R_RTC_DIR_SEND_ONLY:
-          r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("sendonly"), NULL, 0);
+          *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("sendonly"), NULL, 0) == R_SDP_OOM;
           break;
         default:
           break;
       }
 
       if (mline->params->flags & R_RTC_RTCP_MUX_ONLY)
-        r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-mux-only"), NULL, 0);
+        *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-mux-only"), NULL, 0) == R_SDP_OOM;
       else if (mline->params->flags & R_RTC_RTCP_MUX)
-        r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-mux"), NULL, 0);
+        *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-mux"), NULL, 0) == R_SDP_OOM;
       if (mline->params->flags & R_RTC_RTCP_RSIZE)
-        r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-rsize"), NULL, 0);
+        *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-rsize"), NULL, 0) == R_SDP_OOM;
 
       for (i = 0; i < r_rtc_rtp_parameters_codec_count (mline->params); i++) {
         RRtcRtpCodecParameters * codec;
 
         codec = r_rtc_rtp_parameters_get_codec (mline->params, i);
-        r_sdp_media_add_rtp_fmt (media, codec->pt, codec->name, -1,
-            codec->rate, codec->channels);
+        *oom |= r_sdp_media_add_rtp_fmt (media, codec->pt, codec->name, -1,
+            codec->rate, codec->channels) == R_SDP_OOM;
         for (j = 0; j < r_ptr_array_size (&codec->rtcpfb); j++) {
-          r_sdp_media_add_pt_specific_attribute (media, codec->pt,
-              R_STR_WITH_SIZE_ARGS ("rtcp-fb"), r_ptr_array_get (&codec->rtcpfb, j), -1);
+          *oom |= r_sdp_media_add_pt_specific_attribute (media, codec->pt,
+              R_STR_WITH_SIZE_ARGS ("rtcp-fb"), r_ptr_array_get (&codec->rtcpfb, j), -1) == R_SDP_OOM;
         }
         if (codec->fmtp != NULL) {
-          r_sdp_media_add_pt_specific_attribute (media, codec->pt,
-              R_STR_WITH_SIZE_ARGS ("fmtp"), codec->fmtp, -1);
+          *oom |= r_sdp_media_add_pt_specific_attribute (media, codec->pt,
+              R_STR_WITH_SIZE_ARGS ("fmtp"), codec->fmtp, -1) == R_SDP_OOM;
         }
       }
 
       if (mline->params->cname != NULL && mline->params->ssrc > 0) {
-        r_sdp_media_add_ssrc_cname (media, mline->params->ssrc,
-            mline->params->cname, -1);
+        *oom |= r_sdp_media_add_ssrc_cname (media, mline->params->ssrc,
+            mline->params->cname, -1) == R_SDP_OOM;
       }
 
       /* RID / simulcast layers (RFC 8851 / RFC 8853): advertise each encoding
@@ -1118,6 +1129,7 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
       {
         const rchar * dirstr =
             (mline->dir == R_RTC_DIR_RECV_ONLY) ? "recv" : "send";
+        const rchar * scsep = " ";
         RString * sc = NULL;
 
         for (i = 0; i < r_rtc_rtp_parameters_encoding_count (mline->params); i++) {
@@ -1129,44 +1141,49 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
           enc = r_rtc_rtp_parameters_get_encoding (mline->params, i);
           if (enc->id[0] == 0) continue;
 
-          rid = r_string_new_sized (32);
-          r_string_append_printf (rid, "%s %s", enc->id, dirstr);
+          if (R_UNLIKELY ((rid = r_string_new_sized (32)) == NULL ||
+                (sc == NULL && (sc = r_string_new (dirstr)) == NULL))) {
+            if (rid != NULL)
+              r_string_free (rid);
+            *oom = TRUE;
+            break;
+          }
+
+          *oom |= r_string_append_printf (rid, "%s %s", enc->id, dirstr) == 0;
           if (enc->pt != 0) {
-            r_string_append_printf (rid, "%spt=%u", sep, (ruint)enc->pt);
+            *oom |= r_string_append_printf (rid, "%spt=%u", sep, (ruint)enc->pt) == 0;
             sep = ";";
           }
           if (enc->maxfr != 0) {
-            r_string_append_printf (rid, "%smax-fps=%u", sep, (ruint)enc->maxfr);
+            *oom |= r_string_append_printf (rid, "%smax-fps=%u", sep, (ruint)enc->maxfr) == 0;
             sep = ";";
           }
           if (enc->maxbr != 0) {
-            r_string_append_printf (rid, "%smax-br=%"RUINT64_FMT, sep, enc->maxbr);
+            *oom |= r_string_append_printf (rid, "%smax-br=%"RUINT64_FMT, sep, enc->maxbr) == 0;
             sep = ";";
           }
           v = r_string_free_keep (rid);
-          r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rid"), v, -1);
+          *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rid"), v, -1) == R_SDP_OOM;
           r_free (v);
 
-          if (sc == NULL) {
-            sc = r_string_new (dirstr);
-            r_string_append_printf (sc, " %s%s", enc->active ? "" : "~", enc->id);
-          } else {
-            r_string_append_printf (sc, ";%s%s", enc->active ? "" : "~", enc->id);
-          }
+          *oom |= r_string_append_printf (sc, "%s%s%s", scsep, enc->active ? "" : "~", enc->id) == 0;
+          scsep = ";";
         }
 
         if (sc != NULL) {
           rchar * v = r_string_free_keep (sc);
-          r_sdp_media_add_attribute (media,
-              R_STR_WITH_SIZE_ARGS ("simulcast"), v, -1);
+          *oom |= r_sdp_media_add_attribute (media,
+              R_STR_WITH_SIZE_ARGS ("simulcast"), v, -1) == R_SDP_OOM;
           r_free (v);
         }
       }
     } else {
-      r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("inactive"), NULL, 0);
+      *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("inactive"), NULL, 0) == R_SDP_OOM;
     }
 
     /* FIXME: extra attributes? */
+  } else {
+    *oom = TRUE;
   }
 
   return media;
@@ -1175,28 +1192,36 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
 typedef struct {
   RRtcSessionDescription * sd;
   RSdpMsg * msg;
+  rboolean oom;
 } RSd2SdpCtx;
 
 static void
 _gather_bundle_to_sdp (rpointer key, rpointer value, rpointer data)
 {
   RSd2SdpCtx * ctx = data;
-  RString * str = r_string_new ("BUNDLE");
-  rsize i, initlen = r_string_length (str);
+  RString * str;
+  rsize i, initlen;
   (void) value;
 
+  if (R_UNLIKELY ((str = r_string_new ("BUNDLE")) == NULL)) {
+    ctx->oom = TRUE;
+    return;
+  }
+
+  initlen = r_string_length (str);
   for (i = 0; i < r_rtc_session_description_media_line_count (ctx->sd); i++) {
     RRtcMediaLineInfo * mline;
     mline = r_rtc_session_description_get_media_line_by_idx (ctx->sd, i);
     if (mline->bundled && mline->mid != NULL &&
         r_strcasecmp (mline->trans, key) == 0) {
-      r_string_append_printf (str, " %s", mline->mid);
+      ctx->oom |= r_string_append_printf (str, " %s", mline->mid) == 0;
     }
   }
 
   if (r_string_length (str) > initlen) {
     rchar * val = r_string_free_keep (str);
-    r_sdp_msg_add_attribute (ctx->msg, R_STR_WITH_SIZE_ARGS ("group"), val, -1);
+    ctx->oom |= r_sdp_msg_add_attribute (ctx->msg,
+        R_STR_WITH_SIZE_ARGS ("group"), val, -1) == R_SDP_OOM;
     r_free (val);
   } else {
     r_string_free (str);
@@ -1208,7 +1233,7 @@ r_rtc_session_description_to_sdp (RRtcSessionDescription * sd, RRtcError * err)
 {
   RBuffer * ret = NULL;
   RRtcError reterr = R_RTC_OK;
-  RSd2SdpCtx ctx = { sd, r_sdp_msg_new () };
+  RSd2SdpCtx ctx = { sd, NULL, FALSE };
   rchar * tmp;
   rsize i;
 
@@ -1222,7 +1247,8 @@ r_rtc_session_description_to_sdp (RRtcSessionDescription * sd, RRtcError * err)
   }
 
   tmp = r_strprintf ("%"RUINT64_FMT, sd->session_ver);
-  if (r_sdp_msg_set_originator (ctx.msg, sd->username, -1, sd->session_id, -1, tmp, -1,
+  if (tmp == NULL || (ctx.msg = r_sdp_msg_new ()) == NULL ||
+      r_sdp_msg_set_originator (ctx.msg, sd->username, -1, sd->session_id, -1, tmp, -1,
         sd->orig_nettype, -1, sd->orig_addrtype, -1, sd->orig_addr, -1) != R_SDP_OK ||
       r_sdp_msg_set_session_name (ctx.msg, sd->session_name, -1) != R_SDP_OK ||
       r_sdp_msg_add_time (ctx.msg, sd->tstart, sd->tstop) != R_SDP_OK) {
@@ -1245,17 +1271,19 @@ r_rtc_session_description_to_sdp (RRtcSessionDescription * sd, RRtcError * err)
     RRtcMediaLineInfo * mline;
     RSdpMedia * media;
     mline = r_rtc_session_description_get_media_line_by_idx (sd, i);
-    if ((media = r_rtc_session_description_mline_to_sdp_media (sd, mline)) != NULL) {
-      r_sdp_msg_add_media (ctx.msg, media);
+    if ((media = r_rtc_session_description_mline_to_sdp_media (sd, mline, &ctx.oom)) != NULL) {
+      ctx.oom |= r_sdp_msg_add_media (ctx.msg, media) == R_SDP_OOM;
       r_sdp_media_unref (media);
     }
   }
 
   r_hash_table_foreach (sd->transport, _gather_bundle_to_sdp, &ctx);
 
-  ret = r_sdp_msg_to_buffer (ctx.msg);
+  if (R_UNLIKELY (ctx.oom || (ret = r_sdp_msg_to_buffer (ctx.msg)) == NULL))
+    reterr = R_RTC_OOM;
 beach:
-  r_sdp_msg_unref (ctx.msg);
+  if (ctx.msg != NULL)
+    r_sdp_msg_unref (ctx.msg);
 
   if (err != NULL) *err = reterr;
   return ret;
