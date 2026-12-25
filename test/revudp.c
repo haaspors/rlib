@@ -1,5 +1,6 @@
 #include <rlib/rev.h>
 #ifdef R_OS_LINUX
+#include "oomhook.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -772,6 +773,81 @@ RTEST_LOOP (revudp, send_blocked, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_
   }
   r_assert_cmpuint (count / RTEST_UDP_RELEASED, ==, RTEST_UDP_DATAGRAMS);
   r_test_udp_blocked_clear (&b);
+}
+RTEST_END;
+
+static void
+r_test_udp_error_status (rpointer data, REvUDP * evudp, RSocketStatus status)
+{
+  (void) evudp;
+  *(RSocketStatus *) data = status;
+}
+
+static void
+r_test_udp_stop_loop (rpointer data, REvLoop * loop)
+{
+  (void) data;
+  r_ev_loop_stop (loop);
+}
+
+/* What still waits for the socket when the loop stops isn't sent, but not for lack of memory. */
+RTEST (revudp, send_blocked_loop_stopped, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestUDPBlocked b;
+  RSocketStatus status = R_SOCKET_OK;
+  rsize count = 0, i;
+
+  r_test_udp_blocked_init (&b);
+  r_ev_udp_set_error_handler (b.evudp, r_test_udp_error_status, &status, NULL);
+  r_assert (r_ev_loop_add_callback (b.loop, TRUE, r_test_udp_stop_loop, NULL, NULL));
+  for (i = 0; i < RTEST_UDP_DATAGRAMS; i++)
+    r_assert (r_ev_udp_send_take (b.evudp, r_malloc0 (1024), 1024, b.addr,
+          datagram_sent, &count, datagram_released));
+  r_ev_loop_run (b.loop, R_EV_LOOP_RUN_LOOP);
+  r_assert_cmpint (status, ==, R_SOCKET_CANCELED);
+  r_assert_cmpuint (count / RTEST_UDP_RELEASED, ==, RTEST_UDP_DATAGRAMS);
+  r_test_udp_blocked_clear (&b);
+}
+RTEST_END;
+
+static void
+r_test_udp_error_count (rpointer data, REvUDP * evudp, RSocketStatus error)
+{
+  (void) evudp;
+  r_assert_cmpint (error, ==, R_SOCKET_OOM);
+  (*(rsize *) data)++;
+}
+
+/* Each datagram is either sent or told of. */
+RTEST (revudp, send_blocked_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  do {
+    RTestUDPBlocked b;
+    rsize count = 0, errors = 0, i;
+    ruint8 buf[1024];
+
+    r_test_udp_blocked_init (&b);
+    r_ev_udp_set_error_handler (b.evudp, r_test_udp_error_count, &errors, NULL);
+    for (i = 0; i < RTEST_UDP_DATAGRAMS; i++)
+      r_assert (r_ev_udp_send_take (b.evudp, r_malloc0 (1024), 1024, b.addr,
+            datagram_sent, &count, datagram_released));
+
+    r_test_oom_arm (n++);
+    r_ev_loop_run (b.loop, R_EV_LOOP_RUN_NOWAIT);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (errors > 0, ==, failed > 0);
+    while (count / RTEST_UDP_RELEASED < RTEST_UDP_DATAGRAMS) {
+      while (recv (b.peer, buf, sizeof (buf), 0) >= 0);
+      r_ev_loop_run (b.loop, R_EV_LOOP_RUN_NOWAIT);
+    }
+    r_assert_cmpuint (count % RTEST_UDP_RELEASED + errors, ==, RTEST_UDP_DATAGRAMS);
+    r_assert_cmpuint (count / RTEST_UDP_RELEASED, ==, RTEST_UDP_DATAGRAMS);
+    r_test_udp_blocked_clear (&b);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
 }
 RTEST_END;
 #endif
