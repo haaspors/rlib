@@ -478,6 +478,29 @@ r_stun_attr_tlv_parse_error_code (rconstpointer buf, const RStunAttrTLV * tlv)
   return (tlv->value[2] & 0x7) * 100 + MIN (tlv->value[3], 99);
 }
 
+static ruint32
+r_stun_attr_tlv_parse_u32 (const RStunAttrTLV * tlv)
+{
+  if (R_UNLIKELY (tlv->len != sizeof (ruint32))) return 0;
+  return r_load_be32 (tlv->value);
+}
+
+ruint32
+r_stun_attr_tlv_parse_lifetime (rconstpointer buf, const RStunAttrTLV * tlv)
+{
+  (void) buf;
+
+  return r_stun_attr_tlv_parse_u32 (tlv);
+}
+
+ruint32
+r_stun_attr_tlv_parse_priority (rconstpointer buf, const RStunAttrTLV * tlv)
+{
+  (void) buf;
+
+  return r_stun_attr_tlv_parse_u32 (tlv);
+}
+
 rboolean
 r_stun_msg_check_integrity_short_cred (rconstpointer buf,
     const RStunAttrTLV * tlv, rconstpointer key, rsize keysize)
@@ -519,5 +542,14 @@ r_stun_msg_calc_fingerprint (rconstpointer buf, const RStunAttrTLV * tlv)
 
   crc = r_crc32 (buf, RPOINTER_TO_SIZE (tlv->start) - RPOINTER_TO_SIZE (buf));
   return crc ^ R_STUN_FINGERPRINT_XOR;
+}
+
+rboolean
+r_stun_msg_check_fingerprint (rconstpointer buf, const RStunAttrTLV * tlv)
+{
+  if (R_UNLIKELY (tlv->type != R_STUN_ATTR_TYPE_FINGERPRINT)) return FALSE;
+  if (R_UNLIKELY (tlv->len != sizeof (ruint32))) return FALSE;
+
+  return r_stun_msg_calc_fingerprint (buf, tlv) == r_load_be32 (tlv->value);
 }
 

@@ -688,3 +688,38 @@ RTEST (rstun, attribute_builders, RTEST_FAST)
   r_assert (seen_err && seen_life && seen_chan && seen_data && seen_realm);
 }
 RTEST_END;
+
+/* Whatever follows an attribute that is too short isn't part of its value. */
+RTEST (rstun, u32_attribute_length, RTEST_FAST)
+{
+  static const ruint8 zeros[8] = { 0 }, ones[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
+  static const ruint16 lengths[] = { 0, 1, 3, 5, 8 };
+  RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
+  ruint8 msg[R_STUN_HEADER_SIZE + 16] = { 0 };
+  rsize i;
+
+  tlv.start = &msg[R_STUN_HEADER_SIZE];
+  tlv.value = ones;
+  tlv.len = 4;
+  r_assert_cmphex (r_stun_attr_tlv_parse_lifetime (msg, &tlv), ==, 0x01010101);
+  r_assert_cmphex (r_stun_attr_tlv_parse_priority (msg, &tlv), ==, 0x01010101);
+
+  for (i = 0; i < R_N_ELEMENTS (lengths); i++) {
+    tlv.len = lengths[i];
+    tlv.value = ones;
+    tlv.type = R_STUN_ATTR_TYPE_LIFETIME;
+    r_assert_cmphex (r_stun_attr_tlv_parse_lifetime (msg, &tlv), ==, 0);
+    tlv.type = R_STUN_ATTR_TYPE_PRIORITY;
+    r_assert_cmphex (r_stun_attr_tlv_parse_priority (msg, &tlv), ==, 0);
+
+    /* 0 is also what r_stun_msg_calc_fingerprint has for one it can't use. */
+    tlv.value = zeros;
+    tlv.type = R_STUN_ATTR_TYPE_FINGERPRINT;
+    r_assert (!r_stun_msg_check_fingerprint (msg, &tlv));
+  }
+
+  tlv.len = 4;
+  tlv.type = R_STUN_ATTR_TYPE_SOFTWARE;
+  r_assert (!r_stun_msg_check_fingerprint (msg, &tlv));
+}
+RTEST_END;
