@@ -23,12 +23,15 @@
 #include <rlib/rmemfile.h>
 #include <rlib/rstr.h>
 
+#include <stddef.h>
+
 struct RPeParser {
   RRef ref;
   RMemFile * file;
   rpointer mem;
   rsize size;
   RPeImageHdr * imghdr;
+  rsize imgsize;  /* from imghdr to the end */
   RPeSectionHdr * sectbl;
   rpointer rawdata;
 };
@@ -119,6 +122,7 @@ r_pe_parser_new_from_mem (rpointer mem, rsize size)
       ret->mem = mem;
       ret->size = size;
       ret->imghdr = hdr;
+      ret->imgsize = size - dos->lfanew;
       ret->sectbl = (RPeSectionHdr *)((ruint8 *)mem + sectbl_off);
       ret->rawdata = (ruint8 *)mem + rawdata_off;
     }
@@ -173,20 +177,16 @@ r_pe_parser_get_characteristics (const RPeParser * parser)
 ruint16
 r_pe_parser_get_pe32_magic (RPeParser * parser)
 {
-  if (parser != NULL && parser->imghdr != NULL) {
-    const RPeOptHdr * opt = (const RPeOptHdr *)(parser->imghdr + 1);
-    return opt->magic;
-  }
-
-  return 0;
+  const RPeOptHdr * opt = r_pe_parser_get_optional_hdr (parser);
+  return opt != NULL ? opt->magic : 0;
 }
 
 RPeOptHdr *
 r_pe_parser_get_optional_hdr (RPeParser * parser)
 {
-  if (parser != NULL && parser->imghdr != NULL) {
+  if (parser != NULL && parser->imghdr != NULL &&
+      parser->imgsize >= sizeof (RPeImageHdr) + sizeof (RPeOptHdr))
     return (RPeOptHdr *)(parser->imghdr + 1);
-  }
 
   return NULL;
 }
@@ -194,8 +194,14 @@ r_pe_parser_get_optional_hdr (RPeParser * parser)
 RPe32ImageHdr *
 r_pe_parser_get_pe32_image_hdr (RPeParser * parser)
 {
-  if (r_pe_parser_get_pe32_magic (parser) == R_PE_PE32_MAGIC)
-    return (RPe32ImageHdr *)parser->imghdr;
+  if (r_pe_parser_get_pe32_magic (parser) == R_PE_PE32_MAGIC &&
+      parser->imgsize >= offsetof (RPe32ImageHdr, datadir)) {
+    RPe32ImageHdr * hdr = (RPe32ImageHdr *)parser->imghdr;
+
+    if ((parser->imgsize - offsetof (RPe32ImageHdr, datadir)) / sizeof (RPeDataDirectory) >=
+        MIN (hdr->winopt.number_rva_and_sizes, R_N_ELEMENTS (hdr->datadir)))
+      return hdr;
+  }
 
   return NULL;
 }
@@ -203,8 +209,14 @@ r_pe_parser_get_pe32_image_hdr (RPeParser * parser)
 RPe32PlusImageHdr *
 r_pe_parser_get_pe32p_image_hdr (RPeParser * parser)
 {
-  if (r_pe_parser_get_pe32_magic (parser) == R_PE_PE32PLUS_MAGIC)
-    return (RPe32PlusImageHdr *)parser->imghdr;
+  if (r_pe_parser_get_pe32_magic (parser) == R_PE_PE32PLUS_MAGIC &&
+      parser->imgsize >= offsetof (RPe32PlusImageHdr, datadir)) {
+    RPe32PlusImageHdr * hdr = (RPe32PlusImageHdr *)parser->imghdr;
+
+    if ((parser->imgsize - offsetof (RPe32PlusImageHdr, datadir)) / sizeof (RPeDataDirectory) >=
+        MIN (hdr->winopt.number_rva_and_sizes, R_N_ELEMENTS (hdr->datadir)))
+      return hdr;
+  }
 
   return NULL;
 }
@@ -223,29 +235,24 @@ r_pe_parser_get_section_hdr_by_idx (RPeParser * parser, ruint16 idx)
 RPeSectionHdr *
 r_pe_parser_get_section_hdr_by_data_dir (RPeParser * parser, RPeDataDirEntry entry)
 {
-  const RPeDataDirectory * dd = NULL;
-  ruint32 nentries = 0;
+  const RPeDataDirectory * dd;
+  const RPe32ImageHdr * hdr32;
+  const RPe32PlusImageHdr * hdr64;
+  ruint32 nentries;
   ruint32 rva;
   ruint16 i;
 
   if (R_UNLIKELY (parser == NULL || parser->imghdr == NULL)) return NULL;
   if (R_UNLIKELY ((unsigned int) entry >= R_PE_DATA_DIR_ZERO)) return NULL;
 
-  switch (r_pe_parser_get_pe32_magic (parser)) {
-    case R_PE_PE32_MAGIC: {
-      RPe32ImageHdr * h = (RPe32ImageHdr *) parser->imghdr;
-      dd = h->datadir;
-      nentries = h->winopt.number_rva_and_sizes;
-      break;
-    }
-    case R_PE_PE32PLUS_MAGIC: {
-      RPe32PlusImageHdr * h = (RPe32PlusImageHdr *) parser->imghdr;
-      dd = h->datadir;
-      nentries = h->winopt.number_rva_and_sizes;
-      break;
-    }
-    default:
-      return NULL;
+  if ((hdr32 = r_pe_parser_get_pe32_image_hdr (parser)) != NULL) {
+    dd = hdr32->datadir;
+    nentries = hdr32->winopt.number_rva_and_sizes;
+  } else if ((hdr64 = r_pe_parser_get_pe32p_image_hdr (parser)) != NULL) {
+    dd = hdr64->datadir;
+    nentries = hdr64->winopt.number_rva_and_sizes;
+  } else {
+    return NULL;
   }
 
   if ((unsigned int) entry >= nentries || dd[entry].vmaddr == 0)
