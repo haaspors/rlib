@@ -292,6 +292,38 @@ RTEST (red448, verify_rejects_malleable_S, RTEST_FAST)
 }
 RTEST_END;
 
+/* RFC 8032 5.2.3: what is and isn't a point on the curve */
+static const struct {
+  const rchar * pub;
+  rboolean ok;
+} ed448_point_test_data[] = {
+  { "030000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", TRUE }, /* y = 3 */
+  { "030000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080", TRUE }, /* y = 3, the other x */
+  { "020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", FALSE }, /* y = 2 is not on the curve */
+  { "020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080", FALSE },
+  { "010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", TRUE }, /* y = 1, so x = 0 */
+  { "010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080", FALSE }, /* x = 0 has no sign */
+  { "fefffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffff00", TRUE }, /* y = -1, so x = 0 */
+  { "fefffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffff80", FALSE },
+  { "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffff00", FALSE }, /* y isn't below p */
+  { "00000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff00", FALSE },
+  { "02000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff00", FALSE },
+  { "030000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", FALSE }, /* the last octet has only the sign */
+};
+
+RTEST_LOOP (red448, pub_key_is_a_point, RTEST_FAST, 0, R_N_ELEMENTS (ed448_point_test_data))
+{
+  RCryptoKey * key;
+  ruint8 pub[57];
+
+  r_assert_cmpuint (r_str_hex_to_binary (ed448_point_test_data[__i].pub, pub, sizeof (pub)), ==, sizeof (pub));
+  key = r_ed448_pub_key_new (pub, sizeof (pub));
+  r_assert_cmpuint (key != NULL, ==, ed448_point_test_data[__i].ok);
+  if (key != NULL)
+    r_crypto_key_unref (key);
+}
+RTEST_END;
+
 RTEST (red448, ctor_rejects_bad_inputs, RTEST_FAST)
 {
   ruint8 bad[57] = { 0 };
