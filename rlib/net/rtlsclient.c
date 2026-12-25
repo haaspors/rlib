@@ -1203,37 +1203,6 @@ r_tls_client_write_hs_ext_post_handshake_auth (ruint8 * ptr)
   return 4;
 }
 
-/* Find an extension in an EncryptedExtensions message, given with its header of
- * hdrsize bytes. */
-static rboolean
-r_tls_client_ee_find_ext (const ruint8 * msg, rsize msglen, rsize hdrsize,
-    RTLSExtensionType type, RTLSHelloExt * ext)
-{
-  const ruint8 * p, * end;
-  ruint16 extslen;
-
-  if (msglen < hdrsize + sizeof (ruint16))
-    return FALSE;
-  p = msg + hdrsize;
-  extslen = r_load_be16 (p);
-  p += sizeof (ruint16);
-  end = p + extslen;
-  if (RPOINTER_TO_SIZE (end) > RPOINTER_TO_SIZE (msg + msglen))
-    return FALSE;
-  while (p + 2 * sizeof (ruint16) <= end) {
-    ext->start = p;
-    ext->type = r_load_be16 (p);
-    ext->len = r_load_be16 (p + sizeof (ruint16));
-    ext->data = p += 2 * sizeof (ruint16);
-    if (p + ext->len > end)
-      return FALSE;
-    if (ext->type == (ruint16) type)
-      return TRUE;
-    p += ext->len;
-  }
-  return FALSE;
-}
-
 /* The server's answer to use_srtp has to be the one profile that is offered,
  * and without an MKI as none is offered (RFC 5764 4.1.1 and 4.1.3). */
 static RTLSError
@@ -2008,6 +1977,8 @@ r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hell
        * to it with (RFC 9146). */
       ruint8 clen = 0;
       const ruint8 * c = r_tls_hello_ext_connection_id (&ext, &clen);
+      if (c == NULL)
+        return R_TLS_ERROR_CORRUPT_RECORD;
       if (clen > R_DTLS13_CID_MAX)
         return R_TLS_ERROR_ILLEGAL_PARAMETER;
       if (clen > 0)
@@ -2375,47 +2346,52 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
     return err;
 
   switch (client->flight13_step) {
-    case 0:
+    case 0: {
+      RTLSHelloMsg ee;
+      RTLSHelloExt ext;
+
       if (type != R_TLS_HANDSHAKE_TYPE_ENCRYPTED_EXTENSIONS)
         return R_TLS_ERROR_WRONG_TYPE;
-      r_tls_client_hs_fold (client, parser->fragment.data, parser->fragment.size);
-      /* EncryptedExtensions carries the server's 0-RTT decision. On acceptance
-       * the write key stays the early-traffic key until the EndOfEarlyData; on
-       * rejection switch to the handshake key now and let the queued early data
-       * be resent as 1-RTT once the handshake completes. */
-      {
-      /* EncryptedExtensions is a handshake message: for DTLS the extensions
-       * follow the 12-byte handshake header, for TLS the 4-byte one. */
-      rsize eehdr = client->dtls13 ? R_DTLS_HS_HDR_SIZE : R_TLS_HS_HDR_SIZE;
-      const ruint8 * ee = parser->fragment.data;
-      rsize eelen = parser->fragment.size;
-      RTLSHelloExt ext = R_TLS_HELLO_EXT_INIT;
-
-      if (client->early13_sent) {
-        client->early13_accepted = r_tls_client_ee_find_ext (ee, eelen, eehdr,
-            R_TLS_EXT_TYPE_EARLY_DATA, &ext);
-        if (!client->early13_accepted) {
-          client->early13_sent = FALSE;
-          if (!r_tls_client_install_keys13 (client, &client->rk_write,
-                client->sched13.chs, R_DTLS13_EPOCH_HANDSHAKE))
-            return R_TLS_ERROR_HANDSHAKE_FAILURE;
+      if ((err = r_tls_parser_parse_encrypted_extensions (parser, &ee)) != R_TLS_ERROR_OK)
+        return err;
+      for (err = r_tls_hello_msg_extension_first (&ee, &ext); err == R_TLS_ERROR_OK;
+          err = r_tls_hello_msg_extension_next (&ee, &ext)) {
+        switch (ext.type) {
+          case R_TLS_EXT_TYPE_EARLY_DATA:
+            client->early13_accepted = client->early13_sent;
+            break;
+          case R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION:
+            r_tls_client_alpn_apply_selection (client, ext.data, ext.len);
+            break;
+          case R_TLS_EXT_TYPE_RECORD_SIZE_LIMIT:
+            if ((err = r_tls_client_apply_record_size_limit (client, &ext)) != R_TLS_ERROR_OK)
+              return err;
+            break;
+          case R_TLS_EXT_TYPE_USE_SRTP:
+            if (client->dtls13 &&
+                (err = r_tls_client_apply_use_srtp (client, &ext)) != R_TLS_ERROR_OK)
+              return err;
+            break;
+          default:
+            break;
         }
       }
-      if (client->alpn_count > 0 && r_tls_client_ee_find_ext (ee, eelen, eehdr,
-            R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION, &ext))
-        r_tls_client_alpn_apply_selection (client, ext.data, ext.len);
-      if (r_tls_client_ee_find_ext (ee, eelen, eehdr, R_TLS_EXT_TYPE_RECORD_SIZE_LIMIT, &ext) &&
-          (err = r_tls_client_apply_record_size_limit (client, &ext)) != R_TLS_ERROR_OK)
-        return err;
-      if (client->dtls13 && r_tls_client_ee_find_ext (ee, eelen, eehdr,
-            R_TLS_EXT_TYPE_USE_SRTP, &ext) &&
-          (err = r_tls_client_apply_use_srtp (client, &ext)) != R_TLS_ERROR_OK)
-        return err;
+      r_tls_client_hs_fold (client, parser->fragment.data, parser->fragment.size);
+
+      /* If the server accepts the early data, the write key stays the early-traffic key
+       * until the EndOfEarlyData. If not, the queued early data is sent again as 1-RTT
+       * once the handshake completes. */
+      if (client->early13_sent && !client->early13_accepted) {
+        client->early13_sent = FALSE;
+        if (!r_tls_client_install_keys13 (client, &client->rk_write,
+              client->sched13.chs, R_DTLS13_EPOCH_HANDSHAKE))
+          return R_TLS_ERROR_HANDSHAKE_FAILURE;
       }
       /* A resumed handshake authenticates via the PSK, so no Certificate /
        * CertificateVerify follow: jump straight to the server Finished. */
       client->flight13_step = client->resumed13 ? 3 : 1;
       return R_TLS_ERROR_OK;
+    }
 
     case 1: {
       RTLSCertificate leaf = R_TLS_CERTIFICATE_INIT;
@@ -2430,7 +2406,7 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
         if (req.signscheme == NULL)     /* mandatory, RFC 8446 4.3.2 */
           return R_TLS_ERROR_MISSING_EXTENSION;
         /* Only a post-handshake one has a context. */
-        if (req.contextlen != 0 || req.signschemecount == 0)
+        if (req.contextlen != 0)
           return R_TLS_ERROR_ILLEGAL_PARAMETER;
         client->cert_requested13 = TRUE;
         client->cert_scheme = r_tls_client_choose_cert_scheme (client, TRUE,

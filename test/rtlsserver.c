@@ -1301,11 +1301,7 @@ RTEST_F (rtlsserver, dtls_downgrade_sentinel, RTEST_FAST)
 }
 RTEST_END;
 
-/* A ClientHello whose trailing extension declares a body that isn't present
- * must be parsed without reading past the extensions block: the extension
- * iterator stops at the truncated entry and the handshake proceeds from the
- * valid ones. (Regression for the missing body-bounds check in
- * r_tls_hello_msg_extension_next.) */
+/* A ClientHello whose trailing extension declares a body that isn't present. */
 RTEST_F (rtlsserver, dtls_clienthello_truncated_extension, RTEST_FAST)
 {
   ruint8 body[128];
@@ -1313,8 +1309,6 @@ RTEST_F (rtlsserver, dtls_clienthello_truncated_extension, RTEST_FAST)
   ruint8 * extlenp;
   ruint8 ch[256];
   rsize bodylen, hs, chlen;
-  RBuffer * buf;
-  RTLSParser parser = R_TLS_PARSER_INIT;
 
   *p++ = 0xfe; *p++ = 0xfd;                  /* client_version DTLS 1.2 */
   r_prng_fill (fixture->prng, p, R_TLS_HELLO_RANDOM_BYTES); p += R_TLS_HELLO_RANDOM_BYTES;
@@ -1343,14 +1337,8 @@ RTEST_F (rtlsserver, dtls_clienthello_truncated_extension, RTEST_FAST)
       ==, R_TLS_ERROR_OK);
   r_test_tls_server_feed (fixture->server, ch, chlen);
 
-  /* Handled without an over-read: the truncated extension is dropped and the
-   * server answers from the valid first extension. */
-  r_assert_cmpptr ((buf = r_test_tls_server_queue_agg (&fixture->qout)), !=, NULL);
-  r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
-  r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
-
-  r_tls_parser_clear (&parser);
-  r_buffer_unref (buf);
+  r_assert (fixture->got_error);
+  r_assert_cmpuint (fixture->last_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
 }
 RTEST_END;
 

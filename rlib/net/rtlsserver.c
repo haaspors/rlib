@@ -2158,6 +2158,8 @@ r_tls_server_nego_hello13 (RTLSServer * server)
     if (r_tls_server_find_ext (server, R_TLS_EXT_TYPE_CONNECTION_ID, &cidext)) {
       ruint8 clen = 0;
       const ruint8 * c = r_tls_hello_ext_connection_id (&cidext, &clen);
+      if (c == NULL)
+        return R_TLS_ERROR_CORRUPT_RECORD;
       if (clen > R_DTLS13_CID_MAX)
         return R_TLS_ERROR_ILLEGAL_PARAMETER;
       if (clen > 0)
@@ -4272,8 +4274,9 @@ r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser *
   ruint n, i;
   RTLSError err;
 
-  if (r_tls_parser_parse_certificate13_context (parser, &ctx, &ctxlen) != R_TLS_ERROR_OK ||
-      ctxlen != server->auth13_ctxlen ||
+  if ((err = r_tls_parser_parse_certificate13_context (parser, &ctx, &ctxlen)) != R_TLS_ERROR_OK)
+    return err;
+  if (ctxlen != server->auth13_ctxlen ||
       (ctxlen > 0 && r_memcmp (ctx, server->auth13_ctx, ctxlen) != 0))
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
 

@@ -1220,6 +1220,77 @@ RTEST_LOOP (rtls, parse_short_hello, RTEST_FAST, 0, R_N_ELEMENTS (r_test_short_h
 }
 RTEST_END;
 
+/* What comes before the extensions in each of the messages that end with some. */
+static const struct {
+  RTLSHandshakeType type;
+  ruint8 body[48];
+  rsize size;
+} r_test_tls_ext_messages[] = {
+  { R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO, { 0x03, 0x03, [35] = 0x00, 0x02, 0x13, 0x01, 0x01, 0x00 }, 41 },
+  { R_TLS_HANDSHAKE_TYPE_SERVER_HELLO, { 0x03, 0x03, [35] = 0x13, 0x01, 0x00 }, 38 },
+  { R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x00 }, 1 },
+  { R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET, { [9] = 0x00, 0x01, 0x17 }, 12 },
+  { R_TLS_HANDSHAKE_TYPE_CERTIFICATE, { [6] = 0x01, 0x17 }, 8 },
+};
+
+static const struct {
+  ruint8 data[10];
+  rsize size;
+  RTLSError err;
+} r_test_tls_ext_blocks[] = {
+  { { 0x00, 0x08, 0xfa, 0xfa, 0x00, 0x00, 0xfa, 0xfb, 0x00, 0x00 }, 10, R_TLS_ERROR_OK },
+  { { 0x00, 0x08, 0x00, 0x17, 0x00, 0x00, 0x00, 0x17, 0x00, 0x00 }, 10, R_TLS_ERROR_ILLEGAL_PARAMETER },
+  { { 0x00 }, 1, R_TLS_ERROR_CORRUPT_RECORD },
+  { { 0x00, 0x03, 0xfa, 0xfa, 0x00 }, 5, R_TLS_ERROR_CORRUPT_RECORD },
+  { { 0x00, 0x04, 0xfa, 0xfa, 0x00, 0x01 }, 6, R_TLS_ERROR_CORRUPT_RECORD },
+  { { 0x00, 0x05, 0xfa, 0xfa, 0x00, 0x00, 0x00 }, 7, R_TLS_ERROR_CORRUPT_RECORD },
+  { { 0x00, 0x04, 0xfa, 0xfa, 0x00, 0x00, 0x00 }, 7, R_TLS_ERROR_CORRUPT_RECORD },
+  { { 0x00, 0x05, 0xfa, 0xfa, 0x00, 0x00 }, 6, R_TLS_ERROR_CORRUPT_RECORD },
+};
+
+/* Extensions that aren't the end of their message, or of which one isn't all there or is
+ * there twice. */
+RTEST_LOOP (rtls, parse_extension_blocks, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ext_messages) * R_N_ELEMENTS (r_test_tls_ext_blocks))
+{
+  rsize msg = (rsize) __i / R_N_ELEMENTS (r_test_tls_ext_blocks), size = r_test_tls_ext_messages[msg].size;
+  rsize block = (rsize) __i % R_N_ELEMENTS (r_test_tls_ext_blocks), hs;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSCertificate cert = R_TLS_CERTIFICATE_INIT;
+  RTLSCertReq13 req;
+  RTLSHelloMsg hello;
+  RTLSError err;
+  ruint8 rec[128];
+
+  r_assert_cmpint (r_tls_write_handshake (rec, sizeof (rec), &hs, R_TLS_VERSION_TLS_1_2,
+        r_test_tls_ext_messages[msg].type, (ruint16) (size + r_test_tls_ext_blocks[block].size)), ==, R_TLS_ERROR_OK);
+  r_memcpy (rec + hs, r_test_tls_ext_messages[msg].body, size);
+  r_memcpy (rec + hs + size, r_test_tls_ext_blocks[block].data, r_test_tls_ext_blocks[block].size);
+  size += r_test_tls_ext_blocks[block].size;
+  if (r_test_tls_ext_messages[msg].type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE)
+    rec[hs + 3] = (ruint8) (size - 4);        /* the length of its list */
+
+  r_assert_cmpint (r_tls_parser_init (&parser, rec, hs + size), ==, R_TLS_ERROR_OK);
+  switch (r_test_tls_ext_messages[msg].type) {
+    case R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST:
+      err = r_tls_parser_parse_certificate_request13 (&parser, &req);
+      break;
+    case R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET:
+      err = r_tls_parser_parse_new_session_ticket13 (&parser, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+      break;
+    case R_TLS_HANDSHAKE_TYPE_CERTIFICATE:
+      while ((err = r_tls_parser_parse_certificate13_next (&parser, &cert)) == R_TLS_ERROR_OK);
+      if (err == R_TLS_ERROR_EOB)
+        err = R_TLS_ERROR_OK;
+      break;
+    default:
+      err = r_tls_parser_parse_hello (&parser, &hello);
+      break;
+  }
+  r_assert_cmpint (err, ==, r_test_tls_ext_blocks[block].err);
+  r_tls_parser_clear (&parser);
+}
+RTEST_END;
+
 RTEST (rtls, parse_dtls_finished, RTEST_FAST)
 {
   static const ruint8 pkt_dtls_finished[] = {

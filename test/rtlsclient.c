@@ -5289,7 +5289,7 @@ static const struct {
   RTLSAlertType alert;
 } r_test_tls13_bad_cert_requests[] = {
   { 1, 1, FALSE, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
-  { 0, 0, FALSE, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { 0, 0, FALSE, R_TLS_ALERT_TYPE_DECODE_ERROR },
   { 0, 1, TRUE, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
 };
 
@@ -10970,9 +10970,7 @@ static const struct {
   rsize size;
 } r_test_tls13_missing_from_server[] = {
   { FALSE, FALSE, { 0 }, 0 },       /* the ServerHello has no key_share */
-  { TRUE, FALSE, { 0x00, 0x00, 0x00 }, 3 },
   { TRUE, FALSE, { 0x00, 0x00, 0x04, 0xfa, 0xfa, 0x00, 0x00 }, 7 },
-  { TRUE, TRUE, { 0x01, 0x17, 0x00, 0x00 }, 4 },
   { TRUE, TRUE, { 0x01, 0x17, 0x00, 0x04, 0xfa, 0xfa, 0x00, 0x00 }, 8 },
 };
 
@@ -11024,7 +11022,7 @@ r_test_tls13_peer_open (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
 static const struct {
   rboolean server;
   RTLSHandshakeType type;
-  ruint8 body[4];
+  ruint8 body[12];
   rsize size;
   RTLSAlertType alert;
 } r_test_tls13_bad_messages[] = {
@@ -11034,8 +11032,17 @@ static const struct {
   { FALSE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x00 }, 0, R_TLS_ALERT_TYPE_DECODE_ERROR },
   { FALSE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x00, 0x00 }, 2, R_TLS_ALERT_TYPE_DECODE_ERROR },
   { FALSE, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, { 0x02 }, 1, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x00, 0x00, 0x04, 0xfa, 0xfa, 0x00, 0x00 }, 7, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  /* More context than there is, and no room for extensions, or none of them. */
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0xff }, 1, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x04, 0x17, 0x00, 0x00 }, 4, R_TLS_ALERT_TYPE_DECODE_ERROR },
   { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x01, 0x17, 0x00 }, 3, R_TLS_ALERT_TYPE_DECODE_ERROR },
-  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x00, 0x00, 0x00 }, 3, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x01, 0x17, 0x00, 0x00 }, 4, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  /* Lists of signature schemes: no length, none in it, half of one, and more than there is. */
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x01, 0x17, 0x00, 0x05, 0x00, 0x0d, 0x00, 0x01, 0x00 }, 9, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x01, 0x17, 0x00, 0x06, 0x00, 0x0d, 0x00, 0x02, 0x00, 0x00 }, 10, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x01, 0x17, 0x00, 0x07, 0x00, 0x0d, 0x00, 0x03, 0x00, 0x01, 0x04 }, 11, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, { 0x01, 0x17, 0x00, 0x08, 0x00, 0x0d, 0x00, 0x04, 0x00, 0x04, 0x04, 0x03 }, 12, R_TLS_ALERT_TYPE_DECODE_ERROR },
 };
 
 RTEST_LOOP_F (rtlsclient, tls13_bad_message_after_handshake, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_bad_messages))
@@ -11052,6 +11059,33 @@ RTEST_LOOP_F (rtlsclient, tls13_bad_message_after_handshake, RTEST_FAST, 0, R_N_
       r_test_tls13_bad_messages[left].body, r_test_tls13_bad_messages[left].size);
   r_assert (server ? fixture->srv_error : fixture->cli_error);
   r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, r_test_tls13_bad_messages[left].alert);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+static const struct {
+  ruint8 ext[8];
+  ruint16 size;
+  RTLSAlertType alert;
+} r_test_tls13_bad_ee[] = {
+  { { 0xfa, 0xfa, 0x00 }, 3, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { { 0xfa, 0xfa, 0x00, 0x01 }, 4, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { { 0x00, 0x0a, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00 }, 8, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+};
+
+RTEST_LOOP_F (rtlsclient, tls13_client_malformed_encrypted_extensions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_bad_ee))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, version);
+
+  peer.ee = r_test_tls13_bad_ee[left].ext;
+  peer.eesize = r_test_tls13_bad_ee[left].size;
+  r_test_tls13_peer_answer (fixture, &peer, ch);
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, r_test_tls13_bad_ee[left].alert);
+  r_buffer_unref (ch);
   r_test_tls13_peer_clear (&peer);
 }
 RTEST_END;

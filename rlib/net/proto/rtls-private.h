@@ -161,6 +161,13 @@ R_API_HIDDEN rboolean r_tls_alert_is_error (rboolean tls13, RTLSAlertLevel level
  * its making, as for lack of memory, is an internal_error. */
 R_API_HIDDEN RTLSAlertType r_tls_alert_for_error (RTLSError err);
 
+/* A block of extensions is good if the last one ends where it does, and has none of the
+ * types up to 63 twice: CORRUPT_RECORD or ILLEGAL_PARAMETER if it isn't. */
+R_API_HIDDEN RTLSError r_tls_ext_block_check (const ruint8 * ext, rsize size);
+/* Point @ee at the extensions in an EncryptedExtensions message, which has nothing else. */
+R_API_HIDDEN RTLSError r_tls_parser_parse_encrypted_extensions (const RTLSParser * parser,
+    RTLSHelloMsg * ee);
+
 /* --- Records that are received in pieces ------------------------------------
  * TLS runs over a stream, so a record can end in what is received later. What there is
  * of it is copied, not to keep a whole receive buffer for the sake of a few bytes. */
