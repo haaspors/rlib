@@ -238,6 +238,7 @@ r_bitset_set_from_human_readable_file (RBitset * bitset,
   ruint v1, v2;
   RFile * f;
   rsize actual;
+  rboolean ret = FALSE;
 
   if (bits) *bits = 0;
   if (R_UNLIKELY (bitset == NULL)) return FALSE;
@@ -248,7 +249,7 @@ r_bitset_set_from_human_readable_file (RBitset * bitset,
   while (TRUE) {
     if (r_file_scanf (f, "%u ,", &actual, &v1) == R_FILE_ERROR_OK && actual == 1) {
       if (R_UNLIKELY (!r_bitset_set_bit (bitset, v1, TRUE)))
-        return FALSE;
+        goto done;
       if (bits) *bits += 1;
     } else {
       break;
@@ -257,15 +258,17 @@ r_bitset_set_from_human_readable_file (RBitset * bitset,
     if (r_file_scanf (f, "- %u ,", &actual, &v2) == R_FILE_ERROR_OK && actual == 1) {
       rsize n = v2 - v1;
       if (v1 > v2)
-        return FALSE;
+        goto done;
       if (R_UNLIKELY (!r_bitset_set_n_bits_at (bitset, n, v1 + 1, TRUE)))
-        return FALSE;
+        goto done;
       if (bits) *bits += n;
     }
   }
+  ret = TRUE;
 
+done:
   r_file_unref (f);
-  return TRUE;
+  return ret;
 }
 
 rboolean

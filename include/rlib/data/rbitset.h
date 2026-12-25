@@ -124,7 +124,7 @@ R_API rboolean r_bitset_set_u64_at (RBitset * bitset, ruint64 u64, rsize bit);
  *
  * @param bitset  Destination (caller-sized).
  * @param str     The text spec.
- * @param bits    Out: highest bit index touched.
+ * @param bits    Out: how many bits the spec names. May be @c NULL.
  */
 R_API rboolean r_bitset_set_from_human_readable (RBitset * bitset, const rchar * str, rsize * bits);
 /** @brief Same as @ref r_bitset_set_from_human_readable but reads the spec from @p file. */
