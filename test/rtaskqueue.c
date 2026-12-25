@@ -343,6 +343,102 @@ RTEST (rtaskqueue, pin_on_each_cpu, RTEST_FAST)
 }
 RTEST_END;
 
+static RTaskQueue *
+r_test_tq_new_plain (void)
+{
+  return r_task_queue_new (2, 2);
+}
+
+static RTaskQueue *
+r_test_tq_new_group_numa_node (void)
+{
+  return r_task_queue_new_pin_and_group_on_numa_node (NULL, 2);
+}
+
+static RTaskQueue *
+r_test_tq_new_cpu_group_numa_node (void)
+{
+  return r_task_queue_new_pin_on_cpu_group_numa_node (NULL);
+}
+
+static RTaskQueue *
+r_test_tq_new_each_cpu (void)
+{
+  return r_task_queue_new_pin_on_each_cpu (NULL, 2);
+}
+
+static RTaskQueue *
+r_test_tq_new_each_cpu_group_numa_node (void)
+{
+  return r_task_queue_new_pin_on_each_cpu_group_numa_node (NULL);
+}
+
+/* With each second CPU, a group picked by the number of the CPU has none. */
+static RTaskQueue *
+r_test_tq_new_some_cpus (void)
+{
+  RBitset * cpuset;
+  rsize i, n;
+
+  r_assert (r_bitset_init_stack (cpuset, r_sys_cpuset_max ()));
+  if (!r_sys_cpuset_allowed (cpuset))
+    return NULL;
+  for (i = n = 0; i < cpuset->bits; i++) {
+    if (r_bitset_is_bit_set (cpuset, i))
+      r_assert (r_bitset_set_bit (cpuset, i, (n++ % 2) == 0));
+  }
+  return r_task_queue_new_pin_on_each_cpu (cpuset, 2);
+}
+
+static const struct {
+  RTaskQueue * (*create) (void);
+  ruint oommax;
+} r_test_tq_new_oom[] = {
+  { r_test_tq_new_plain, 1 },
+  { r_test_tq_new_plain, RUINT_MAX },
+  { r_test_tq_new_group_numa_node, 1 },
+  { r_test_tq_new_group_numa_node, RUINT_MAX },
+  { r_test_tq_new_cpu_group_numa_node, 1 },
+  { r_test_tq_new_cpu_group_numa_node, RUINT_MAX },
+  { r_test_tq_new_each_cpu, 1 },
+  { r_test_tq_new_each_cpu, RUINT_MAX },
+  { r_test_tq_new_each_cpu_group_numa_node, 1 },
+  { r_test_tq_new_each_cpu_group_numa_node, RUINT_MAX },
+  { r_test_tq_new_some_cpus, 1 },
+};
+
+/* Each group of a queue runs its tasks, or there is no queue. */
+RTEST_LOOP (rtaskqueue, new_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tq_new_oom))
+{
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_tq_new_oom[__i].oommax;
+  do {
+    RTaskQueue * tq;
+    rauint counter;
+    ruint g;
+
+    r_test_oom_arm (n++);
+    tq = r_test_tq_new_oom[__i].create ();
+    failed = r_test_oom_disarm ();
+    r_assert (tq != NULL || failed > 0);
+
+    r_atomic_uint_store (&counter, 0);
+    for (g = 0; tq != NULL && g < r_task_queue_group_count (tq); g++) {
+      RTask * t = r_task_queue_add_full (tq, g, simple_adder, (rpointer)&counter, NULL, NULL);
+      r_assert_cmpptr (t, !=, NULL);
+      r_assert (r_task_wait (t));
+      r_task_unref (t);
+      r_assert_cmpuint (r_atomic_uint_load (&counter), ==, g + 1);
+    }
+    if (tq != NULL)
+      r_task_queue_unref (tq);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
 /* A task that can't be queued is refused, rather than never run. */
 RTEST (rtaskqueue, add_out_of_memory, RTEST_FAST)
 {

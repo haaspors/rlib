@@ -59,6 +59,7 @@ struct RTask {
 
 typedef struct {
   RQueue *  q;
+  ruint     threads;
   rboolean  running;
   RCond     cond;
   RMutex    mutex;
@@ -259,6 +260,7 @@ r_task_queue_alloc (rsize ctxcount)
           r_queue_free (ctx->q, NULL);
           break;
         }
+        ctx->threads = 0;
         ctx->running = TRUE;
       }
     }
@@ -273,14 +275,30 @@ r_task_queue_alloc (rsize ctxcount)
   return ret;
 }
 
-/* A queue that has got no threads would never run anything. */
+static void
+r_task_queue_start_on_each_cpu (RTaskQueue * queue, const RBitset * cpuset, RTQCtx * ctx)
+{
+  rsize i;
+
+  for (i = 0; i < cpuset->bits; i++) {
+    if (r_bitset_is_bit_set (cpuset, i) &&
+        r_thread_pool_start_thread_on_cpu (queue->pool, i, ctx))
+      ctx->threads++;
+  }
+}
+
+/* The tasks of a group that has got no threads would never run. */
 static RTaskQueue *
 r_task_queue_started (RTaskQueue * queue)
 {
-  if (R_UNLIKELY (r_thread_pool_running_threads (queue->pool) == 0)) {
-    R_LOG_WARNING ("TQ: %p has no threads", queue);
-    r_task_queue_unref (queue);
-    return NULL;
+  rsize i;
+
+  for (i = 0; i < queue->ctxcount; i++) {
+    if (R_UNLIKELY (queue->ctx[i].threads == 0)) {
+      R_LOG_WARNING ("TQ: %p [%"RSIZE_FMT"] has no threads", queue, i);
+      r_task_queue_unref (queue);
+      return NULL;
+    }
   }
 
   return queue;
@@ -295,18 +313,14 @@ r_task_queue_new (ruint groups, ruint threads_per_group)
   if (R_UNLIKELY (threads_per_group == 0)) return NULL;
 
   if ((ret = r_task_queue_alloc (groups)) != NULL) {
-    ruint g, t, started;
+    ruint g, t;
     for (g = 0; g < groups; g++) {
-      for (t = started = 0; t < threads_per_group; t++) {
+      for (t = 0; t < threads_per_group; t++) {
         if (r_thread_pool_start_thread (ret->pool, NULL, NULL, &ret->ctx[g]))
-          started++;
-      }
-      if (R_UNLIKELY (started == 0)) {
-        R_LOG_WARNING ("TQ: %p [%u] has no threads", ret, g);
-        r_task_queue_unref (ret);
-        return NULL;
+          ret->ctx[g].threads++;
       }
     }
+    ret = r_task_queue_started (ret);
   }
 
   return ret;
@@ -339,12 +353,13 @@ r_task_queue_new_pin_and_group_on_numa_node (const RBitset * nodeset, ruint thre
           r_bitset_and (cpuset, cpuset, cpuset_allowed) &&
           r_bitset_popcount (cpuset) > 0) {
         ruint j;
-        for (j = 0; j < threads_per_group; j++)
-          r_thread_pool_start_thread_on_cpuset (ret->pool, cpuset, &ret->ctx[g]);
+        for (j = 0; j < threads_per_group; j++) {
+          if (r_thread_pool_start_thread_on_cpuset (ret->pool, cpuset, &ret->ctx[g]))
+            ret->ctx[g].threads++;
+        }
         g++;
       }
     }
-    r_assert_cmpuint (g, ==, groups);
     ret = r_task_queue_started (ret);
   }
 
@@ -376,9 +391,8 @@ r_task_queue_new_pin_on_cpu_group_numa_node (const RBitset * nodeset)
           r_sys_cpuset_for_node (cpuset, (ruint)i) &&
           r_bitset_and (cpuset, cpuset, cpuset_allowed) &&
           r_bitset_popcount (cpuset) > 0)
-        r_thread_pool_start_thread_on_each_cpu (ret->pool, cpuset, &ret->ctx[g++]);
+        r_task_queue_start_on_each_cpu (ret, cpuset, &ret->ctx[g++]);
     }
-    r_assert_cmpuint (g, ==, groups);
     ret = r_task_queue_started (ret);
   }
 
@@ -401,10 +415,13 @@ r_task_queue_new_pin_on_each_cpu (const RBitset * cpuset, ruint groups)
     groups = (ruint)r_bitset_popcount (cpuset_allowed);
 
   if ((ret = r_task_queue_alloc (groups)) != NULL) {
-    rsize i;
-    for (i = 0; i < cpuset_allowed->bits; i++) {
-      if (r_bitset_is_bit_set (cpuset_allowed, i))
-        r_thread_pool_start_thread_on_cpu (ret->pool, i, &ret->ctx[i % groups]);
+    rsize i, g;
+    for (i = g = 0; i < cpuset_allowed->bits; i++) {
+      if (r_bitset_is_bit_set (cpuset_allowed, i)) {
+        RTQCtx * ctx = &ret->ctx[g++ % groups];
+        if (r_thread_pool_start_thread_on_cpu (ret->pool, i, ctx))
+          ctx->threads++;
+      }
     }
     ret = r_task_queue_started (ret);
   }
@@ -420,8 +437,8 @@ r_task_queue_new_pin_on_each_cpu_group_numa_node (const RBitset * cpuset)
   rsize i, g, groups;
 
   if (R_UNLIKELY (!r_bitset_init_stack (cpuset_allowed, r_sys_cpuset_max ()) ||
-        !r_bitset_init_stack (nodeset_allowed, r_sys_cpuset_max ()) ||
-        !r_bitset_init_stack (cpuset_node, r_sys_nodeset_max ())))
+        !r_bitset_init_stack (nodeset_allowed, r_sys_nodeset_max ()) ||
+        !r_bitset_init_stack (cpuset_node, r_sys_cpuset_max ())))
       return NULL;
 
   if (R_UNLIKELY (!r_sys_cpuset_allowed (cpuset_allowed))) return NULL;
@@ -438,9 +455,8 @@ r_task_queue_new_pin_on_each_cpu_group_numa_node (const RBitset * cpuset)
           r_sys_cpuset_for_node (cpuset_node, (ruint)i) &&
           r_bitset_and (cpuset_node, cpuset_node, cpuset_allowed) &&
           r_bitset_popcount (cpuset_node) > 0)
-        r_thread_pool_start_thread_on_each_cpu (ret->pool, cpuset_node, &ret->ctx[g++]);
+        r_task_queue_start_on_each_cpu (ret, cpuset_node, &ret->ctx[g++]);
     }
-    r_assert_cmpuint (g, ==, groups);
     ret = r_task_queue_started (ret);
   }
 

@@ -126,21 +126,25 @@ R_API RTaskQueue * r_task_queue_new (ruint groups, ruint threads_per_group) R_AT
 /**
  * @brief One group per NUMA node selected by @p nodeset, each with
  * @p threads_per_group workers pinned to that node's CPUs.
+ * @return As for @ref r_task_queue_new.
  */
 R_API RTaskQueue * r_task_queue_new_pin_and_group_on_numa_node (const RBitset * nodeset, ruint threads_per_group) R_ATTR_MALLOC;
 /**
  * @brief One worker per CPU on the selected NUMA nodes, grouped per
  * NUMA node.
+ * @return As for @ref r_task_queue_new.
  */
 R_API RTaskQueue * r_task_queue_new_pin_on_cpu_group_numa_node (const RBitset * nodeset) R_ATTR_MALLOC;
 /**
  * @brief One worker per CPU in @p cpuset; workers are partitioned
  * evenly across @p groups groups.
+ * @return As for @ref r_task_queue_new.
  */
 R_API RTaskQueue * r_task_queue_new_pin_on_each_cpu (const RBitset * cpuset, ruint groups) R_ATTR_MALLOC;
 /**
  * @brief One worker per CPU in @p cpuset, grouped by the NUMA node
  * each CPU belongs to.
+ * @return As for @ref r_task_queue_new.
  */
 R_API RTaskQueue * r_task_queue_new_pin_on_each_cpu_group_numa_node (const RBitset * cpuset) R_ATTR_MALLOC;
 /** @brief Take a reference on the queue (alias for @ref r_ref_ref). */
