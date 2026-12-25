@@ -427,6 +427,45 @@ RTEST (rhashtable, insert_out_of_memory, RTEST_FAST)
 }
 RTEST_END;
 
+typedef struct {
+  RHashTable * ht;
+  ruint seen[16];
+} RTestHashTableReplace;
+
+static void
+r_test_hash_table_replace (rpointer key, rpointer value, rpointer user)
+{
+  RTestHashTableReplace * ctx = user;
+
+  ctx->seen[RPOINTER_TO_SIZE (key)]++;
+  r_assert_cmpint (r_hash_table_insert (ctx->ht, key,
+        RSIZE_TO_POINTER (RPOINTER_TO_SIZE (value) + 100)), ==, R_HASH_TABLE_OK);
+}
+
+/* Replacing values doesn't move the entries, however many there are. */
+RTEST (rhashtable, foreach_replaces, RTEST_FAST)
+{
+  RTestHashTableReplace ctx;
+  rsize count, i;
+
+  for (count = 1; count < R_N_ELEMENTS (ctx.seen); count++) {
+    r_memset (&ctx, 0, sizeof (ctx));
+    r_assert_cmpptr ((ctx.ht = r_hash_table_new (NULL, NULL)), !=, NULL);
+    for (i = 0; i < count; i++)
+      r_assert_cmpint (r_hash_table_insert (ctx.ht, RSIZE_TO_POINTER (i),
+            RSIZE_TO_POINTER (i + 1)), ==, R_HASH_TABLE_OK);
+
+    r_assert_cmpint (r_hash_table_foreach (ctx.ht, r_test_hash_table_replace, &ctx), ==, R_HASH_TABLE_OK);
+    r_assert_cmpuint (r_hash_table_size (ctx.ht), ==, count);
+    for (i = 0; i < count; i++) {
+      r_assert_cmpuint (ctx.seen[i], ==, 1);
+      r_assert_cmpptr (r_hash_table_lookup (ctx.ht, RSIZE_TO_POINTER (i)), ==, RSIZE_TO_POINTER (i + 101));
+    }
+    r_hash_table_unref (ctx.ht);
+  }
+}
+RTEST_END;
+
 /* These share a hash, as two of them are ones that a table has a use of its own for. */
 static const rsize r_test_hash_table_reserved[] = { RSIZE_MAX, RSIZE_MAX - 1, RSIZE_MAX - 2 };
 

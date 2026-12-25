@@ -112,7 +112,12 @@ R_API rboolean r_hash_set_remove (RHashSet * ht, rconstpointer item);
 R_API rboolean r_hash_set_steal (RHashSet * ht, rconstpointer item,
     rpointer * out);
 
-/** @brief Iterate every item in the set. */
+/**
+ * @brief Iterate every item in the set.
+ *
+ * @p func may replace an item with an equal one, but not add or remove
+ * items.
+ */
 R_API rboolean r_hash_set_foreach (RHashSet * ht, RFunc func, rpointer user);
 
 R_END_DECLS

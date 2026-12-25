@@ -220,6 +220,18 @@ r_hash_table_insert (RHashTable * ht, rpointer key, rpointer value)
 
   if (R_UNLIKELY (ht == NULL)) return R_HASH_TABLE_INVAL;
 
+  /* Nothing moves when the key is there, so that r_hash_table_foreach can go on. */
+  idx = r_hash_table_lookup_bucket (ht, key, &hash);
+  if (ht->buckets[idx].hash == hash) {
+    if (ht->keynotify != NULL && ht->buckets[idx].key != NULL)
+      ht->keynotify (ht->buckets[idx].key);
+    if (ht->valuenotify != NULL && ht->buckets[idx].val != NULL)
+      ht->valuenotify (ht->buckets[idx].val);
+    ht->buckets[idx].key = key;
+    ht->buckets[idx].val = value;
+    return R_HASH_TABLE_OK;
+  }
+
   /* Grow before the table fills. Open addressing needs at least one empty
    * bucket for a probe to terminate -- a fully populated table makes a lookup
    * of an absent key loop forever -- and probe chains must stay short. Count
@@ -229,23 +241,17 @@ r_hash_table_insert (RHashTable * ht, rpointer key, rpointer value)
   cap = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (ht->allocidx);
   if (ht->size + ht->tombs >= cap - (cap >> 2) &&
       r_hash_table_resize (ht,
-        (ht->size >= cap - (cap >> 2)) ? ht->allocidx + 1 : ht->allocidx))
+        (ht->size >= cap - (cap >> 2)) ? ht->allocidx + 1 : ht->allocidx)) {
     cap = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (ht->allocidx);
-
-  idx = r_hash_table_lookup_bucket (ht, key, &hash);
-  if (ht->buckets[idx].hash == hash) {
-    if (ht->keynotify != NULL && ht->buckets[idx].key != NULL)
-      ht->keynotify (ht->buckets[idx].key);
-    if (ht->valuenotify != NULL && ht->buckets[idx].val != NULL)
-      ht->valuenotify (ht->buckets[idx].val);
-  } else {
-    /* Not resized for lack of memory, and this is the last EMPTY one. */
-    if (R_UNLIKELY (ht->size + ht->tombs + 1 >= cap))
-      return R_HASH_TABLE_OOM;
-    ht->buckets[idx].hash = hash;
-    ht->size++;
+    idx = r_hash_table_lookup_bucket (ht, key, &hash);
   }
 
+  /* Not resized for lack of memory, and this is the last EMPTY one. */
+  if (R_UNLIKELY (ht->size + ht->tombs + 1 >= cap))
+    return R_HASH_TABLE_OOM;
+
+  ht->size++;
+  ht->buckets[idx].hash = hash;
   ht->buckets[idx].key = key;
   ht->buckets[idx].val = value;
   return R_HASH_TABLE_OK;

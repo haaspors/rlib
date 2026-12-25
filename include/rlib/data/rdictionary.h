@@ -66,9 +66,9 @@ static inline rsize r_dictionary_size (RDictionary * dict);
 /** @brief Allocated bucket count. */
 static inline rsize r_dictionary_current_alloc_size (RDictionary * dict);
 
-/** @brief Insert @c (key, value). @return @c TRUE only on a fresh
- *  insert; @c FALSE if the key already existed (its value is replaced)
- *  or on internal failure. */
+/** @brief Insert @c (key, value), or replace the value of a key that is
+ *  there already. @return @c FALSE if there is no memory for it: @p value
+ *  is then still the caller's. */
 static inline rboolean r_dictionary_insert (RDictionary * dict, const rchar * key, rpointer value);
 /** @brief Return the value associated with @p key, or @c NULL. */
 static inline rpointer r_dictionary_lookup (RDictionary * dict, const rchar * key);
