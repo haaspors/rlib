@@ -49,6 +49,18 @@ R_LOG_CATEGORY_DEFINE_EXTERN (rtccat);
 #define R_LOG_CAT_DEFAULT &rtccat
 
 
+/* Takes the data, also when there is no memory to keep it. */
+static inline RRtcError
+r_rtc_array_take (RPtrArray * array, rpointer data, RDestroyNotify notify)
+{
+  if (R_UNLIKELY (r_ptr_array_add (array, data, notify) == R_PTR_ARRAY_INVALID_IDX)) {
+    notify (data);
+    return R_RTC_OOM;
+  }
+
+  return R_RTC_OK;
+}
+
 typedef RRtcError (*RRtcBufferSend) (rpointer rtc, RBuffer * buf);
 typedef RRtcError (*RRtcStart) (rpointer rtc, REvLoop * loop);
 
@@ -216,6 +228,10 @@ struct RRtcIceCandidate {
   RPtrArray extensions;
 };
 
+/* Sets @oom when that is why there is no candidate, and leaves it as it was when @value isn't
+ * a valid one. */
+R_API_HIDDEN RRtcIceCandidate * r_rtc_ice_candidate_new_from_sdp_attrib_value_full (
+    const rchar * value, rssize size, rboolean * oom) R_ATTR_MALLOC;
 
 struct RRtcIceTransport {
   RRef ref;

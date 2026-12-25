@@ -1,4 +1,5 @@
 #include <rlib/rrtc.h>
+#include "oomhook.h"
 
 RTEST (rrtcicecandidate, new, RTEST_FAST)
 {
@@ -239,6 +240,43 @@ RTEST (rrtcicecandidate, new_from_sdp_whitespace, RTEST_FAST)
           R_STR_WITH_SIZE_ARGS ("foo 1 udp 100 127.0.0.1 1337 typ host  generation 0"))), !=, NULL);
   r_assert_cmpuint (r_rtc_ice_candidate_ext_count (cand), ==, 1);
   r_assert_cmpstr ((tmp = r_str_kv_dup_key (r_rtc_ice_candidate_get_ext (cand, 0))), ==, "generation"); r_free (tmp);
+  r_rtc_ice_candidate_unref (cand);
+}
+RTEST_END;
+
+/* One with an extension or its address missing is none. */
+RTEST (rrtcicecandidate, out_of_memory, RTEST_FAST)
+{
+  static const rchar value[] =
+    "550891826 2 udp 15108212 137.10.230.30 39641 typ relay raddr 8.16.8.16 rport 65427 generation 0 network-cost 50";
+  RRtcIceCandidate * cand;
+  RRtcError ret;
+  rchar * str;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_test_oom_arm (n++);
+    cand = r_rtc_ice_candidate_new_from_sdp_attrib_value (R_STR_WITH_SIZE_ARGS (value));
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (cand == NULL, ==, failed > 0);
+  } while (failed > 0);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    ret = r_rtc_ice_candidate_add_ext (cand, "key", -1, "value", -1);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ret, ==, failed > 0 ? R_RTC_OOM : R_RTC_OK);
+    r_assert_cmpuint (r_rtc_ice_candidate_ext_count (cand), ==, failed > 0 ? 2 : 3);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_assert_cmpptr ((str = r_rtc_ice_candidate_to_string (cand)), !=, NULL);
+  r_assert_cmpptr (r_strstr (str, value), !=, NULL);
+  r_assert_cmpptr (r_strstr (str, " key value"), !=, NULL);
+  r_free (str);
   r_rtc_ice_candidate_unref (cand);
 }
 RTEST_END;

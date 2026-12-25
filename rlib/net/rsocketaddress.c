@@ -285,6 +285,30 @@ r_socket_address_ipv4_new_from_string (const rchar * ip, ruint16 port)
   return r_socket_address_ipv4_new_uint8 (b[0], b[1], b[2], b[3], port);
 }
 
+RSocketAddress *
+r_socket_address_new_from_str_chunk (const RStrChunk * ip, RSocketFamily family,
+    ruint16 port, rboolean * oom)
+{
+  RSocketAddress * ret;
+  rchar str[64];
+  ruint8 b[16];
+
+  if (R_UNLIKELY (ip->str == NULL || ip->size >= sizeof (str))) return NULL;
+  r_memcpy (str, ip->str, ip->size);
+  str[ip->size] = 0;
+
+  if (family != R_SOCKET_FAMILY_IPV6 && r_socket_address_parse_ipv4 (str, b))
+    ret = r_socket_address_ipv4_new_uint8 (b[0], b[1], b[2], b[3], port);
+  else if (family != R_SOCKET_FAMILY_IPV4 && r_socket_address_parse_ipv6 (str, b))
+    ret = r_socket_address_ipv6_new_from_bytes (b, port);
+  else
+    return NULL;
+
+  if (R_UNLIKELY (ret == NULL))
+    *oom = TRUE;
+  return ret;
+}
+
 RSocketFamily
 r_socket_address_get_family (const RSocketAddress * addr)
 {
