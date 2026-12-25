@@ -1022,6 +1022,69 @@ RTEST (rrtcicetransport, gather_relay_candidates, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static void
+test_ice_count_candidate (rpointer data, RRtcIceTransport * ice, RRtcIceCandidate * candidate)
+{
+  (void) ice;
+  (void) candidate;
+
+  (*(ruint *) data)++;
+}
+
+/* Each socket has an allocation of its own on the server. */
+RTEST (rrtcicetransport, relay_candidate_per_socket, RTEST_FAST | RTEST_SYSTEM)
+{
+  RPrng * prng;
+  REvLoop * loop;
+  RRtcSession * s;
+  RRtcIceTransport * ice;
+  RRtcIceCandidate * cand;
+  REvUDP * turn;
+  RSocketAddress * lo, * turnaddr, * relayed;
+  ruint i, count = 0;
+
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((s = r_rtc_session_new (prng)), !=, NULL);
+  r_assert_cmpptr ((ice = r_rtc_session_create_ice_transport (s,
+          R_STR_WITH_SIZE_ARGS ("uf"), R_STR_WITH_SIZE_ARGS ("password01234567"))), !=, NULL);
+
+  r_assert_cmpptr ((relayed = r_socket_address_ipv4_new_from_string ("203.0.113.1", 50000)), !=, NULL);
+  r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((turn = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert (r_ev_udp_bind (turn, lo, TRUE));
+  r_assert (r_ev_udp_recv_start (turn, NULL, test_turn_responder, relayed, NULL));
+  r_assert_cmpptr ((turnaddr = r_ev_udp_get_local_address (turn)), !=, NULL);
+
+  for (i = 0; i < 2; i++) {
+    r_assert_cmpptr ((cand = test_ice_host_candidate ("1", lo)), !=, NULL);
+    r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (ice, cand), ==, R_RTC_OK);
+    r_rtc_ice_candidate_unref (cand);
+  }
+  r_rtc_ice_transport_set_on_local_candidate (ice, test_ice_count_candidate, &count);
+  r_assert_cmpint (r_rtc_ice_transport_start (ice, loop), ==, R_RTC_OK);
+  count = 0;
+  r_assert_cmpint (r_rtc_ice_transport_gather_relay_candidates (ice, turnaddr,
+          "user", "pass"), ==, R_RTC_OK);
+  while (count < 2)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+
+  r_rtc_ice_transport_close (ice);
+  r_ev_udp_recv_stop (turn);
+  for (i = 0; i < 8; i++)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+
+  r_ev_udp_unref (turn);
+  r_socket_address_unref (turnaddr);
+  r_socket_address_unref (lo);
+  r_socket_address_unref (relayed);
+  r_rtc_ice_transport_unref (ice);
+  r_rtc_session_unref (s);
+  r_ev_loop_unref (loop);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 /* The remote ICE password the relayed peer signs its Binding responses with;
  * the agent verifies them against this as its remote credential. */
 #define TEST_RELAY_REMOTE_PWD "peerpwd012345678"

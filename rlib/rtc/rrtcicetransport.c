@@ -2113,16 +2113,17 @@ r_rtc_ice_handle_stun (RRtcIceTransport * ice, rconstpointer msg,
   }
 }
 
-/* The allocation whose TURN server is @addr, or NULL. Traffic from a server
+/* The allocation that @udp has on the TURN server at @addr, or NULL. Traffic from a server
  * we hold an allocation on is the relay's control / data path, not a peer's. */
 static RRtcIceTurnAlloc *
-r_rtc_ice_alloc_for_server (RRtcIceTransport * ice, const RSocketAddress * addr)
+r_rtc_ice_alloc_for_server (RRtcIceTransport * ice, const REvUDP * udp,
+    const RSocketAddress * addr)
 {
   rsize i, c;
 
   for (i = 0, c = r_ptr_array_size (ice->allocs); i < c; i++) {
     RRtcIceTurnAlloc * alloc = r_ptr_array_get (ice->allocs, i);
-    if (r_socket_address_is_equal (alloc->server, addr))
+    if (alloc->udp == udp && r_socket_address_is_equal (alloc->server, addr))
       return alloc;
   }
   return NULL;
@@ -2250,7 +2251,7 @@ r_rtc_ice_transport_udp_packet_cb (rpointer data,
   r_buffer_map (buf, &info, R_MEM_MAP_READ);
   /* A datagram from a TURN server is relay traffic, not a peer's. (Before an
    * allocation exists, the Allocate responses fall through to the STUN path.) */
-  if ((alloc = r_rtc_ice_alloc_for_server (ice, addr)) != NULL) {
+  if ((alloc = r_rtc_ice_alloc_for_server (ice, evudp, addr)) != NULL) {
     r_rtc_ice_turn_handle (ice, alloc, info.data, info.size);
     r_buffer_unmap (buf, &info);
   } else if (r_stun_is_valid_msg (info.data, info.size)) {
