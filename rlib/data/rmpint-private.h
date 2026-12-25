@@ -26,8 +26,11 @@
 
 R_BEGIN_DECLS
 
-/* FALSE, with mpi untouched, for more than RMPINT_MAX_DIGITS digits. */
+/* For a mpi that is about to get a value, unless what it is computed from has none. FALSE,
+ * with mpi untouched, for more than RMPINT_MAX_DIGITS digits. */
 R_API_HIDDEN rboolean r_mpint_ensure_digits (rmpint * mpi, rsize digits);
+/* Leaves mpi without a value, for r_mpint_isoom. Returns FALSE. */
+R_API_HIDDEN rboolean r_mpint_set_oom (rmpint * mpi);
 
 R_API_HIDDEN rboolean r_mpint_add_unsigned (rmpint * dst,
     const rmpint * a, const rmpint * b);

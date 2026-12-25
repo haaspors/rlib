@@ -50,7 +50,12 @@ r_mpint_montgomery_reduce (rmpint * a, const rmpint * m, rmpint_digit mp)
     return FALSE;
 
   r_mpint_init_size (&c, (ruint16)used);
-  r_mpint_set (&c, a);
+  if (R_LIKELY (!r_mpint_isoom (&c)))
+    r_mpint_set (&c, a);
+  if (R_UNLIKELY (r_mpint_isoom (&c) || r_mpint_isoom (m))) {
+    r_mpint_clear (&c);
+    return r_mpint_set_oom (a);
+  }
   /* Carries land above a's top digit; get_digit would read them as 0. */
   c.dig_used = (ruint16)MAX (c.dig_used, used);
 
@@ -80,7 +85,7 @@ r_mpint_montgomery_reduce (rmpint * a, const rmpint * m, rmpint_digit mp)
   if (r_mpint_ucmp (a, m) >= 0)
     r_mpint_sub_unsigned (a, a, m);
 
-  return TRUE;
+  return !r_mpint_isoom (a);
 }
 
 rboolean
@@ -103,6 +108,8 @@ r_mpint_montgomery_reduce_ct_into (rmpint * a, const rmpint * m,
 
   if (R_UNLIKELY (a == NULL || m == NULL || c == NULL))
     return FALSE;
+  if (R_UNLIKELY (r_mpint_isoom (a) || r_mpint_isoom (m) || r_mpint_isoom (c)))
+    return r_mpint_set_oom (a);
 
   n = r_mpint_digits_used (m);
   if (R_UNLIKELY (n == 0))
@@ -121,6 +128,8 @@ r_mpint_montgomery_reduce_ct_into (rmpint * a, const rmpint * m,
   c->dig_used = 0;
   c->sign = 0;
   r_mpint_set (c, a);
+  if (R_UNLIKELY (r_mpint_isoom (c)))
+    return r_mpint_set_oom (a);
 
   for (x = 0; x < n; x++) {
     rmpint_digit carry = 0;
@@ -228,6 +237,9 @@ rboolean
 r_mpint_montgomery_normalize (rmpint * a, const rmpint * m)
 {
   int bits;
+
+  if (R_UNLIKELY (r_mpint_isoom (m)))
+    return r_mpint_set_oom (a);
 
   r_mpint_set_u32 (a, 1);
   if (r_mpint_digits_used (m) > 1) {

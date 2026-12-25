@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "oomhook.h"
 
 RTEST (rmpint, init_and_set, RTEST_FAST)
 {
@@ -1877,5 +1878,237 @@ RTEST (rmpint, set_binary_replaces_value, RTEST_FAST)
   r_mpint_set_binary (&a, one, 0);
   r_test_mpint_check (&a, 0);
   r_mpint_clear (&a);
+}
+RTEST_END;
+
+/* What an operation gets: 2^2300, and two odd ones of 2101 and 2241 bits. */
+typedef rboolean (*RTestMpintOp) (rmpint * dst, const rmpint * a, const rmpint * b, const rmpint * m);
+
+#define R_TEST_MPINT_OP(name, call)                                           \
+static rboolean                                                               \
+r_test_mpint_op_##name (rmpint * dst, const rmpint * a, const rmpint * b,     \
+    const rmpint * m)                                                         \
+{                                                                             \
+  (void) a; (void) b; (void) m;                                               \
+  return call;                                                                \
+}
+
+R_TEST_MPINT_OP (add, r_mpint_add (dst, a, b))
+R_TEST_MPINT_OP (sub, r_mpint_sub (dst, a, b))
+R_TEST_MPINT_OP (sub_neg, r_mpint_sub (dst, b, a))
+R_TEST_MPINT_OP (add_u32, r_mpint_add_u32 (dst, a, 42))
+R_TEST_MPINT_OP (shl, r_mpint_shl (dst, a, 77))
+R_TEST_MPINT_OP (shr, r_mpint_shr (dst, a, 77))
+R_TEST_MPINT_OP (shl_digit, r_mpint_shl_digit (dst, a, 3))
+R_TEST_MPINT_OP (shr_digit, r_mpint_shr_digit (dst, a, 3))
+R_TEST_MPINT_OP (mul, r_mpint_mul (dst, a, b))
+R_TEST_MPINT_OP (mul_i32, r_mpint_mul_i32 (dst, a, -42))
+R_TEST_MPINT_OP (div, r_mpint_div (dst, NULL, a, b))
+R_TEST_MPINT_OP (mod, r_mpint_mod (dst, a, b))
+R_TEST_MPINT_OP (mod_smaller, r_mpint_mod (dst, b, a))
+R_TEST_MPINT_OP (div_u32, r_mpint_div_u32 (dst, NULL, a, 42))
+R_TEST_MPINT_OP (exp, r_mpint_exp (dst, a, 5))
+R_TEST_MPINT_OP (gcd, r_mpint_gcd (dst, a, b))
+R_TEST_MPINT_OP (lcm, r_mpint_lcm (dst, a, b))
+R_TEST_MPINT_OP (invmod_odd, r_mpint_invmod (dst, a, m))
+R_TEST_MPINT_OP (invmod_even, r_mpint_invmod (dst, m, a))
+R_TEST_MPINT_OP (mulmod, r_mpint_mulmod (dst, a, b, m))
+
+static rboolean
+r_test_mpint_op_expmod (rmpint * dst, const rmpint * a, const rmpint * b, const rmpint * m)
+{
+  rmpint_digit five = 5;
+  rmpint e = R_MPINT_INIT;
+  (void) b;
+
+  e.dig_used = 1;
+  e.data = &five;
+  return r_mpint_expmod (dst, a, &e, m);
+}
+
+static rboolean
+r_test_mpint_op_expmod_ct (rmpint * dst, const rmpint * a, const rmpint * b, const rmpint * m)
+{
+  rmpint_digit five = 5;
+  rmpint e = R_MPINT_INIT;
+  (void) b;
+
+  e.dig_used = 1;
+  e.data = &five;
+  return r_mpint_expmod_ct (dst, a, &e, m, 3);
+}
+
+static rboolean
+r_test_mpint_op_set (rmpint * dst, const rmpint * a, const rmpint * b, const rmpint * m)
+{
+  (void) a;
+  (void) m;
+  r_mpint_set (dst, b);
+  return !r_mpint_isoom (dst);
+}
+
+static const RTestMpintOp r_test_mpint_ops[] = {
+  r_test_mpint_op_add, r_test_mpint_op_sub, r_test_mpint_op_sub_neg,
+  r_test_mpint_op_add_u32, r_test_mpint_op_shl, r_test_mpint_op_shr,
+  r_test_mpint_op_shl_digit, r_test_mpint_op_shr_digit, r_test_mpint_op_mul,
+  r_test_mpint_op_mul_i32, r_test_mpint_op_div, r_test_mpint_op_mod,
+  r_test_mpint_op_mod_smaller, r_test_mpint_op_div_u32, r_test_mpint_op_exp,
+  r_test_mpint_op_gcd, r_test_mpint_op_lcm, r_test_mpint_op_invmod_odd,
+  r_test_mpint_op_invmod_even, r_test_mpint_op_mulmod, r_test_mpint_op_expmod,
+  r_test_mpint_op_expmod_ct, r_test_mpint_op_set,
+};
+
+static void
+r_test_mpint_operands (rmpint * a, rmpint * b, rmpint * m)
+{
+  r_mpint_init (a);
+  r_mpint_init (b);
+  r_mpint_init (m);
+  r_mpint_set_u32 (a, 1);
+  r_assert (r_mpint_shl (b, a, 2100));
+  r_assert (r_mpint_add_u32 (b, b, 0x10001));
+  r_assert (r_mpint_shl (m, a, 2240));
+  r_assert (r_mpint_add_u32 (m, m, 0x4321));
+  r_assert (r_mpint_shl (a, a, 2300));
+}
+
+/* The outcome is right or there is none, and which one it is shows. */
+RTEST_LOOP (rmpint, op_out_of_memory, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_mpint_ops) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  const RTestMpintOp op = r_test_mpint_ops[idx];
+  rmpint a, b, m, dst, expected;
+  ruint n, failed, aliased;
+  rboolean ret;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
+  r_test_mpint_operands (&a, &b, &m);
+  r_mpint_init (&expected);
+  r_assert (op (&expected, &a, &b, &m));
+
+  for (aliased = 0; aliased < 2; aliased++) {
+    n = 0;
+    do {
+      if (aliased)
+        r_mpint_init_copy (&dst, &a);
+      else
+        r_memclear (&dst, sizeof (dst));
+
+      r_test_oom_arm (n);
+      ret = op (&dst, aliased ? &dst : &a, &b, &m);
+      failed = r_test_oom_disarm ();
+
+      r_assert_cmpint (ret, ==, !r_mpint_isoom (&dst));
+      if (ret)
+        r_assert_cmpint (r_mpint_cmp (&dst, &expected), ==, 0);
+      if (failed == 0)
+        r_assert (ret);
+      r_mpint_clear (&dst);
+      n += 1 + n / 16;
+    } while (failed > 0);
+  }
+
+  r_mpint_clear (&a);
+  r_mpint_clear (&b);
+  r_mpint_clear (&m);
+  r_mpint_clear (&expected);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+/* Nothing comes from a value that there is no memory for. */
+RTEST_LOOP (rmpint, op_without_value, RTEST_FAST, 0, R_N_ELEMENTS (r_test_mpint_ops))
+{
+  const RTestMpintOp op = r_test_mpint_ops[__i];
+  rmpint a, b, m, none, dst;
+
+  r_test_oom_install ();
+  r_test_mpint_operands (&a, &b, &m);
+  r_test_oom_arm (0);
+  r_mpint_init_copy (&none, &a);
+  r_test_oom_disarm ();
+  r_assert (r_mpint_isoom (&none));
+
+  r_mpint_init (&dst);
+  r_assert (!op (&dst, &none, &none, &none));
+  r_assert (r_mpint_isoom (&dst));
+
+  /* It isn't for ever. */
+  r_assert (op (&dst, &a, &b, &m));
+  r_assert (!r_mpint_isoom (&dst));
+
+  r_mpint_clear (&a);
+  r_mpint_clear (&b);
+  r_mpint_clear (&m);
+  r_mpint_clear (&none);
+  r_mpint_clear (&dst);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+RTEST (rmpint, without_value, RTEST_FAST)
+{
+  static const ruint8 bin[] = { 1, 2, 3, 4, 5 };
+  rmpint a, b;
+  ruint8 out[8];
+  rsize size = sizeof (out);
+
+  r_test_oom_install ();
+  r_test_oom_arm (0);
+  r_mpint_init (&a);
+  r_mpint_init_binary (&b, bin, sizeof (bin));
+  r_test_oom_disarm ();
+  r_assert (r_mpint_isoom (&a));
+  r_assert (r_mpint_isoom (&b));
+
+  r_assert (r_mpint_iszero (&b));
+  r_assert_cmpint (r_mpint_cmp (&a, &b), !=, 0);
+  r_assert_cmpint (r_mpint_ucmp (&a, &b), !=, 0);
+  r_assert_cmpint (r_mpint_cmp_i32 (&b, 0), !=, 0);
+  r_assert_cmpint (r_mpint_ucmp_u32 (&b, 0), !=, 0);
+  r_assert (!r_mpint_to_binary (&b, out, &size));
+  r_assert (!r_mpint_to_binary_with_size (&b, out, sizeof (out)));
+  r_assert_cmpptr (r_mpint_to_binary_new (&b, &size), ==, NULL);
+  r_assert_cmpptr (r_mpint_to_str (&b), ==, NULL);
+  r_assert_cmpint (r_mpint_isprime (&b), ==, R_MPINT_ERROR);
+
+  r_mpint_set_u32 (&a, 42);
+  r_assert (!r_mpint_isoom (&a));
+  r_assert_cmpint (r_mpint_ucmp_u32 (&a, 42), ==, 0);
+  r_mpint_set_binary (&b, bin, sizeof (bin));
+  r_assert (!r_mpint_isoom (&b));
+  r_assert (r_mpint_to_binary (&b, out, &size));
+  r_assert_cmpmemsize (out, size, ==, bin, sizeof (bin));
+
+  r_mpint_clear (&a);
+  r_mpint_clear (&b);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+/* It isn't taken for a composite. */
+RTEST_LOOP (rmpint, isprime_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  rmpint p;
+  RMpintPrimeTest ret;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  r_mpint_init (&p);
+  r_mpint_set_u64 (&p, (RUINT64_CONSTANT (1) << 61) - 1);
+  do {
+    r_test_oom_arm (n);
+    ret = r_mpint_isprime_t (&p, 1);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ret, !=, R_MPINT_NON_PRIME);
+    if (failed == 0)
+      r_assert_cmpint (ret, !=, R_MPINT_ERROR);
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_mpint_clear (&p);
+  r_test_oom_uninstall ();
 }
 RTEST_END;

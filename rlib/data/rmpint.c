@@ -37,33 +37,45 @@ r_mpint_clear_tail (rmpint * mpi)
 rboolean
 r_mpint_ensure_digits (rmpint * mpi, rsize digits)
 {
-  ruint16 old_alloc = mpi->dig_alloc;
-  rmpint_digit * old_data = mpi->data;
+  rmpint_digit * data;
 
   if (R_UNLIKELY (digits > RMPINT_MAX_DIGITS))
     return FALSE;
 
-  digits += RMPINT_DEF_DIGITS - 1;
+  digits = MAX (digits, 1) + RMPINT_DEF_DIGITS - 1;
   digits &= ~(rsize)(RMPINT_DEF_DIGITS - 1);
-  if (digits <= old_alloc)
-    return TRUE;
+  if (digits > mpi->dig_alloc) {
+    if (mpi->data != NULL && (mpi->flags & R_MPINT_FLAG_SECURE_CLEAR) != 0) {
+      /* The old buffer might already hold a secret. r_realloc would
+       * release it without wiping, leaving the secret behind in freed
+       * heap memory. Manually copy + wipe + free instead. */
+      if ((data = r_malloc (digits * sizeof (rmpint_digit))) != NULL) {
+        r_memcpy (data, mpi->data, mpi->dig_alloc * sizeof (rmpint_digit));
+        r_memclear_secure (mpi->data, mpi->dig_alloc * sizeof (rmpint_digit));
+        r_free (mpi->data);
+      }
+    } else {
+      data = r_realloc (mpi->data, digits * sizeof (rmpint_digit));
+    }
+    if (R_UNLIKELY (data == NULL))
+      return r_mpint_set_oom (mpi);
 
-  mpi->dig_alloc = (ruint16)digits;
-  if (old_data != NULL && (mpi->flags & R_MPINT_FLAG_SECURE_CLEAR) != 0) {
-    /* The old buffer might already hold a secret. r_realloc would
-     * release it without wiping, leaving the secret behind in freed
-     * heap memory. Manually copy + wipe + free instead. */
-    mpi->data = r_malloc (digits * sizeof (rmpint_digit));
-    if (R_LIKELY (mpi->data != NULL))
-      r_memcpy (mpi->data, old_data, old_alloc * sizeof (rmpint_digit));
-    r_memclear_secure (old_data, old_alloc * sizeof (rmpint_digit));
-    r_free (old_data);
-  } else {
-    mpi->data = r_realloc (old_data, digits * sizeof (rmpint_digit));
+    mpi->data = data;
+    mpi->dig_alloc = (ruint16)digits;
+    r_memset (&data[mpi->dig_used], 0,
+        (digits - mpi->dig_used) * sizeof (rmpint_digit));
   }
-  r_memset (&mpi->data[mpi->dig_used], 0,
-      (digits - mpi->dig_used) * sizeof (rmpint_digit));
+
+  mpi->flags &= ~R_MPINT_FLAG_OOM;
   return TRUE;
+}
+
+rboolean
+r_mpint_set_oom (rmpint * mpi)
+{
+  r_mpint_zero (mpi);
+  mpi->flags |= R_MPINT_FLAG_OOM;
+  return FALSE;
 }
 
 void
@@ -211,7 +223,12 @@ void
 r_mpint_init_copy (rmpint * dst, const rmpint * src)
 {
   r_memcpy (dst, src, sizeof (rmpint));
-  dst->data = r_memdup (src->data, src->dig_alloc * sizeof (rmpint_digit));
+  dst->data = NULL;
+  if (src->dig_alloc > 0 && R_UNLIKELY ((dst->data = r_memdup (src->data,
+            src->dig_alloc * sizeof (rmpint_digit))) == NULL)) {
+    dst->dig_alloc = 0;
+    r_mpint_set_oom (dst);
+  }
 }
 
 void
@@ -237,7 +254,7 @@ r_mpint_to_binary_new (const rmpint * mpi, rsize * size)
 {
   ruint8 * ret;
 
-  if (R_LIKELY (mpi != NULL && size != NULL)) {
+  if (R_LIKELY (mpi != NULL && !r_mpint_isoom (mpi) && size != NULL)) {
     *size = r_mpint_digits_used (mpi) * sizeof (rmpint_digit);
     if ((ret = r_malloc (*size)) != NULL) {
       if (!r_mpint_to_binary (mpi, ret, size)) {
@@ -255,7 +272,7 @@ r_mpint_to_binary_new (const rmpint * mpi, rsize * size)
 rboolean
 r_mpint_to_binary (const rmpint * mpi, ruint8 * bin, rsize * size)
 {
-  if (R_LIKELY (mpi != NULL && bin != NULL && size != NULL)) {
+  if (R_LIKELY (mpi != NULL && !r_mpint_isoom (mpi) && bin != NULL && size != NULL)) {
     *size = r_mpint_bytes_used (mpi);
     r_mpint_to_binary_copy (bin, mpi, *size);
     return TRUE;
@@ -267,7 +284,7 @@ r_mpint_to_binary (const rmpint * mpi, ruint8 * bin, rsize * size)
 rboolean
 r_mpint_to_binary_with_size (const rmpint * mpi, ruint8 * bin, rsize size)
 {
-  if (R_LIKELY (mpi != NULL && bin != NULL)) {
+  if (R_LIKELY (mpi != NULL && !r_mpint_isoom (mpi) && bin != NULL)) {
     rsize used = r_mpint_bytes_used (mpi);
     if (size >= used) {
       rsize prefix = size - used;
@@ -290,7 +307,7 @@ r_mpint_to_str (const rmpint * mpi)
   const rchar prefix[] = "0x";
 
   /* This only supports base with power of two */
-  if (mpi != NULL) {
+  if (mpi != NULL && !r_mpint_isoom (mpi)) {
     if ((ret = r_mem_new_n (rchar, 4 + mpi->dig_used * sizeof (rmpint_digit) * 2)) != NULL) {
       rchar * ptr = ret;
       if (R_LIKELY (mpi->dig_used > 0)) {
@@ -450,6 +467,8 @@ r_mpint_prime_miller_rabin_full (const rmpint * n, RPrng * prng)
       goto error;
 
     r_mpint_set_binary (&a, tmp, size);
+    if (R_UNLIKELY (r_mpint_isoom (&a)))
+      goto error;
     if ((abits = r_mpint_bits_used (&a)) > bits) {
       if (!r_mpint_shr (&a, &a, abits - bits))
         goto error;
@@ -578,10 +597,12 @@ r_mpint_isprime_t (const rmpint * mpi, ruint t)
   rmpint a;
   ruint i;
 
-  if (R_UNLIKELY (mpi == NULL))
+  if (R_UNLIKELY (mpi == NULL || r_mpint_isoom (mpi)))
     return R_MPINT_ERROR;
 
   r_mpint_init (&a);
+  if (R_UNLIKELY (r_mpint_isoom (&a)))
+    goto error;
   r_mpint_set_u32 (&a, r_mpint_primes[0]);
   if (r_mpint_ucmp (mpi, &a) < 0)
     goto nonprime;
@@ -641,7 +662,9 @@ r_mpint_zero (rmpint * mpi)
 {
   mpi->dig_used = 0;
   mpi->sign = 0;
-  r_memset (mpi->data, 0, mpi->dig_alloc * sizeof (rmpint_digit));
+  mpi->flags &= ~R_MPINT_FLAG_OOM;
+  if (mpi->data != NULL)
+    r_memset (mpi->data, 0, mpi->dig_alloc * sizeof (rmpint_digit));
 }
 
 void
@@ -649,9 +672,15 @@ r_mpint_set (rmpint * mpi, const rmpint * b)
 {
   if (R_UNLIKELY (mpi == b)) return;
 
+  if (R_UNLIKELY (r_mpint_isoom (b))) {
+    r_mpint_set_oom (mpi);
+    return;
+  }
+  if (R_UNLIKELY (!r_mpint_ensure_digits (mpi, b->dig_used)))
+    return;
+
   mpi->sign = b->sign;
   mpi->dig_used = b->dig_used;
-  r_mpint_ensure_digits (mpi, b->dig_used);
   /* Sensitivity is sticky across copies: if the source carried a
    * secret, the destination now holds a copy of that secret and
    * needs the same wipe-on-clear treatment. Only propagates one way
@@ -669,10 +698,10 @@ r_mpint_set_binary (rmpint * mpi, rconstpointer data, rsize size)
   rsize digits;
 
   digits = size / sizeof (rmpint_digit) + (size % sizeof (rmpint_digit) != 0);
-  if (R_UNLIKELY (!r_mpint_ensure_digits (mpi, MAX (digits, RMPINT_DEF_DIGITS)))) {
-    r_mpint_ensure_digits (mpi, RMPINT_DEF_DIGITS);
+  if (R_UNLIKELY (digits > RMPINT_MAX_DIGITS))
     digits = 0;
-  }
+  if (R_UNLIKELY (!r_mpint_ensure_digits (mpi, MAX (digits, RMPINT_DEF_DIGITS))))
+    return;
   if (digits == 0) {
     r_mpint_zero (mpi);
     return;
@@ -689,6 +718,9 @@ r_mpint_set_binary (rmpint * mpi, rconstpointer data, rsize size)
 void
 r_mpint_set_i32 (rmpint * mpi, rint32 value)
 {
+  if (R_UNLIKELY (!r_mpint_ensure_digits (mpi, 1)))
+    return;
+
   r_memset (&mpi->data[1], 0, (mpi->dig_alloc - 1) * sizeof (rmpint_digit));
   mpi->dig_used = value != 0 ? 1 : 0;
   if ((mpi->sign = (value < 0)) == 0)
@@ -700,6 +732,9 @@ r_mpint_set_i32 (rmpint * mpi, rint32 value)
 void
 r_mpint_set_u32 (rmpint * mpi, ruint32 value)
 {
+  if (R_UNLIKELY (!r_mpint_ensure_digits (mpi, 1)))
+    return;
+
   mpi->data[0] = value;
   r_memset (&mpi->data[1], 0, (mpi->dig_alloc - 1) * sizeof (rmpint_digit));
   mpi->dig_used = value != 0 ? 1 : 0;
@@ -713,13 +748,16 @@ r_mpint_set_i64 (rmpint * mpi, rint64 value)
     r_mpint_set_u64 (mpi, (ruint64)value);
   } else {
     r_mpint_set_u64 (mpi, RUINT64_CONSTANT (0) - (ruint64)value);
-    mpi->sign = 1;
+    mpi->sign = mpi->dig_used > 0;
   }
 }
 
 void
 r_mpint_set_u64 (rmpint * mpi, ruint64 value)
 {
+  if (R_UNLIKELY (!r_mpint_ensure_digits (mpi, 2)))
+    return;
+
   r_memset (&mpi->data[2], 0, (mpi->dig_alloc - 2) * sizeof (rmpint_digit));
   mpi->data[1] = (rmpint_digit)(value >> 32);
   mpi->data[0] = (rmpint_digit)(value & RUINT32_MAX);
@@ -802,6 +840,7 @@ r_mpint_cmp (const rmpint * a, const rmpint * b)
   if (R_UNLIKELY (a == b)) return 0;
   if (R_UNLIKELY (a == NULL)) return -1;
   if (R_UNLIKELY (b == NULL)) return 1;
+  if (R_UNLIKELY (r_mpint_isoom (a) || r_mpint_isoom (b))) return -1;
 
   if ((sa = r_mpint_isneg (a)) != (sb = r_mpint_isneg (b)))
     return sb - sa;
@@ -832,6 +871,7 @@ r_mpint_ucmp (const rmpint * a, const rmpint * b)
   if (R_UNLIKELY (a == b)) return 0;
   if (R_UNLIKELY (a == NULL)) return -1;
   if (R_UNLIKELY (b == NULL)) return 1;
+  if (R_UNLIKELY (r_mpint_isoom (a) || r_mpint_isoom (b))) return -1;
 
   if (a->dig_used != b->dig_used)
     return (int)a->dig_used - (int)b->dig_used;
@@ -854,6 +894,7 @@ r_mpint_cmp_i32 (const rmpint * a, rint32 b)
   rmpint_digit digit;
 
   mpi.dig_alloc = 0;
+  mpi.flags = 0;
   mpi.data = &digit;
   if (b > 0) {
     mpi.sign = 0;
@@ -877,7 +918,7 @@ r_mpint_ucmp_u32 (const rmpint * a, ruint32 b)
 {
   rint64 c;
 
-  if (R_UNLIKELY (a == NULL)) return -1;
+  if (R_UNLIKELY (a == NULL || r_mpint_isoom (a))) return -1;
 
   if (b == 0)
     return (int)a->dig_used;
@@ -894,6 +935,9 @@ r_mpint_add_unsigned (rmpint * dst, const rmpint * a, const rmpint * b)
   rmpint_word w;
   const rmpint * add;
   ruint16 i, max;
+
+  if (R_UNLIKELY (r_mpint_isoom (a) || r_mpint_isoom (b)))
+    return r_mpint_set_oom (dst);
 
   max = MAX (a->dig_used, b->dig_used);
   if (!r_mpint_ensure_digits (dst, (rsize)max + 1))
@@ -937,6 +981,8 @@ r_mpint_sub_unsigned (rmpint * dst, const rmpint * a, const rmpint * b)
   rmpint_word w;
   ruint16 i;
 
+  if (R_UNLIKELY (r_mpint_isoom (a) || r_mpint_isoom (b)))
+    return r_mpint_set_oom (dst);
   if (!r_mpint_ensure_digits (dst, a->dig_used))
     return FALSE;
 
@@ -1064,6 +1110,8 @@ r_mpint_shl (rmpint * dst, const rmpint * a, ruint32 bits)
 
   if (R_UNLIKELY (dst == NULL || a == NULL)) {
     return FALSE;
+  } else if (R_UNLIKELY (r_mpint_isoom (a))) {
+    return r_mpint_set_oom (dst);
   } else if (a->dig_used == 0) {
     if (dst != a)
       r_mpint_zero (dst);
@@ -1098,6 +1146,8 @@ r_mpint_shr (rmpint * dst, const rmpint * a, ruint32 bits)
 
   if (R_UNLIKELY (dst == NULL || a == NULL)) {
     return FALSE;
+  } else if (R_UNLIKELY (r_mpint_isoom (a))) {
+    return r_mpint_set_oom (dst);
   } else if (d >= a->dig_used) {
     r_mpint_zero (dst);
     return TRUE;
@@ -1107,7 +1157,8 @@ r_mpint_shr (rmpint * dst, const rmpint * a, ruint32 bits)
     return r_mpint_shr_digit (dst, a, (ruint16)d);
 
   used = (ruint16)(a->dig_used - d);
-  r_mpint_ensure_digits (dst, used);
+  if (!r_mpint_ensure_digits (dst, used))
+    return FALSE;
   for (i = 0; i < used - 1; i++) {
     dst->data[i] = a->data[i + d] >> bits |
       a->data[i + d + 1] << (sizeof (rmpint_digit) * 8 - bits);
@@ -1126,6 +1177,8 @@ r_mpint_shl_digit (rmpint * dst, const rmpint * a, ruint16 d)
 {
   if (R_UNLIKELY (dst == NULL || a == NULL)) {
     return FALSE;
+  } else if (R_UNLIKELY (r_mpint_isoom (a))) {
+    return r_mpint_set_oom (dst);
   } else if (a->dig_used == 0) {
     if (dst != a)
       r_mpint_zero (dst);
@@ -1154,6 +1207,8 @@ r_mpint_shr_digit (rmpint * dst, const rmpint * a, ruint16 d)
 {
   if (R_UNLIKELY (dst == NULL || a == NULL))
     return FALSE;
+  if (R_UNLIKELY (r_mpint_isoom (a)))
+    return r_mpint_set_oom (dst);
 
   /* Shifting away every digit (or more) yields zero. Without this guard
    * `a->dig_used - d` underflows the unsigned counter and the memcpy
@@ -1163,7 +1218,8 @@ r_mpint_shr_digit (rmpint * dst, const rmpint * a, ruint16 d)
     return TRUE;
   }
 
-  r_mpint_ensure_digits (dst, a->dig_used - d);
+  if (!r_mpint_ensure_digits (dst, a->dig_used - d))
+    return FALSE;
   dst->dig_used = a->dig_used - d;
   dst->sign = a->sign;
 
@@ -1224,6 +1280,8 @@ r_mpint_mul (rmpint * dst, const rmpint * a, const rmpint * b)
 
   if (R_UNLIKELY (dst == NULL || a == NULL || b == NULL))
     return FALSE;
+  if (R_UNLIKELY (r_mpint_isoom (a) || r_mpint_isoom (b)))
+    return r_mpint_set_oom (dst);
 
   used = a->dig_used + b->dig_used;
   if (R_UNLIKELY (used > RMPINT_MAX_DIGITS))
@@ -1236,6 +1294,8 @@ r_mpint_mul (rmpint * dst, const rmpint * a, const rmpint * b)
      * inherit secure-clear from either. */
     tmp = r_mem_newa (rmpint);
     r_mpint_init_size_from (tmp, (ruint16)used, a, b, NULL);
+    if (R_UNLIKELY (r_mpint_isoom (tmp)))
+      return r_mpint_set_oom (dst);
     out = tmp;
   } else {
     tmp = NULL;
@@ -1276,7 +1336,7 @@ r_mpint_mul (rmpint * dst, const rmpint * a, const rmpint * b)
     r_mpint_clear (tmp);
   }
 
-  return TRUE;
+  return !r_mpint_isoom (dst);
 }
 
 rboolean
@@ -1296,6 +1356,8 @@ r_mpint_mul_u32 (rmpint * dst, const rmpint * a, ruint32 b)
   rmpint_word w;
   ruint16 i;
 
+  if (R_UNLIKELY (r_mpint_isoom (a)))
+    return r_mpint_set_oom (dst);
   if (!r_mpint_ensure_digits (dst, (rsize)a->dig_used + 1))
     return FALSE;
   for (i = 0, w = 0; i < a->dig_used; i++) {
@@ -1317,6 +1379,7 @@ rboolean
 r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
 {
   rmpint x, y, qtmp, *qp, tmp1, tmp2;
+  rboolean ret = FALSE;
   int cmp;
   ruint norm, bits;
   ruint32 qsign, rsign;
@@ -1326,6 +1389,8 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
     return FALSE;
   if (R_UNLIKELY (q == NULL && r == NULL))
     return FALSE;
+  if (R_UNLIKELY (r_mpint_isoom (n) || r_mpint_isoom (d)))
+    goto oom;
   if (r_mpint_iszero (d))
     return FALSE;
   /* Normalising the operands takes up to two more digits, and the steps
@@ -1340,14 +1405,14 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
   if ((cmp = r_mpint_ucmp (n, d)) < 0) {
     if (r != NULL) r_mpint_set (r, n);
     if (q != NULL) r_mpint_zero (q);
-    return TRUE;
+    return r == NULL || !r_mpint_isoom (r);
   } else if (cmp == 0) {
     if (q != NULL) {
       r_mpint_set_u32 (q, 1);
-      q->sign = qsign;
+      q->sign = q->dig_used > 0 ? qsign : 0;
     }
     if (r != NULL) r_mpint_zero (r);
-    return TRUE;
+    return q == NULL || !r_mpint_isoom (q);
   }
 
   /* tmp1 / tmp2 carry partial dividend / divisor multiples through
@@ -1359,6 +1424,7 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
   r_mpint_init_from (&tmp2, n, d, NULL);
   r_mpint_init_copy (&x, n);
   r_mpint_init_size_from (&y, r_mpint_digits_used (d) + 1, n, d, NULL);
+  qp = NULL;
 
   bits = r_mpint_bits_used (d);
   if ((norm = bits % (sizeof (rmpint_digit) * 8)) < sizeof (rmpint_digit) * 8 - 1) {
@@ -1370,21 +1436,29 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
     norm = 0;
   }
 
+  if (R_UNLIKELY (r_mpint_isoom (&x) || r_mpint_isoom (&y) || r_mpint_isoom (&tmp2)))
+    goto cleanup;
+
   x.sign = y.sign = 0;
   nn = r_mpint_digits_used (&x) - 1;
   tt = r_mpint_digits_used (&y) - 1;
+  /* As much as the steps below need, so that none of them fails. */
+  if (!r_mpint_ensure_digits (&x, (rsize)nn + 2) ||
+      !r_mpint_ensure_digits (&tmp1, (rsize)nn + 2))
+    goto cleanup;
 
   if (q != NULL) {
-    r_mpint_ensure_digits (q, nn - tt + 1);
     qp = q;
   } else {
     /* qtmp is the discarded quotient when the caller only wants the
      * remainder (the r_mpint_mod path). Its digits accumulate
      * partial quotients of n / d - same leakage shape as tmp1 /
      * tmp2 - so inherit secure-clear from either operand. */
-    r_mpint_init_size_from (&qtmp, nn - tt + 1, n, d, NULL);
+    r_mpint_init_from (&qtmp, n, d, NULL);
     qp = &qtmp;
   }
+  if (!r_mpint_ensure_digits (qp, (rsize)nn - tt + 1))
+    goto cleanup;
   qp->dig_used = nn - tt + 1;
   qp->sign = qsign;
   /* Zero the quotient digits before the algorithm runs. The top digit
@@ -1457,18 +1531,26 @@ r_mpint_div (rmpint * q, rmpint * r, const rmpint * n, const rmpint * d)
 
   if (r != NULL) {
     r_mpint_clamp (&x);
-    r_mpint_shr (r, &x, norm);
+    if (!r_mpint_shr (r, &x, norm))
+      goto cleanup;
     r->sign = r->dig_used > 0 ? rsign : 0;
   }
+  ret = TRUE;
 
+cleanup:
   r_mpint_clear (&tmp1);
   r_mpint_clear (&tmp2);
   r_mpint_clear (&x);
   r_mpint_clear (&y);
   if (qp == &qtmp)
     r_mpint_clear (&qtmp);
+  if (R_LIKELY (ret))
+    return TRUE;
 
-  return TRUE;
+oom:
+  if (q != NULL) r_mpint_set_oom (q);
+  if (r != NULL) r_mpint_set_oom (r);
+  return FALSE;
 }
 
 rboolean
@@ -1520,31 +1602,40 @@ r_mpint_exp (rmpint * dst, const rmpint * b, ruint16 e)
 
   if (R_UNLIKELY (dst == NULL || b == NULL))
     return FALSE;
+  if (R_UNLIKELY (r_mpint_isoom (b)))
+    return r_mpint_set_oom (dst);
 
   if (e == 0) {
     r_mpint_set_u32 (dst, 1);
-    return TRUE;
+    return !r_mpint_isoom (dst);
   }
 
   r_mpint_init_copy (&s, b);
   r_mpint_set_u32 (dst, 1);
 
-  for (ret = TRUE; ret && e > 1; e >>= 1) {
+  for (ret = !r_mpint_isoom (dst); ret && e > 1; e >>= 1) {
     if (e & 1)
       ret = r_mpint_mul (dst, &s, dst);
     ret = ret && r_mpint_mul (&s, &s, &s);
   }
 
   ret = ret && r_mpint_mul (dst, dst, &s);
+  if (R_UNLIKELY (r_mpint_isoom (&s)))
+    r_mpint_set_oom (dst);
   r_mpint_clear (&s);
   return ret;
 }
 
-static void
+/* FALSE if there is no memory for one of them. For u and v it can only run out at first, as
+ * they get smaller from there on, so that it always ends. */
+static rboolean
 r_mpint_gcd_internal (rmpint * u, rmpint * v,
     rmpint * a, rmpint * b, rmpint * c, rmpint * d)
 {
   rmpint x, y;
+
+  if (R_UNLIKELY (r_mpint_isoom (u) || r_mpint_isoom (v)))
+    return FALSE;
 
   r_mpint_init_copy (&x, u);
   r_mpint_init_copy (&y, v);
@@ -1586,12 +1677,15 @@ r_mpint_gcd_internal (rmpint * u, rmpint * v,
 
   r_mpint_clear (&x);
   r_mpint_clear (&y);
+  /* One without a value isn't odd, so then its pair may have the wrong one. */
+  return !r_mpint_isoom (a) && !r_mpint_isoom (b) && !r_mpint_isoom (c) && !r_mpint_isoom (d);
 }
 
 static rboolean
 r_mpint_invmod_even (rmpint * dst, const rmpint * a, const rmpint * m)
 {
   rmpint u, v, A, B, C, D;
+  rboolean ret;
 
   if (R_UNLIKELY (dst == NULL || a == NULL))
     return FALSE;
@@ -1608,6 +1702,8 @@ r_mpint_invmod_even (rmpint * dst, const rmpint * a, const rmpint * m)
   r_mpint_set (&u, a);
   u.sign = 0;
   if (!r_mpint_mod (&u, &u, m)) {
+    if (r_mpint_isoom (&u))
+      r_mpint_set_oom (dst);
     r_mpint_clear (&u);
     return FALSE;
   } else if (R_UNLIKELY (r_mpint_iseven (&u))) {
@@ -1625,8 +1721,9 @@ r_mpint_invmod_even (rmpint * dst, const rmpint * a, const rmpint * m)
   r_mpint_set_u32 (&A, 1);
   r_mpint_set_u32 (&D, 1);
 
-  r_mpint_gcd_internal (&u, &v, &A, &B, &C, &D);
-  if (r_mpint_digits_used (&v) != 1 || r_mpint_get_digit (&v, 0) != 1) {
+  if (!r_mpint_gcd_internal (&u, &v, &A, &B, &C, &D)) {
+    r_mpint_set_oom (dst);
+  } else if (r_mpint_digits_used (&v) != 1 || r_mpint_get_digit (&v, 0) != 1) {
     r_mpint_zero (dst);
   } else {
     while (C.sign != 0)               r_mpint_add (&C, &C, m);
@@ -1634,6 +1731,7 @@ r_mpint_invmod_even (rmpint * dst, const rmpint * a, const rmpint * m)
 
     r_mpint_set (dst, &C);
   }
+  ret = !r_mpint_isoom (dst);
 
   r_mpint_clear (&u);
   r_mpint_clear (&v);
@@ -1641,13 +1739,14 @@ r_mpint_invmod_even (rmpint * dst, const rmpint * a, const rmpint * m)
   r_mpint_clear (&B);
   r_mpint_clear (&C);
   r_mpint_clear (&D);
-  return TRUE;
+  return ret;
 }
 
 static rboolean
 r_mpint_invmod_odd (rmpint * dst, const rmpint * a, const rmpint * m)
 {
   rmpint u, v, B, D;
+  rboolean ret;
 
   if (R_UNLIKELY (dst == NULL || a == NULL))
     return FALSE;
@@ -1661,6 +1760,12 @@ r_mpint_invmod_odd (rmpint * dst, const rmpint * a, const rmpint * m)
   r_mpint_init_from (&B, a, m, NULL);
   r_mpint_init_from (&D, a, m, NULL);
   r_mpint_set_u32 (&D, 1);
+
+  /* u and v only get smaller, so there is no running out of memory for them below. */
+  if (R_UNLIKELY (r_mpint_isoom (&u) || r_mpint_isoom (&v))) {
+    r_mpint_set_oom (dst);
+    goto cleanup;
+  }
 
   do {
     while (r_mpint_iseven (&u)) {
@@ -1694,11 +1799,13 @@ r_mpint_invmod_odd (rmpint * dst, const rmpint * a, const rmpint * m)
     r_mpint_set (dst, &D);
   }
 
+cleanup:
+  ret = !r_mpint_isoom (dst);
   r_mpint_clear (&u);
   r_mpint_clear (&v);
   r_mpint_clear (&B);
   r_mpint_clear (&D);
-  return TRUE;
+  return ret;
 }
 
 rboolean
@@ -1706,6 +1813,9 @@ r_mpint_invmod (rmpint * dst, const rmpint * a, const rmpint * m)
 {
   rboolean ret, neg;
 
+  if (R_UNLIKELY (dst != NULL && a != NULL && m != NULL &&
+        (r_mpint_isoom (a) || r_mpint_isoom (m))))
+    return r_mpint_set_oom (dst);
   if (R_UNLIKELY (a == NULL || m == NULL || m->sign != 0 || r_mpint_iszero (m)))
     return FALSE;
   /* The Bezout coefficients outgrow the operands by a digit. */
@@ -1737,6 +1847,8 @@ r_mpint_expmod (rmpint * dst, const rmpint * b, const rmpint * e, const rmpint *
 
   if (R_UNLIKELY (dst == NULL || b == NULL || e == NULL || m == NULL))
     return FALSE;
+  if (R_UNLIKELY (r_mpint_isoom (b) || r_mpint_isoom (e) || r_mpint_isoom (m)))
+    return r_mpint_set_oom (dst);
 
   if (!r_mpint_montgomery_setup (&mp, m))
      return FALSE;
@@ -1783,8 +1895,10 @@ r_mpint_expmod (rmpint * dst, const rmpint * b, const rmpint * e, const rmpint *
   r_mpint_set (dst, &R[0]);
   r_mpint_clear (&R[0]);
   r_mpint_clear (&R[1]);
-  return TRUE;
+  return !r_mpint_isoom (dst);
 expmod_failed:
+  if (r_mpint_isoom (&R[0]) || r_mpint_isoom (&R[1]))
+    r_mpint_set_oom (dst);
   r_mpint_clear (&R[0]);
   r_mpint_clear (&R[1]);
   return FALSE;
@@ -1890,21 +2004,30 @@ r_mpint_expmod_ct_with_mp (rmpint * dst, const rmpint * b, const rmpint * e,
   rsize w;
   ruint j;
   rmpint_digit window_val;
-  rboolean ok = FALSE;
+  rboolean ok = FALSE, oom;
 
   if (R_UNLIKELY (dst == NULL || b == NULL || e == NULL || m == NULL))
     return FALSE;
+  if (R_UNLIKELY (r_mpint_isoom (b) || r_mpint_isoom (e) || r_mpint_isoom (m)))
+    return r_mpint_set_oom (dst);
 
   n = r_mpint_digits_used (m);
   if (R_UNLIKELY (n == 0))
     return FALSE;
 
-  for (w = 0; w < R_MPINT_EXPMOD_CT_WINDOW_SIZE; w++)
-    r_mpint_init_size_from (&table[w], (ruint16)(n + 1), b, e, m, NULL);
   r_mpint_init_size_from (&result, (ruint16)(n + 1), b, e, m, NULL);
   r_mpint_init_size_from (&picked, (ruint16)(n + 1), b, e, m, NULL);
   r_mpint_init_size_from (&reduce_scratch, (ruint16)(2 * n + 1),
       b, e, m, NULL);
+  oom = r_mpint_isoom (&result) || r_mpint_isoom (&picked) ||
+    r_mpint_isoom (&reduce_scratch);
+  for (w = 0; w < R_MPINT_EXPMOD_CT_WINDOW_SIZE; w++) {
+    r_mpint_init_size_from (&table[w], (ruint16)(n + 1), b, e, m, NULL);
+    oom = oom || r_mpint_isoom (&table[w]);
+  }
+  /* The digits are written directly below. */
+  if (R_UNLIKELY (oom))
+    goto cleanup;
 
   /* table[0] = 1 in Montgomery form (= R mod m). */
   if (!r_mpint_montgomery_normalize (&table[0], m))
@@ -1978,13 +2101,18 @@ r_mpint_expmod_ct_with_mp (rmpint * dst, const rmpint * b, const rmpint * e,
     goto cleanup;
 
   r_mpint_set (dst, &result);
-  ok = TRUE;
+  ok = !r_mpint_isoom (dst);
 cleanup:
+  oom = oom || r_mpint_isoom (&result);
+  for (w = 0; w < R_MPINT_EXPMOD_CT_WINDOW_SIZE; w++) {
+    oom = oom || r_mpint_isoom (&table[w]);
+    r_mpint_clear (&table[w]);
+  }
+  if (R_UNLIKELY (oom))
+    r_mpint_set_oom (dst);
   r_mpint_clear (&reduce_scratch);
   r_mpint_clear (&picked);
   r_mpint_clear (&result);
-  for (w = 0; w < R_MPINT_EXPMOD_CT_WINDOW_SIZE; w++)
-    r_mpint_clear (&table[w]);
   return ok;
 }
 
@@ -1999,6 +2127,8 @@ r_mpint_expmod_ct (rmpint * dst, const rmpint * b, const rmpint * e,
   rmpint_digit mp;
   if (R_UNLIKELY (dst == NULL || b == NULL || e == NULL || m == NULL))
     return FALSE;
+  if (R_UNLIKELY (r_mpint_isoom (m)))
+    return r_mpint_set_oom (dst);
   if (!r_mpint_montgomery_setup (&mp, m))
     return FALSE;
   return r_mpint_expmod_ct_with_mp (dst, b, e, m, mp, exp_bits);
@@ -2013,17 +2143,19 @@ r_mpint_gcd (rmpint * dst, const rmpint * x, const rmpint * y)
 
   if (R_UNLIKELY (dst == NULL || x == NULL || y == NULL))
     return FALSE;
+  if (R_UNLIKELY (r_mpint_isoom (x) || r_mpint_isoom (y)))
+    return r_mpint_set_oom (dst);
   /* The Bezout coefficients outgrow the operands by a digit. */
   if (R_UNLIKELY (MAX (x->dig_used, y->dig_used) > RMPINT_MAX_DIGITS - 2))
     return FALSE;
   if (r_mpint_iszero (x) && !r_mpint_iszero (y)) {
     r_mpint_set (dst, y);
     dst->sign = 0;
-    return TRUE;
+    return !r_mpint_isoom (dst);
   } else if (!r_mpint_iszero (x) && r_mpint_iszero (y)) {
     r_mpint_set (dst, x);
     dst->sign = 0;
-    return TRUE;
+    return !r_mpint_isoom (dst);
   } else if (r_mpint_iszero (x)) {
     r_mpint_zero (dst);
     return TRUE;
@@ -2055,7 +2187,8 @@ r_mpint_gcd (rmpint * dst, const rmpint * x, const rmpint * y)
   r_mpint_init_copy (&d, &a);
 
   /* Step 4, 5, 6 */
-  r_mpint_gcd_internal (&u, &v, &a, &b, &c, &d);
+  if (!r_mpint_gcd_internal (&u, &v, &a, &b, &c, &d))
+    r_mpint_set_oom (&v);
   r_mpint_clear (&d);
   r_mpint_clear (&c);
   r_mpint_clear (&b);
@@ -2084,6 +2217,8 @@ r_mpint_lcm (rmpint * dst, const rmpint * a, const rmpint * b)
   if ((ret = r_mpint_gcd (&tmp, a, b))) {
     ret = r_mpint_mul (dst, a, b) && r_mpint_div (dst, NULL, dst, &tmp);
     dst->sign = 0;
+  } else if (r_mpint_isoom (&tmp)) {
+    r_mpint_set_oom (dst);
   }
   r_mpint_clear (&tmp);
 

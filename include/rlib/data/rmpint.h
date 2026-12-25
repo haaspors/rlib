@@ -52,6 +52,13 @@
  * generated from the same template; the API mirrors the smaller
  * type byte-for-byte.
  *
+ * An @ref rmpint that there is no memory for has no value, as
+ * @ref r_mpint_isoom tells, and neither has what is computed from
+ * it. So it is enough to look at the outcome of a computation, or
+ * at what the last operation returned. Until it is given a new
+ * value it counts as zero to @ref r_mpint_iszero, isn't equal to
+ * anything, and can't be converted.
+ *
  * @{
  */
 
@@ -97,7 +104,7 @@ typedef struct {
   ruint16         dig_used;   /**< Digits actually carrying value. */
   ruint32         sign;       /**< Non-zero for negative values. */
   /**
-   * @brief Behaviour flags, currently only @c R_MPINT_FLAG_SECURE_CLEAR.
+   * @brief @c R_MPINT_FLAG_SECURE_CLEAR and @c R_MPINT_FLAG_OOM.
    *
    * Set @c R_MPINT_FLAG_SECURE_CLEAR on any mpint that carries a
    * secret (private scalars, nonces, intermediate plaintexts) so
@@ -110,6 +117,8 @@ typedef struct {
 
 /** @brief Flag: wipe @c data via @c r_memclear_secure on @ref r_mpint_clear. */
 #define R_MPINT_FLAG_SECURE_CLEAR (1u << 0)
+/** @brief Flag: there was no memory for the value; see @ref r_mpint_isoom. */
+#define R_MPINT_FLAG_OOM          (1u << 1)
 
 /** @brief Static initialiser for an empty (zero-valued) @ref rmpint. */
 #define R_MPINT_INIT            { 0, 0, 0, 0, NULL }
@@ -208,6 +217,7 @@ R_API void r_mpint_clear (rmpint * mpi);
  * absolute value.
  * @param mpi   The source value.
  * @param size  Out: length of the returned buffer.
+ * @return The buffer, or @c NULL when out of memory or if @p mpi has no value.
  */
 R_API ruint8 * r_mpint_to_binary_new (const rmpint * mpi, rsize * size) R_ATTR_MALLOC;
 /**
@@ -215,13 +225,14 @@ R_API ruint8 * r_mpint_to_binary_new (const rmpint * mpi, rsize * size) R_ATTR_M
  * @param mpi   The source value.
  * @param bin   Destination byte buffer.
  * @param size  On entry: buffer capacity. On success: bytes written.
+ * @return @c FALSE if @p mpi has no value.
  */
 R_API rboolean r_mpint_to_binary (const rmpint * mpi, ruint8 * bin, rsize * size);
 /**
  * @brief Write @p mpi's absolute value left-zero-padded to exactly
  * @p size bytes.
  *
- * Returns @c FALSE if the value doesn't fit in @p size bytes.
+ * Returns @c FALSE if the value doesn't fit in @p size bytes, or there is none.
  */
 R_API rboolean r_mpint_to_binary_with_size (const rmpint * mpi, ruint8 * bin, rsize size);
 /** @brief Allocate a decimal string representation of @p mpi. Caller frees with @c r_free. */
@@ -232,6 +243,11 @@ R_API rchar * r_mpint_to_str (const rmpint * mpi);
 /** @name Inline predicates and metadata accessors
  *  @{ */
 
+/**
+ * @brief @c TRUE iff @p mpi has no value, as there was no memory for it or for
+ * something it was computed from.
+ */
+#define r_mpint_isoom(mpi)        (((mpi)->flags & R_MPINT_FLAG_OOM) != 0)
 /** @brief @c TRUE iff @p mpi is zero. */
 #define r_mpint_iszero(mpi)       ((mpi)->dig_used == 0)
 /** @brief @c TRUE iff the magnitude of @p mpi is even. */
@@ -295,7 +311,7 @@ R_API rboolean r_mpint_gen_prime_full (rmpint * mpi, rsize bits, rboolean safe,
  * rounds run.
  */
 typedef enum {
-  R_MPINT_ERROR = -1,           /**< Test failed (e.g. negative input). */
+  R_MPINT_ERROR = -1,           /**< Test failed (e.g. negative input, out of memory). */
   R_MPINT_NON_PRIME = 0,        /**< Witness found - composite. */
   R_MPINT_CERTAIN_PRIME,        /**< Exactly prime (small / by trial division). */
   R_MPINT_POSSIBLE_PRIME,       /**< No witness in @p t rounds. */
@@ -316,7 +332,8 @@ R_API RMpintPrimeTest r_mpint_isprime_t (const rmpint * mpi, ruint t);
 /** @name Value-setting helpers
  *  @{ */
 
-/** @brief Set @p mpi to zero (preserves capacity and flags). */
+/** @brief Set @p mpi to zero (preserves capacity and flags, except that it no longer
+ *  is out of memory). */
 R_API void r_mpint_zero (rmpint * mpi);
 /** @brief Copy @p b's value into @p mpi. */
 R_API void r_mpint_set (rmpint * mpi, const rmpint * b);

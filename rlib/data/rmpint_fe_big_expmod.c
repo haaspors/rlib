@@ -87,6 +87,8 @@ r_mpint_fe_big_expmod_ct (rmpint * dst, const rmpint * base,
   if (R_UNLIKELY (dst == NULL || base == NULL || exp == NULL || m == NULL ||
         ctx == NULL || mont_r_squared == NULL))
     return FALSE;
+  if (R_UNLIKELY (r_mpint_isoom (base) || r_mpint_isoom (exp) || r_mpint_isoom (m)))
+    return r_mpint_set_oom (dst);
 
   n = ctx->n_digits;
   if (R_UNLIKELY (n == 0 || n > R_MPINT_FE_BIG_MAX_DIGITS))
@@ -104,6 +106,8 @@ r_mpint_fe_big_expmod_ct (rmpint * dst, const rmpint * base,
       goto cleanup;
   } else {
     r_mpint_set (&reduced_base, base);
+    if (R_UNLIKELY (r_mpint_isoom (&reduced_base)))
+      goto cleanup;
   }
   r_mpint_fe_big_from_mpint (&base_fe, &reduced_base, n);
 
@@ -172,6 +176,8 @@ cleanup:
   r_memclear_secure (&picked, sizeof (picked));
   r_memclear_secure (&base_fe, sizeof (base_fe));
   r_memclear_secure (&one_fe, sizeof (one_fe));
+  if (R_UNLIKELY (r_mpint_isoom (&reduced_base)))
+    r_mpint_set_oom (dst);
   r_mpint_clear (&reduced_base);
   return ok;
 }
