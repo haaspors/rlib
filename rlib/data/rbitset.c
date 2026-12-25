@@ -461,10 +461,10 @@ r_bitset_get_u64_at (const RBitset * bitset, rsize bit)
 rboolean
 r_bitset_is_bit_set (const RBitset * bitset, rsize bit)
 {
-  rsize idx = R_BITSET_BIT_IDX (bit);
-  rbsword mask = R_BITSET_BIT_MASK (bit);
+  if (R_UNLIKELY (bitset == NULL)) return FALSE;
+  if (R_UNLIKELY (bit >= bitset->bits)) return FALSE;
 
-  return bitset->data[idx] & mask ? TRUE : FALSE;
+  return bitset->data[R_BITSET_BIT_IDX (bit)] & R_BITSET_BIT_MASK (bit) ? TRUE : FALSE;
 }
 
 rsize

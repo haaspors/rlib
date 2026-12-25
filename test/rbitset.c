@@ -89,6 +89,21 @@ RTEST (rbitset, new_from_binary, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rbitset, is_bit_set_past_the_end, RTEST_FAST)
+{
+  static const ruint8 data[] = { 0xff, 0xff };
+  RBitset * bitset;
+
+  r_assert_cmpptr ((bitset = r_bitset_new_from_binary (data, sizeof (data))), !=, NULL);
+  r_assert (r_bitset_is_bit_set (bitset, bitset->bits - 1));
+  r_assert (!r_bitset_is_bit_set (bitset, bitset->bits));
+  r_assert (!r_bitset_is_bit_set (bitset, bitset->bits + 1024));
+  r_assert (!r_bitset_is_bit_set (bitset, RSIZE_MAX));
+  r_assert (!r_bitset_is_bit_set (NULL, 0));
+  r_free (bitset);
+}
+RTEST_END;
+
 RTEST (rbitset, new_from_binary_multiple_words, RTEST_FAST)
 {
   static const ruint8 data[] = {
