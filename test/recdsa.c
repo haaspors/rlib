@@ -295,6 +295,60 @@ RTEST (recdsa, rfc6979_a2_5_p256_sample_verify, RTEST_FAST)
 }
 RTEST_END;
 
+/* A key is as large as the field of its curve, however long its point or its scalar is written. */
+static const struct { REcurveID curve; rsize coord; ruint bits; } r_test_ecc_bits[] = {
+  { R_ECURVE_ID_SECP192R1, 24, 192 },
+  { R_ECURVE_ID_SECP224R1, 28, 224 },
+  { R_ECURVE_ID_SECP256K1, 32, 256 },
+  { R_ECURVE_ID_SECP256R1, 32, 256 },
+  { R_ECURVE_ID_SECP384R1, 48, 384 },
+  { R_ECURVE_ID_SECP521R1, 66, 521 },
+  /* Not in the math layer */
+  { R_ECURVE_ID_SECT163K1, 21, 163 },
+  { R_ECURVE_ID_SECT571R1, 72, 571 },
+  { R_ECURVE_ID_SECP224K1, 28, 224 },
+  { R_ECURVE_ID_BRAINPOOLP512R1, 64, 512 },
+  { R_ECURVE_ID_NONE, 32, 0 },
+};
+
+RTEST_LOOP (recdsa, bitsize, RTEST_FAST, 0, R_N_ELEMENTS (r_test_ecc_bits))
+{
+  const REcurveID curve = r_test_ecc_bits[__i].curve;
+  static const ruint8 one[] = { 0x01 };
+  ruint8 point[1 + 2 * 72];
+  RCryptoKey * key;
+  REcurve params;
+
+  /* A compressed point isn't read, but is kept */
+  r_memset (point, 0x01, sizeof (point));
+  point[0] = 0x02;
+  r_assert_cmpptr ((key = r_ecdsa_pub_key_new (curve, point, 1 + r_test_ecc_bits[__i].coord)), !=, NULL);
+  r_assert_cmpuint (r_crypto_key_get_bitsize (key), ==, r_test_ecc_bits[__i].bits);
+  r_crypto_key_unref (key);
+
+  if (r_ecurve_init (&params, curve)) {
+    rsize size = sizeof (point);
+
+    r_assert (r_ecurve_point_to_uncompressed (&params.G, &params, point, &size));
+    r_ecurve_clear (&params);
+    r_assert_cmpptr ((key = r_ecdsa_pub_key_new (curve, point, size)), !=, NULL);
+    r_assert_cmpuint (r_crypto_key_get_bitsize (key), ==, r_test_ecc_bits[__i].bits);
+    r_crypto_key_unref (key);
+    r_assert_cmpptr ((key = r_ecdh_pub_key_new (curve, point, size)), !=, NULL);
+    r_assert_cmpuint (r_crypto_key_get_bitsize (key), ==, r_test_ecc_bits[__i].bits);
+    r_crypto_key_unref (key);
+    r_assert_cmpptr ((key = r_ecdsa_priv_key_new (curve, point, size, one, sizeof (one))), !=, NULL);
+    r_assert_cmpuint (r_crypto_key_get_bitsize (key), ==, r_test_ecc_bits[__i].bits);
+    r_crypto_key_unref (key);
+    /* The backend may lack the curve */
+    if ((key = r_ecdh_priv_key_new_gen (curve, NULL)) != NULL) {
+      r_assert_cmpuint (r_crypto_key_get_bitsize (key), ==, r_test_ecc_bits[__i].bits);
+      r_crypto_key_unref (key);
+    }
+  }
+}
+RTEST_END;
+
 /* Round-trip helper: encode the supplied key via r_crypto_key_to_asn1
  * into a fresh DER buffer, then decode via the matching ASN.1 entry
  * point (pub vs priv). Returns the rebuilt key, or NULL on any step

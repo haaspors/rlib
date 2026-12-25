@@ -85,6 +85,18 @@ r_ecc_key_setup (REccPubKey * pub, RCryptoAlgorithm algo, const rmpint * d)
     r_crypto_key_destroy (&pub->key);
 }
 
+/* The size of the field, whatever the encoding of the key is. REcurveID counts from 1. */
+static ruint
+r_ecc_curve_bits (REcurveID curve)
+{
+  static const ruint16 bits[] = {
+    0, 163, 163, 163, 193, 193, 233, 233, 239, 283, 283, 409, 409, 571, 571,
+    160, 160, 160, 192, 192, 224, 224, 256, 256, 384, 521, 256, 384, 512
+  };
+
+  return (rsize) curve < R_N_ELEMENTS (bits) ? bits[curve] : 0;
+}
+
 /* Forward declarations - the algo-info structs in the key-init helpers
  * below reference these, and the bodies live further down. The
  * ASN.1 export wrappers are similarly forward-declared so all the
@@ -155,7 +167,7 @@ r_ecc_pub_key_load_point (REccPubKey * pub, REcurveID curve,
 }
 
 static void
-r_ecdsa_pub_key_init (RCryptoKey * key, ruint bits)
+r_ecdsa_pub_key_init (RCryptoKey * key, REcurveID curve)
 {
   static const RCryptoAlgoInfo ecdsa_pub_key_info = {
     R_CRYPTO_ALGO_ECDSA, R_ECDSA_STR,
@@ -165,7 +177,7 @@ r_ecdsa_pub_key_init (RCryptoKey * key, ruint bits)
   r_ref_init (key, r_ecc_pub_key_free);
   key->type = R_CRYPTO_PUBLIC_KEY;
   key->algo = &ecdsa_pub_key_info;
-  key->bits = bits;
+  key->bits = r_ecc_curve_bits (curve);
 }
 
 RCryptoKey *
@@ -190,13 +202,13 @@ r_ecdsa_pub_key_new (REcurveID curve, rconstpointer ecp, rsize ecpsize)
    * check has_math when they need it. */
   if (r_ecc_pub_key_load_point (ret, curve, ecp, ecpsize))
     r_ecc_key_setup (ret, R_CRYPTO_ALGO_ECDSA, NULL);
-  r_ecdsa_pub_key_init (&ret->key, (ruint)(ecpsize * 8));
+  r_ecdsa_pub_key_init (&ret->key, curve);
 
   return r_crypto_key_unless_oom ((RCryptoKey *)ret, failures);
 }
 
 static void
-r_ecdh_pub_key_init (RCryptoKey * key, ruint bits)
+r_ecdh_pub_key_init (RCryptoKey * key, REcurveID curve)
 {
   static const RCryptoAlgoInfo ecdh_pub_key_info = {
     R_CRYPTO_ALGO_ECDH, R_ECDH_STR,
@@ -206,7 +218,7 @@ r_ecdh_pub_key_init (RCryptoKey * key, ruint bits)
   r_ref_init (key, r_ecc_pub_key_free);
   key->type = R_CRYPTO_PUBLIC_KEY;
   key->algo = &ecdh_pub_key_info;
-  key->bits = bits;
+  key->bits = r_ecc_curve_bits (curve);
 }
 
 RCryptoKey *
@@ -232,7 +244,7 @@ r_ecdh_pub_key_new (REcurveID curve, rconstpointer ecp, rsize ecpsize)
   }
 
   ret->ecpsize = ecpsize;
-  r_ecdh_pub_key_init (&ret->key, (ruint)(ecpsize * 8));
+  r_ecdh_pub_key_init (&ret->key, curve);
 
   return (RCryptoKey *)ret;
 }
@@ -691,7 +703,7 @@ r_ecc_priv_key_new_full (REcurveID curve, RCryptoAlgorithm algo,
   r_ref_init (&ret->pub.key, r_ecc_priv_key_free);
   ret->pub.key.type = R_CRYPTO_PRIVATE_KEY;
   ret->pub.key.algo = is_ecdh ? &g_ecdh_priv_key_info : &g_ecdsa_priv_key_info;
-  ret->pub.key.bits = (ruint) (scalarsize * 8);
+  ret->pub.key.bits = r_ecc_curve_bits (curve);
 
   return r_crypto_key_unless_oom ((RCryptoKey *) ret, failures);
 
@@ -828,7 +840,7 @@ r_ecdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
   r_ref_init (&ret->pub.key, r_ecc_priv_key_free);
   ret->pub.key.type = R_CRYPTO_PRIVATE_KEY;
   ret->pub.key.algo = &g_ecdh_priv_key_info;
-  ret->pub.key.bits = (ruint) (dbytes * 8);
+  ret->pub.key.bits = r_ecc_curve_bits (curve);
 
   r_crypto_keygen_prng_unref (prng);
   r_ecc_key_setup (&ret->pub, R_CRYPTO_ALGO_ECDH, &ret->d);
