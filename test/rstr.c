@@ -1108,6 +1108,10 @@ RTEST (rstr, split, RTEST_FAST)
   r_assert_cmpstr (strv[2], ==, bar);
   r_assert_cmpstr (strv[3], ==, "foo foobar");
   r_strv_free (strv);
+  r_assert_cmpptr ((strv = r_strsplit (str, " ", 0)), !=, NULL);
+  r_assert_cmpuint (r_strv_len (strv), ==, 5);
+  r_assert_cmpstr (strv[4], ==, foobar);
+  r_strv_free (strv);
 
   r_assert_cmpptr (r_strsplit (NULL, " ", 42), ==, NULL);
   r_assert_cmpptr (r_strsplit (foobar, "", 42), ==, NULL);

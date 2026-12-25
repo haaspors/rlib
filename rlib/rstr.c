@@ -1394,7 +1394,10 @@ r_strsplit (const rchar * str, const rchar * delim, rsize max)
 {
   rchar ** ret = NULL;
 
-  if (str != NULL && delim != NULL && *delim != 0 && max > 0) {
+  if (max == 0)
+    max = RSIZE_MAX;
+
+  if (str != NULL && delim != NULL && *delim != 0) {
     rsize dlen = strlen (delim);
     const rchar * prev, * ptr = str - dlen;
     rsize i, count = 1;
