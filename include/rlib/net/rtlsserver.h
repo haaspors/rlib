@@ -338,13 +338,18 @@ R_API RTLSError r_tls_server_set_session_ticket_keys (RTLSServer * server,
  * Applies to both TLS 1.3 and DTLS 1.3 (RFC 9147 5.6, where the epoch 1 -> 2
  * change -- not an EndOfEarlyData -- ends the early-data flow).
  *
- * @warning 0-RTT data carries no forward secrecy and, because the tickets are
- * stateless, this implementation provides no replay protection beyond the
- * ticket lifetime: an attacker may replay the early-data records and the server
- * will accept them again -- trivially so over DTLS, where the whole flight is a
- * capturable datagram. Enable this only when the 0-RTT-triggered application
- * actions are idempotent (RFC 8446 8, appendix E.5). The 1-RTT data that follows
- * the handshake is unaffected.
+ * A ClientHello that was seen before gets its early data refused, as does one
+ * whose ticket age is off by more than ten seconds (RFC 8446 8.2 and 8.3). The
+ * @ref RTLSSessionTicketKeys remember what was taken for as long as its age fits,
+ * mostly ten seconds and at most twenty. They have room for 256, and refuse the
+ * early data of others until some are forgotten. A client whose early data is
+ * refused still resumes its session.
+ *
+ * @warning 0-RTT data carries no forward secrecy, and it can still arrive more than
+ * once: processes that were forked with the same keys each remember only what they
+ * took themselves, and a client may send refused early data again after the
+ * handshake. Enable this only when what it triggers may happen more than once
+ * (RFC 8446 8, appendix E.5). The data that follows the handshake is unaffected.
  */
 R_API RTLSError r_tls_server_set_max_early_data_size (RTLSServer * server,
     ruint32 size);

@@ -60,6 +60,7 @@ struct RTLSSessionTicketKeys {
   RTLSSessionTicketKey keys[R_TLS_STK_KEYS_MAX];  /* keys[0] is the active key */
   rsize strike_count;                       /* high-water mark of used strike slots */
   RTLSStrikeEntry strikes[R_TLS_STK_STRIKE_MAX];
+  RClockTime strike_forgotten;              /* the latest expiry of those reclaimed */
 };
 
 static rboolean
@@ -225,7 +226,7 @@ rboolean
 r_tls_session_ticket_keys_strike (RTLSSessionTicketKeys * keys,
     const ruint8 * id, rsize idlen, RClockTime now, RClockTime expiry)
 {
-  rsize i, free_slot = R_TLS_STK_STRIKE_MAX, oldest = 0;
+  rsize i, free_slot = R_TLS_STK_STRIKE_MAX;
   rboolean fresh = TRUE;
 
   /* An identifier we cannot store is treated as a replay: better to refuse 0-RTT
@@ -237,6 +238,8 @@ r_tls_session_ticket_keys_strike (RTLSSessionTicketKeys * keys,
   for (i = 0; i < keys->strike_count; i++) {
     RTLSStrikeEntry * e = &keys->strikes[i];
     if (e->idlen == 0 || e->expiry <= now) {   /* free or expired: reclaim */
+      if (e->idlen != 0 && keys->strike_forgotten < e->expiry)
+        keys->strike_forgotten = e->expiry;
       e->idlen = 0;
       if (free_slot == R_TLS_STK_STRIKE_MAX)
         free_slot = i;
@@ -246,17 +249,19 @@ r_tls_session_ticket_keys_strike (RTLSSessionTicketKeys * keys,
       fresh = FALSE;                            /* seen within the window: replay */
       break;
     }
-    if (e->expiry < keys->strikes[oldest].expiry)
-      oldest = i;
+  }
+  /* It may be a replay of one that was reclaimed: others read their clock before or after us,
+   * so expired for them isn't expired for all. */
+  if (expiry <= keys->strike_forgotten)
+    fresh = FALSE;
+  if (fresh && free_slot == R_TLS_STK_STRIKE_MAX) {
+    if (keys->strike_count < R_TLS_STK_STRIKE_MAX)
+      free_slot = keys->strike_count++;
+    else
+      fresh = FALSE;                            /* full: making room would forget one */
   }
   if (fresh) {
-    RTLSStrikeEntry * e;
-    if (free_slot != R_TLS_STK_STRIKE_MAX)
-      e = &keys->strikes[free_slot];
-    else if (keys->strike_count < R_TLS_STK_STRIKE_MAX)
-      e = &keys->strikes[keys->strike_count++];
-    else
-      e = &keys->strikes[oldest];              /* full: evict soonest-to-expire */
+    RTLSStrikeEntry * e = &keys->strikes[free_slot];
     r_memcpy (e->id, id, idlen);
     e->idlen = (ruint8) idlen;
     e->expiry = expiry;
