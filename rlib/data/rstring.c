@@ -318,7 +318,7 @@ r_string_erase (RString * str, rsize pos, rsize len)
 {
   if (pos > str->len)
     return 0;
-  else if (pos + len >= str->len) {
+  else if (len >= str->len - pos) {
     r_string_truncate (str, pos);
     return str->len;
   }
