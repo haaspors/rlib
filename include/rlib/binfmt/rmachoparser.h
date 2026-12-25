@@ -142,6 +142,8 @@ R_API RMachoSection64 * r_macho_parser_find_section64 (RMachoParser * parser, co
  * @param parser  The parser.
  * @param sc      Segment command.
  * @param size    Out: payload size in bytes (from @c filesize).
+ * @return The bytes at @c fileoff, which counts from the start of the
+ *         file, or @c NULL if the file ends before the segment does.
  */
 R_API rpointer r_macho_parser_s32cmd_get_data (RMachoParser * parser, RMachoSegment32Cmd * sc, rsize * size);
 /**
@@ -149,6 +151,8 @@ R_API rpointer r_macho_parser_s32cmd_get_data (RMachoParser * parser, RMachoSegm
  * @param parser  The parser.
  * @param sc      Segment command.
  * @param size    Out: payload size in bytes.
+ * @return The bytes at @c fileoff, which counts from the start of the
+ *         file, or @c NULL if the file ends before the segment does.
  */
 R_API rpointer r_macho_parser_s64cmd_get_data (RMachoParser * parser, RMachoSegment64Cmd * sc, rsize * size);
 
