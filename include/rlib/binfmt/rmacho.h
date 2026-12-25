@@ -614,8 +614,8 @@ typedef struct {
   ruint32 nextrel;      /* number of external relocation entries */
   ruint32 iinit_iterm;
   ruint32 ninit_nterm;
-  ruint32 objc_module_info_addr;
-  ruint64 objc_module_info_size;
+  ruint32 objc_module_info_size;
+  ruint64 objc_module_info_addr;
 } RMachoDylibModule64;
 
 /** @brief Dynamic-library reference entry. */
