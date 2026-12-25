@@ -43,7 +43,7 @@ R_BEGIN_DECLS
 /* --- DTLS flight retransmission (RFC 6347 4.2.4, RFC 9147 5.8) + ACKs (RFC 9147 7) ---
  * The handshake retransmits its last flight on a timer with exponential backoff
  * until the peer's response (or an ACK) confirms delivery. */
-#define R_DTLS_RTX_INITIAL      (R_SECOND)        /* initial retransmit timeout */
+#define R_DTLS_RTX_INITIAL      (R_SECOND)        /* initial retransmit timeout, and the least */
 #define R_DTLS_RTX_MAX          (60 * R_SECOND)   /* backoff ceiling */
 #define R_DTLS_RTX_TRIES        8                 /* give up after this many */
 #define R_DTLS13_ACK_MAX          64                /* record numbers tracked for ACKs */
@@ -66,8 +66,9 @@ typedef struct {
   RPtrArray flight;                       /* RDtlsFlightRec* of the outstanding flight */
   RClockEntry * timer;
   RClockTime sent;                        /* when the flight first went out, or none */
-  RClockTimeDiff timeout;
+  RClockTimeDiff timeout;                 /* kept until a flight gets through at once */
   RClockTimeDiff wait;                    /* instead of that, once an ACK was for part of it */
+  rboolean resent;                        /* the flight has not got through at once */
   ruint tries;                            /* over R_DTLS_RTX_TRIES once given up on */
   rboolean capturing;                     /* accumulate emitted records into the flight */
   rboolean fresh;                         /* the flight has got more since the timer was armed */
@@ -86,13 +87,14 @@ R_API_HIDDEN void r_dtls_rtx_capture_record (RDtlsRtx * rtx, RBuffer * rec);
 /* @rec went out once more, as record @seq. */
 R_API_HIDDEN void r_dtls_rtx_sent (RDtlsFlightRec * rec, ruint64 seq);
 /* Arm the retransmit timer for the captured flight, if not already armed. What is new in
- * the flight doesn't wait for as long as what has been lost before. If the handshake goes
- * on with more from the peer (@more), there is one without a flight too: it can stop halfway,
- * and what has come of its flight has confirmed ours. That one is short the first time, for
- * an ACK of what has come (RFC 9147 7.1). */
+ * the flight gives all of it as many tries as at first. If the handshake goes on with more
+ * from the peer (@more), there is one without a flight too: it can stop halfway, and what has
+ * come of its flight has confirmed ours. That one is short the first time, for an ACK of what
+ * has come (RFC 9147 7.1). */
 R_API_HIDDEN void r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more,
     REvFunc fire, rpointer ep);
-/* The peer confirmed the flight: cancel the timer, drop the flight, reset backoff. */
+/* The peer confirmed the flight: cancel the timer and drop the flight. If it was sent only
+ * once, the time that it took is what the next one is given (RFC 9147 5.8.2). */
 R_API_HIDDEN void r_dtls_rtx_cancel (RDtlsRtx * rtx, REvLoop * loop);
 /* More has come of the peer's flight, which confirms ours. The wait for the rest goes on
  * from the first of it, unless it has been over once. */

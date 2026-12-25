@@ -6559,6 +6559,63 @@ RTEST_LOOP_F (rtlsclient, dtls13_forged_ack, RTEST_FAST, 0, R_N_ELEMENTS (r_test
 }
 RTEST_END;
 
+/* Lose what an end has sent, and expect it again after @msecs and no sooner. */
+static void
+r_test_dtls_expect_resend (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server, ruint msecs)
+{
+  RQueue * q = server ? &fixture->srv_out : &fixture->cli_out;
+
+  r_assert_cmpuint (r_queue_size (q), >, 0);
+  r_queue_clear (q, r_buffer_unref);
+  r_test_tls_wait (fixture, (msecs - 1) * R_MSECOND);
+  r_assert_cmpuint (r_queue_size (q), ==, 0);
+  r_test_tls_wait (fixture, R_MSECOND);
+  r_assert_cmpuint (r_queue_size (q), >, 0);
+}
+
+/* A flight waits for as long as the one before it had to (RFC 6347 4.2.4.1). */
+RTEST_LOOP_F (rtlsclient, dtls_timeout_is_kept, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions))
+{
+  r_test_dtls_start_handshake (fixture, r_test_dtls_versions[__i] == R_TLS_VERSION_DTLS_1_3 ? 0 : 3);
+  r_test_dtls_expect_resend (fixture, FALSE, 1000);
+  r_test_dtls_expect_resend (fixture, FALSE, 2000);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
+  r_test_dtls_expect_resend (fixture, FALSE, 4000);
+  r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  r_test_dtls_expect_resend (fixture, FALSE, 8000);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* Once a message is acknowledged without that it was sent again, the time that it took tells
+ * how long to wait for the next one (RFC 9147 5.8.2), but not less than at first. */
+RTEST_LOOP_F (rtlsclient, dtls13_timeout_from_round_trip, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const struct { ruint msecs, next; } trips[] = { { 0, 1000 }, { 900, 1350 }, { 100, 1000 }, { 600, 1000 } };
+  rboolean server = r_test_tls_ends[__i];
+  rsize i;
+
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_loopback_pump (fixture);
+
+  for (i = 0; i < R_N_ELEMENTS (trips); i++) {
+    r_assert (server ? r_tls_server_key_update (fixture->server, FALSE) :
+        r_tls_client_key_update (fixture->client, FALSE));
+    r_test_tls_wait (fixture, trips[i].msecs * R_MSECOND);
+    r_test_tls_loopback_pump (fixture);
+
+    r_assert (server ? r_tls_server_key_update (fixture->server, FALSE) :
+        r_tls_client_key_update (fixture->client, FALSE));
+    r_test_dtls_expect_resend (fixture, server, trips[i].next);
+    r_test_tls_loopback_pump (fixture);
+  }
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
 /* The first record of a flight tells that ours has arrived, but if the rest never comes the
  * handshake fails for it instead of waiting forever. */
 RTEST_LOOP_F (rtlsclient, dtls_partial_flight_times_out, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_dtls_versions))
@@ -7243,6 +7300,50 @@ RTEST_LOOP_F (rtlsclient, dtls13_slow_flight, RTEST_FAST, 0, R_N_ELEMENTS (r_tes
     r_assert (r_queue_is_empty (in));
   }
   r_assert (*done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* How long the server took for the rest of its flight is nothing that ours has to wait for. */
+RTEST_F (rtlsclient, dtls13_pause_is_no_timeout, RTEST_FAST)
+{
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_dtls_relay_without (fixture, FALSE, -1);
+  r_test_tls_wait (fixture, 250 * R_MSECOND);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_wait (fixture, 250 * R_MSECOND);
+  r_test_tls_relay (fixture, FALSE);
+  r_assert (fixture->cli_hs_done);
+  r_test_dtls_expect_resend (fixture, FALSE, 1000);
+}
+RTEST_END;
+
+/* A flight that something from the client answers tells how long to wait for the next one, but
+ * not if an ACK has made the server send a part of it again. */
+RTEST_LOOP_F (rtlsclient, dtls13_timeout_after_flight, RTEST_FAST, 0, R_N_ELEMENTS (r_test_on_off))
+{
+  RTLSSessionTicketKeys * keys;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, keys), ==, R_TLS_ERROR_OK);
+  r_tls_session_ticket_keys_unref (keys);
+  r_test_dtls_start_handshake (fixture, 1);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_dtls_expect_resend (fixture, TRUE, 1000);          /* the HelloRetryRequest */
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  r_test_tls_relay (fixture, FALSE);
+  r_test_tls_relay (fixture, TRUE);
+  if (r_test_on_off[__i]) {
+    r_test_dtls_relay_without (fixture, FALSE, 1);
+    r_test_tls_relay (fixture, TRUE);
+  }
+  r_test_tls_relay (fixture, FALSE);
+  r_assert (fixture->cli_hs_done);
+  r_test_tls_relay (fixture, TRUE);
+  r_assert (fixture->srv_hs_done);
+  r_test_dtls_expect_resend (fixture, TRUE, r_test_on_off[__i] ? 2000 : 1000);      /* the ticket */
+  r_test_tls_loopback_pump (fixture);
   r_test_dtls_assert_settles (fixture);
 }
 RTEST_END;
