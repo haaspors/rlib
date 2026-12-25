@@ -775,3 +775,25 @@ RTEST (rbitset, to_human_readable, RTEST_FAST)
 }
 RTEST_END;
 
+/* Every length of the string, so its end is at each place in a buffer that grows. */
+RTEST (rbitset, to_human_readable_long, RTEST_FAST)
+{
+  RBitset * a, * b;
+  rchar * hr;
+  rsize i;
+
+  r_assert (r_bitset_init_stack (a, 1024));
+  r_assert (r_bitset_init_stack (b, 1024));
+
+  for (i = 0; i < 1024; i += 1 + i % 3) {
+    r_assert (r_bitset_set_bit (a, i, TRUE));
+    r_assert_cmpptr ((hr = r_bitset_to_human_readable (a)), !=, NULL);
+    r_assert (r_bitset_clear (b));
+    r_assert (r_bitset_set_from_human_readable (b, hr, NULL));
+    r_free (hr);
+    r_assert (r_bitset_xor (b, b, a));
+    r_assert_cmpuint (r_bitset_popcount (b), ==, 0);
+  }
+}
+RTEST_END;
+

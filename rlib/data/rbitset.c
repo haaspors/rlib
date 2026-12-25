@@ -674,19 +674,25 @@ r_bitset_to_human_readable (const RBitset * bitset)
 
         j = i;
         while (i+1 < bitset->bits && r_bitset_is_bit_set (bitset, i+1)) i++;
-        if (sp > 0)
-          ret[sp++] = ',';
-
         if (i == j)
           tmpsize = r_snprintf (tmp, 32, "%"RSIZE_FMT, i);
         else
           tmpsize = r_snprintf (tmp, 32, "%"RSIZE_FMT"-%"RSIZE_FMT, j, i);
 
-        if (sp > size - tmpsize) {
+        /* A comma goes ahead of it, and a zero after the last one. */
+        if (sp + tmpsize + 2 > size) {
+          rchar * mem;
+
           size += 32;
-          ret = r_realloc (ret, size);
+          if (R_UNLIKELY ((mem = r_realloc (ret, size)) == NULL)) {
+            r_free (ret);
+            return NULL;
+          }
+          ret = mem;
         }
 
+        if (sp > 0)
+          ret[sp++] = ',';
         r_strncpy (&ret[sp], tmp, tmpsize);
         sp += tmpsize;
       }
