@@ -189,13 +189,13 @@ R_API RTLSError r_tls_client_set_dtls_handshake_fragment (RTLSClient * client,
     ruint16 size);
 /**
  * @brief Offer the @c status_request extension to request a stapled OCSP
- * response (RFC 6066 / RFC 8446 4.4.2.1).
+ * response (RFC 6066, 8 / RFC 8446 4.4.2.1).
  *
  * With @p request @c TRUE the ClientHello asks the server to staple an OCSP
  * response for its certificate; if the server does, it is available after the
  * handshake via @ref r_tls_client_get_ocsp_response. The staple is delivered
  * as-is -- the library does not validate it. Off by default; must be called
- * before @ref r_tls_client_start. Applies to TLS 1.3 only.
+ * before @ref r_tls_client_start.
  */
 R_API RTLSError r_tls_client_request_ocsp (RTLSClient * client, rboolean request);
 /**

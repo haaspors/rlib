@@ -2645,6 +2645,35 @@ r_tls_parser_parse_certificate13_context (const RTLSParser * parser,
 }
 
 RTLSError
+r_tls_parser_parse_certificate_status (const RTLSParser * parser,
+    const ruint8 ** response, rsize * size)
+{
+  RTLSHandshakeType type;
+  const ruint8 * ptr, * end;
+  rsize len;
+  RTLSError ret;
+
+  if (R_UNLIKELY (parser == NULL || response == NULL || size == NULL)) return R_TLS_ERROR_INVAL;
+
+  ret = r_tls_parser_parse_handshake_internal (parser, &type, &ptr, &end);
+  if (R_UNLIKELY (ret != R_TLS_ERROR_OK)) return ret;
+  if (R_UNLIKELY (type != R_TLS_HANDSHAKE_TYPE_CERTIFICATE_STATUS))
+    return R_TLS_ERROR_WRONG_TYPE;
+
+  /* status_type(1), which is ocsp(1), and OCSPResponse<1..2^24-1> */
+  if (R_UNLIKELY (RPOINTER_TO_SIZE (end) - RPOINTER_TO_SIZE (ptr) < 4 || ptr[0] != 1))
+    return R_TLS_ERROR_CORRUPT_RECORD;
+  len = ((rsize) ptr[1] << 16) | ((rsize) ptr[2] << 8) | ptr[3];
+  ptr += 4;
+  if (R_UNLIKELY (len == 0 || len != RPOINTER_TO_SIZE (end) - RPOINTER_TO_SIZE (ptr)))
+    return R_TLS_ERROR_CORRUPT_RECORD;
+
+  *response = ptr;
+  *size = len;
+  return R_TLS_ERROR_OK;
+}
+
+RTLSError
 r_tls_parser_parse_certificate_request (const RTLSParser * parser,
     RTLSCertReq * req)
 {
