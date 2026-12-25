@@ -178,7 +178,7 @@ R_API RTask * r_task_queue_allocate (RTaskQueue * queue, RTaskFunc func,
  * @param task  Task to dispatch.
  * @param group Group index, or @c RUINT_MAX to let the queue pick.
  * @return @c TRUE on success, @c FALSE if the group is invalid or
- *         the task has already been dispatched.
+ *         there is no memory.
  */
 R_API rboolean r_task_queue_add_task_with_group (RTaskQueue * queue,
     RTask * task, ruint group);

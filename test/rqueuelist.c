@@ -95,3 +95,41 @@ RTEST (rqueuelist, peek, RTEST_FAST)
 }
 RTEST_END;
 
+static rpointer
+r_test_queue_no_malloc (rsize size)
+{
+  (void) size;
+  return NULL;
+}
+
+/* An item that there is no memory for leaves the queue as it is. */
+RTEST (rqueuelist, push_out_of_memory, RTEST_FAST)
+{
+  RQueueList q = R_QUEUE_LIST_INIT;
+  RMemVTable mem, hook;
+  RList * first, * second;
+
+  r_mem_get_vtable (&mem);
+  hook = mem;
+  hook.malloc = r_test_queue_no_malloc;
+
+  r_mem_set_vtable (&hook);
+  first = r_queue_list_push (&q, RINT_TO_POINTER (1));
+  r_mem_set_vtable (&mem);
+  r_assert_cmpptr (first, ==, NULL);
+  r_assert_cmpuint (r_queue_list_size (&q), ==, 0);
+  r_assert_cmpptr (r_queue_list_pop (&q), ==, NULL);
+
+  r_assert_cmpptr (r_queue_list_push (&q, RINT_TO_POINTER (2)), !=, NULL);
+  r_mem_set_vtable (&hook);
+  second = r_queue_list_push (&q, RINT_TO_POINTER (3));
+  r_mem_set_vtable (&mem);
+  r_assert_cmpptr (second, ==, NULL);
+  r_assert_cmpptr (r_queue_list_push (&q, RINT_TO_POINTER (4)), !=, NULL);
+
+  r_assert_cmpuint (r_queue_list_size (&q), ==, 2);
+  r_assert_cmpint (RPOINTER_TO_INT (r_queue_list_pop (&q)), ==, 2);
+  r_assert_cmpint (RPOINTER_TO_INT (r_queue_list_pop (&q)), ==, 4);
+  r_assert_cmpptr (r_queue_list_pop (&q), ==, NULL);
+}
+RTEST_END;

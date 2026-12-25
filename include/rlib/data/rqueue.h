@@ -106,7 +106,7 @@ static inline void        r_queue_list_init (RQueueList * q);
 static inline void        r_queue_list_free (RQueueList * q, RDestroyNotify notify);
 /** @brief Drop every item from @p q, calling @p notify on each. */
 static inline void        r_queue_list_clear (RQueueList * q, RDestroyNotify notify);
-/** @brief Append @p item to the tail; returns the new list node. */
+/** @brief Append @p item to the tail; returns the new list node, or @c NULL if there is no memory. */
 static inline RList *     r_queue_list_push (RQueueList * q, rpointer item);
 /** @brief Remove and return the head item, or @c NULL when empty. */
 static inline rpointer    r_queue_list_pop (RQueueList * q);
@@ -237,7 +237,10 @@ static inline void r_queue_list_clear (RQueueList * q, RDestroyNotify notify)
 }
 static inline RList * r_queue_list_push (RQueueList * q, rpointer item)
 {
-  RList * ret = r_list_alloc_copy (item);
+  RList * ret;
+
+  if (R_UNLIKELY ((ret = r_list_alloc_copy (item)) == NULL))
+    return NULL;
   if (q->size++ > 0) {
     ret->prev = q->tail;
     q->tail->next = ret;

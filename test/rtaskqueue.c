@@ -1,5 +1,6 @@
 #include <rlib/rlib.h>
 #include <rlib/ros.h>
+#include "oomhook.h"
 
 static void
 simple_adder (rpointer data, RTaskQueue * tq, RTask * task)
@@ -342,3 +343,30 @@ RTEST (rtaskqueue, pin_on_each_cpu, RTEST_FAST)
 }
 RTEST_END;
 
+/* A task that can't be queued is refused, rather than never run. */
+RTEST (rtaskqueue, add_out_of_memory, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * t;
+  rauint counter;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_atomic_uint_store (&counter, 0);
+
+  do {
+    r_test_oom_arm (n++);
+    t = r_task_queue_add (tq, simple_adder, (rpointer)&counter, NULL);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (t != NULL, ==, failed == 0);
+  } while (t == NULL);
+  r_assert_cmpuint (n, >, 1);
+
+  r_assert (r_task_wait (t));
+  r_assert_cmpuint (r_atomic_uint_load (&counter), ==, 1);
+  r_task_unref (t);
+  r_task_queue_unref (tq);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
