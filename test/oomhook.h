@@ -12,6 +12,10 @@ static ruint r_test_oom_left;
 static ruint r_test_oom_failed;
 static ruint r_test_oom_max;        /* that fail, before there is memory again */
 
+/* A failure that others follow is easier to see than one that nothing else tells of. Some
+ * functions try again, so that it takes two. */
+static const ruint r_test_oom_maxes[] = { 1, 2, RUINT_MAX };
+
 static rboolean
 r_test_oom_fails (void)
 {
