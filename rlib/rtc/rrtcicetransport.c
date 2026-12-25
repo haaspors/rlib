@@ -330,15 +330,18 @@ r_rtc_ice_tcp_frame (RBuffer * buf)
   return ret;
 }
 
-static void
+static rboolean
 r_rtc_ice_tcp_send (RRtcIceTcpConn * conn, RBuffer * buf)
 {
   RBuffer * framed;
+  rboolean ret = FALSE;
 
   if (conn->tcp != NULL && (framed = r_rtc_ice_tcp_frame (buf)) != NULL) {
-    r_ev_tcp_send_and_forget (conn->tcp, framed);
+    ret = r_ev_tcp_send_and_forget (conn->tcp, framed);
     r_buffer_unref (framed);
   }
+
+  return ret;
 }
 
 static RRtcIceTcpType
@@ -361,7 +364,7 @@ r_rtc_ice_candidate_tcptype (RRtcIceCandidate * cand)
 
 /* Send @buf to @peer through the TURN allocation @alloc (Send indication or,
  * once bound, ChannelData). */
-static void r_rtc_ice_relay_send (RRtcIceTurnAlloc * alloc,
+static rboolean r_rtc_ice_relay_send (RRtcIceTurnAlloc * alloc,
     RSocketAddress * peer, RBuffer * buf);
 
 RRtcError
@@ -373,16 +376,13 @@ r_rtc_ice_transport_send_udp (rpointer rtc, RBuffer * buf)
   R_LOG_TRACE ("RtcIceTransport %p: %p:%"RSIZE_FMT, ice, buf, r_buffer_get_size (buf));
 
   /* The selected pair may be a TCP connection. */
-  if (ice->selected_conn != NULL) {
-    r_rtc_ice_tcp_send (ice->selected_conn, buf);
-    return R_RTC_OK;
-  }
+  if (ice->selected_conn != NULL)
+    return r_rtc_ice_tcp_send (ice->selected_conn, buf) ? R_RTC_OK : R_RTC_IO_ERROR;
 
   /* ...or a TURN relay allocation. */
-  if (ice->selected_alloc != NULL) {
-    r_rtc_ice_relay_send (ice->selected_alloc, ice->selected.remote->addr, buf);
-    return R_RTC_OK;
-  }
+  if (ice->selected_alloc != NULL)
+    return r_rtc_ice_relay_send (ice->selected_alloc, ice->selected.remote->addr, buf) ?
+        R_RTC_OK : R_RTC_IO_ERROR;
 
   if ((udp = r_hash_table_lookup (ice->candidateSockets, ice->selected.local)) != NULL) {
     if (!r_ev_udp_send (udp, buf, ice->selected.remote->addr, NULL, NULL, NULL))
@@ -1196,6 +1196,7 @@ r_rtc_ice_build_send_indication (RRtcIceTransport * ice, RSocketAddress * peer,
   RBuffer * ret;
   RMemMapInfo pi = R_MEM_MAP_INFO_INIT;
   ruint8 tid[R_STUN_TRANSACTION_ID_SIZE];
+  rsize size = 0;
 
   if (!r_rtc_ice_new_tid (ice, tid))
     return NULL;
@@ -1207,14 +1208,15 @@ r_rtc_ice_build_send_indication (RRtcIceTransport * ice, RSocketAddress * peer,
 
     if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
       RStunMsgCtx ctx;
-      rsize size;
 
       r_stun_msg_begin (&ctx, info.data, info.size,
           R_STUN_CLASS_INDICATION, R_STUN_METHOD_SEND, tid);
       r_stun_msg_add_xor_address (&ctx, R_STUN_ATTR_TYPE_XOR_PEER_ADDRESS, peer);
-      r_stun_msg_add_data (&ctx, pi.data, pi.size);
-      size = r_stun_msg_end (&ctx, TRUE);
+      if (r_stun_msg_add_data (&ctx, pi.data, pi.size))
+        size = r_stun_msg_end (&ctx, TRUE);
       r_buffer_unmap (ret, &info);
+    }
+    if (size > 0) {
       r_buffer_set_size (ret, size);
     } else {
       r_buffer_unref (ret);
@@ -1446,28 +1448,28 @@ r_rtc_ice_build_channel_data (ruint16 number, RBuffer * payload)
   return ret;
 }
 
-static void
+static rboolean
 r_rtc_ice_relay_send (RRtcIceTurnAlloc * alloc, RSocketAddress * peer, RBuffer * buf)
 {
   RRtcIceTurnChan * chan = r_rtc_ice_turn_ensure_channel (alloc, peer);
   RBuffer * wrapped;
+  rboolean ret;
 
   /* Once the channel is bound, use the compact ChannelData path; until then
    * (or if channels are exhausted) bootstrap over a Send indication, which
    * needs an explicit permission. */
   if (chan != NULL && chan->bound) {
-    if ((wrapped = r_rtc_ice_build_channel_data (chan->number, buf)) != NULL) {
-      r_ev_udp_send (alloc->udp, wrapped, alloc->server, NULL, NULL, NULL);
-      r_buffer_unref (wrapped);
-    }
-    return;
+    wrapped = r_rtc_ice_build_channel_data (chan->number, buf);
+  } else {
+    r_rtc_ice_turn_ensure_permission (alloc, peer);
+    wrapped = r_rtc_ice_build_send_indication (alloc->ice, peer, buf);
   }
+  if (wrapped == NULL)
+    return FALSE;
 
-  r_rtc_ice_turn_ensure_permission (alloc, peer);
-  if ((wrapped = r_rtc_ice_build_send_indication (alloc->ice, peer, buf)) != NULL) {
-    r_ev_udp_send (alloc->udp, wrapped, alloc->server, NULL, NULL, NULL);
-    r_buffer_unref (wrapped);
-  }
+  ret = r_ev_udp_send (alloc->udp, wrapped, alloc->server, NULL, NULL, NULL);
+  r_buffer_unref (wrapped);
+  return ret;
 }
 
 /* Mark the channel whose in-flight ChannelBind was @tid as bound. */
