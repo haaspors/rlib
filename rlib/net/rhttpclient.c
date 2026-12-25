@@ -113,6 +113,7 @@ struct RHttpClientConn {
   ruint policy;               /* that of the client when it was made */
   RHttpClientReqCtx * req;    /* current request, or NULL when idle */
   RClockEntry * timer;        /* idle-eviction timer, set only when idle */
+  RCBList * close_link;       /* so that a deferred close can't fail */
   rboolean recving;           /* recv watch armed */
   rboolean closing;
   rboolean dropped;           /* being freed while open */
@@ -192,6 +193,8 @@ r_http_client_conn_free (RHttpClientConn * conn)
     r_tls_client_unref (conn->tls);
   if (conn->addr != NULL)
     r_socket_address_unref (conn->addr);
+  if (conn->close_link != NULL)
+    r_cblist_free1 (conn->close_link);
   r_free (conn->host);
   r_ev_loop_unref (conn->loop);
   r_free (conn);
@@ -215,11 +218,13 @@ r_http_client_conn_do_close (rpointer data, REvLoop * loop)
 
   /* A session that failed can't be closed, but its alert is still to be sent. */
   r_tls_client_close (conn->tls);
-  if (conn->tls != NULL)
-    r_ev_loop_add_callback (loop, FALSE, r_http_client_conn_do_abort,
-        r_http_client_conn_ref (conn), r_http_client_conn_unref);
-  else
-    r_http_client_conn_do_abort (conn, loop);
+  if (conn->tls != NULL) {
+    if (r_ev_loop_add_callback (loop, FALSE, r_http_client_conn_do_abort,
+          r_http_client_conn_ref (conn), r_http_client_conn_unref))
+      return;
+    r_http_client_conn_unref (conn);
+  }
+  r_http_client_conn_do_abort (conn, loop);
 }
 
 /* Close conn's socket. Idempotent. @defer is TRUE when called from inside one
@@ -238,9 +243,9 @@ r_http_client_conn_close (RHttpClientConn * conn, rboolean defer)
   }
   if (conn->evtcp != NULL) {
     if (defer)
-      r_ev_loop_add_callback (conn->loop, FALSE,
-          r_http_client_conn_do_close, r_http_client_conn_ref (conn),
-          r_http_client_conn_unref);
+      r_ev_loop_add_link_after (conn->loop, &conn->close_link,
+          (RFunc)r_http_client_conn_do_close, r_http_client_conn_ref (conn),
+          r_http_client_conn_unref, conn->loop, NULL);
     else
       r_ev_tcp_abort (conn->evtcp, NULL, NULL, NULL);
   }
@@ -512,7 +517,8 @@ r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr,
   conn->loop = r_ev_loop_ref (client->loop);
   conn->policy = client->policy;
   conn->addr = r_socket_address_ref (addr);
-  if (host != NULL && (conn->host = r_strdup (host)) == NULL) {
+  if ((conn->close_link = r_cblist_alloc (NULL, NULL, NULL)) == NULL ||
+      (host != NULL && (conn->host = r_strdup (host)) == NULL)) {
     r_http_client_conn_unref (conn);
     return NULL;
   }

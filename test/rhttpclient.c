@@ -1711,6 +1711,49 @@ RTEST_LOOP (rhttpclient, request_timeout, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEM
 }
 RTEST_END;
 
+/* The connection is closed even if there is no memory left when the time is up. */
+RTEST_LOOP (rhttpclient, request_timeout_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_unfinished))
+{
+  const rchar * answer = r_test_http_unfinished[__i].answer;
+  REvLoop * loop;
+  RClock * clock;
+  RTestRawServer * raw;
+  RHttpClient * client;
+  RSocketAddress * addr;
+  RTestHttpOutcome o;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  raw = r_test_raw_server_new (loop, answer, r_strlen (answer), &addr);
+  raw->stay = TRUE;
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_http_client_set_request_timeout (client, 10 * R_SECOND);
+
+  r_test_http_client_start (loop, clock, client, r_test_http_unfinished[__i].uri, addr, &o);
+  r_assert_cmpuint (o.delivered, ==, 0);
+  r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 1 * R_SECOND));
+  r_test_oom_arm (0);
+  while (o.notified == 0)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_test_oom_disarm ();
+  while (!raw->left)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (o.delivered, ==, 1);
+  r_assert_cmpint (o.result, ==, R_HTTP_CLIENT_TIMEOUT);
+  r_assert_cmpuint (r_ref_refcount (client), ==, 1);
+
+  r_socket_address_unref (addr);
+  r_http_client_unref (client);
+  r_test_raw_server_free (raw);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
 /* The time ends with the response. For the next request on the same connection it begins
  * again, and that isn't sent once more when it is up. */
 RTEST (rhttpclient, request_timeout_reused, RTEST_FAST | RTEST_SYSTEM)
