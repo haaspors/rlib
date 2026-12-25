@@ -516,10 +516,21 @@ R_API RSdpResult r_sdp_media_buf_fmtidx_specific_attrib (const RSdpMediaBuf * me
 #define r_sdp_media_buf_fmtp_for_fmt_idx(media, fmtidx, attrib)               \
   r_sdp_media_buf_fmtidx_specific_attrib (media, fmtidx,                      \
       R_STR_WITH_SIZE_ARGS ("fmtp"), attrib, NULL)
-/** @brief Allocate an array of the distinct SSRCs referenced by "a=ssrc" attributes. */
+/**
+ * @brief Allocate an array of the distinct SSRCs referenced by "a=ssrc" attributes.
+ * @param media Parsed media section.
+ * @param size Out receiving the number of SSRCs; may be @c NULL.
+ * @return The array, or @c NULL if there are none or when out of memory.
+ */
 R_API ruint32 * r_sdp_media_buf_source_specific_sources (
     const RSdpMediaBuf * media, rsize * size);
-/** @brief Allocate an array of all "a=ssrc" attributes for @p ssrc. */
+/**
+ * @brief Allocate an array of all "a=ssrc" attributes for @p ssrc.
+ * @param media Parsed media section.
+ * @param ssrc The source the attributes are about.
+ * @param size Out receiving the number of attributes; may be @c NULL.
+ * @return The array, or @c NULL if there are none or when out of memory.
+ */
 R_API RStrKV * r_sdp_media_buf_source_specific_all_media_attribs (
     const RSdpMediaBuf * media, ruint32 ssrc, rsize * size) R_ATTR_MALLOC;
 /** @brief Find a single "a=ssrc" attribute @p field for @p ssrc into @p attrib. */
