@@ -202,6 +202,15 @@ r_hash_set_insert (RHashSet * hs, rpointer item)
 
   if (R_UNLIKELY (hs == NULL)) return FALSE;
 
+  /* Nothing moves when the item is there, so that r_hash_set_foreach can go on. */
+  idx = r_hash_set_lookup_bucket (hs, item, &hash);
+  if (hs->buckets[idx].hash == hash) {
+    if (hs->notify != NULL)
+      hs->notify (hs->buckets[idx].item);
+    hs->buckets[idx].item = item;
+    return TRUE;
+  }
+
   /* Resize at 3/4 occupancy so a probe always has an EMPTY bucket to terminate
    * on (a full table makes an absent-item lookup loop forever). Count tombstones
    * toward the load; only grow if live items alone are crowding the table,
@@ -209,21 +218,17 @@ r_hash_set_insert (RHashSet * hs, rpointer item)
   cap = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (hs->allocidx);
   if (hs->size + hs->tombs >= cap - (cap >> 2) &&
       r_hash_set_resize (hs,
-        (hs->size >= cap - (cap >> 2)) ? hs->allocidx + 1 : hs->allocidx))
+        (hs->size >= cap - (cap >> 2)) ? hs->allocidx + 1 : hs->allocidx)) {
     cap = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (hs->allocidx);
-
-  idx = r_hash_set_lookup_bucket (hs, item, &hash);
-  if (hs->buckets[idx].hash == hash) {
-    if (hs->notify != NULL)
-      hs->notify (hs->buckets[idx].item);
-  } else {
-    /* Not resized for lack of memory, and this is the last EMPTY one. */
-    if (R_UNLIKELY (hs->size + hs->tombs + 1 >= cap))
-      return FALSE;
-    hs->buckets[idx].hash = hash;
-    hs->size++;
+    idx = r_hash_set_lookup_bucket (hs, item, &hash);
   }
 
+  /* Not resized for lack of memory, and this is the last EMPTY one. */
+  if (R_UNLIKELY (hs->size + hs->tombs + 1 >= cap))
+    return FALSE;
+
+  hs->size++;
+  hs->buckets[idx].hash = hash;
   hs->buckets[idx].item = item;
   return TRUE;
 }

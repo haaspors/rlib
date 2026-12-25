@@ -62,12 +62,10 @@ typedef struct RHashTable RHashTable;
 /**
  * @brief Result code for hash-table operations.
  *
- * Non-positive values (@c REPLACE / @c OK) are successes;
- * @c REPLACE flags that an existing entry was overwritten by
- * @ref r_hash_table_insert.
+ * Non-positive values are successes.
  */
 typedef enum {
-  R_HASH_TABLE_REPLACE = -1,    /**< Insert overwrote an existing entry. */
+  R_HASH_TABLE_REPLACE = -1,    /**< Not returned; @ref r_hash_table_insert reports a replaced entry as @c OK. */
   R_HASH_TABLE_OK = 0,          /**< Operation completed successfully. */
   R_HASH_TABLE_INVAL,           /**< Invalid argument. */
   R_HASH_TABLE_NOT_FOUND,       /**< Key not present. */
@@ -111,11 +109,11 @@ R_API rsize r_hash_table_max_probe (RHashTable * ht);
 /**
  * @brief Insert or replace @c (key, value).
  *
- * Returns @c R_HASH_TABLE_REPLACE if an existing entry was
- * overwritten (existing key + value run through their destroy
- * notifiers), @c R_HASH_TABLE_OK on fresh insert, or
- * @c R_HASH_TABLE_OOM if there is no memory for it: @p key and
- * @p value are then still the caller's.
+ * Returns @c R_HASH_TABLE_OK, also when an existing entry was
+ * replaced (its key and value then run through their destroy
+ * notifiers), or @c R_HASH_TABLE_OOM if there is no memory for it:
+ * @p key and @p value are then still the caller's. Replacing an
+ * entry never needs memory.
  */
 R_API RHashTableError r_hash_table_insert (RHashTable * ht,
     rpointer key, rpointer value);
@@ -185,7 +183,8 @@ R_API RHashTableError r_hash_table_remove_with_func (RHashTable * ht,
 /**
  * @brief Iterate every @c (key, value) pair in the table.
  *
- * @p func may not insert into or remove from @p ht; use
+ * @p func may replace the value of a key that is in @p ht with
+ * @ref r_hash_table_insert, but not add or remove keys; use
  * @ref r_hash_table_remove_with_func for filtered removal.
  */
 R_API RHashTableError r_hash_table_foreach (RHashTable * ht, RKeyValueFunc func, rpointer user);

@@ -253,6 +253,41 @@ RTEST (rhashset, insert_out_of_memory, RTEST_FAST)
 }
 RTEST_END;
 
+typedef struct {
+  RHashSet * hs;
+  ruint seen[16];
+} RTestHashSetReplace;
+
+static void
+r_test_hash_set_replace (rpointer item, rpointer user)
+{
+  RTestHashSetReplace * ctx = user;
+
+  ctx->seen[RPOINTER_TO_SIZE (item)]++;
+  r_assert (r_hash_set_insert (ctx->hs, item));
+}
+
+/* Replacing items doesn't move them, however many there are. */
+RTEST (rhashset, foreach_replaces, RTEST_FAST)
+{
+  RTestHashSetReplace ctx;
+  rsize count, i;
+
+  for (count = 1; count < R_N_ELEMENTS (ctx.seen); count++) {
+    r_memset (&ctx, 0, sizeof (ctx));
+    r_assert_cmpptr ((ctx.hs = r_hash_set_new (NULL, NULL)), !=, NULL);
+    for (i = 0; i < count; i++)
+      r_assert (r_hash_set_insert (ctx.hs, RSIZE_TO_POINTER (i)));
+
+    r_assert (r_hash_set_foreach (ctx.hs, r_test_hash_set_replace, &ctx));
+    r_assert_cmpuint (r_hash_set_size (ctx.hs), ==, count);
+    for (i = 0; i < count; i++)
+      r_assert_cmpuint (ctx.seen[i], ==, 1);
+    r_hash_set_unref (ctx.hs);
+  }
+}
+RTEST_END;
+
 /* These share a hash, as two of them are ones that a set has a use of its own for. */
 static const rsize r_test_hash_set_reserved[] = { RSIZE_MAX, RSIZE_MAX - 1, RSIZE_MAX - 2 };
 
