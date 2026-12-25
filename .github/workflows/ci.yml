@@ -7,8 +7,7 @@ on:
   schedule:
     # Daily at 04:00 UTC - exercises the HEAVY_RTEST / SKIP_RTEST gated
     # test corpora (Wycheproof ECDH, live DNS, anything else opted out
-    # of the default suite) the regular jobs don't have the timeout
-    # budget for.
+    # of the default suite) that would slow the regular jobs down.
     - cron: '0 4 * * *'
   workflow_dispatch:
 
@@ -128,10 +127,7 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        # MSVC debug-optimised codegen plus CreateThread-emulated forks make
-        # the ~840-test 'rlib test' target materially slower than other
-        # platforms; multiplier of 6 keeps us under the 180s mark.
-        run: meson test -C build --print-errorlogs --timeout-multiplier 6
+        run: meson test -C build --print-errorlogs
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -157,7 +153,7 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        run: meson test -C build --print-errorlogs --timeout-multiplier 6
+        run: meson test -C build --print-errorlogs
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -185,7 +181,7 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        run: meson test -C build --print-errorlogs --timeout-multiplier 6
+        run: meson test -C build --print-errorlogs
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -226,7 +222,7 @@ jobs:
         # The scheduled Wycheproof corpora, against the OpenSSL backend too; see
         # the full-tests job for the flags.
         if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.compiler == 'gcc' && matrix.buildtype == 'debugoptimized'
-        run: meson test -C build --print-errorlogs --timeout-multiplier 30 --test-args=-H
+        run: meson test -C build --print-errorlogs --test-args=-H
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -452,12 +448,7 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        # The 'rlib test' target runs every unit test inside a single
-        # meson test entry, so the timeout in test/meson.build applies
-        # to the whole suite. TSan / ASan slowdown plus a slow CI
-        # runner exceeds that even though each unit test fits its own
-        # RTEST budget, hence the multiplier.
-        run: meson test -C build --print-errorlogs --timeout-multiplier 4
+        run: meson test -C build --print-errorlogs
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -528,9 +519,7 @@ jobs:
   full-tests:
     name: Full test sweep
     runs-on: ubuntu-latest
-    # Only on the scheduled cron and on demand. The corpus is sized for
-    # ~10 minutes of wall time per run, which is fine for a nightly /
-    # manual sweep but too much to put on every PR.
+    # Only on the scheduled cron and on demand, to keep PRs fast.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
@@ -556,12 +545,11 @@ jobs:
         # --heavy / -H enables the HEAVY_RTEST_* tests (the four
         # Wycheproof ECDH curves) - but not BROKEN_RTEST_* (which
         # would fail by definition) or SKIP_RTEST_* (which are
-        # environment-dependent, e.g. live DNS). The 30x timeout
-        # multiplier gives meson's per-test cap room for the
-        # secp521r1 sweep. Pass -H via --test-args so the flag
-        # reaches the rlibtest binary; meson otherwise treats any
-        # trailing positional argument as a test-name pattern.
-        run: meson test -C build --print-errorlogs --timeout-multiplier 30 --test-args=-H
+        # environment-dependent, e.g. live DNS). Pass -H via
+        # --test-args so the flag reaches the rlibtest binary; meson
+        # otherwise treats any trailing positional argument as a
+        # test-name pattern.
+        run: meson test -C build --print-errorlogs --test-args=-H
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
