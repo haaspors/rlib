@@ -200,12 +200,13 @@ r_dh_is_available (void)
 
 /* Called once the key's fields are final. A key whose backend can't take
  * it keeps no backend, and r_dh_compute_shared then returns
- * R_CRYPTO_NOT_AVAILABLE. */
-static void
+ * R_CRYPTO_NOT_AVAILABLE. FALSE if there is no memory for it. */
+static rboolean
 r_dh_priv_key_setup (RCryptoKey * key, ruint bits)
 {
   RDhPrivKey * priv = (RDhPrivKey *) key;
   const RDhOps * ops = r_dh_ops ();
+  const ruint failures = r_mem_failures ();
   RDhKeyParams params = { &priv->pub.p, &priv->pub.g, &priv->pub.y, &priv->x };
 
   static const RCryptoAlgoInfo dh_priv_key_info = {
@@ -221,6 +222,7 @@ r_dh_priv_key_setup (RCryptoKey * key, ruint bits)
   if (!r_crypto_key_backend_init (key, &ops->base) ||
       !ops->setup (key->state, &params))
     r_crypto_key_destroy (key);
+  return r_mem_failures () == failures;
 }
 
 RCryptoKey *
@@ -324,7 +326,10 @@ r_dh_priv_key_new (const rmpint * p, const rmpint * g,
       r_dh_priv_key_free (ret);
       return NULL;
     }
-    r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
+    if (!r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p))) {
+      r_dh_priv_key_free (ret);
+      return NULL;
+    }
   }
 
   return (RCryptoKey *)ret;
@@ -402,7 +407,10 @@ r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
       r_dh_priv_key_free (ret);
       return NULL;
     }
-    r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
+    if (!r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p))) {
+      r_dh_priv_key_free (ret);
+      return NULL;
+    }
   }
 
   return (RCryptoKey *)ret;
@@ -447,8 +455,9 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
       r_mpint_cmp_i32 (&ret->x, 2) < 0 || r_mpint_cmp (&ret->x, &p_2) > 0) {
     r_dh_priv_key_free (ret);
     ret = NULL;
-  } else {
-    r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
+  } else if (!r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p))) {
+    r_dh_priv_key_free (ret);
+    ret = NULL;
   }
 
   r_mpint_clear (&p_2);
@@ -654,7 +663,10 @@ r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     return NULL;
   }
 
-  r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
+  if (!r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p))) {
+    r_dh_priv_key_free (ret);
+    return NULL;
+  }
   return (RCryptoKey *)ret;
 }
 

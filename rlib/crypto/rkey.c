@@ -43,6 +43,16 @@ r_crypto_key_backend_init (RCryptoKey * key, const RCryptoKeyBackend * backend)
   return TRUE;
 }
 
+RCryptoKey *
+r_crypto_key_unless_oom (RCryptoKey * key, ruint failures)
+{
+  if (key != NULL && r_mem_failures () != failures) {
+    r_crypto_key_unref (key);
+    key = NULL;
+  }
+  return key;
+}
+
 void
 r_crypto_key_destroy (RCryptoKey * key)
 {

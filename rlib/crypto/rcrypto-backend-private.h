@@ -25,6 +25,7 @@
 #include <rlib/rtypes.h>
 
 #include "rcrypto-private.h"
+#include "../rlib-private.h"
 
 #include <rlib/crypto/rcipher.h>
 #include <rlib/crypto/recurve.h>
@@ -212,8 +213,9 @@ R_API_HIDDEN void r_poly1305_finish (RPoly1305Ctx * ctx, ruint8 mac[16]);
  * it. Each algorithm family's ops struct starts with this.
  *
  * The front-end does all validation. A key fails to construct only when
- * that validation rejects it, or when the backend must compute part of the
- * key (a public value from a private one) and can't. Any other setup
+ * that validation rejects it, when the backend must compute part of the
+ * key (a public value from a private one) and can't, or when there is no
+ * memory for all of it, as it would never work then. Any other setup
  * refusal, e.g. a size a FIPS provider won't take, leaves the key without a
  * backend, and its operations return R_CRYPTO_NOT_AVAILABLE; so does an
  * operation the backend refuses at call time. There is no fallback to the
@@ -235,6 +237,9 @@ struct RCryptoKeyBackend {
 
 R_API_HIDDEN rboolean r_crypto_key_backend_init (RCryptoKey * key,
     const RCryptoKeyBackend * backend);
+/* Drops @key and returns NULL if there have been more failed allocations than the @failures
+ * that r_mem_failures told before it was made. */
+R_API_HIDDEN RCryptoKey * r_crypto_key_unless_oom (RCryptoKey * key, ruint failures);
 
 /* X25519 / X448. Only private keys have a backend; setup gets the private
  * scalar, which stays valid for the lifetime of the state. Scalars and

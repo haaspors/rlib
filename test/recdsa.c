@@ -472,19 +472,19 @@ RTEST_LOOP (recdsa, sign_verify_out_of_memory, RTEST_SLOW, 0,
 }
 RTEST_END;
 
-/* No memory for the scalar is no key, on a curve without math as well. */
-RTEST (recdsa, priv_key_new_out_of_memory, RTEST_SLOW)
+/* There is a key that works, or none. */
+RTEST_LOOP (recdsa, priv_key_new_out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_oom_maxes))
 {
   static const ruint8 scalar[32] = { 0x12, 0x34, 0x56 };
   RCryptoKey * key;
   RPrng * prng;
-  RCryptoResult ret;
   ruint8 sig[256];
   rsize size;
   ruint n = 0, failed;
 
   r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
   r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
   do {
     r_test_oom_arm (n);
     key = r_ecdsa_priv_key_new (R_ECURVE_ID_SECP256R1, NULL, 0, scalar, sizeof (scalar));
@@ -494,13 +494,10 @@ RTEST (recdsa, priv_key_new_out_of_memory, RTEST_SLOW)
       r_assert_cmpptr (key, !=, NULL);
     if (key != NULL) {
       size = sizeof (sig);
-      ret = r_crypto_key_sign (key, prng, R_MSG_DIGEST_TYPE_SHA256,
-          hash_a, sizeof (hash_a), sig, &size);
-      if (failed == 0)
-        r_assert_cmpint (ret, ==, R_CRYPTO_OK);
-      if (ret == R_CRYPTO_OK)
-        r_assert_cmpint (r_crypto_key_verify (key, R_MSG_DIGEST_TYPE_SHA256,
-              hash_a, sizeof (hash_a), sig, size), ==, R_CRYPTO_OK);
+      r_assert_cmpint (r_crypto_key_sign (key, prng, R_MSG_DIGEST_TYPE_SHA256,
+            hash_a, sizeof (hash_a), sig, &size), ==, R_CRYPTO_OK);
+      r_assert_cmpint (r_crypto_key_verify (key, R_MSG_DIGEST_TYPE_SHA256,
+            hash_a, sizeof (hash_a), sig, size), ==, R_CRYPTO_OK);
       r_crypto_key_unref (key);
     }
     n += 1 + n / 8;

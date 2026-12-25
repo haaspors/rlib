@@ -188,6 +188,7 @@ static RCryptoKey *
 r_eddsa_pub_key_new (const REdDsaParams * params, rconstpointer pub, rsize pubsize)
 {
   const REdDsaOps * ops = r_eddsa_ops (params);
+  const ruint failures = r_mem_failures ();
   REdDsaPubKey * ret;
 
   if (R_UNLIKELY (pub == NULL || pubsize != params->size))
@@ -206,7 +207,7 @@ r_eddsa_pub_key_new (const REdDsaParams * params, rconstpointer pub, rsize pubsi
       !ops->setup_public (ret->key.state, ret->pub_enc))
     r_crypto_key_destroy (&ret->key);
 
-  return (RCryptoKey *)ret;
+  return r_crypto_key_unless_oom ((RCryptoKey *)ret, failures);
 }
 
 static RCryptoKey *

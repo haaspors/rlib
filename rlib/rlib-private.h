@@ -39,6 +39,11 @@ R_API_HIDDEN void r_crypto_openssl_init (void);
 R_API_HIDDEN void r_http_client_init (void);
 R_API_HIDDEN void r_http_server_init (void);
 
+/* How many allocations have failed in this thread. A change tells that something failed for
+ * lack of memory, where that can't be seen from what it returns. */
+R_API_HIDDEN ruint r_mem_failures (void);
+/* Counts one that failed elsewhere than in r_malloc and the like. */
+R_API_HIDDEN void r_mem_failed (void);
 R_API_HIDDEN void r_mem_allocator_init (void);
 R_API_HIDDEN void r_mem_allocator_deinit (void);
 

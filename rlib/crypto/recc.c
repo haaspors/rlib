@@ -171,6 +171,7 @@ r_ecdsa_pub_key_init (RCryptoKey * key, ruint bits)
 RCryptoKey *
 r_ecdsa_pub_key_new (REcurveID curve, rconstpointer ecp, rsize ecpsize)
 {
+  const ruint failures = r_mem_failures ();
   REccPubKey * ret;
 
   if (ecp == NULL || ecpsize == 0) return NULL;
@@ -191,7 +192,7 @@ r_ecdsa_pub_key_new (REcurveID curve, rconstpointer ecp, rsize ecpsize)
     r_ecc_key_setup (ret, R_CRYPTO_ALGO_ECDSA, NULL);
   r_ecdsa_pub_key_init (&ret->key, (ruint)(ecpsize * 8));
 
-  return (RCryptoKey *)ret;
+  return r_crypto_key_unless_oom ((RCryptoKey *)ret, failures);
 }
 
 static void
@@ -650,6 +651,7 @@ r_ecc_priv_key_new_full (REcurveID curve, RCryptoAlgorithm algo,
 {
   REccPrivKey * ret;
   const rboolean is_ecdh = (algo == R_CRYPTO_ALGO_ECDH);
+  const ruint failures = r_mem_failures ();
 
   if (scalar == NULL || scalarsize == 0) return NULL;
   if ((ret = r_mem_new0 (REccPrivKey)) == NULL) return NULL;
@@ -691,7 +693,7 @@ r_ecc_priv_key_new_full (REcurveID curve, RCryptoAlgorithm algo,
   ret->pub.key.algo = is_ecdh ? &g_ecdh_priv_key_info : &g_ecdsa_priv_key_info;
   ret->pub.key.bits = (ruint) (scalarsize * 8);
 
-  return (RCryptoKey *) ret;
+  return r_crypto_key_unless_oom ((RCryptoKey *) ret, failures);
 
 fail:
   if (ret->has_d) r_mpint_clear (&ret->d);
@@ -761,6 +763,7 @@ r_ecc_key_get_q (const RCryptoKey * key, REcurveAffinePoint * q)
 RCryptoKey *
 r_ecdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
 {
+  const ruint failures = r_mem_failures ();
   REccPrivKey * ret = NULL;
   REcurve params;
   rmpint d;
@@ -829,7 +832,7 @@ r_ecdh_priv_key_new_gen (REcurveID curve, RPrng * prng)
 
   r_crypto_keygen_prng_unref (prng);
   r_ecc_key_setup (&ret->pub, R_CRYPTO_ALGO_ECDH, &ret->d);
-  return (RCryptoKey *) ret;
+  return r_crypto_key_unless_oom ((RCryptoKey *) ret, failures);
 
 fail:
   if (scalarbuf != NULL) {

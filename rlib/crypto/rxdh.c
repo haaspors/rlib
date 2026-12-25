@@ -141,6 +141,7 @@ RCryptoKey *
 r_xdh_priv_key_new (REcurveID curve, rconstpointer pub_u, rsize pub_u_size,
     rconstpointer scalar, rsize scalarsize)
 {
+  const ruint failures = r_mem_failures ();
   RXdhPrivKey * ret;
   rsize coord_bytes;
 
@@ -160,7 +161,7 @@ r_xdh_priv_key_new (REcurveID curve, rconstpointer pub_u, rsize pub_u_size,
   r_memcpy (ret->scalar, scalar, coord_bytes);
 
   r_xdh_key_setup (&ret->pub, ret->scalar);
-  return (RCryptoKey *)ret;
+  return r_crypto_key_unless_oom ((RCryptoKey *)ret, failures);
 }
 
 RCryptoKey *

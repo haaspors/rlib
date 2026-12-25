@@ -32,6 +32,21 @@ r_crypto_openssl_init (void)
   r_log_category_register (&rossl_logcat);
 }
 
+/* Whether one of the errors since the mark is a lack of memory. Leaves at least one. */
+static rboolean
+r_ossl_err_is_oom (void)
+{
+  int n;
+
+  for (n = ERR_count_to_mark (); n > 0; n--) {
+    if (ERR_GET_REASON (ERR_peek_last_error ()) == ERR_R_MALLOC_FAILURE)
+      return TRUE;
+    if (n > 1)
+      ERR_pop ();
+  }
+  return FALSE;
+}
+
 void
 r_ossl_err_discard_from (const rchar * func)
 {
@@ -43,6 +58,8 @@ r_ossl_err_discard_from (const rchar * func)
     R_LOG_DEBUG ("%s: %s%s%s", func, reason != NULL ? reason : "unknown error",
         (flags & ERR_TXT_STRING) != 0 ? ": " : "",
         (flags & ERR_TXT_STRING) != 0 ? data : "");
+    if (r_ossl_err_is_oom ())
+      r_mem_failed ();
   }
   ERR_pop_to_mark ();
 }
@@ -50,16 +67,8 @@ r_ossl_err_discard_from (const rchar * func)
 RCryptoResult
 r_ossl_err_result_from (const rchar * func, RCryptoResult ret)
 {
-  int n;
-
-  for (n = ret != R_CRYPTO_OK ? ERR_count_to_mark () : 0; n > 0; n--) {
-    if (ERR_GET_REASON (ERR_peek_last_error ()) == ERR_R_MALLOC_FAILURE) {
-      ret = R_CRYPTO_ERROR;
-      break;
-    }
-    if (n > 1)
-      ERR_pop ();
-  }
+  if (ret != R_CRYPTO_OK && r_ossl_err_is_oom ())
+    ret = R_CRYPTO_ERROR;
   r_ossl_err_discard_from (func);
   return ret;
 }

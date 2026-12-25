@@ -234,11 +234,13 @@ r_rsa_exponent_is_valid (const rmpint * x, const rmpint * n)
 }
 
 /* Attach the backend once the key's fields are final; priv is NULL for a
- * public key. Returns FALSE only for a key rlib itself rejects. */
+ * public key. Returns FALSE only for a key rlib itself rejects, or has no
+ * memory for. */
 static rboolean
 r_rsa_key_setup (RRsaPubKey * pub, const RRsaPrivKey * priv)
 {
   const RRsaOps * ops = r_rsa_ops ();
+  const ruint failures = r_mem_failures ();
   RRsaKeyParams params = { &pub->n, &pub->e, NULL, NULL, NULL, NULL, NULL, NULL };
 
   if (!r_mpint_isodd (&pub->n) || !r_rsa_exponent_is_valid (&pub->e, &pub->n))
@@ -260,7 +262,7 @@ r_rsa_key_setup (RRsaPubKey * pub, const RRsaPrivKey * priv)
       !r_crypto_key_backend_init (&pub->key, &ops->base) ||
       !ops->setup (pub->key.state, &params))
     r_crypto_key_destroy (&pub->key);
-  return TRUE;
+  return r_mem_failures () == failures;
 }
 
 static void

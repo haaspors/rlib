@@ -2133,40 +2133,88 @@ RTEST_LOOP (rcryptopem, public_key_cut_short, RTEST_FAST, 0, R_N_ELEMENTS (r_tes
 }
 RTEST_END;
 
-/* An EC key may come without its point when there is no memory for the curve. */
-static const rchar * const r_test_pem_whole_keys[] = {
-  pem_rsa_privkey, pem_rsa_pss_sha256, pem_dsa_pkcs8, pem_dh_pkcs8, pem_dh_x942,
-  pem_ed25519_pkcs8, pem_ed448_pkcs8,
+static const struct { const rchar * pem, * other; } r_test_pem_whole_keys[] = {
+  { pem_rsa_privkey, pem_rsa_pubkey }, { pem_rsa_pubkey, pem_rsa_privkey },
+  { pem_rsa_pss_sha256, pem_rsa_pss_sha256_pub }, { pem_rsa_pss_sha256_pub, pem_rsa_pss_sha256 },
+  { pem_dsa_pkcs8, pem_dsa_pkcs8_pub }, { pem_dsa_pkcs8_pub, pem_dsa_pkcs8 },
+  { pem_dh_pkcs8, pem_dh_pkcs8_pub }, { pem_dh_pkcs8_pub, pem_dh_pkcs8 },
+  { pem_dh_x942, pem_dh_x942_pub }, { pem_dh_x942_pub, pem_dh_x942 },
+  { pem_ec_p256_pkcs8, pem_ec_p256_spki }, { pem_ec_p256_spki, pem_ec_p256_pkcs8 },
+  { pem_ec_p256, pem_ec_p256 }, { pem_ec_p256_no_public, pem_ec_p256 },
+  { pem_ed25519_pkcs8, pem_ed25519_spki }, { pem_ed25519_spki, pem_ed25519_pkcs8 },
+  { pem_ed448_pkcs8, pem_ed448_spki }, { pem_ed448_spki, pem_ed448_pkcs8 },
 };
 
-/* What is read is the whole key, or there is none. */
-RTEST_LOOP (rcryptopem, read_key_out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_pem_whole_keys))
+static rchar *
+r_test_pem_write_key_dup (const RCryptoKey * key)
 {
-  RCryptoKey * key;
+  return r_crypto_key_has_private_key (key) ?
+    r_pem_write_private_key_dup (key, 64, NULL) : r_pem_write_public_key_dup (key, 64, NULL);
+}
+
+/* The two are of the same key pair. */
+static void
+r_test_pem_assert_keys_work (const RCryptoKey * key, const RCryptoKey * other, RPrng * prng)
+{
+  static const ruint8 hash[32] = { 0x5a, 0x01, 0x02, 0x03 };
+  const RCryptoKey * priv = r_crypto_key_has_private_key (key) ? key : other;
+  const RCryptoKey * pub = priv == key ? other : key;
+  RMsgDigestType md = R_MSG_DIGEST_TYPE_SHA256;
+  ruint8 out[512];
+  rsize size = sizeof (out);
+
+  switch (r_crypto_key_get_algo (key)) {
+    case R_CRYPTO_ALGO_DH:
+      r_assert_cmpint (r_dh_compute_shared (priv, pub, out, &size), ==, R_CRYPTO_OK);
+      return;
+    case R_CRYPTO_ALGO_ED25519:
+    case R_CRYPTO_ALGO_ED448:
+      md = R_MSG_DIGEST_TYPE_NONE;
+      break;
+    default:
+      break;
+  }
+  r_assert_cmpint (r_crypto_key_sign (priv, prng, md, hash, sizeof (hash), out, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpint (r_crypto_key_verify (pub, md, hash, sizeof (hash), out, size), ==, R_CRYPTO_OK);
+}
+
+/* What is read is the whole key, or there is none. */
+RTEST_LOOP (rcryptopem, read_key_out_of_memory, RTEST_SLOW, 0,
+    R_N_ELEMENTS (r_test_pem_whole_keys) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  RCryptoKey * key, * other;
+  RPrng * prng;
   rchar * expected, * pem;
   ruint n = 0, failed;
 
-  r_assert_cmpptr ((key = r_pem_parse_key_from_data (r_test_pem_whole_keys[__i], -1, NULL, 0)), !=, NULL);
-  r_assert_cmpptr ((expected = r_pem_write_private_key_dup (key, 64, NULL)), !=, NULL);
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((other = r_pem_parse_key_from_data (r_test_pem_whole_keys[idx].other, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((key = r_pem_parse_key_from_data (r_test_pem_whole_keys[idx].pem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((expected = r_test_pem_write_key_dup (key)), !=, NULL);
   r_crypto_key_unref (key);
 
   r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
   do {
     r_test_oom_arm (n);
-    key = r_pem_parse_key_from_data (r_test_pem_whole_keys[__i], -1, NULL, 0);
+    key = r_pem_parse_key_from_data (r_test_pem_whole_keys[idx].pem, -1, NULL, 0);
     failed = r_test_oom_disarm ();
     if (failed == 0)
       r_assert_cmpptr (key, !=, NULL);
     if (key != NULL) {
-      r_assert_cmpptr ((pem = r_pem_write_private_key_dup (key, 64, NULL)), !=, NULL);
+      r_assert_cmpptr ((pem = r_test_pem_write_key_dup (key)), !=, NULL);
       r_assert_cmpstr (pem, ==, expected);
       r_free (pem);
+      r_test_pem_assert_keys_work (key, other, prng);
       r_crypto_key_unref (key);
     }
     n += 1 + n / 16;
   } while (failed > 0);
   r_test_oom_uninstall ();
   r_free (expected);
+  r_crypto_key_unref (other);
+  r_prng_unref (prng);
 }
 RTEST_END;
 
