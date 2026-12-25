@@ -570,6 +570,60 @@ RTEST (rtls, write_parse_certificate13_roundtrip, RTEST_FAST)
 }
 RTEST_END;
 
+/* The body of a Certificate, and what comes after its first @n entries. The second entry is
+ * often one that is cut short, which isn't the end of the list. */
+static const struct { rboolean tls13; const rchar * body; ruint n; RTLSError end; } r_test_certificate_lists[] = {
+  { FALSE, "000000",                          0, R_TLS_ERROR_EOB },
+  { FALSE, "0000",                            0, R_TLS_ERROR_CORRUPT_RECORD },
+  { FALSE, "00000000",                        0, R_TLS_ERROR_CORRUPT_RECORD },
+  { FALSE, "0000050000023000",                1, R_TLS_ERROR_EOB },
+  { FALSE, "000005000002300000",              0, R_TLS_ERROR_CORRUPT_RECORD },
+  { FALSE, "0000060000023000",                0, R_TLS_ERROR_CORRUPT_RECORD },
+  { FALSE, "000006000002300000",              1, R_TLS_ERROR_CORRUPT_RECORD },
+  { FALSE, "00000700000230000000",            1, R_TLS_ERROR_CORRUPT_RECORD },
+  { FALSE, "0000080000023000000001",          1, R_TLS_ERROR_CORRUPT_RECORD },
+  { FALSE, "00000a00000230000000023000",      2, R_TLS_ERROR_EOB },
+  { TRUE,  "00000000",                        0, R_TLS_ERROR_EOB },
+  { TRUE,  "0000000000",                      0, R_TLS_ERROR_CORRUPT_RECORD },
+  { TRUE,  "05000000",                        0, R_TLS_ERROR_CORRUPT_RECORD },
+  { TRUE,  "000000050000023000",              0, R_TLS_ERROR_CORRUPT_RECORD },
+  { TRUE,  "0000000700000230000001",          0, R_TLS_ERROR_CORRUPT_RECORD },
+  { TRUE,  "0000000700000230000000",          1, R_TLS_ERROR_EOB },
+  { TRUE,  "000000070000023000000000",        0, R_TLS_ERROR_CORRUPT_RECORD },
+  { TRUE,  "000000080000023000000000",        1, R_TLS_ERROR_CORRUPT_RECORD },
+  { TRUE,  "0000000a00000230000000000001",    1, R_TLS_ERROR_CORRUPT_RECORD },
+  { TRUE,  "0000000b0000023000000000000130",  1, R_TLS_ERROR_CORRUPT_RECORD },
+  { TRUE,  "0000000e0000023000000000000230000000", 2, R_TLS_ERROR_EOB },
+};
+
+RTEST_LOOP (rtls, certificate_list, RTEST_FAST, 0, R_N_ELEMENTS (r_test_certificate_lists))
+{
+  rboolean tls13 = r_test_certificate_lists[__i].tls13;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSCertificate cert = R_TLS_CERTIFICATE_INIT;
+  RTLSError err;
+  ruint8 rec[64], * body;
+  rsize hdrsize, size;
+  ruint n = 0;
+
+  r_assert_cmpptr ((body = r_str_hex_mem (r_test_certificate_lists[__i].body, &size)), !=, NULL);
+  r_assert_cmpint (r_tls_write_handshake (rec, sizeof (rec), &hdrsize, R_TLS_VERSION_TLS_1_2,
+        R_TLS_HANDSHAKE_TYPE_CERTIFICATE, (ruint16) size), ==, R_TLS_ERROR_OK);
+  r_memcpy (rec + hdrsize, body, size);
+  r_free (body);
+  r_assert_cmpint (r_tls_parser_init (&parser, rec, hdrsize + size), ==, R_TLS_ERROR_OK);
+
+  while ((err = tls13 ? r_tls_parser_parse_certificate13_next (&parser, &cert) :
+        r_tls_parser_parse_certificate_next (&parser, &cert)) == R_TLS_ERROR_OK) {
+    r_assert_cmpuint (cert.len, ==, 2);
+    n++;
+  }
+  r_assert_cmpint (err, ==, r_test_certificate_lists[__i].end);
+  r_assert_cmpuint (n, ==, r_test_certificate_lists[__i].n);
+  r_tls_parser_clear (&parser);
+}
+RTEST_END;
+
 RTEST (rtls, write_parse_certificate_request13_roundtrip, RTEST_FAST)
 {
   /* Build a TLS 1.3 CertificateRequest with a non-empty context and a

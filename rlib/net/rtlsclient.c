@@ -31,7 +31,6 @@
 #include <rlib/rmem.h>
 #include <rlib/rstr.h>
 
-#define R_TLS_CLIENT_MAX_CHAIN  16
 #define R_TLS_CLIENT_MAX_GROUPS 10
 
 /* The parts of a ClientHello. ALPN and the ticket, which the server chooses the
@@ -2370,10 +2369,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
       return R_TLS_ERROR_OK;
 
     case 1: {
-      RTLSCertificate tlscert = R_TLS_CERTIFICATE_INIT;
-      RCryptoCert * chain[R_TLS_CLIENT_MAX_CHAIN];
-      const ruint8 * leafext = NULL;
-      ruint16 leafextlen = 0;
+      RTLSCertificate leaf = R_TLS_CERTIFICATE_INIT;
+      RCryptoCert * chain[R_TLS_MAX_CHAIN];
       ruint n = 0, i;
 
       if (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST && !client->cert_requested13) {
@@ -2393,16 +2390,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
       }
       if (type != R_TLS_HANDSHAKE_TYPE_CERTIFICATE)
         return R_TLS_ERROR_WRONG_TYPE;
-      err = r_tls_parser_parse_certificate13_first (parser, &tlscert);
-      if (err == R_TLS_ERROR_OK) {
-        leafext = tlscert.ext;         /* leaf entry's extensions (OCSP staple etc.) */
-        leafextlen = tlscert.extlen;
-      }
-      while (n < R_TLS_CLIENT_MAX_CHAIN && err == R_TLS_ERROR_OK) {
-        if (!r_tls_certificate_append_to_chain (&tlscert, chain, &n))
-          return R_TLS_ERROR_CORRUPT_CERTIFICATE;
-        err = r_tls_parser_parse_certificate13_next (parser, &tlscert);
-      }
+      if ((err = r_tls_parser_parse_certificate_chain (parser, TRUE, &leaf, chain, &n)) != R_TLS_ERROR_OK)
+        return err;
       if (n == 0)
         return R_TLS_ERROR_NO_CERTIFICATE;
       if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) || (client->cb.verify_cert != NULL &&
@@ -2410,9 +2399,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
         err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
       else {
         client->peer_cert = r_crypto_cert_ref (chain[0]);
-        if ((client->request_ocsp || client->request_sct) &&
-            leafext != NULL && leafextlen > 0)
-          r_tls_client_apply_cert_exts (client, leafext, leafextlen);
+        if ((client->request_ocsp || client->request_sct) && leaf.extlen > 0)
+          r_tls_client_apply_cert_exts (client, leaf.ext, leaf.extlen);
         err = R_TLS_ERROR_OK;
       }
       for (i = 0; i < n; i++)
@@ -3254,7 +3242,7 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
 {
   RTLSError err;
   RTLSHandshakeType type;
-  RCryptoCert * chain[R_TLS_CLIENT_MAX_CHAIN];
+  RCryptoCert * chain[R_TLS_MAX_CHAIN];
   ruint n = 0, i;
 
   /* In TLS 1.3 this state drives the whole encrypted flight (EncryptedExtensions
@@ -3302,23 +3290,19 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
     if (type != R_TLS_HANDSHAKE_TYPE_CERTIFICATE) {
       err = R_TLS_ERROR_WRONG_TYPE;
     } else {
-      RTLSCertificate tlscert = R_TLS_CERTIFICATE_INIT;
+      RTLSCertificate leaf = R_TLS_CERTIFICATE_INIT;
 
-      while (err == R_TLS_ERROR_OK && n < R_TLS_CLIENT_MAX_CHAIN &&
-          r_tls_parser_parse_certificate_next (parser, &tlscert) == R_TLS_ERROR_OK) {
-        if (!r_tls_certificate_append_to_chain (&tlscert, chain, &n))
+      err = r_tls_parser_parse_certificate_chain (parser, FALSE, &leaf, chain, &n);
+      if (err == R_TLS_ERROR_OK && n == 0)
+        err = R_TLS_ERROR_NO_CERTIFICATE;
+      if (err == R_TLS_ERROR_OK) {
+        if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) || (client->cb.verify_cert != NULL &&
+              !client->cb.verify_cert (client->userdata, chain, n))) {
           err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
-      }
-
-      if (n == 0) {
-        if (err == R_TLS_ERROR_OK)
-          err = R_TLS_ERROR_NO_CERTIFICATE;
-      } else if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) || (client->cb.verify_cert != NULL &&
-            !client->cb.verify_cert (client->userdata, chain, n))) {
-        err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
-      } else {
-        client->peer_cert = r_crypto_cert_ref (chain[0]);
-        err = r_tls_client_change_state (client, R_TLS_CLIENT_SERVER_HELLO_DONE);
+        } else {
+          client->peer_cert = r_crypto_cert_ref (chain[0]);
+          err = r_tls_client_change_state (client, R_TLS_CLIENT_SERVER_HELLO_DONE);
+        }
       }
 
       for (i = 0; i < n; i++)
@@ -3331,6 +3315,7 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
       r_tls_client_hs_fold (client, parser->fragment.data, parser->fragment.size);
       break;
     case R_TLS_ERROR_NO_CERTIFICATE:
+    case R_TLS_ERROR_CORRUPT_RECORD:
       r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_DECODE_ERROR);
       break;
     case R_TLS_ERROR_CORRUPT_CERTIFICATE:

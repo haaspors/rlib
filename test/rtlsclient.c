@@ -2788,6 +2788,7 @@ typedef struct {
   ruint32 seen;               /* types of the encrypted messages from the other end */
   const ruint8 * ee;          /* what to have in its EncryptedExtensions */
   ruint16 eesize;
+  ruint8 certtail;            /* octets of zero after the last entry of its Certificate */
 } RTestTls13Peer;
 
 static void
@@ -2984,6 +2985,12 @@ r_test_tls13_peer_send_certificate (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   }
   r_assert_cmpint (r_tls_write_hs_certificate13 (body, sizeof (body), &size, ctx, ctxlen,
         info.data, info.size, NULL, 0), ==, R_TLS_ERROR_OK);
+  if (peer->certtail > 0) {
+    r_assert_cmpuint (size + peer->certtail, <=, sizeof (body));
+    r_memclear (body + size, peer->certtail);
+    size += peer->certtail;
+    r_store_be16 (body + 1 + ctxlen + 1, (ruint16) (size - (1 + ctxlen + 3)));
+  }
   if (buf != NULL) {
     r_assert (r_buffer_unmap (buf, &info));
     r_buffer_unref (buf);
@@ -3292,6 +3299,47 @@ RTEST_LOOP_F (rtlsclient, tls13_client_empty_certificate, RTEST_FAST, 0, R_N_ELE
   r_assert (fixture->cli_error && !fixture->cli_hs_done);
   r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
   r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+static const ruint8 r_test_cert_tails[] = { 1, 4 };
+
+/* A second entry that is cut short isn't the end of the list. */
+RTEST_LOOP_F (rtlsclient, tls13_client_malformed_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_cert_tails))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, version);
+
+  r_test_tls13_peer_answer (fixture, &peer, ch);
+  r_assert (!fixture->cli_error);
+  peer.certtail = r_test_cert_tails[left];
+  r_test_tls13_peer_send_certificate (fixture, &peer, testcertpem_ecdsa, NULL, 0);
+  r_assert (fixture->cli_error && !fixture->cli_hs_done);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
+  r_assert_cmpptr (r_tls_client_get_peer_cert (fixture->client), ==, NULL);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+RTEST_LOOP_F (rtlsclient, tls13_server_malformed_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_cert_tails))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  RTestTls13Peer peer;
+
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server, R_TLS_CLIENT_CERT_MODE_REQUEST),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_connect (fixture, &peer, version);
+  r_assert (!fixture->srv_error);
+  peer.certtail = r_test_cert_tails[left];
+  r_test_tls13_peer_send_certificate (fixture, &peer, testcertpem_ecdsa, NULL, 0);
+  r_assert (fixture->srv_error && !fixture->srv_hs_done);
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), ==, NULL);
   r_test_tls13_peer_clear (&peer);
 }
 RTEST_END;
@@ -9733,53 +9781,82 @@ RTEST_LOOP_F (rtlsclient, tls12_relabelled_signature, RTEST_FAST, 0, R_N_ELEMENT
 }
 RTEST_END;
 
-/* Nor in 1.2, where the alert that SSL 3.0 had for it must not be sent (RFC 5246 7.2.2). */
-RTEST_LOOP_F (rtlsclient, tls12_client_empty_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+/* Start a 1.2 handshake and deliver all up to the Certificate from the server, or from the
+ * client. That comes with a list of nothing, or with an octet after the last entry. */
+static void
+r_test_tls12_alter_certificate (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
+    RTLSVersion version, rboolean client, rboolean empty)
 {
-  RTLSVersion version = r_test_tls12_versions[__i];
   const rsize hs = R_TEST_TLS_HS (version), body = R_TEST_TLS_HS_BODY (version);
+  RQueue * from = client ? &fixture->cli_out : &fixture->srv_out;
+  RQueue * to = client ? &fixture->srv_out : &fixture->cli_out;
   rboolean seen = FALSE;
-  RBuffer * buf, * empty;
+  RBuffer * buf, * altered;
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-  ruint8 msg[32];
+  ruint8 msg[2048];
+  rsize size;
 
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
       ==, R_TLS_ERROR_OK);
   while (!seen) {
-    if ((buf = r_queue_pop (&fixture->cli_out)) != NULL) {
-      r_test_tls_deliver_buffer (fixture, TRUE, buf);
+    if ((buf = r_queue_pop (to)) != NULL) {
+      r_test_tls_deliver_buffer (fixture, !client, buf);
       r_buffer_unref (buf);
       continue;
     }
-    r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_assert_cmpptr ((buf = r_queue_pop (from)), !=, NULL);
     r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
     r_assert_cmpuint (info.size, >=, body);
-    if ((seen = info.data[hs] == R_TLS_HANDSHAKE_TYPE_CERTIFICATE)) {
-      /* The headers with new lengths, and a list of no bytes. */
-      r_memclear (msg, sizeof (msg));
-      r_memcpy (msg, info.data, body);
-      r_store_be16 (msg + hs - 2, (ruint16) (body - hs + 3));
-      r_store_be16 (msg + hs + 1, 0);
-      msg[hs + 3] = 3;
-      if (r_tls_version_is_dtls (version)) {
-        r_store_be16 (msg + body - 3, 0);
-        msg[body - 1] = 3;
-      }
-      r_assert_cmpptr ((empty = r_buffer_new_dup (msg, body + 3)), !=, NULL);
-      r_assert (r_buffer_unmap (buf, &info));
-      r_assert (!fixture->cli_error);
-      r_test_tls_deliver_buffer (fixture, FALSE, empty);
-      r_buffer_unref (empty);
-    } else {
-      r_assert (r_buffer_unmap (buf, &info));
-      r_test_tls_deliver_buffer (fixture, FALSE, buf);
+    r_assert_cmpuint (info.size, <, sizeof (msg));
+    r_memclear (msg, sizeof (msg));
+    r_memcpy (msg, info.data, info.size);
+    size = empty ? 3 : info.size - body + 1;
+    r_assert (r_buffer_unmap (buf, &info));
+    if ((seen = msg[hs] == R_TLS_HANDSHAKE_TYPE_CERTIFICATE)) {
+      r_store_be16 (msg + hs - 2, (ruint16) (body - hs + size));
+      r_store_be16 (msg + hs + 2, (ruint16) size);
+      r_store_be16 (msg + body - 2, (ruint16) size);
+      r_store_be16 (msg + body + 1, (ruint16) (size - 3));
+      r_assert_cmpptr ((altered = r_buffer_new_dup (msg, body + size)), !=, NULL);
+      r_buffer_unref (buf);
+      buf = altered;
+      r_assert (!fixture->cli_error && !fixture->srv_error);
     }
+    r_test_tls_deliver_buffer (fixture, client, buf);
     r_buffer_unref (buf);
   }
+}
+
+/* Nor in 1.2, where the alert that SSL 3.0 had for it must not be sent (RFC 5246 7.2.2). */
+RTEST_LOOP_F (rtlsclient, tls12_client_empty_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+{
+  r_test_tls12_alter_certificate (fixture, r_test_tls12_versions[__i], FALSE, TRUE);
   r_assert (fixture->cli_error && !fixture->cli_hs_done);
   r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
+}
+RTEST_END;
+
+/* An entry that is cut short isn't the end of the list. */
+RTEST_LOOP_F (rtlsclient, tls12_client_malformed_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+{
+  r_test_tls12_alter_certificate (fixture, r_test_tls12_versions[__i], FALSE, FALSE);
+  r_assert (fixture->cli_error && !fixture->cli_hs_done);
+  r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
+  r_assert_cmpptr (r_tls_client_get_peer_cert (fixture->client), ==, NULL);
+}
+RTEST_END;
+
+RTEST_LOOP_F (rtlsclient, tls12_server_malformed_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+{
+  r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server, R_TLS_CLIENT_CERT_MODE_REQUEST),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls12_alter_certificate (fixture, r_test_tls12_versions[__i], TRUE, FALSE);
+  r_assert (fixture->srv_error && !fixture->srv_hs_done);
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), ==, NULL);
 }
 RTEST_END;
 

@@ -2508,13 +2508,21 @@ r_tls_parser_parse_hello (const RTLSParser * parser, RTLSHelloMsg * msg)
   return R_TLS_ERROR_OK;
 }
 
+/* The certificate_list with its length at @ptr is the last field of a Certificate. */
+static rboolean
+r_tls_certificate_list_fits (const ruint8 * ptr, const ruint8 * end)
+{
+  rsize left = RPOINTER_TO_SIZE (end) - RPOINTER_TO_SIZE (ptr);
+
+  return left >= (24 / 8) && _r_parse_u24 (ptr) == left - (24 / 8);
+}
+
 RTLSError
 r_tls_parser_parse_certificate_next (const RTLSParser * parser,
     RTLSCertificate * cert)
 {
   RTLSHandshakeType type;
   const ruint8 * ptr, * end;
-  ruint32 totallen;
   RTLSError ret;
 
   ret = r_tls_parser_parse_handshake_internal (parser, &type, &ptr, &end);
@@ -2522,24 +2530,21 @@ r_tls_parser_parse_certificate_next (const RTLSParser * parser,
   if (R_UNLIKELY (type != R_TLS_HANDSHAKE_TYPE_CERTIFICATE))
     return R_TLS_ERROR_WRONG_TYPE;
 
-  if (R_UNLIKELY (RPOINTER_TO_SIZE (ptr + (24 / 8)) > RPOINTER_TO_SIZE (end)))
+  if (R_UNLIKELY (!r_tls_certificate_list_fits (ptr, end)))
     return R_TLS_ERROR_CORRUPT_RECORD;
 
-  if ((totallen = _r_parse_u24 (ptr)) > 0) {
-    ptr = (cert->start != NULL) ? cert->cert + cert->len : ptr + (24 / 8);
-    if (R_UNLIKELY (RPOINTER_TO_SIZE (ptr + (24 / 8)) <= RPOINTER_TO_SIZE (end))) {
-      cert->start = ptr;
-      cert->len = _r_parse_u24 (cert->start);
-      cert->cert = cert->start + (24 / 8);
+  ptr = (cert->start != NULL) ? cert->cert + cert->len : ptr + (24 / 8);
+  if (ptr == end)
+    return R_TLS_ERROR_EOB;
+  if (R_UNLIKELY (RPOINTER_TO_SIZE (ptr + (24 / 8)) > RPOINTER_TO_SIZE (end)))
+    return R_TLS_ERROR_CORRUPT_RECORD;
+  cert->start = ptr;
+  cert->len = _r_parse_u24 (cert->start);
+  cert->cert = cert->start + (24 / 8);
+  if (R_UNLIKELY (RPOINTER_TO_SIZE (cert->cert + cert->len) > RPOINTER_TO_SIZE (end)))
+    return R_TLS_ERROR_CORRUPT_RECORD;
 
-      if (R_UNLIKELY (RPOINTER_TO_SIZE (cert->cert + cert->len) > RPOINTER_TO_SIZE (end)))
-        return R_TLS_ERROR_CORRUPT_RECORD;
-      else
-        return R_TLS_ERROR_OK;
-    }
-  }
-
-  return R_TLS_ERROR_EOB;
+  return R_TLS_ERROR_OK;
 }
 
 /* Position @cert on a TLS 1.3 CertificateEntry. With @first (or an empty
@@ -2565,25 +2570,23 @@ r_tls_certificate13_walk (const RTLSParser * parser, RTLSCertificate * cert,
     if (R_UNLIKELY (RPOINTER_TO_SIZE (ptr + sizeof (ruint8)) > RPOINTER_TO_SIZE (end)))
       return R_TLS_ERROR_CORRUPT_RECORD;
     ctxlen = *ptr++;
-    ptr += ctxlen;
-    /* certificate_list<0..2^24-1> length */
-    if (R_UNLIKELY (RPOINTER_TO_SIZE (ptr + (24 / 8)) > RPOINTER_TO_SIZE (end)))
+    if (R_UNLIKELY (RPOINTER_TO_SIZE (ptr + ctxlen) > RPOINTER_TO_SIZE (end)))
       return R_TLS_ERROR_CORRUPT_RECORD;
-    ptr += (24 / 8);
-    entry = ptr;
+    ptr += ctxlen;
+    /* certificate_list<0..2^24-1> */
+    if (R_UNLIKELY (!r_tls_certificate_list_fits (ptr, end)))
+      return R_TLS_ERROR_CORRUPT_RECORD;
+    entry = ptr + (24 / 8);
   } else {
-    /* Step over the current entry's cert_data, then its Extension list. */
-    const ruint8 * p = cert->cert + cert->len;
-    ruint16 extlen;
-    if (RPOINTER_TO_SIZE (p + sizeof (ruint16)) > RPOINTER_TO_SIZE (end))
-      return R_TLS_ERROR_EOB;
-    extlen = r_load_be16 (p);
-    entry = p + sizeof (ruint16) + extlen;
+    /* Step over the current entry's Extension list. */
+    entry = cert->ext + cert->extlen;
   }
 
-  /* A CertificateEntry needs cert_data<3>, its bytes, and an extensions<2>. */
-  if (RPOINTER_TO_SIZE (entry + (24 / 8)) > RPOINTER_TO_SIZE (end))
+  if (entry == end)
     return R_TLS_ERROR_EOB;
+  /* A CertificateEntry needs cert_data<3>, its bytes, and an extensions<2>. */
+  if (R_UNLIKELY (RPOINTER_TO_SIZE (entry + (24 / 8)) > RPOINTER_TO_SIZE (end)))
+    return R_TLS_ERROR_CORRUPT_RECORD;
   cert->start = entry;
   cert->len = _r_parse_u24 (entry);
   cert->cert = entry + (24 / 8);
@@ -3308,12 +3311,29 @@ r_tls_certificate_get_cert (const RTLSCertificate * cert)
   return r_crypto_x509_cert_new (cert->cert, cert->len);
 }
 
-rboolean
-r_tls_certificate_append_to_chain (const RTLSCertificate * tlscert, RCryptoCert ** chain, ruint * n)
+RTLSError
+r_tls_parser_parse_certificate_chain (const RTLSParser * parser, rboolean tls13,
+    RTLSCertificate * leaf, RCryptoCert ** chain, ruint * n)
 {
-  if ((chain[*n] = r_tls_certificate_get_cert (tlscert)) != NULL)
-    (*n)++;
-  return *n > 0;
+  RTLSCertificate entry = R_TLS_CERTIFICATE_INIT;
+  RTLSError err;
+
+  *n = 0;
+  while ((err = tls13 ? r_tls_parser_parse_certificate13_next (parser, &entry) :
+        r_tls_parser_parse_certificate_next (parser, &entry)) == R_TLS_ERROR_OK) {
+    if (*n < R_TLS_MAX_CHAIN && (chain[*n] = r_tls_certificate_get_cert (&entry)) != NULL) {
+      if ((*n)++ == 0)
+        *leaf = entry;
+    } else if (*n == 0) {
+      return R_TLS_ERROR_CORRUPT_CERTIFICATE;
+    }
+  }
+  if (err == R_TLS_ERROR_EOB)
+    return R_TLS_ERROR_OK;
+
+  while (*n > 0)
+    r_crypto_cert_unref (chain[--(*n)]);
+  return err;
 }
 
 RTLSError
