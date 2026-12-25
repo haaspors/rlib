@@ -1156,6 +1156,51 @@ RTEST_LOOP (rdh, getters_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom_
 }
 RTEST_END;
 
+/* A peer isn't taken for one outside of the subgroup. */
+RTEST_LOOP (rdh, x942_compute_shared_out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  rmpint p, g, q, x, y;
+  RCryptoKey * priv, * pub;
+  RCryptoResult ret;
+  ruint8 expected[64], out[64];
+  rsize expected_size = sizeof (expected), size;
+  ruint n = 0, failed;
+
+  r_mpint_init_str (&p, dh_x942_p, NULL, 16);
+  r_mpint_init_str (&g, dh_x942_g, NULL, 16);
+  r_mpint_init_str (&q, dh_x942_q, NULL, 16);
+  r_mpint_init_str (&x, "0x8a0b0c0d0e0f10", NULL, 16);
+  r_mpint_init (&y);
+  r_assert (r_mpint_expmod (&y, &g, &x, &p));
+  r_assert_cmpptr ((priv = r_test_dh_x942_import (R_TEST_DH_X942_PGQ, TRUE, &p, &g, &q, &x)), !=, NULL);
+  r_assert_cmpptr ((pub = r_test_dh_x942_import (R_TEST_DH_X942_PGQ, FALSE, &p, &g, &q, &y)), !=, NULL);
+  r_assert_cmpint (r_dh_compute_shared (priv, pub, expected, &expected_size), ==, R_CRYPTO_OK);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  do {
+    size = sizeof (out);
+    r_test_oom_arm (n);
+    ret = r_dh_compute_shared (priv, pub, out, &size);
+    failed = r_test_oom_disarm ();
+    if (failed == 0 || ret != R_CRYPTO_ERROR) {
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+      r_assert_cmpmemsize (out, size, ==, expected, expected_size);
+    }
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_crypto_key_unref (priv);
+  r_crypto_key_unref (pub);
+  r_mpint_clear (&y);
+  r_mpint_clear (&x);
+  r_mpint_clear (&q);
+  r_mpint_clear (&g);
+  r_mpint_clear (&p);
+}
+RTEST_END;
+
 /* Doesn't draw exponents for ever. */
 RTEST (rdh, gen_out_of_memory, RTEST_SLOW)
 {
