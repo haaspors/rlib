@@ -10672,6 +10672,152 @@ RTEST_LOOP_F (rtlsclient, dtls13_many_lost_records, RTEST_FAST, 0, R_N_ELEMENTS 
 }
 RTEST_END;
 
+/* Append an extension to the 1.2 ServerHello of a TLS record, and return the new size. */
+static rsize
+r_test_tls_server_hello_add_ext (ruint8 * rec, rsize size, const ruint8 * ext, rsize extsize)
+{
+  rsize exts = R_TLS_RECORD_HDR_SIZE + 4 + 2 + R_TLS_HELLO_RANDOM_BYTES;
+
+  exts += 1 + rec[exts] + 2 + 1;      /* session id, cipher suite, compression */
+  r_store_be16 (rec + 3, (ruint16) (r_load_be16 (rec + 3) + extsize));
+  r_store_be16 (rec + 7, (ruint16) (r_load_be16 (rec + 7) + extsize));
+  r_store_be16 (rec + exts, (ruint16) (r_load_be16 (rec + exts) + extsize));
+  r_memcpy (rec + size, ext, extsize);
+  return size + extsize;
+}
+
+static const struct { RTLSVersion offered, chosen; } r_test_tls12_chosen[] = {
+  { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_2 },
+  { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_2 },     /* 1.2 is offered too */
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2 },
+};
+
+/* Both ends keep their handshake to the limit too. */
+RTEST_LOOP_F (rtlsclient, tls12_record_size_limit_handshake, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_chosen))
+{
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RBuffer * buf;
+  ruint records[R_N_ELEMENTS (r_test_tls_ends)] = { 0 };
+  rboolean encrypted[R_N_ELEMENTS (r_test_tls_ends)] = { FALSE };
+  rsize i = 0;
+
+  r_assert_cmpint (r_tls_client_set_record_size_limit (fixture->client, 64), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_record_size_limit (fixture->server, 64), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server, R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  r_test_tls_set_client_cert (fixture, testcertpem, testpkpem);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_tls12_chosen[__i].offered), ==, R_TLS_ERROR_OK);
+  /* The limits come with the hellos. */
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_test_tls_deliver_buffer (fixture, TRUE, buf);
+  r_buffer_unref (buf);
+
+  while (!r_queue_is_empty (&fixture->srv_out) || !r_queue_is_empty (&fixture->cli_out)) {
+    rboolean server = r_test_tls_ends[i];
+
+    while ((buf = r_queue_pop (server ? &fixture->srv_out : &fixture->cli_out)) != NULL) {
+      r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+      encrypted[i] |= parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC;
+      if (!encrypted[i]) {
+        r_assert_cmpuint (parser.fragment.size, <=, 64);
+        records[i]++;
+      }
+      r_tls_parser_clear (&parser);
+      r_test_tls_deliver_buffer (fixture, !server, buf);
+      r_buffer_unref (buf);
+    }
+    i = (i + 1) % R_N_ELEMENTS (r_test_tls_ends);
+  }
+  r_assert_cmpuint (records[0], >, 10);
+  r_assert_cmpuint (records[1], >, 10);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* In 1.2 the limit is for the data alone. */
+RTEST_LOOP_F (rtlsclient, tls12_record_size_limit, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_chosen))
+{
+  ruint8 payload[1024];
+  RBuffer * app;
+  rsize i;
+
+  for (i = 0; i < sizeof (payload); i++)
+    payload[i] = (ruint8) (i & 0xff);
+
+  r_assert_cmpint (r_tls_client_set_record_size_limit (fixture->client, 64), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_record_size_limit (fixture->server, 128), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, r_test_tls12_chosen[__i].offered);
+  r_assert_cmpuint (r_tls_client_get_version (fixture->client), ==, r_test_tls12_chosen[__i].chosen);
+
+  r_assert_cmpptr ((app = r_buffer_new_dup (payload, sizeof (payload))), !=, NULL);
+  r_assert (r_tls_client_send_appdata (fixture->client, app));
+  r_assert (r_tls_server_send_appdata (fixture->server, app));
+  r_buffer_unref (app);
+  r_test_tls_loopback_pump (fixture);
+
+  r_assert (!fixture->srv_error && !fixture->cli_error);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_app), ==, sizeof (payload) / 128);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_app), ==, sizeof (payload) / 64);
+  r_test_tls_assert_appdata (&fixture->srv_app, payload, sizeof (payload));
+  r_test_tls_assert_appdata (&fixture->cli_app, payload, sizeof (payload));
+}
+RTEST_END;
+
+static const struct {
+  ruint8 ext[7];
+  ruint8 size;
+  RTLSAlertType alert;
+} r_test_tls_bad_record_limits[] = {
+  { { 0x00, 0x1c, 0x00, 0x02, 0x00, 0x3f }, 6, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { { 0x00, 0x1c, 0x00, 0x02, 0x00, 0x00 }, 6, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { { 0x00, 0x1c, 0x00, 0x01, 0x40 }, 5, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { { 0x00, 0x1c, 0x00, 0x03, 0x00, 0x40, 0x00 }, 7, R_TLS_ALERT_TYPE_DECODE_ERROR },
+};
+
+/* A server can't ask for less than 64 (RFC 8449, section 4). */
+RTEST_LOOP_F (rtlsclient, record_size_limit_from_server_invalid, RTEST_FAST, 0, R_N_ELEMENTS (r_test_stream_versions) * R_N_ELEMENTS (r_test_tls_bad_record_limits))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_stream_versions);
+  const ruint8 * ext = r_test_tls_bad_record_limits[left].ext;
+  ruint8 size = r_test_tls_bad_record_limits[left].size;
+  RTestTls13Peer peer;
+  RBuffer * buf;
+
+  r_assert_cmpint (r_tls_client_set_record_size_limit (fixture->client, 64), ==, R_TLS_ERROR_OK);
+  if (version == R_TLS_VERSION_TLS_1_3) {
+    buf = r_test_tls13_peer_start (fixture, &peer, version);
+    peer.ee = ext;
+    peer.eesize = size;
+    r_test_tls13_peer_answer (fixture, &peer, buf);
+    r_test_tls13_peer_clear (&peer);
+    r_buffer_unref (buf);
+  } else {
+    ruint8 rec[512];
+    rsize recsize;
+
+    r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+    r_test_tls_deliver_buffer (fixture, TRUE, buf);
+    r_buffer_unref (buf);
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+    r_assert_cmpuint ((recsize = r_buffer_extract (buf, 0, rec, -1)), <=, sizeof (rec) - size);
+    r_buffer_unref (buf);
+    r_test_tls_deliver (fixture, FALSE, rec, r_test_tls_server_hello_add_ext (rec, recsize, ext, size));
+  }
+
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, r_test_tls_bad_record_limits[left].alert);
+}
+RTEST_END;
+
 static const ruint8 r_test_tls12_staple[] = { 1, 0, 0, 5, 0x30, 0x03, 0x0a, 0x01, 0x00 };
 static const ruint8 r_test_tls12_staple_empty[] = { 1, 0, 0, 0 };
 static const ruint8 r_test_tls12_staple_short[] = { 1, 0, 0, 6, 0x30, 0x03, 0x0a, 0x01, 0x00 };
@@ -10704,6 +10850,7 @@ static const struct {
 
 RTEST_LOOP_F (rtlsclient, tls12_ocsp_staple, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_staples))
 {
+  static const ruint8 status_request[] = { 0x00, 0x05, 0x00, 0x00 };
   rboolean ok = r_test_tls12_staples[__i].alert == R_TLS_ALERT_TYPE_CLOSE_NOTIFY;
   RBuffer * buf;
   rsize size;
@@ -10729,15 +10876,8 @@ RTEST_LOOP_F (rtlsclient, tls12_ocsp_staple, RTEST_FAST, 0, R_N_ELEMENTS (r_test
     r_assert_cmpuint (rec[0], ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
     type = (RTLSHandshakeType) rec[5];
 
-    if (type == R_TLS_HANDSHAKE_TYPE_SERVER_HELLO && r_test_tls12_staples[__i].announce) {
-      const rsize exts = 5 + 4 + 2 + R_TLS_HELLO_RANDOM_BYTES + 1 + rec[5 + 4 + 2 + R_TLS_HELLO_RANDOM_BYTES] + 2 + 1;
-      r_store_be16 (rec + 3, r_load_be16 (rec + 3) + 4);
-      r_store_be16 (rec + 5 + 2, r_load_be16 (rec + 5 + 2) + 4);
-      r_store_be16 (rec + exts, r_load_be16 (rec + exts) + 4);
-      r_store_be16 (rec + size, (ruint16) R_TLS_EXT_TYPE_STATUS_REQUEST);
-      r_store_be16 (rec + size + 2, 0);
-      size += 4;
-    }
+    if (type == R_TLS_HANDSHAKE_TYPE_SERVER_HELLO && r_test_tls12_staples[__i].announce)
+      size = r_test_tls_server_hello_add_ext (rec, size, status_request, sizeof (status_request));
     r_test_tls_deliver (fixture, FALSE, rec, size);
 
     for (i = 0; type == r_test_tls12_staples[__i].after && i < r_test_tls12_staples[__i].count; i++) {

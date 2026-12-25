@@ -670,7 +670,7 @@ r_tls_client_cipher_encrypt (RTLSClient * client, RBuffer * buf)
 }
 
 static RTLSError
-r_tls_client_send_record (RTLSClient * client, RBuffer * buf)
+r_tls_client_send_record_one (RTLSClient * client, RBuffer * buf)
 {
   RTLSError ret;
   RBuffer * encbuf;
@@ -688,6 +688,38 @@ r_tls_client_send_record (RTLSClient * client, RBuffer * buf)
     ret = R_TLS_ERROR_ENCRYPTION_FAILED;
   }
 
+  return ret;
+}
+
+/* What a protected record can hold for the peer. In 1.3 a byte for the content type
+ * counts against its record_size_limit (RFC 8449). */
+static rsize
+r_tls_client_record_max (const RTLSClient * client)
+{
+  if (client->peer_record_size_limit == 0)
+    return R_TLS_MAX_PLAINTEXT;
+  return MIN ((rsize) client->peer_record_size_limit - (client->tls13 ? 1 : 0), R_TLS_MAX_PLAINTEXT);
+}
+
+/* Send a complete plaintext record. In 1.2 one over the server's record_size_limit is
+ * split: that isn't for unprotected records, but there are servers that hold them to
+ * it. */
+static RTLSError
+r_tls_client_send_record (RTLSClient * client, RBuffer * buf)
+{
+  rsize cap = client->tls13 ? R_TLS_MAX_PLAINTEXT : r_tls_client_record_max (client);
+  rboolean dtls = r_tls_version_is_dtls (client->version);
+  RTLSError ret;
+  RBuffer * rec;
+  rsize off = 0;
+
+  while ((ret = r_tls_record_split (buf, dtls, cap, client->client.seqno, &off, &rec)) == R_TLS_ERROR_OK &&
+      rec != NULL) {
+    ret = r_tls_client_send_record_one (client, rec);
+    r_buffer_unref (rec);
+    if (ret != R_TLS_ERROR_OK)
+      break;
+  }
   return ret;
 }
 
@@ -1127,8 +1159,8 @@ r_tls_client_write_hs_ext_early_data (ruint8 * ptr)
   return 4;
 }
 
-/* record_size_limit: the max plaintext (incl. content-type byte) we will
- * receive (RFC 8449). */
+/* record_size_limit: the max plaintext we will receive, to which 1.3 counts the
+ * content type (RFC 8449). */
 static ruint16
 r_tls_client_write_hs_ext_record_size_limit (ruint8 * ptr, ruint16 limit)
 {
@@ -1212,6 +1244,21 @@ r_tls_client_apply_use_srtp (RTLSClient * client, const RTLSHelloExt * ext)
       r_tls_hello_ext_use_srtp_mki_size (ext) != 0)
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
   client->dtls_srtp_profile = R_SRTP_CS_AES_128_CM_HMAC_SHA1_80;
+  return R_TLS_ERROR_OK;
+}
+
+/* The server's limit caps the plaintext that is sent (RFC 8449). */
+static RTLSError
+r_tls_client_apply_record_size_limit (RTLSClient * client, const RTLSHelloExt * ext)
+{
+  if (client->record_size_limit == 0)
+    return R_TLS_ERROR_OK;
+  if (R_UNLIKELY (ext->len != sizeof (ruint16)))
+    return R_TLS_ERROR_CORRUPT_RECORD;
+  if (R_UNLIKELY (r_load_be16 (ext->data) < 64))
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+
+  client->peer_record_size_limit = MIN (r_load_be16 (ext->data), R_TLS_MAX_PLAINTEXT);
   return R_TLS_ERROR_OK;
 }
 
@@ -1552,6 +1599,9 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
         extsize += r_tls_client_write_hs_ext_server_name (ptr + 2 + extsize, client->server_name);
       if (client->alpn_count > 0)
         extsize += r_tls_client_write_hs_ext_alpn (client, ptr + 2 + extsize);
+      if (client->record_size_limit != 0)
+        extsize += r_tls_client_write_hs_ext_record_size_limit (
+            ptr + 2 + extsize, client->record_size_limit);
       if (client->request_ocsp)
         extsize += r_tls_client_write_hs_ext_status_request (ptr + 2 + extsize);
       if (dtls)
@@ -1781,21 +1831,12 @@ r_tls_client_protect_record13_one (RTLSClient * client, RTLSContentType ct,
   return ret;
 }
 
-/* What a protected record can hold for the peer, which has a byte for the content type
- * count against its record_size_limit (RFC 8449). */
-static rsize
-r_tls_client_record13_max (const RTLSClient * client)
-{
-  return client->peer_record_size_limit != 0 ?
-      (rsize) client->peer_record_size_limit - 1 : R_TLS_MAX_PLAINTEXT;
-}
-
 /* Protect @plain[@plainlen] in as many records as it takes. */
 static RTLSError
 r_tls_client_protect_record13 (RTLSClient * client, RTLSContentType ct,
     const ruint8 * plain, rsize plainlen)
 {
-  rsize max = r_tls_client_record13_max (client);
+  rsize max = r_tls_client_record_max (client);
   rsize off = 0;
 
   do {
@@ -1887,7 +1928,7 @@ r_tls_client_send_hs13 (RTLSClient * client, RTLSHandshakeType type,
     const ruint8 * body, rsize bodylen)
 {
   rsize hdrlen = client->dtls13 ? R_DTLS_HS_HDR_SIZE : R_TLS_HS_HDR_SIZE;
-  rsize msglen = hdrlen + bodylen, cap = r_tls_client_record13_max (client) - hdrlen;
+  rsize msglen = hdrlen + bodylen, cap = r_tls_client_record_max (client) - hdrlen;
   ruint16 mseq = client->client.msgseq;
   ruint8 * msg;
   RTLSError ret;
@@ -2361,11 +2402,9 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
       if (client->alpn_count > 0 && r_tls_client_ee_find_ext (ee, eelen, eehdr,
             R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION, &ext))
         r_tls_client_alpn_apply_selection (client, ext.data, ext.len);
-      /* The server's limit caps the plaintext that is sent (RFC 8449). */
-      if (client->record_size_limit != 0 && r_tls_client_ee_find_ext (ee, eelen,
-            eehdr, R_TLS_EXT_TYPE_RECORD_SIZE_LIMIT, &ext) &&
-          ext.len == sizeof (ruint16) && r_load_be16 (ext.data) >= 64)
-        client->peer_record_size_limit = MIN (r_load_be16 (ext.data), R_TLS_MAX_PLAINTEXT);
+      if (r_tls_client_ee_find_ext (ee, eelen, eehdr, R_TLS_EXT_TYPE_RECORD_SIZE_LIMIT, &ext) &&
+          (err = r_tls_client_apply_record_size_limit (client, &ext)) != R_TLS_ERROR_OK)
+        return err;
       if (client->dtls13 && r_tls_client_ee_find_ext (ee, eelen, eehdr,
             R_TLS_EXT_TYPE_USE_SRTP, &ext) &&
           (err = r_tls_client_apply_use_srtp (client, &ext)) != R_TLS_ERROR_OK)
@@ -2626,6 +2665,10 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
         break;
       case R_TLS_EXT_TYPE_STATUS_REQUEST:
         client->ocsp_expected = client->request_ocsp;
+        break;
+      case R_TLS_EXT_TYPE_RECORD_SIZE_LIMIT:
+        if ((r = r_tls_client_apply_record_size_limit (client, &ext)) != R_TLS_ERROR_OK)
+          return r;
         break;
       default:
         break;
@@ -3791,7 +3834,7 @@ static void
 r_tls_client_send_ack13 (RTLSClient * client)
 {
   ruint8 body[sizeof (ruint16) + R_DTLS13_ACK_MAX * 16];
-  rsize bodylen = 0, i, n, max = (r_tls_client_record13_max (client) - sizeof (ruint16)) / 16;
+  rsize bodylen = 0, i, n, max = (r_tls_client_record_max (client) - sizeof (ruint16)) / 16;
 
   if (client->rx_nacks == 0)
     return;
@@ -4131,12 +4174,12 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
     }
 
     /* Honour a negotiated record_size_limit (RFC 8449): a post-handshake record
-     * whose plaintext -- content-type byte included -- exceeds the limit we
+     * whose plaintext -- in 1.3 with the content-type byte -- exceeds the limit we
      * advertised is a fatal record_overflow. The handshake flight is exempt (see
      * r_tls_client_protect_record13). */
-    if (client->tls13 && client->state == R_TLS_CLIENT_APPDATA &&
+    if (client->state == R_TLS_CLIENT_APPDATA &&
         client->record_size_limit != 0 && client->peer_record_size_limit != 0 &&
-        parser.fragment.size + 1 > (rsize) client->record_size_limit) {
+        parser.fragment.size + (client->tls13 ? 1 : 0) > (rsize) client->record_size_limit) {
       r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
       err = R_TLS_ERROR_RECORD_OVERFLOW;
       break;
@@ -4292,7 +4335,7 @@ r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer)
     rsize off = 0;
 
     do {
-      rsize chunk = MIN (in.size - off, R_TLS_MAX_PLAINTEXT);
+      rsize chunk = MIN (in.size - off, r_tls_client_record_max (client));
       ret = r_tls_client_send_appdata_one (client, in.data + off, chunk);
       off += chunk;
     } while (ret == R_TLS_ERROR_OK && off < in.size);
