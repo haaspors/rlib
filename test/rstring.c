@@ -251,6 +251,13 @@ RTEST (rstring, erase, RTEST_FAST)
   cstr = r_string_free_keep (str);
   r_assert_cmpstr (cstr, ==, "foo 42");
   r_free (cstr);
+
+  /* All that is left, however much more is asked for. */
+  r_assert_cmpptr ((str = r_string_new ("foobar")), !=, NULL);
+  r_assert_cmpuint (r_string_erase (str, 2, RSIZE_MAX), ==, 2);
+  cstr = r_string_free_keep (str);
+  r_assert_cmpstr (cstr, ==, "fo");
+  r_free (cstr);
 }
 RTEST_END;
 
