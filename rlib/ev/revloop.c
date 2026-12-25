@@ -881,6 +881,7 @@ r_ev_loop_run (REvLoop * loop, REvLoopRunMode mode)
     r_ev_loop_move_done_callbacks (loop);
 
     r_cbqueue_call_pop (&loop->bcbs);
+    loop->ts = r_clock_get_time (loop->clock);
     deadline = r_ev_loop_next_deadline (loop, mode);
     r_assert_cmpuint (deadline, >=, loop->ts);
     R_LOG_TRACE ("loop %p: now %"R_TIME_FORMAT" WAIT until %"R_TIME_FORMAT,
