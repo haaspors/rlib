@@ -3455,6 +3455,8 @@ test_ice_tcp_teardown (TestIceTcpCtx * ctx)
   if (ctx->s != NULL)
     r_rtc_session_unref (ctx->s);
   r_assert_cmpuint (r_clock_timeout_count (ctx->clock), ==, 0);
+  /* A closed connection holds the loop until it has run. */
+  r_assert_cmpuint (r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_LOOP), ==, 0);
   r_ev_loop_unref (ctx->loop);
   r_clock_unref (ctx->clock);
   r_prng_unref (ctx->prng);
