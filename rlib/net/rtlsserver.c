@@ -4268,7 +4268,7 @@ static RTLSError
 r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser * parser)
 {
   RCryptoCert * chain[R_TLS_MAX_CHAIN];
-  RTLSCertificate leaf = R_TLS_CERTIFICATE_INIT;
+  RTLSCertificate leaf = R_TLS_CERTIFICATE_INIT, entry = R_TLS_CERTIFICATE_INIT;
   const ruint8 * ctx = NULL;
   ruint8 ctxlen = 0;
   ruint n, i;
@@ -4280,7 +4280,13 @@ r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser *
       (ctxlen > 0 && r_memcmp (ctx, server->auth13_ctx, ctxlen) != 0))
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
 
-  if ((err = r_tls_parser_parse_certificate_chain (parser, TRUE, &leaf, chain, &n)) != R_TLS_ERROR_OK)
+  /* We ask for nothing that a certificate could have an extension for. */
+  while ((err = r_tls_parser_parse_certificate13_next (parser, &entry)) == R_TLS_ERROR_OK) {
+    if (entry.extlen > 0)
+      return R_TLS_ERROR_UNSUPPORTED_EXTENSION;
+  }
+  if (err != R_TLS_ERROR_EOB ||
+      (err = r_tls_parser_parse_certificate_chain (parser, TRUE, &leaf, chain, &n)) != R_TLS_ERROR_OK)
     return err;
 
   if (n == 0) {

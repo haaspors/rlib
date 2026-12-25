@@ -397,6 +397,7 @@ typedef enum {
   R_TLS_ERROR_NO_APPLICATION_PROTOCOL                   = -0x13, /**< No ALPN protocol in common with the peer. */
   R_TLS_ERROR_INAPPROPRIATE_FALLBACK                    = -0x14, /**< Client signalled a fallback below the highest common version (RFC 7507). */
   R_TLS_ERROR_MISSING_EXTENSION                         = -0x15, /**< Message lacks an extension that it has to have. */
+  R_TLS_ERROR_UNSUPPORTED_EXTENSION                     = -0x16, /**< Message answers an extension that wasn't sent. */
 } RTLSError;
 
 /** @brief TLS record compression method (only @c NULL is supported / non-deprecated). */

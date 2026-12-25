@@ -2815,7 +2815,10 @@ typedef struct {
   ruint32 seen;               /* types of the encrypted messages from the other end */
   const ruint8 * ee;          /* what to have in its EncryptedExtensions */
   ruint16 eesize;
-  ruint8 certtail;            /* octets of zero after the last entry of its Certificate */
+  const ruint8 * certext;     /* and with the certificate in its Certificate */
+  ruint16 certextsize;
+  const ruint8 * certtail;    /* and after that */
+  rsize certtailsize;
 } RTestTls13Peer;
 
 static void
@@ -3011,11 +3014,11 @@ r_test_tls13_peer_send_certificate (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
     r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
   }
   r_assert_cmpint (r_tls_write_hs_certificate13 (body, sizeof (body), &size, ctx, ctxlen,
-        info.data, info.size, NULL, 0), ==, R_TLS_ERROR_OK);
-  if (peer->certtail > 0) {
-    r_assert_cmpuint (size + peer->certtail, <=, sizeof (body));
-    r_memclear (body + size, peer->certtail);
-    size += peer->certtail;
+        info.data, info.size, peer->certext, peer->certextsize), ==, R_TLS_ERROR_OK);
+  if (peer->certtailsize > 0) {
+    r_assert_cmpuint (size + peer->certtailsize, <=, sizeof (body));
+    r_memcpy (body + size, peer->certtail, peer->certtailsize);
+    size += peer->certtailsize;
     r_store_be16 (body + 1 + ctxlen + 1, (ruint16) (size - (1 + ctxlen + 3)));
   }
   if (buf != NULL) {
@@ -3330,7 +3333,8 @@ RTEST_LOOP_F (rtlsclient, tls13_client_empty_certificate, RTEST_FAST, 0, R_N_ELE
 }
 RTEST_END;
 
-static const ruint8 r_test_cert_tails[] = { 1, 4 };
+static const ruint8 r_test_cert_tail[4] = { 0, };
+static const rsize r_test_cert_tails[] = { 1, 4 };
 
 /* A second entry that is cut short isn't the end of the list. */
 RTEST_LOOP_F (rtlsclient, tls13_client_malformed_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_cert_tails))
@@ -3342,7 +3346,8 @@ RTEST_LOOP_F (rtlsclient, tls13_client_malformed_certificate, RTEST_FAST, 0, R_N
 
   r_test_tls13_peer_answer (fixture, &peer, ch);
   r_assert (!fixture->cli_error);
-  peer.certtail = r_test_cert_tails[left];
+  peer.certtail = r_test_cert_tail;
+  peer.certtailsize = r_test_cert_tails[left];
   r_test_tls13_peer_send_certificate (fixture, &peer, testcertpem_ecdsa, NULL, 0);
   r_assert (fixture->cli_error && !fixture->cli_hs_done);
   r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
@@ -3362,7 +3367,8 @@ RTEST_LOOP_F (rtlsclient, tls13_server_malformed_certificate, RTEST_FAST, 0, R_N
       ==, R_TLS_ERROR_OK);
   r_test_tls13_peer_connect (fixture, &peer, version);
   r_assert (!fixture->srv_error);
-  peer.certtail = r_test_cert_tails[left];
+  peer.certtail = r_test_cert_tail;
+  peer.certtailsize = r_test_cert_tails[left];
   r_test_tls13_peer_send_certificate (fixture, &peer, testcertpem_ecdsa, NULL, 0);
   r_assert (fixture->srv_error && !fixture->srv_hs_done);
   r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
@@ -11090,6 +11096,223 @@ RTEST_LOOP_F (rtlsclient, tls13_client_malformed_encrypted_extensions, RTEST_FAS
 }
 RTEST_END;
 
+typedef enum {
+  R_TEST_TLS13_IN_HRR,
+  R_TEST_TLS13_IN_SERVER_HELLO,
+  R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS,
+  R_TEST_TLS13_IN_CERTIFICATE,
+  R_TEST_TLS13_IN_NEXT_CERTIFICATE,
+} RTestTls13In;
+
+static void
+r_test_tls_client_ask (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
+{
+  static const rchar * const protos[] = { "h2" };
+
+  r_assert_cmpint (r_tls_client_set_server_name (fixture->client, "example.com"), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_set_alpn_protocols (fixture->client, protos, R_N_ELEMENTS (protos)), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_request_ocsp (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_request_sct (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+}
+
+static const struct {
+  RTestTls13In in;
+  rboolean ask;           /* with r_test_tls_client_ask */
+  rsize size;
+  ruint8 ext[12];
+  RTLSAlertType alert;
+} r_test_tls13_bad_exts[] = {
+  /* Not in the ClientHello */
+  { R_TEST_TLS13_IN_HRR, TRUE, 4, { 0xfa, 0xfa }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_SERVER_HELLO, TRUE, 4, { 0xfa, 0xfa }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS, TRUE, 4, { 0xfa, 0xfa }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_CERTIFICATE, TRUE, 4, { 0xfa, 0xfa }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_NEXT_CERTIFICATE, TRUE, 4, { 0xfa, 0xfa }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_SERVER_HELLO, TRUE, 6, { 0x00, 0x29, 0x00, 0x02 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_SERVER_HELLO, TRUE, 5, { 0x00, 0x36, 0x00, 0x01 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_SERVER_HELLO, TRUE, 7, { 0x00, 0x2c, 0x00, 0x03, 0x00, 0x01 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS, TRUE, 4, { 0x00, 0x2a }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS, TRUE, 6, { 0x00, 0x1c, 0x00, 0x02, 0x40 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS, FALSE, 9, { 0x00, 0x10, 0x00, 0x05, 0x00, 0x03, 0x02, 'h', '2' }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_CERTIFICATE, FALSE, 9, { 0x00, 0x05, 0x00, 0x05, 0x01, 0x00, 0x00, 0x01 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_NEXT_CERTIFICATE, FALSE, 9, { 0x00, 0x05, 0x00, 0x05, 0x01, 0x00, 0x00, 0x01 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { R_TEST_TLS13_IN_CERTIFICATE, FALSE, 9, { 0x00, 0x12, 0x00, 0x05, 0x00, 0x03, 0x00, 0x01 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  /* The place of these is another message */
+  { R_TEST_TLS13_IN_HRR, TRUE, 4, { 0x00, 0x00 }, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { R_TEST_TLS13_IN_SERVER_HELLO, TRUE, 4, { 0x00, 0x00 }, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS, TRUE, 4, { 0x00, 0x05 }, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { R_TEST_TLS13_IN_CERTIFICATE, TRUE, 4, { 0x00, 0x00 }, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { R_TEST_TLS13_IN_NEXT_CERTIFICATE, TRUE, 4, { 0x00, 0x00 }, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  /* A protocol that isn't in our list */
+  { R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS, TRUE, 9, { 0x00, 0x10, 0x00, 0x05, 0x00, 0x03, 0x02, 'h', '3' }, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  /* Malformed */
+  { R_TEST_TLS13_IN_HRR, TRUE, 8, { 0x00, 0x2c, 0x00, 0x04, 0x00, 0x01 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS, TRUE, 5, { 0x00, 0x00, 0x00, 0x01 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS, TRUE, 4, { 0x00, 0x10 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS, TRUE, 7, { 0x00, 0x10, 0x00, 0x03, 0x00, 0x01 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS, TRUE, 9, { 0x00, 0x10, 0x00, 0x05, 0x00, 0x04, 0x02, 'h', '2' }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS, TRUE, 12, { 0x00, 0x10, 0x00, 0x08, 0x00, 0x06, 0x02, 'h', '2', 0x02, 'h', '3' }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_CERTIFICATE, TRUE, 4, { 0x00, 0x05 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_CERTIFICATE, TRUE, 8, { 0x00, 0x05, 0x00, 0x04, 0x01 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_CERTIFICATE, TRUE, 9, { 0x00, 0x05, 0x00, 0x05, 0x02, 0x00, 0x00, 0x01 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_CERTIFICATE, TRUE, 9, { 0x00, 0x05, 0x00, 0x05, 0x01, 0x00, 0x00, 0x02 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_CERTIFICATE, TRUE, 4, { 0x00, 0x12 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_CERTIFICATE, TRUE, 6, { 0x00, 0x12, 0x00, 0x02 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TEST_TLS13_IN_CERTIFICATE, TRUE, 9, { 0x00, 0x12, 0x00, 0x05, 0x00, 0x04, 0x00, 0x01 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+};
+
+/* A server only answers what the ClientHello has, and each answer in the message that is
+ * for it (RFC 8446 4.2). */
+RTEST_LOOP_F (rtlsclient, tls13_client_bad_answer_extension, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_bad_exts))
+{
+  static const ruint8 random[R_TLS_HELLO_RANDOM_BYTES] = { 0x17 };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  const ruint8 * ext = r_test_tls13_bad_exts[left].ext;
+  rsize size = r_test_tls13_bad_exts[left].size;
+  ruint8 tail[3 + 1 + 2 + sizeof (r_test_tls13_bad_exts[0].ext)] = { 0x00, 0x00, 0x01, 0x30 };
+  RTestTls13Peer peer;
+  RBuffer * ch;
+
+  if (r_test_tls13_bad_exts[left].ask)
+    r_test_tls_client_ask (fixture);
+  ch = r_test_tls13_peer_start (fixture, &peer, version);
+
+  switch (r_test_tls13_bad_exts[left].in) {
+    case R_TEST_TLS13_IN_HRR:
+      r_test_tls13_peer_send_hrr (fixture, &peer, ch, ext, size);
+      break;
+    case R_TEST_TLS13_IN_SERVER_HELLO:
+      r_test_tls13_peer_send_hello (fixture, &peer, random, ext, size);
+      break;
+    case R_TEST_TLS13_IN_ENCRYPTED_EXTENSIONS:
+      peer.ee = ext;
+      peer.eesize = (ruint16) size;
+      r_test_tls13_peer_answer (fixture, &peer, ch);
+      break;
+    case R_TEST_TLS13_IN_CERTIFICATE:
+      peer.certext = ext;
+      peer.certextsize = (ruint16) size;
+      break;
+    case R_TEST_TLS13_IN_NEXT_CERTIFICATE:
+      r_store_be16 (tail + 4, (ruint16) size);
+      r_memcpy (tail + 6, ext, size);
+      peer.certtail = tail;
+      peer.certtailsize = 6 + size;
+      break;
+  }
+  if (r_test_tls13_bad_exts[left].in >= R_TEST_TLS13_IN_CERTIFICATE) {
+    r_test_tls13_peer_answer (fixture, &peer, ch);
+    r_assert (!fixture->cli_error);
+    r_test_tls13_peer_send_certificate (fixture, &peer, testcertpem_ecdsa, NULL, 0);
+  }
+
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, r_test_tls13_bad_exts[left].alert);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* A client's certificate can't have extensions either, for the CertificateRequest has none
+ * to answer (RFC 8446 4.4.2). */
+RTEST_LOOP_F (rtlsclient, tls13_server_certificate_extension, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_on_off))
+{
+  static const ruint8 tail[] = { 0x00, 0x00, 0x01, 0x30, 0x00, 0x04, 0xfa, 0xfa, 0x00, 0x00 };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  RTestTls13Peer peer;
+
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server, R_TLS_CLIENT_CERT_MODE_REQUEST),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_connect (fixture, &peer, version);
+  if (r_test_on_off[left]) {
+    peer.certext = tail + 6;
+    peer.certextsize = 4;
+  } else {
+    peer.certtail = tail;
+    peer.certtailsize = sizeof (tail);
+  }
+  r_test_tls13_peer_send_certificate (fixture, &peer, testcertpem_ecdsa, NULL, 0);
+  r_assert (fixture->srv_error);
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+static const struct {
+  rboolean ask;
+  rsize size;
+  ruint8 ext[12];
+  RTLSAlertType alert;
+} r_test_tls12_bad_exts[] = {
+  { TRUE, 4, { 0xfa, 0xfa }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { TRUE, 4, { 0x00, 0x23 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { TRUE, 6, { 0x00, 0x1c, 0x00, 0x02, 0x40 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { FALSE, 4, { 0x00, 0x05 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { FALSE, 9, { 0x00, 0x10, 0x00, 0x05, 0x00, 0x03, 0x02, 'h', '2' }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { TRUE, 9, { 0x00, 0x10, 0x00, 0x05, 0x00, 0x03, 0x02, 'h', '3' }, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { TRUE, 12, { 0x00, 0x10, 0x00, 0x08, 0x00, 0x06, 0x02, 'h', '2', 0x02, 'h', '3' }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { TRUE, 5, { 0x00, 0x00, 0x00, 0x01 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { TRUE, 5, { 0x00, 0x05, 0x00, 0x01 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { TRUE, 5, { 0x00, 0x16, 0x00, 0x01 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+};
+
+/* The same for a 1.2 ServerHello (RFC 5246 7.4.1.4). */
+RTEST_LOOP_F (rtlsclient, tls12_client_bad_answer_extension, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_bad_exts))
+{
+  RBuffer * sh;
+  ruint8 rec[1024];
+  rsize size;
+
+  if (r_test_tls12_bad_exts[__i].ask)
+    r_test_tls_client_ask (fixture);
+  fixture->force_suite = R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256;
+  sh = r_test_tls_first_server_record (fixture, R_TLS_VERSION_TLS_1_2);
+  size = r_buffer_extract (sh, 0, rec, -1);
+  r_buffer_unref (sh);
+  r_assert_cmpuint (size, <=, sizeof (rec) - sizeof (r_test_tls12_bad_exts[0].ext));
+  size = r_test_tls_server_hello_add_ext (rec, size, r_test_tls12_bad_exts[__i].ext, r_test_tls12_bad_exts[__i].size);
+  r_assert_cmpptr ((sh = r_buffer_new_dup (rec, size)), !=, NULL);
+  r_test_tls_client_refuses (fixture, sh, r_test_tls12_bad_exts[__i].alert);
+}
+RTEST_END;
+
+/* The length of a connection ID is more than there is. */
+RTEST_LOOP_F (rtlsclient, dtls13_malformed_connection_id, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const ruint8 cid[] = { 0x00, 0x36, 0x00, 0x03, 0x02, 0xbe, 0xef };
+  rboolean server = r_test_tls_ends[__i];
+  RBuffer * buf;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint8 * p;
+
+  r_assert_cmpint (r_tls_client_set_connection_id (fixture->client, cid + 5, 2), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_connection_id (fixture->server, cid + 5, 2), ==, R_TLS_ERROR_OK);
+  if (server) {
+    r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+          R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+    r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  } else {
+    buf = r_test_tls_first_server_record (fixture, R_TLS_VERSION_DTLS_1_3);
+  }
+
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_WRITE));
+  r_assert_cmpptr ((p = r_mem_scan_data (info.data, info.size, cid, sizeof (cid))), !=, NULL);
+  p[4]++;
+  r_assert (r_buffer_unmap (buf, &info));
+  if (server) {
+    r_tls_server_incoming_data (fixture->server, buf);
+    r_buffer_unref (buf);
+    r_assert (fixture->srv_error);
+    r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
+  } else {
+    r_test_tls_client_refuses (fixture, buf, R_TLS_ALERT_TYPE_DECODE_ERROR);
+  }
+}
+RTEST_END;
+
 static const struct {
   ruint8 alert[2];
   rboolean error, closed;
@@ -11188,7 +11411,7 @@ static const struct {
   { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 2, R_TEST_TLS12_STAPLE (r_test_tls12_staple), R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
   { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_SERVER_KEY_EXCHANGE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple), R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
   { TRUE, FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple), R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
-  { FALSE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple), R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
+  { FALSE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple), R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
   { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple_empty), R_TLS_ALERT_TYPE_DECODE_ERROR },
   { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple_short), R_TLS_ALERT_TYPE_DECODE_ERROR },
   { TRUE, TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, 1, R_TEST_TLS12_STAPLE (r_test_tls12_staple_long), R_TLS_ALERT_TYPE_DECODE_ERROR },
