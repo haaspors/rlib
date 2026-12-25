@@ -296,8 +296,8 @@ R_API RThread * r_thread_new_full   (const rchar * name,
 /**
  * @brief Wait for @p thread to terminate and return its result.
  *
- * Joining is one-shot per thread; calling twice on the same thread
- * is undefined.
+ * Once it has terminated each call returns the same result. A thread can't
+ * wait for itself: that returns @c NULL at once.
  */
 R_API rpointer  r_thread_join       (RThread * thread);
 /**

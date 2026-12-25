@@ -836,6 +836,11 @@ r_thread_join (RThread * thread)
 #ifdef RLIB_HAVE_THREADS
   R_LOG_TRACE ("Trying to join thread %s [%u] "THR_FMT,
       thread->name, thread->thread_id, thread);
+  if (R_UNLIKELY (thread == r_tss_get (&g__r_thread_self))) {
+    R_LOG_ERROR ("Thread %s [%u] "THR_FMT" can't join itself",
+        thread->name, thread->thread_id, thread);
+    return NULL;
+  }
 #if defined (R_OS_WIN32)
   if (!thread->joined) {
     WaitForSingleObject (thread->thread, INFINITE);
