@@ -2199,6 +2199,7 @@ RTEST_LOOP (rargparse, out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_arg_oo
   RArgParseResult res;
   rchar ** filters;
   ruint n = 0, failed, called = 0;
+  rsize i;
   int argc;
 
   r_test_oom_install ();
@@ -2212,7 +2213,8 @@ RTEST_LOOP (rargparse, out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_arg_oo
 
   n = 0;
   do {
-    r_memcpy (argv, args, sizeof (argv));
+    for (i = 0; i < R_N_ELEMENTS (args); i++)
+      argv[i] = args[i];
     argvp = argv;
     argc = R_N_ELEMENTS (args) - 1;
     r_test_oom_arm (n++);
