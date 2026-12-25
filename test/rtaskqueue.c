@@ -438,3 +438,45 @@ RTEST (rtaskqueue, dep_in_other_queue, RTEST_FAST)
   r_task_queue_unref (tq);
 }
 RTEST_END;
+
+static void
+r_test_tq_unref_task (rpointer data, RTaskQueue * tq, RTask * task)
+{
+  r_test_tq_wait_task (data, tq, task);
+  r_task_queue_unref (tq);
+}
+
+static void
+r_test_tq_nothing (rpointer data, RTaskQueue * tq, RTask * task)
+{
+  (void) data;
+  (void) tq;
+  (void) task;
+}
+
+static void
+r_test_tq_set (rpointer data)
+{
+  r_atomic_uint_store ((rauint *)data, 1);
+}
+
+/* A task has the last reference to the queue that runs it. */
+RTEST (rtaskqueue, unref_in_task, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * first, * second;
+  rauint go, freed;
+
+  r_atomic_uint_store (&go, 0);
+  r_atomic_uint_store (&freed, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (1, 2)), !=, NULL);
+  r_assert_cmpptr ((first = r_task_queue_add (tq, r_test_tq_unref_task, (rpointer) &go, NULL)), !=, NULL);
+  r_assert_cmpptr ((second = r_task_queue_add_full (tq, 0, r_test_tq_nothing, (rpointer) &freed,
+          r_test_tq_set, first, NULL)), !=, NULL);
+  r_task_unref (first);
+  r_task_unref (second);
+  r_atomic_uint_store (&go, 1);
+  /* Whether it is run or not. */
+  r_test_tq_wait_for (&freed);
+}
+RTEST_END;

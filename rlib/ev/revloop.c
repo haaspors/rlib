@@ -1101,6 +1101,8 @@ r_ev_loop_task_ctx_free (REvLoopTaskCtx * ctx)
 {
   if (ctx->link != NULL)
     r_cblist_free1 (ctx->link);
+  if (ctx->datanotify != NULL)    /* the loop was freed before it got to it */
+    ctx->datanotify (ctx->data);
   r_free (ctx);
 }
 
@@ -1108,6 +1110,7 @@ static void
 r_ev_loop_task_done (rpointer data, rpointer user)
 {
   REvLoopTaskCtx * ctx = data;
+  RDestroyNotify datanotify = ctx->datanotify;
   (void) user;
 
   /* This is a barrier, so after this barrier - task_proxy is done and
@@ -1120,8 +1123,9 @@ r_ev_loop_task_done (rpointer data, rpointer user)
   if (ctx->done != NULL)
     ctx->done (ctx->data, ctx->loop);
 
-  if (ctx->datanotify != NULL)
-    ctx->datanotify (ctx->data);
+  ctx->datanotify = NULL;
+  if (datanotify != NULL)
+    datanotify (ctx->data);
 
   r_atomic_uint_fetch_sub (&ctx->loop->tqitems, 1);
 }
@@ -1129,22 +1133,28 @@ r_ev_loop_task_done (rpointer data, rpointer user)
 static void
 r_ev_loop_task_finish (REvLoopTaskCtx * ctx, RTask * t)
 {
+  REvLoop * loop = ctx->loop;
   RCBQueue q = { ctx->link, ctx->link, 1 };
   rboolean wakeup;
+  ruint refs;
 
   ctx->link->data.user = r_task_ref (t);
   ctx->link->data.usernotify = r_task_unref;
   ctx->link = NULL;
 
-  r_mutex_lock (&ctx->loop->done_mutex);
-  wakeup = r_cbqueue_is_empty (&ctx->loop->dcbs);
-  R_LOG_TRACE ("loop %p push r_ev_loop_task_done", ctx->loop);
-  r_cbqueue_merge (&ctx->loop->dcbs, &q);
+  r_mutex_lock (&loop->done_mutex);
+  wakeup = r_cbqueue_is_empty (&loop->dcbs);
+  R_LOG_TRACE ("loop %p push r_ev_loop_task_done", loop);
+  r_cbqueue_merge (&loop->dcbs, &q);
 
   if (wakeup)
-    r_ev_loop_wakeup (ctx->loop);
-  r_ev_loop_unref (ctx->loop);
-  r_mutex_unlock (&ctx->loop->done_mutex);
+    r_ev_loop_wakeup (loop);
+  /* Freeing the loop takes the lock, so drop the last reference without it. */
+  refs = r_ref_refcount (loop);
+  while (refs > 1 && !r_atomic_uint_cmp_xchg_weak (&loop->ref.refcount, &refs, refs - 1));
+  r_mutex_unlock (&loop->done_mutex);
+  if (refs == 1)
+    r_ev_loop_unref (loop);
 }
 
 static void
@@ -1206,6 +1216,7 @@ r_ev_loop_add_task_full_v (REvLoop * loop, ruint taskgroup,
       r_atomic_uint_fetch_add (&loop->tqitems, 1);
     } else {
       r_ev_loop_unref (loop);
+      ctx->datanotify = NULL;   /* the data stays with the caller */
       r_ev_loop_task_ctx_free (ctx);
       ret = NULL;
     }

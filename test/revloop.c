@@ -768,6 +768,55 @@ THREADS_RTEST (revloop, cancel_task, RTEST_FAST)
 }
 RTEST_END;
 
+typedef struct {
+  rauint go;    /* first, for r_test_loop_wait_task */
+  rauint done, notified;
+} RTestLoopUnref;
+
+static void
+r_test_loop_unref_done (rpointer data, REvLoop * loop)
+{
+  (void) loop;
+  r_atomic_uint_store (&((RTestLoopUnref *)data)->done, 1);
+}
+
+static void
+r_test_loop_unref_notify (rpointer data)
+{
+  r_atomic_uint_store (&((RTestLoopUnref *)data)->notified, 1);
+}
+
+static const rboolean r_test_loop_shared_queue[] = { FALSE, TRUE };
+
+/* The task has the last reference to the loop, and to the queue if that is the loop's. */
+THREADS_RTEST_LOOP (revloop, unref_before_task_ends, RTEST_FAST, 0, R_N_ELEMENTS (r_test_loop_shared_queue))
+{
+  REvLoop * loop;
+  RTaskQueue * tq = NULL;
+  RTask * task;
+  RTestLoopUnref c;
+
+  r_atomic_uint_store (&c.go, 0);
+  r_atomic_uint_store (&c.done, 0);
+  r_atomic_uint_store (&c.notified, 0);
+  if (r_test_loop_shared_queue[__i])
+    r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (NULL, tq)), !=, NULL);
+  r_assert_cmpptr ((task = r_ev_loop_add_task (loop, r_test_loop_wait_task,
+          r_test_loop_unref_done, &c, r_test_loop_unref_notify)), !=, NULL);
+  r_task_unref (task);
+  r_ev_loop_unref (loop);
+  r_assert_cmpuint (r_atomic_uint_load (&c.notified), ==, 0);
+
+  r_atomic_uint_store (&c.go, 1);
+  while (r_atomic_uint_load (&c.notified) == 0)
+    r_thread_yield ();
+  r_assert_cmpuint (r_atomic_uint_load (&c.done), ==, 0);
+  if (tq != NULL)
+    r_task_queue_unref (tq);
+}
+RTEST_END;
+
 static void
 r_test_loop_use_up_memory_task (rpointer data, RTaskQueue * queue, RTask * task)
 {

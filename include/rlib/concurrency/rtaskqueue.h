@@ -142,7 +142,12 @@ R_API RTaskQueue * r_task_queue_new_pin_on_each_cpu (const RBitset * cpuset, rui
 R_API RTaskQueue * r_task_queue_new_pin_on_each_cpu_group_numa_node (const RBitset * cpuset) R_ATTR_MALLOC;
 /** @brief Take a reference on the queue (alias for @ref r_ref_ref). */
 #define r_task_queue_ref    r_ref_ref
-/** @brief Drop a reference on the queue (alias for @ref r_ref_unref). */
+/**
+ * @brief Drop a reference on the queue (alias for @ref r_ref_unref).
+ *
+ * The last one waits for the tasks that are running, unless it is dropped by one
+ * of them. Those still queued are not run.
+ */
 #define r_task_queue_unref  r_ref_unref
 /**
  * @brief Return the queue owning the calling thread, or @c NULL if
