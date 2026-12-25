@@ -607,6 +607,59 @@ RTEST (rhttpserver, https_get, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+#ifndef R_OS_WIN32
+static RHttpResponse *
+r_test_http_addr_handler (rpointer data,
+    RHttpRequest * req, RSocketAddress * addr, RHttpServer * server)
+{
+  (void) server;
+
+  r_assert_cmpptr (addr, !=, NULL);
+  (*(ruint *) data)++;
+  return r_http_response_new (req, R_HTTP_STATUS_OK, NULL, NULL, NULL);
+}
+
+/* Nothing says where the request of a client that has reset its connection came from, so
+ * it isn't one for a handler. */
+RTEST (rhttpserver, reset_after_request, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const rchar req[] = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+  REvLoop * loop;
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  RSocket * client;
+  rsize size;
+  ruint i, handled = 0;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  r_assert (r_http_server_set_handler (srv, "/", -1, r_test_http_addr_handler, &handled, NULL));
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_http_server_add_listen_addr (srv, addr));
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_http_server_get_local_address (srv)), !=, NULL);
+
+  r_assert_cmpptr ((client = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert (r_socket_set_blocking (client, TRUE));
+  r_assert_cmpint (r_socket_connect (client, addr), ==, R_SOCKET_OK);
+  r_assert_cmpint (r_socket_send (client, (const ruint8 *) req, sizeof (req) - 1, &size), ==, R_SOCKET_OK);
+  r_assert (r_socket_set_linger (client, TRUE, 0));
+  r_socket_unref (client);
+
+  for (i = 0; i < 10; i++)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (handled, ==, 0);
+
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_http_server_unref (srv);
+  r_ev_loop_unref (loop);
+  r_socket_address_unref (addr);
+}
+RTEST_END;
+#endif
+
 /* A plaintext HTTP request against a TLS listener: the bytes are not a valid
  * TLS record, so the server aborts the connection rather than answering. */
 typedef struct {

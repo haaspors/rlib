@@ -507,7 +507,10 @@ r_http_client_ctx_process (RHttpClientCtx * ctx)
   r_http_client_ctx_stop_timer (ctx);
   r_ev_tcp_recv_stop (ctx->evtcp);
 
-  if (!r_http_server_process_request_full (ctx->server, ctx->req, addr,
+  /* Without an address the client is gone, or there is no memory for it. */
+  if (addr == NULL) {
+    r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+  } else if (!r_http_server_process_request_full (ctx->server, ctx->req, addr,
       peer, r_http_client_ctx_response_ready, r_ref_ref (ctx), r_ref_unref)) {
     r_ref_unref (ctx);
     r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_INTERNAL_SERVER_ERROR);
