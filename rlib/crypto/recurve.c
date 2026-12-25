@@ -70,6 +70,13 @@ r_ecurve_point_copy (REcurveAffinePoint * dst, const REcurveAffinePoint * src)
   dst->is_infinity = src->is_infinity;
 }
 
+static rboolean
+r_ecurve_point_has_value (const REcurveAffinePoint * point)
+{
+  return point->is_infinity ||
+    (!r_mpint_isoom (&point->x) && !r_mpint_isoom (&point->y));
+}
+
 static const REcurveParamData *
 r_ecurve_param_data_find (REcurveID curve)
 {
@@ -100,6 +107,15 @@ r_ecurve_init (REcurve * curve, REcurveID named)
   r_mpint_set_binary (&curve->G.y, pd->gy_data, pd->gy_size);
   curve->G.is_infinity = FALSE;
   curve->coord_bytes = pd->coord_bytes;
+  r_mpint_init (&curve->mont_r_squared);
+  r_mpint_init (&curve->mont_a);
+  r_mpint_init (&curve->p_minus_2);
+
+  if (r_mpint_isoom (&curve->b) || r_mpint_isoom (&curve->n) ||
+      !r_ecurve_point_has_value (&curve->G)) {
+    r_ecurve_clear (curve);
+    return FALSE;
+  }
 
   /* Precompute Montgomery setup constants used by the constant-time
    * scalar-mul ladder. mont_mp = -p^-1 mod 2^digit_bits is the per-
@@ -116,7 +132,6 @@ r_ecurve_init (REcurve * curve, REcurveID named)
    * then a plain (non-Montgomery) square + reduce mod p gives
    * R^2 mod p. Note we can't use Montgomery multiplication for
    * this step - M(R, R) = R * R / R = R, not R^2. */
-  r_mpint_init (&curve->mont_r_squared);
   if (!r_mpint_montgomery_normalize (&curve->mont_r_squared, &curve->p) ||
       !r_mpint_mul (&curve->mont_r_squared, &curve->mont_r_squared,
         &curve->mont_r_squared) ||
@@ -126,7 +141,6 @@ r_ecurve_init (REcurve * curve, REcurveID named)
   }
   /* mont_a = a * R mod p. With R^2 mod p in hand, one Montgomery
    * multiplication M(a, R^2) = a * R^2 / R = a * R does the lift. */
-  r_mpint_init (&curve->mont_a);
   if (!r_mpint_mul (&curve->mont_a, &curve->a, &curve->mont_r_squared) ||
       !r_mpint_montgomery_reduce_ct (&curve->mont_a, &curve->p, curve->mont_mp)) {
     r_ecurve_clear (curve);
@@ -134,7 +148,6 @@ r_ecurve_init (REcurve * curve, REcurveID named)
   }
   /* p_minus_2: Fermat inverter computes a^(p-2) mod p. p is an odd
    * prime so p-2 fits without any borrow. */
-  r_mpint_init (&curve->p_minus_2);
   if (!r_mpint_sub_i32 (&curve->p_minus_2, &curve->p, 2)) {
     r_ecurve_clear (curve);
     return FALSE;
@@ -425,6 +438,8 @@ r_ecurve_point_neg (REcurveAffinePoint * out, const REcurveAffinePoint * a,
     r_ecurve_point_set_infinity (out);
     return TRUE;
   }
+  if (!r_ecurve_point_has_value (a))
+    return FALSE;
   r_mpint_set (&out->x, &a->x);
   /* y' = p - y, with the standing convention that y is already in
    * [0, p), so the subtraction is unsigned. y == 0 stays 0 (point is
@@ -435,7 +450,7 @@ r_ecurve_point_neg (REcurveAffinePoint * out, const REcurveAffinePoint * a,
     return FALSE;
   }
   out->is_infinity = FALSE;
-  return TRUE;
+  return r_ecurve_point_has_value (out);
 }
 
 rboolean
@@ -445,6 +460,8 @@ r_ecurve_point_dbl (REcurveAffinePoint * out, const REcurveAffinePoint * a,
   rmpint slope, t, num, den, x_new;
   rboolean ok;
 
+  if (!r_ecurve_point_has_value (a))
+    return FALSE;
   if (a->is_infinity || r_mpint_iszero (&a->y)) {
     r_ecurve_point_set_infinity (out);
     return TRUE;
@@ -495,6 +512,7 @@ r_ecurve_point_dbl (REcurveAffinePoint * out, const REcurveAffinePoint * a,
   r_mpint_set (&out->x, &x_new);
   r_mpint_set (&out->y, &t);
   out->is_infinity = FALSE;
+  ok = r_ecurve_point_has_value (out);
 
 out:
   r_mpint_clear (&slope);
@@ -514,11 +532,11 @@ r_ecurve_point_add (REcurveAffinePoint * out, const REcurveAffinePoint * a,
 
   if (a->is_infinity) {
     r_ecurve_point_copy (out, b);
-    return TRUE;
+    return r_ecurve_point_has_value (out);
   }
   if (b->is_infinity) {
     r_ecurve_point_copy (out, a);
-    return TRUE;
+    return r_ecurve_point_has_value (out);
   }
   if (r_mpint_cmp (&a->x, &b->x) == 0) {
     /* Equal x: either P == Q (double) or P == -Q (infinity). */
@@ -591,6 +609,7 @@ r_ecurve_point_add (REcurveAffinePoint * out, const REcurveAffinePoint * a,
   r_mpint_set (&out->x, &x_new);
   r_mpint_set (&out->y, &t);
   out->is_infinity = FALSE;
+  ok = r_ecurve_point_has_value (out);
 
 out:
   r_mpint_clear (&slope);
@@ -693,6 +712,9 @@ r_ecurve_point_scalar_mul (REcurveAffinePoint * out, const rmpint * scalar,
     r_ecurve_point_set_infinity (out);
     return TRUE;
   }
+  /* The conversions below would take either for zero. */
+  if (R_UNLIKELY (r_mpint_isoom (scalar) || !r_ecurve_point_has_value (point)))
+    return FALSE;
 
   /* Build the FE context from the curve's precomputed rmpint
    * constants. This is a few digit copies per constant - much cheaper

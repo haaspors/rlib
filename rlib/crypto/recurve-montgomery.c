@@ -91,7 +91,7 @@ rboolean
 r_ecurve_montgomery_init (REcurveMontgomery * curve, REcurveID named)
 {
   const RMontgomeryParams * params;
-  rmpint A24_mp, pm2;
+  rmpint pm2;
   RMpintFE A24_fe;
 
   if (R_UNLIKELY (curve == NULL))
@@ -109,6 +109,8 @@ r_ecurve_montgomery_init (REcurveMontgomery * curve, REcurveID named)
   r_mpint_set_u32 (&curve->u_G, params->u_G);
   r_mpint_init_binary (&curve->order, params->order_be, params->order_size);
 
+  if (r_mpint_isoom (&curve->u_G) || r_mpint_isoom (&curve->order))
+    goto fail;
   if (!r_mpint_fe_mont_ctx_init (&curve->ctx, &curve->p))
     goto fail;
   if (!r_mpint_fe_compute_r_squared (&curve->r_squared, &curve->p,
@@ -116,12 +118,10 @@ r_ecurve_montgomery_init (REcurveMontgomery * curve, REcurveID named)
     goto fail;
 
   /* A24_mont = (A - 2) / 4 in Montgomery form. The constant is small
-   * enough (< 2^17 for both curves) that the lift fits in a u32. */
-  r_mpint_init (&A24_mp);
-  r_mpint_set_u32 (&A24_mp, params->A24);
-  r_mpint_fe_from_mpint (&A24_fe, &A24_mp, curve->ctx.n_digits);
+   * enough (< 2^17 for both curves) to fit in one digit. */
+  r_mpint_fe_zero (&A24_fe);
+  A24_fe.d[0] = params->A24;
   r_mpint_fe_mont_in (&curve->A24_mont, &A24_fe, &curve->r_squared, &curve->ctx);
-  r_mpint_clear (&A24_mp);
 
   r_mpint_init (&pm2);
   if (!r_mpint_sub_i32 (&pm2, &curve->p, 2)) {

@@ -1,4 +1,5 @@
 #include <rlib/rcrypto.h>
+#include "oomhook.h"
 
 /* RFC 7748 §5.2 X25519 single-step input scalars and u-coordinates. */
 static const ruint8 x25519_v1_scalar[32] = {
@@ -386,5 +387,46 @@ RTEST (recurve_montgomery, x448_rejects_low_order_u, RTEST_FAST)
   r_assert (!r_ecurve_montgomery_ladder (out, x448_alice_priv,
         zero_u, &curve));
   r_ecurve_montgomery_clear (&curve);
+}
+RTEST_END;
+
+static const struct {
+  REcurveID curve;
+  const ruint8 * scalar;
+  const ruint8 * in_u;
+  const ruint8 * out_u;
+  rsize size;
+} r_test_montgomery_steps[] = {
+  { R_ECURVE_ID_X25519, x25519_v1_scalar, x25519_v1_in_u, x25519_v1_out_u, 32 },
+  { R_ECURVE_ID_X448, x448_v1_scalar, x448_v1_in_u, x448_v1_out_u, 56 },
+};
+
+RTEST_LOOP (recurve_montgomery, out_of_memory, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_montgomery_steps) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  REcurveMontgomery curve;
+  ruint8 out[56];
+  ruint n = 0, failed;
+  rboolean ret;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
+  do {
+    r_test_oom_arm (n++);
+    if ((ret = r_ecurve_montgomery_init (&curve, r_test_montgomery_steps[idx].curve))) {
+      ret = r_ecurve_montgomery_ladder (out, r_test_montgomery_steps[idx].scalar,
+          r_test_montgomery_steps[idx].in_u, &curve);
+      r_ecurve_montgomery_clear (&curve);
+    }
+    failed = r_test_oom_disarm ();
+
+    if (failed == 0)
+      r_assert (ret);
+    if (ret)
+      r_assert_cmpmem (out, ==, r_test_montgomery_steps[idx].out_u,
+          r_test_montgomery_steps[idx].size);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
 }
 RTEST_END;

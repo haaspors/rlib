@@ -106,8 +106,9 @@ typedef struct {
  *
  * @param curve  Output curve to initialise. Must be non-NULL.
  * @param named  One of @c R_ECURVE_ID_X25519 or @c R_ECURVE_ID_X448.
- * @return @c TRUE on success; @c FALSE if @p curve is NULL or @p named
- *         is not one of the two supported Montgomery curves.
+ * @return @c TRUE on success; @c FALSE if @p curve is NULL, @p named
+ *         is not one of the two supported Montgomery curves or there is
+ *         no memory for it. There is nothing to clear then.
  */
 R_API rboolean r_ecurve_montgomery_init (REcurveMontgomery * curve,
     REcurveID named);

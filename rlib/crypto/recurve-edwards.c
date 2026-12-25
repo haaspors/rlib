@@ -185,13 +185,14 @@ r_edwards_mpint_init_from_le (rmpint * mp, const ruint8 * le, rsize n)
 }
 
 static void
-r_edwards_fe_from_le_bytes (RMpintFE * fe, const ruint8 * le, rsize n,
-    const REcurveEdwards * curve)
+r_edwards_fe_from_le_bytes (RMpintFE * fe, const ruint8 * le, rsize n)
 {
-  rmpint mp;
-  r_edwards_mpint_init_from_le (&mp, le, n);
-  r_mpint_fe_from_mpint (fe, &mp, curve->ctx.n_digits);
-  r_mpint_clear (&mp);
+  rsize i;
+
+  r_mpint_fe_zero (fe);
+  for (i = 0; i < n; i++)
+    fe->d[i / sizeof (rmpint_digit)] |=
+      (rmpint_digit)le[i] << (i % sizeof (rmpint_digit) * 8);
 }
 
 /* ---- Lifecycle ------------------------------------------------------- */
@@ -227,6 +228,8 @@ r_ecurve_edwards_init (REcurveEdwards * curve, REcurveID named)
   r_edwards_mpint_init_from_le (&curve->p, params->p_le, params->coord_bytes);
   r_edwards_mpint_init_from_le (&curve->order, params->L_le, params->coord_bytes);
 
+  if (r_mpint_isoom (&curve->order))
+    goto fail;
   if (!r_mpint_fe_mont_ctx_init (&curve->ctx, &curve->p))
     goto fail;
   if (!r_mpint_fe_compute_r_squared (&curve->r_squared, &curve->p,
@@ -236,7 +239,7 @@ r_ecurve_edwards_init (REcurveEdwards * curve, REcurveID named)
   /* d_mont, two_d_mont */
   {
     RMpintFE d_fe;
-    r_edwards_fe_from_le_bytes (&d_fe, params->d_le, params->coord_bytes, curve);
+    r_edwards_fe_from_le_bytes (&d_fe, params->d_le, params->coord_bytes);
     r_mpint_fe_mont_in (&curve->d_mont, &d_fe, &curve->r_squared, &curve->ctx);
     r_mpint_fe_add (&curve->two_d_mont, &curve->d_mont, &curve->d_mont,
         &curve->ctx);
@@ -247,7 +250,7 @@ r_ecurve_edwards_init (REcurveEdwards * curve, REcurveID named)
   if (params->sqrt_m1_le != NULL) {
     RMpintFE s_fe;
     r_edwards_fe_from_le_bytes (&s_fe, params->sqrt_m1_le,
-        params->coord_bytes, curve);
+        params->coord_bytes);
     r_mpint_fe_mont_in (&curve->sqrt_m1_mont, &s_fe, &curve->r_squared,
         &curve->ctx);
     r_memclear_secure (&s_fe, sizeof (s_fe));
@@ -257,7 +260,7 @@ r_ecurve_edwards_init (REcurveEdwards * curve, REcurveID named)
 
   /* sqrt_exponent (stored in normal form - it's read bit-by-bit). */
   r_edwards_fe_from_le_bytes (&curve->sqrt_exponent, params->sqrt_exp_le,
-      params->coord_bytes, curve);
+      params->coord_bytes);
   curve->sqrt_exponent_bits = params->sqrt_exp_bits;
 
   /* p_minus_2 for Fermat inversion */
@@ -271,8 +274,8 @@ r_ecurve_edwards_init (REcurveEdwards * curve, REcurveID named)
   r_mpint_clear (&pm2);
 
   /* B: (Bx, By, 1, Bx*By) in Montgomery form. */
-  r_edwards_fe_from_le_bytes (&Bx_fe, params->Bx_le, params->coord_bytes, curve);
-  r_edwards_fe_from_le_bytes (&By_fe, params->By_le, params->coord_bytes, curve);
+  r_edwards_fe_from_le_bytes (&Bx_fe, params->Bx_le, params->coord_bytes);
+  r_edwards_fe_from_le_bytes (&By_fe, params->By_le, params->coord_bytes);
   r_mpint_fe_mont_in (&curve->B.X, &Bx_fe, &curve->r_squared, &curve->ctx);
   r_mpint_fe_mont_in (&curve->B.Y, &By_fe, &curve->r_squared, &curve->ctx);
   {
@@ -786,13 +789,9 @@ r_edwards_recover_x (RMpintFE * x_out, const RMpintFE * y_mont,
    * inspect; lift, check, negate if needed. */
   {
     RMpintFE x_normal;
-    rmpint x_mp;
     rboolean x_is_odd;
     r_mpint_fe_mont_out (&x_normal, &x, ctx);
-    r_mpint_init (&x_mp);
-    r_mpint_fe_to_mpint (&x_mp, &x_normal, n);
-    x_is_odd = (r_mpint_get_digit (&x_mp, 0) & 1u) != 0;
-    r_mpint_clear (&x_mp);
+    x_is_odd = (x_normal.d[0] & 1u) != 0;
     r_memclear_secure (&x_normal, sizeof (x_normal));
 
     /* If x is zero, the sign bit must be 0 per RFC. */
@@ -844,7 +843,7 @@ r_ecurve_edwards_point_decode (REcurveEdwardsPoint * out,
 
   r_edwards_mpint_init_from_le (&y_mp, y_bytes, curve->coord_bytes);
   /* Reject non-canonical y >= p. */
-  if (r_mpint_ucmp (&y_mp, &curve->p) >= 0) {
+  if (r_mpint_isoom (&y_mp) || r_mpint_ucmp (&y_mp, &curve->p) >= 0) {
     r_mpint_clear (&y_mp);
     return FALSE;
   }

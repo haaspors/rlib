@@ -130,8 +130,9 @@ typedef struct {
  *               Curve25519) or @c R_ECURVE_ID_X448 (selects
  *               edwards448).
  *
- * @return @c TRUE on success; @c FALSE for NULL inputs or
- *         unsupported curves.
+ * @return @c TRUE on success; @c FALSE for NULL inputs, unsupported
+ *         curves or if there is no memory for it. There is nothing to
+ *         clear then.
  */
 R_API rboolean r_ecurve_edwards_init (REcurveEdwards * curve,
     REcurveID named);
