@@ -157,3 +157,45 @@ RTEST (rslist, merge, RTEST_FAST)
 }
 RTEST_END;
 
+static rboolean
+r_test_slist_remove_masked (rpointer item, rpointer user)
+{
+  ruint * mask = user;
+  rboolean ret = (*mask & 1) != 0;
+
+  (void) item;
+  *mask >>= 1;
+  return ret;
+}
+
+RTEST (rslist, foreach_remove, RTEST_FAST)
+{
+  static const rpointer items[] = { PTR_CAFEBABE, PTR_DEADBEEF, PTR_BAADFOOD };
+  ruint mask;
+  rsize i;
+
+  /* A bit for each entry that goes. */
+  for (mask = 0; mask < 1U << R_N_ELEMENTS (items); mask++) {
+    RSList * head = NULL, * it;
+    ruint user = mask;
+    rsize removed = 0;
+
+    for (i = 0; i < R_N_ELEMENTS (items); i++)
+      r_assert_cmpptr ((head = r_slist_append (head, items[i])), !=, NULL);
+    for (i = 0; i < R_N_ELEMENTS (items); i++)
+      removed += (mask >> i) & 1;
+
+    r_assert_cmpuint (r_slist_foreach_remove (&head, r_test_slist_remove_masked, &user), ==, removed);
+    r_assert_cmpuint (user, ==, 0);
+    for (i = 0, it = head; i < R_N_ELEMENTS (items); i++) {
+      if (((mask >> i) & 1) == 0) {
+        r_assert_cmpptr (it, !=, NULL);
+        r_assert_cmpptr (it->data, ==, items[i]);
+        it = it->next;
+      }
+    }
+    r_assert_cmpptr (it, ==, NULL);
+    r_slist_destroy (head);
+  }
+}
+RTEST_END;
