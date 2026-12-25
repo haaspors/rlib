@@ -11741,6 +11741,33 @@ RTEST_LOOP_F (rtlsclient, tls13_ticket_without_lifetime, RTEST_FAST, 0, R_N_ELEM
 }
 RTEST_END;
 
+/* The header of a record always has the version of 1.2, that of an alert too (RFC 8446 5.1,
+ * RFC 9147 4). */
+RTEST_LOOP_F (rtlsclient, tls_alert_record_version, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean server = r_test_tls_ends[left];
+  RBuffer * buf;
+  ruint8 hdr[3];
+
+  if (server) {
+    buf = r_test_tls_client_hello (fixture, version);
+    r_test_tls_hello_rename_ext (buf, R_TLS_EXT_TYPE_SUPPORTED_GROUPS, R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS);
+    r_test_tls_server_refuses (fixture, buf, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+  } else {
+    buf = r_test_tls_first_server_record (fixture, version);
+    r_test_tls_server_hello_set_suite (buf, version, R_TLS_CS_RSA_WITH_NULL_SHA256);
+    r_test_tls_client_refuses (fixture, buf, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+  }
+  r_assert_cmpptr ((buf = r_queue_pop (server ? &fixture->srv_out : &fixture->cli_out)), !=, NULL);
+  r_assert_cmpuint (r_buffer_extract (buf, 0, hdr, sizeof (hdr)), ==, sizeof (hdr));
+  r_buffer_unref (buf);
+  r_assert_cmpuint (hdr[0], ==, R_TLS_CONTENT_TYPE_ALERT);
+  r_assert_cmphex (r_load_be16 (hdr + 1), ==, r_tls_version_is_dtls (version) ? 0xfefd : 0x0303);
+}
+RTEST_END;
+
 /* The length of a connection ID is more than there is. */
 RTEST_LOOP_F (rtlsclient, dtls13_malformed_connection_id, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
 {

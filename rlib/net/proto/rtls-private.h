@@ -161,6 +161,24 @@ R_API_HIDDEN rboolean r_tls_alert_is_error (rboolean tls13, RTLSAlertLevel level
  * its making, as for lack of memory, is an internal_error. */
 R_API_HIDDEN RTLSAlertType r_tls_alert_for_error (RTLSError err);
 
+/* The version that is in the header of a record, which for 1.3 is that of 1.2 (RFC 8446 5.1,
+ * RFC 9147 4). */
+static inline RTLSVersion
+r_tls_record_version (RTLSVersion version)
+{
+  if (version == R_TLS_VERSION_TLS_1_3)
+    return R_TLS_VERSION_TLS_1_2;
+  return version == R_TLS_VERSION_DTLS_1_3 ? R_TLS_VERSION_DTLS_1_2 : version;
+}
+
+/* The ChangeCipherSpec that is sent for the sake of middleboxes, and has no meaning in 1.3. */
+static inline rboolean
+r_tls13_is_compat_change_cipher (const RTLSParser * parser)
+{
+  return parser->content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC &&
+      parser->fragment.size == 1 && parser->fragment.data[0] == 1;
+}
+
 /* A block of extensions is good if the last one ends where it does, and has none of the
  * types up to 63 twice: CORRUPT_RECORD or ILLEGAL_PARAMETER if it isn't. */
 R_API_HIDDEN RTLSError r_tls_ext_block_check (const ruint8 * ext, rsize size);
