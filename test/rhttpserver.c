@@ -665,6 +665,78 @@ RTEST (rhttpserver, add_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* The server is there with all it needs, or not at all. To stop it takes no memory. */
+RTEST (rhttpserver, new_out_of_memory, RTEST_FAST)
+{
+  REvLoop * loop;
+  RHttpServer * srv;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  do {
+    r_test_oom_arm (n++);
+    srv = r_http_server_new (loop);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (srv != NULL, ==, failed == 0);
+    r_assert_cmpuint (r_ref_refcount (loop), ==, failed == 0 ? 2 : 1);
+  } while (failed > 0);
+  r_assert_cmpuint (n, >, 5);
+
+  r_http_server_unref (srv);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+static void
+r_test_http_server_stopped (rpointer data, RHttpServer * server)
+{
+  (void) server;
+  ((ruint *) data)[0]++;
+}
+
+static void
+r_test_http_server_stop_notify (rpointer data)
+{
+  ((ruint *) data)[1]++;
+}
+
+RTEST (rhttpserver, stop_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RHttpServer * srv;
+  RSocketAddress * addr, * local;
+  ruint i, stopped[2] = { 0, 0 };
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+
+  for (i = 1; i <= 3; i++) {
+    r_assert (r_http_server_add_listen_addr (srv, addr));
+    r_assert_cmpptr ((local = r_http_server_get_local_address (srv)), !=, NULL);
+    r_socket_address_unref (local);
+
+    r_test_oom_arm (0);
+    r_assert_cmpuint (r_http_server_stop (srv, r_test_http_server_stopped, stopped,
+          r_test_http_server_stop_notify), ==, 0);
+    r_test_oom_disarm ();
+    r_assert_cmpptr (r_http_server_get_local_address (srv), ==, NULL);
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+    r_assert_cmpuint (stopped[0], ==, i);
+    r_assert_cmpuint (stopped[1], ==, i);
+  }
+
+  r_socket_address_unref (addr);
+  r_http_server_unref (srv);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
 /* What a client sends, in two parts, and how many responses that is to get. */
 static const struct {
   const rchar * first, * rest;
