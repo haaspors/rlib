@@ -1966,6 +1966,16 @@ r_dtls_rtx_retry (RDtlsRtx * rtx)
   return TRUE;
 }
 
+rboolean
+r_dtls_rtx_revive (RDtlsRtx * rtx)
+{
+  if (rtx->tries <= R_DTLS_RTX_TRIES || r_ptr_array_size (&rtx->flight) == 0)
+    return FALSE;
+  rtx->tries = 0;
+  r_dtls_rtx_lose (rtx);
+  return TRUE;
+}
+
 RTLSError
 r_tls_parser_decrypt (RTLSParser * parser,
     const RCryptoCipher * cipher, RHmac * mac, rboolean etm, const ruint8 * salt)

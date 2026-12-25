@@ -8009,6 +8009,77 @@ r_test_dtls13_forge (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean serve
   r_assert (r_queue_is_empty (server ? &fixture->srv_app : &fixture->cli_app));
 }
 
+/* Nothing gets through until @server or the client has given up on what it has sent. */
+static void
+r_test_dtls13_outage (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server)
+{
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  rsize i;
+
+  for (i = 0; i < 20; i++) {
+    r_queue_clear (out, r_buffer_unref);
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+  }
+  r_assert (r_queue_is_empty (out));
+  r_assert (!fixture->cli_error && !fixture->srv_error);
+}
+
+typedef enum {
+  R_TEST_OUTAGE_ENDS_HEARD,     /* the peer sends something */
+  R_TEST_OUTAGE_ENDS_ASKED,     /* the owner wants new keys */
+  R_TEST_OUTAGE_ENDS_DUE,       /* the keys have been used enough */
+} RTestOutageEnds;
+
+static const RTestOutageEnds r_test_outage_ends[] = {
+  R_TEST_OUTAGE_ENDS_HEARD, R_TEST_OUTAGE_ENDS_ASKED, R_TEST_OUTAGE_ENDS_DUE
+};
+
+/* An outage outlasts all tries of a KeyUpdate. It is sent again after that, or there would
+ * be no new keys anymore. */
+RTEST_LOOP_F (rtlsclient, dtls13_key_update_after_outage, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_outage_ends))
+{
+  static const ruint8 data[] = { 'x' };
+  rsize left = __i;
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  RTestOutageEnds ends = r_test_outage_ends[left];
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  ruint epoch;
+  rsize i;
+
+  r_test_tls_set_key_limits (fixture, server, 100, R_TLS13_KEY_FAILURES_MAX);
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_3);
+  epoch = r_test_dtls13_epoch_out (fixture, !server);
+  r_assert (server ? r_tls_server_key_update (fixture->server, FALSE) :
+      r_tls_client_key_update (fixture->client, FALSE));
+  r_test_dtls13_outage (fixture, server);
+  r_test_dtls13_forge (fixture, server, 1);     /* anyone can send that */
+  r_assert (r_queue_is_empty (out));
+
+  switch (ends) {
+    case R_TEST_OUTAGE_ENDS_HEARD:
+      r_test_dtls13_epoch_out (fixture, server);
+      break;
+    case R_TEST_OUTAGE_ENDS_ASKED:
+      r_assert (!(server ? r_tls_server_key_update (fixture->server, FALSE) :
+            r_tls_client_key_update (fixture->client, FALSE)));
+      break;
+    case R_TEST_OUTAGE_ENDS_DUE:
+      for (i = 0; i < 50 && r_queue_size (out) <= i; i++)
+        r_assert (r_test_tls_send_end (fixture, server, data, sizeof (data)));
+      r_assert_cmpuint (i, <, 50);
+      break;
+  }
+  /* That it is lost once more makes no difference. */
+  r_assert (!r_queue_is_empty (out));
+  r_queue_clear (out, r_buffer_unref);
+  r_test_tls_wait (fixture, 70 * R_SECOND);
+  r_assert (!r_queue_is_empty (out));
+  r_test_tls_loopback_pump (fixture);
+  r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, !server), ==, (epoch + 1) & 3);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
 /* Halfway to the limit for records that fail to authenticate, the peer is asked for new
  * keys, and those start from none (RFC 9147 4.5.3). */
 RTEST_LOOP_F (rtlsclient, dtls13_key_limit_failures, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
@@ -12647,6 +12718,34 @@ RTEST_F (rtlsclient, dtls13_post_handshake_auth_unacknowledged, RTEST_FAST)
   peer.msgseq = msgseq;
   r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, body, sizeof (body));
   r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 2);
+  r_assert (!fixture->cli_error);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* Once the answers have been given up on, anything from the server has them sent again, or
+ * nothing that it asks for would ever be acknowledged. */
+RTEST_F (rtlsclient, dtls13_post_handshake_auth_after_outage, RTEST_FAST)
+{
+  static const ruint8 ku[] = { R_TLS_KEY_UPDATE_NOT_REQUESTED };
+  RTestTls13Peer peer;
+  ruint8 body[] = { 1, 0, 0x00, 0x08, 0x00, 0x0d, 0x00, 0x04, 0x00, 0x02, 0x04, 0x03 };
+  rsize count;
+
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_open (fixture, &peer, R_TLS_VERSION_DTLS_1_3, FALSE);
+  r_test_tls13_peer_send_ack (fixture, &peer, 2, 0, 8);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  do {
+    count = r_queue_size (&fixture->cli_out);
+    body[1]++;
+    r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, body, sizeof (body));
+  } while (r_queue_size (&fixture->cli_out) > count);
+  r_test_dtls13_outage (fixture, FALSE);
+
+  peer.msgseq--;        /* the one that wasn't answered isn't there */
+  r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, ku, sizeof (ku));
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, count);
   r_assert (!fixture->cli_error);
   r_test_tls13_peer_clear (&peer);
 }
