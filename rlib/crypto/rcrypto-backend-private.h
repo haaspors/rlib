@@ -326,8 +326,8 @@ R_API_HIDDEN const REccOps * r_ecc_builtin_ops (void);
  * padding as INVALID_PADDING and a short out as BUFFER_TOO_SMALL, leaving
  * no plaintext in out; recover writes t to the start of its size-byte
  * buffer and reports a bad encoding as VERIFY_FAILED. Any op may also
- * fail with the primitive's error. PSS uses MGF1 with mdtype and a salt
- * of hlen bytes.
+ * fail with the primitive's error. For PSS the front-end has checked that
+ * the digest and salt fit in the encoded message.
  * For OAEP the front-end has checked that m, or any message at all, fits
  * with the digest, and m or the label may alias the output. decrypt
  * reports every bad encoding as INVALID_PADDING, with nothing to tell
@@ -382,9 +382,9 @@ typedef struct {
   RCryptoResult (*pkcs1_recover) (rconstpointer state, const ruint8 * sig,
       rsize size, ruint8 * t, rsize * tsize);
   RCryptoResult (*pss_sign) (rconstpointer state, RPrng * prng,
-      RMsgDigestType mdtype, const ruint8 * hash, rsize hlen,
+      const RRsaPssParams * pss, const ruint8 * hash, rsize hlen,
       ruint8 * sig, rsize size);
-  RCryptoResult (*pss_verify) (rconstpointer state, RMsgDigestType mdtype,
+  RCryptoResult (*pss_verify) (rconstpointer state, const RRsaPssParams * pss,
       const ruint8 * hash, rsize hlen, const ruint8 * sig, rsize size);
   RCryptoResult (*oaep_encrypt) (rconstpointer state, RPrng * prng,
       const RRsaOaepParams * oaep, const ruint8 * m, rsize msize,

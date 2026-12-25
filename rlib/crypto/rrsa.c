@@ -1350,13 +1350,42 @@ r_rsa_pkcs1v1_5_verify_hash (const RCryptoKey * key,
   return ret;
 }
 
+/* The length of the EMSA-PSS encoded message, RFC 8017 section 9.1.1, or 0 if
+ * it can't hold the digest and the salt. */
+static rsize
+r_rsa_pss_encoded_size (const RRsaPubKey * pub, rsize hlen, rsize saltlen)
+{
+  rsize emlen = (r_mpint_bits_used (&pub->n) + 6) / 8;
+
+  return emlen >= hlen + 2 && saltlen <= emlen - hlen - 2 ? emlen : 0;
+}
+
 RCryptoResult
 r_rsa_pss_sign_hash (const RCryptoKey * key, RPrng * prng,
     RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
     rpointer sig, rsize * sigsize)
 {
-  rsize k, modbits, embits, emlen, hlen;
+  return r_rsa_pss_sign_hash_full (key, prng, mdtype, mdtype,
+      r_msg_digest_type_size (mdtype), hash, hashsize, sig, sigsize);
+}
+
+RCryptoResult
+r_rsa_pss_verify_hash (const RCryptoKey * key,
+    RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
+    rconstpointer sig, rsize sigsize)
+{
+  return r_rsa_pss_verify_hash_full (key, mdtype, mdtype,
+      r_msg_digest_type_size (mdtype), hash, hashsize, sig, sigsize);
+}
+
+RCryptoResult
+r_rsa_pss_sign_hash_full (const RCryptoKey * key, RPrng * prng,
+    RMsgDigestType mdtype, RMsgDigestType mgf1, rsize saltlen,
+    rconstpointer hash, rsize hashsize, rpointer sig, rsize * sigsize)
+{
+  RRsaPssParams pss = { mdtype, mgf1, saltlen };
   RCryptoResult ret;
+  rsize k, hlen;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
@@ -1365,54 +1394,49 @@ r_rsa_pss_sign_hash (const RCryptoKey * key, RPrng * prng,
     return R_CRYPTO_INVAL;
 
   hlen = r_msg_digest_type_size (mdtype);
-  if (R_UNLIKELY (hlen == 0 || hashsize != hlen))
+  if (R_UNLIKELY (hlen == 0 || hashsize != hlen || r_msg_digest_type_size (mgf1) == 0))
     return R_CRYPTO_INVAL;
 
-  modbits = r_mpint_bits_used (&((const RRsaPubKey *)key)->n);
-  k = (modbits + 7) / 8;
-  embits = modbits - 1;
-  emlen = (embits + 7) / 8;
+  k = r_rsa_modulus_size ((const RRsaPubKey *)key);
   if (R_UNLIKELY (*sigsize < k))
     return R_CRYPTO_BUFFER_TOO_SMALL;
-  if (R_UNLIKELY (emlen > k || emlen < hlen + hlen + 2))
+  if (R_UNLIKELY (r_rsa_pss_encoded_size ((const RRsaPubKey *)key, hlen, saltlen) == 0))
     return R_CRYPTO_BUFFER_TOO_SMALL;
 
   if (key->backend == NULL)
     return R_CRYPTO_NOT_AVAILABLE;
   if ((ret = r_rsa_sign_result (R_RSA_KEY_OPS (key)->pss_sign (key->state,
-            prng, mdtype, hash, hlen, sig, k))) == R_CRYPTO_OK)
+            prng, &pss, hash, hlen, sig, k))) == R_CRYPTO_OK)
     *sigsize = k;
   return ret;
 }
 
 RCryptoResult
-r_rsa_pss_verify_hash (const RCryptoKey * key,
-    RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
-    rconstpointer sig, rsize sigsize)
+r_rsa_pss_verify_hash_full (const RCryptoKey * key,
+    RMsgDigestType mdtype, RMsgDigestType mgf1, rsize saltlen,
+    rconstpointer hash, rsize hashsize, rconstpointer sig, rsize sigsize)
 {
-  rsize k, modbits, embits, emlen, hlen;
+  RRsaPssParams pss = { mdtype, mgf1, saltlen };
   RCryptoResult ret;
+  rsize k, hlen;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (hash == NULL || sig == NULL)) return R_CRYPTO_INVAL;
 
   hlen = r_msg_digest_type_size (mdtype);
-  if (R_UNLIKELY (hlen == 0 || hashsize != hlen))
+  if (R_UNLIKELY (hlen == 0 || hashsize != hlen || r_msg_digest_type_size (mgf1) == 0))
     return R_CRYPTO_INVAL;
 
   if (key->backend == NULL)
     return R_CRYPTO_NOT_AVAILABLE;
 
-  modbits = r_mpint_bits_used (&((const RRsaPubKey *)key)->n);
-  k = (modbits + 7) / 8;
-  embits = modbits - 1;
-  emlen = (embits + 7) / 8;
-  if (R_UNLIKELY (sigsize != k || emlen > k))
+  k = r_rsa_modulus_size ((const RRsaPubKey *)key);
+  if (R_UNLIKELY (sigsize != k ||
+        r_rsa_pss_encoded_size ((const RRsaPubKey *)key, hlen, saltlen) == 0))
     return R_CRYPTO_VERIFY_FAILED;
 
   if ((ret = r_rsa_check_representative ((const RRsaPubKey *) key, sig, k)) == R_CRYPTO_OK)
-    ret = R_RSA_KEY_OPS (key)->pss_verify (key->state, mdtype, hash, hlen, sig, k);
+    ret = R_RSA_KEY_OPS (key)->pss_verify (key->state, &pss, hash, hlen, sig, k);
   return r_rsa_verify_result (ret);
 }
-

@@ -3,6 +3,7 @@
 
 #include "wycheproof_rsa_oaep.h"
 #include "wycheproof_rsa_pkcs1.h"
+#include "wycheproof_rsa_pss.h"
 
 RTEST (rrsa, pub_key_init, RTEST_FAST)
 {
@@ -2184,6 +2185,82 @@ RTEST_LOOP (rrsa, wycheproof_oaep_decrypt, RTEST_SLOW,
 }
 RTEST_END;
 
+RTEST_LOOP (rrsa, wycheproof_pss_verify, RTEST_FAST,
+    0, R_N_ELEMENTS (wp_rsa_pss_tests))
+{
+  const WycheproofRsaPssTest * t = &wp_rsa_pss_tests[__i];
+  const WycheproofRsaPssKey * k = &wp_rsa_pss_keys[t->key_idx];
+  RCryptoKey * key;
+  RMsgDigest * md;
+  ruint8 hash[64];
+  rsize hashsize;
+
+  r_assert_cmpptr ((key = r_rsa_pub_key_new_binary (k->n, k->n_len,
+          k->e, k->e_len)), !=, NULL);
+  r_assert_cmpptr ((md = r_msg_digest_new (k->mdtype)), !=, NULL);
+  r_assert (t->msg_len == 0 || r_msg_digest_update (md, t->msg, t->msg_len));
+  r_assert (r_msg_digest_get_data (md, hash, sizeof (hash), &hashsize));
+  r_msg_digest_free (md);
+
+  r_assert_cmpint (r_rsa_pss_verify_hash_full (key, k->mdtype, k->mgf1, k->saltlen,
+        hash, hashsize, t->sig, t->sig_len), ==,
+      t->valid ? R_CRYPTO_OK : R_CRYPTO_VERIFY_FAILED);
+
+  r_crypto_key_unref (key);
+}
+RTEST_END;
+
+RTEST (rrsa, pss_chosen_parameters, RTEST_FAST)
+{
+  static const struct { RMsgDigestType mdtype, mgf1; rsize saltlen; } cases[] = {
+    { R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_SHA256, 0 },
+    { R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_SHA1, 20 },
+    { R_MSG_DIGEST_TYPE_SHA1, R_MSG_DIGEST_TYPE_SHA512, 33 },
+    { R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_SHA256, 128 - 32 - 2 },
+  };
+  const RMsgDigestType md = R_MSG_DIGEST_TYPE_SHA256;
+  static const ruint8 hash[32] = { 0x5a, 0x01, 0x02, 0x03 };
+  RCryptoKey * key;
+  RPrng * prng;
+  ruint8 sig[128];
+  rsize i, size;
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    const rsize hlen = r_msg_digest_type_size (cases[i].mdtype);
+
+    size = sizeof (sig);
+    r_assert_cmpint (r_rsa_pss_sign_hash_full (key, prng, cases[i].mdtype, cases[i].mgf1,
+          cases[i].saltlen, hash, hlen, sig, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpuint (size, ==, sizeof (sig));
+    r_assert_cmpint (r_rsa_pss_verify_hash_full (key, cases[i].mdtype, cases[i].mgf1,
+          cases[i].saltlen, hash, hlen, sig, size), ==, R_CRYPTO_OK);
+    /* A salt of another length, or another mask, isn't what was signed. */
+    r_assert_cmpint (r_rsa_pss_verify_hash_full (key, cases[i].mdtype, cases[i].mgf1,
+          cases[i].saltlen + 1, hash, hlen, sig, size), ==, R_CRYPTO_VERIFY_FAILED);
+    r_assert_cmpint (r_rsa_pss_verify_hash_full (key, cases[i].mdtype, R_MSG_DIGEST_TYPE_SHA384,
+          cases[i].saltlen, hash, hlen, sig, size), ==, R_CRYPTO_VERIFY_FAILED);
+  }
+
+  size = sizeof (sig);
+  r_assert_cmpint (r_rsa_pss_sign_hash_full (key, prng, md, md, 128 - 32 - 1,
+        hash, sizeof (hash), sig, &size), ==, R_CRYPTO_BUFFER_TOO_SMALL);
+  r_assert_cmpint (r_rsa_pss_sign_hash_full (key, prng, md, md, RSIZE_MAX,
+        hash, sizeof (hash), sig, &size), ==, R_CRYPTO_BUFFER_TOO_SMALL);
+  r_assert_cmpint (r_rsa_pss_verify_hash_full (key, md, md, RSIZE_MAX,
+        hash, sizeof (hash), sig, sizeof (sig)), ==, R_CRYPTO_VERIFY_FAILED);
+  r_assert_cmpint (r_rsa_pss_sign_hash_full (key, prng, md, R_MSG_DIGEST_TYPE_NONE, 32,
+        hash, sizeof (hash), sig, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_rsa_pss_verify_hash_full (key, md, R_MSG_DIGEST_TYPE_NONE, 32,
+        hash, sizeof (hash), sig, sizeof (sig)), ==, R_CRYPTO_INVAL);
+
+  r_crypto_key_unref (key);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 #ifdef R_CRYPTO_BACKEND_OPENSSL
 RTEST (rrsa, sign_reports_backend_refusal, RTEST_FAST)
 {
@@ -2196,6 +2273,8 @@ RTEST (rrsa, sign_reports_backend_refusal, RTEST_FAST)
   r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
   r_assert_cmpint (r_rsa_pss_sign_hash (key, prng, R_MSG_DIGEST_TYPE_MD2,
         hash, sizeof (hash), sig, &size), ==, R_CRYPTO_NOT_AVAILABLE);
+  r_assert_cmpint (r_rsa_pss_sign_hash_full (key, prng, R_MSG_DIGEST_TYPE_MD5,
+        R_MSG_DIGEST_TYPE_MD2, 16, hash, sizeof (hash), sig, &size), ==, R_CRYPTO_NOT_AVAILABLE);
   r_crypto_key_unref (key);
   r_prng_unref (prng);
 }

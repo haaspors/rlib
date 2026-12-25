@@ -175,29 +175,29 @@ r_ossl_rsa_digest_name (RMsgDigestType mdtype)
   return md != NULL ? (rchar *) md->priv : NULL;
 }
 
-/* PSS takes mdtype for the hash and MGF1 with a salt of the hash length;
- * only OAEP takes oaep.
+/* Only PSS takes pss, and only OAEP takes oaep.
  * PKCS#1 v1.5 decryption reports bad padding instead of returning a
  * synthetic message. Call inside an ERR mark; NULL sets *ret. */
 static EVP_PKEY_CTX *
 r_ossl_rsa_ctx_new (const ROsslRsa * s, ROsslRsaOp op, int padding,
-    RMsgDigestType mdtype, const RRsaOaepParams * oaep, RCryptoResult * ret)
+    const RRsaPssParams * pss, const RRsaOaepParams * oaep, RCryptoResult * ret)
 {
   EVP_PKEY_CTX * ctx;
   OSSL_PARAM params[4], * p = params;
   unsigned int implicit = 0;
   rchar * md, * mgf1;
-  int r = 0;
+  int r = 0, saltlen;
 
   if (padding == RSA_PKCS1_PSS_PADDING) {
-    if ((md = r_ossl_rsa_digest_name (mdtype)) == NULL) {
+    if ((md = r_ossl_rsa_digest_name (pss->mdtype)) == NULL ||
+        (mgf1 = r_ossl_rsa_digest_name (pss->mgf1)) == NULL) {
       *ret = R_CRYPTO_NOT_AVAILABLE;
       return NULL;
     }
     *p++ = OSSL_PARAM_construct_utf8_string (OSSL_SIGNATURE_PARAM_DIGEST, md, 0);
-    *p++ = OSSL_PARAM_construct_utf8_string (OSSL_SIGNATURE_PARAM_MGF1_DIGEST, md, 0);
-    *p++ = OSSL_PARAM_construct_utf8_string (OSSL_SIGNATURE_PARAM_PSS_SALTLEN,
-        (rchar *) OSSL_PKEY_RSA_PSS_SALT_LEN_DIGEST, 0);
+    *p++ = OSSL_PARAM_construct_utf8_string (OSSL_SIGNATURE_PARAM_MGF1_DIGEST, mgf1, 0);
+    saltlen = (int) pss->saltlen;
+    *p++ = OSSL_PARAM_construct_int (OSSL_SIGNATURE_PARAM_PSS_SALTLEN, &saltlen);
   } else if (padding == RSA_PKCS1_OAEP_PADDING) {
     if ((md = r_ossl_rsa_digest_name (oaep->mdtype)) == NULL ||
         (mgf1 = r_ossl_rsa_digest_name (oaep->mgf1)) == NULL) {
@@ -250,7 +250,7 @@ r_ossl_rsa_encrypt (const ROsslRsa * s, int padding,
 
   ERR_set_mark ();
   if ((ctx = r_ossl_rsa_ctx_new (s, R_OSSL_RSA_ENCRYPT, padding,
-          R_MSG_DIGEST_TYPE_NONE, oaep, &ret)) != NULL) {
+          NULL, oaep, &ret)) != NULL) {
     len = size;
     if (EVP_PKEY_encrypt (ctx, out, &len, m, msize) == 1 && len == size)
       ret = R_CRYPTO_OK;
@@ -277,7 +277,7 @@ r_ossl_rsa_decrypt (const ROsslRsa * s, int padding,
 
   ERR_set_mark ();
   if ((ctx = r_ossl_rsa_ctx_new (s, R_OSSL_RSA_DECRYPT, padding,
-          R_MSG_DIGEST_TYPE_NONE, oaep, &ret)) != NULL) {
+          NULL, oaep, &ret)) != NULL) {
     len = size;
     if (EVP_PKEY_decrypt (ctx, buf, &len, in, size) == 1) {
       if (len > *outsize) {
@@ -328,7 +328,7 @@ r_ossl_rsa_oaep_decrypt (rconstpointer state, const RRsaOaepParams * oaep,
 }
 
 static RCryptoResult
-r_ossl_rsa_verify (const ROsslRsa * s, int padding, RMsgDigestType mdtype,
+r_ossl_rsa_verify (const ROsslRsa * s, int padding, const RRsaPssParams * pss,
     const ruint8 * t, rsize tsize, const ruint8 * sig, rsize size)
 {
   EVP_PKEY_CTX * ctx;
@@ -338,7 +338,7 @@ r_ossl_rsa_verify (const ROsslRsa * s, int padding, RMsgDigestType mdtype,
     return R_CRYPTO_VERIFY_FAILED;
 
   ERR_set_mark ();
-  if ((ctx = r_ossl_rsa_ctx_new (s, R_OSSL_RSA_VERIFY, padding, mdtype, NULL, &ret)) != NULL) {
+  if ((ctx = r_ossl_rsa_ctx_new (s, R_OSSL_RSA_VERIFY, padding, pss, NULL, &ret)) != NULL) {
     if (EVP_PKEY_verify (ctx, sig, size, t, tsize) == 1)
       ret = R_CRYPTO_OK;
     EVP_PKEY_CTX_free (ctx);
@@ -350,7 +350,7 @@ r_ossl_rsa_verify (const ROsslRsa * s, int padding, RMsgDigestType mdtype,
 /* OpenSSL signs with a private exponent that doesn't belong to the public one, so the
  * signature only gets out if it is right. */
 static RCryptoResult
-r_ossl_rsa_sign (const ROsslRsa * s, int padding, RMsgDigestType mdtype,
+r_ossl_rsa_sign (const ROsslRsa * s, int padding, const RRsaPssParams * pss,
     const ruint8 * t, rsize tsize, ruint8 * sig, rsize size)
 {
   EVP_PKEY_CTX * ctx;
@@ -363,10 +363,10 @@ r_ossl_rsa_sign (const ROsslRsa * s, int padding, RMsgDigestType mdtype,
   buf = r_alloca (size);
 
   ERR_set_mark ();
-  if ((ctx = r_ossl_rsa_ctx_new (s, R_OSSL_RSA_SIGN, padding, mdtype, NULL, &ret)) != NULL) {
+  if ((ctx = r_ossl_rsa_ctx_new (s, R_OSSL_RSA_SIGN, padding, pss, NULL, &ret)) != NULL) {
     len = size;
     if (EVP_PKEY_sign (ctx, buf, &len, t, tsize) == 1 && len == size &&
-        (ret = r_ossl_rsa_verify (s, padding, mdtype, t, tsize, buf, size)) == R_CRYPTO_OK)
+        (ret = r_ossl_rsa_verify (s, padding, pss, t, tsize, buf, size)) == R_CRYPTO_OK)
       r_memcpy (sig, buf, size);
     EVP_PKEY_CTX_free (ctx);
   }
@@ -382,7 +382,7 @@ r_ossl_rsa_pkcs1_sign (rconstpointer state, RPrng * prng,
     const ruint8 * t, rsize tsize, ruint8 * sig, rsize size)
 {
   (void) prng;
-  return r_ossl_rsa_sign (state, RSA_PKCS1_PADDING, R_MSG_DIGEST_TYPE_NONE,
+  return r_ossl_rsa_sign (state, RSA_PKCS1_PADDING, NULL,
       t, tsize, sig, size);
 }
 
@@ -399,7 +399,7 @@ r_ossl_rsa_pkcs1_recover (rconstpointer state, const ruint8 * sig,
 
   ERR_set_mark ();
   if ((ctx = r_ossl_rsa_ctx_new (state, R_OSSL_RSA_RECOVER, RSA_PKCS1_PADDING,
-          R_MSG_DIGEST_TYPE_NONE, NULL, &ret)) != NULL) {
+          NULL, NULL, &ret)) != NULL) {
     len = size;
     if (EVP_PKEY_verify_recover (ctx, t, &len, sig, size) == 1) {
       *tsize = len;
@@ -413,19 +413,19 @@ r_ossl_rsa_pkcs1_recover (rconstpointer state, const ruint8 * sig,
 
 static RCryptoResult
 r_ossl_rsa_pss_sign (rconstpointer state, RPrng * prng,
-    RMsgDigestType mdtype, const ruint8 * hash, rsize hlen,
+    const RRsaPssParams * pss, const ruint8 * hash, rsize hlen,
     ruint8 * sig, rsize size)
 {
   (void) prng;
-  return r_ossl_rsa_sign (state, RSA_PKCS1_PSS_PADDING, mdtype,
+  return r_ossl_rsa_sign (state, RSA_PKCS1_PSS_PADDING, pss,
       hash, hlen, sig, size);
 }
 
 static RCryptoResult
-r_ossl_rsa_pss_verify (rconstpointer state, RMsgDigestType mdtype,
+r_ossl_rsa_pss_verify (rconstpointer state, const RRsaPssParams * pss,
     const ruint8 * hash, rsize hlen, const ruint8 * sig, rsize size)
 {
-  return r_ossl_rsa_verify (state, RSA_PKCS1_PSS_PADDING, mdtype, hash, hlen, sig, size);
+  return r_ossl_rsa_verify (state, RSA_PKCS1_PSS_PADDING, pss, hash, hlen, sig, size);
 }
 
 static rboolean
