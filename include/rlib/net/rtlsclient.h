@@ -405,9 +405,11 @@ R_API RTLSError r_tls_client_start (RTLSClient * client, REvLoop * loop,
  * For TLS @p buffer is what comes next in the stream, and a record can start and
  * end anywhere in it.
  *
- * For DTLS @p buffer is a datagram. What can't be read or authenticated in it is
+ * For DTLS @p buffer is a datagram. A record that can't be read or authenticated is
  * dropped and doesn't affect the session, whereas TLS ends the session with a
- * fatal alert.
+ * fatal alert. The first messages of the handshake aren't protected, so nothing tells
+ * one that the server didn't send from its own, and one that makes no sense ends the
+ * session.
  *
  * @return @c FALSE if there was something in @p buffer that can't be a record.
  */

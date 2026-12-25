@@ -223,6 +223,9 @@ R_API RTLSError r_tls_server_set_cert (RTLSServer * server,
  * being no longer 1.3-capable, does not stamp the RFC 8446 4.1.3 downgrade
  * sentinel, so a 1.3-capable client falls back to 1.2 without treating it as an
  * attack. Must be set before the handshake starts.
+ *
+ * Give a server that gets datagrams a range of DTLS versions, so that it knows what it has
+ * even before the first record, see @ref r_tls_server_incoming_data.
  */
 R_API RTLSError r_tls_server_set_version_range (RTLSServer * server,
     RTLSVersion min, RTLSVersion max);
@@ -516,10 +519,13 @@ R_API RTLSError r_tls_server_start (RTLSServer * server, REvLoop * loop,
  * For TLS @p buffer is what comes next in the stream, and a record can start and
  * end anywhere in it.
  *
- * For DTLS @p buffer is a datagram. What can't be read or authenticated in it is
+ * For DTLS @p buffer is a datagram. A record that can't be read or authenticated is
  * dropped and doesn't affect the session, whereas TLS ends the session with a
  * fatal alert. So does a server that hasn't got a DTLS record yet, as it can't
- * tell which of the two it is.
+ * tell which of the two it is, unless @ref r_tls_server_set_version_range was given
+ * versions of DTLS. The first messages of the handshake aren't protected, so nothing
+ * tells one that the client didn't send from its own, and one that makes no sense ends
+ * the session.
  *
  * @return @c FALSE if there was something in @p buffer that can't be a record.
  */
