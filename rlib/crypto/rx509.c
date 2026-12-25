@@ -73,6 +73,7 @@ typedef struct {
   rint32 pathLen;
   rint32 requireExplicitPolicy;     /* policyConstraints, or -1 */
   rint32 inhibitPolicyMapping;      /* policyConstraints, or -1 */
+  rboolean unprocessed;             /* has something that no path may have, or that isn't acted on */
 
   RPtrArray * sans;                 /* RX509GeneralName *: subjectAltName */
   RPtrArray * authorityCertIssuer;  /* RX509GeneralName *: AKI [1] */
@@ -381,8 +382,6 @@ r_crypto_x509_policy_constraints (RCryptoX509Cert * cert,
 {
   RAsn1DecoderStatus st;
 
-  (void) critical;
-
   /* PolicyConstraints ::= SEQUENCE { requireExplicitPolicy [0] SkipCerts OPTIONAL,
    * inhibitPolicyMapping [1] SkipCerts OPTIONAL } */
   if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
@@ -395,7 +394,24 @@ r_crypto_x509_policy_constraints (RCryptoX509Cert * cert,
     return FALSE;
   r_asn1_bin_decoder_out (dec, tlv);
 
+  /* No path is checked for the policies this asks for. The other policy extensions make no
+   * difference when none asks. */
+  if (critical && cert->requireExplicitPolicy >= 0)
+    cert->unprocessed = TRUE;
   return TRUE;
+}
+
+static rboolean
+r_crypto_x509_inhibit_any_policy (RCryptoX509Cert * cert,
+    RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean critical)
+{
+  rint32 skip;
+
+  (void) cert;
+  (void) dec;
+  (void) critical;
+
+  return R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER) && r_crypto_x509_parse_skip_certs (tlv, &skip);
 }
 
 static rboolean
@@ -473,13 +489,38 @@ r_crypto_x509_ext_key_usage (RCryptoX509Cert * cert,
   return TRUE;
 }
 
+/* policyQualifiers ::= SEQUENCE OF SEQUENCE { policyQualifierId OID, qualifier ANY }. Whether these
+ * are all of the types that RFC 5280 has. */
+static rboolean
+r_crypto_x509_known_qualifiers (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
+{
+  RAsn1DecoderStatus st;
+  rboolean ret = TRUE;
+
+  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
+      r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+    return FALSE;
+  do {
+    if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
+        (st = r_asn1_bin_decoder_into (dec, tlv)) != R_ASN1_DECODER_OK) {
+      st = R_ASN1_DECODER_PARSE_ERROR;
+      break;
+    }
+    if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
+        (!r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_QT_OID_OCPS) &&
+         !r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_QT_OID_UNOTICE)))
+      ret = FALSE;
+  } while ((st = r_asn1_bin_decoder_out (dec, tlv)) == R_ASN1_DECODER_OK);
+  r_asn1_bin_decoder_out (dec, tlv);
+
+  return ret && st == R_ASN1_DECODER_EOC;
+}
+
 static rboolean
 r_crypto_x509_certificate_policies (RCryptoX509Cert * cert,
     RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean critical)
 {
   RSList * reversed, * cur;
-
-  (void) critical;
 
   if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
     return FALSE;
@@ -508,6 +549,10 @@ r_crypto_x509_certificate_policies (RCryptoX509Cert * cert,
         return FALSE;
       }
     }
+    /* Critical takes in the qualifiers (RFC 5280 section 4.2.1.4). */
+    if (critical && r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_EOC &&
+        !r_crypto_x509_known_qualifiers (dec, tlv))
+      cert->unprocessed = TRUE;
   } while (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK);
   r_asn1_bin_decoder_out (dec, tlv);
 
@@ -587,6 +632,12 @@ r_crypto_x509_name_constraints (RCryptoX509Cert * cert,
 }
 
 static rboolean
+r_crypto_x509_is_any_policy (const RAsn1BinTLV * tlv)
+{
+  return r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_CE_OID_CERTIFICATE_POLICIES"\x00");
+}
+
+static rboolean
 r_crypto_x509_policy_mappings (RCryptoX509Cert * cert,
     RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean critical)
 {
@@ -606,17 +657,25 @@ r_crypto_x509_policy_mappings (RCryptoX509Cert * cert,
   do {
     RX509PolicyMapping * pm;
     RAsn1DecoderStatus st = R_ASN1_DECODER_OK;
+    rboolean any = FALSE;
 
     if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
         r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
         (pm = r_mem_new0 (RX509PolicyMapping)) == NULL)
       return FALSE;
 
-    if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+    if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
+      any = r_crypto_x509_is_any_policy (tlv);
       st = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &pm->issuer);
+    }
     if (st != R_ASN1_DECODER_OOM && r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
-        R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+        R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
+      any = any || r_crypto_x509_is_any_policy (tlv);
       st = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &pm->subject);
+    }
+    /* There is no path with a mapping of anyPolicy (RFC 5280 section 6.1.4). */
+    if (any)
+      cert->unprocessed = TRUE;
     if (st == R_ASN1_DECODER_OOM || r_ptr_array_add (cert->policyMappings, pm,
           (RDestroyNotify) r_x509_policy_mapping_free) == R_PTR_ARRAY_INVALID_IDX) {
       r_x509_policy_mapping_free (pm);
@@ -649,6 +708,7 @@ r_crypto_x509_cert_v3_parse_extensions (RCryptoX509Cert * cert,
     { R_STR_WITH_SIZE_ARGS (R_ID_CE_OID_CERTIFICATE_POLICIES), r_crypto_x509_certificate_policies },
     { R_STR_WITH_SIZE_ARGS (R_ID_CE_OID_SUBJECT_ALT_NAME), r_crypto_x509_subject_alt_name },
     { R_STR_WITH_SIZE_ARGS (R_ID_CE_OID_POLICY_MAPPINGS), r_crypto_x509_policy_mappings },
+    { R_STR_WITH_SIZE_ARGS (R_ID_CE_OID_INHIBIT_ANY_POLICY), r_crypto_x509_inhibit_any_policy },
   };
 
   /* Extensions ::= SEQUENCE SIZE (1..MAX) OF SEQUENCE { extnID OID, critical BOOLEAN DEFAULT
@@ -690,6 +750,8 @@ r_crypto_x509_cert_v3_parse_extensions (RCryptoX509Cert * cert,
       r_asn1_bin_decoder_out (dec, tlv);
       break;
     }
+    if (critical && i == R_N_ELEMENTS (exttbl))
+      cert->unprocessed = TRUE;
   } while ((res = r_asn1_bin_decoder_out (dec, tlv)) == R_ASN1_DECODER_OK);
 
   r_asn1_bin_decoder_out (dec, tlv);
@@ -1726,6 +1788,12 @@ r_crypto_x509_cert_path_len (const RCryptoCert * cert)
 {
   const RCryptoX509Cert * x = (const RCryptoX509Cert *)cert;
   return x->haspathLen ? x->pathLen : -1;
+}
+
+rboolean
+r_crypto_x509_cert_has_unprocessed (const RCryptoCert * cert)
+{
+  return ((const RCryptoX509Cert *)cert)->unprocessed;
 }
 
 rboolean

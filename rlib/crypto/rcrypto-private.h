@@ -104,6 +104,10 @@ struct RCryptoCert {
 /* Whether both are of the same bytes. */
 R_API_HIDDEN rboolean r_crypto_cert_is_same (const RCryptoCert * a, const RCryptoCert * b);
 
+/* Whether @cert has a critical extension that isn't acted on, and mustn't be relied on for that
+ * (RFC 5280 section 4.2). */
+R_API_HIDDEN rboolean r_crypto_x509_cert_has_unprocessed (const RCryptoCert * cert);
+
 /* A digest that goes on from where md is. */
 R_API_HIDDEN RMsgDigest * r_msg_digest_dup (const RMsgDigest * md);
 
