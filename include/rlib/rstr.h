@@ -749,14 +749,13 @@ typedef struct {
  *
  * On success, @p kv->key and @p kv->val are filled with views into
  * @p str (no copies) and *@p endptr (when non-NULL) is set to one
- * past the consumed bytes. @p delim is a NUL-terminated string of
- * separator characters; the first occurrence of any of them ends
- * the key.
+ * past the consumed bytes. The first occurrence of @p delim ends the
+ * key. Whitespace ahead of either is left out.
  *
  * @param kv     Receives the parsed key / value chunks.
  * @param str    Input buffer.
  * @param size   Bytes in @p str, or -1 to fall back to r_strlen.
- * @param delim  NUL-terminated set of separator characters.
+ * @param delim  NUL-terminated separator.
  * @param endptr Optional out-pointer set to one past the consumed bytes.
  */
 R_API RStrParse r_str_kv_parse (RStrKV * kv, const rchar * str, rssize size,

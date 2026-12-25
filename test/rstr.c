@@ -1600,6 +1600,45 @@ RTEST (rstr, kv_parse, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rstr, kv_parse_whitespace, RTEST_FAST)
+{
+  static const struct {
+    const rchar * str;
+    rsize size;
+    const rchar * key, * val;
+  } cases[] = {
+    { "  foo: bar", 10, "foo", "bar" },
+    { "foo:  ",      6, "foo", "" },
+    { "  : bar",     7, "",    "bar" },
+    { "  :  ",       5, "",    "" },
+    /* What follows the size isn't the value's, whitespace or not. */
+    { "foo:  bar",   6, "foo", "" },
+    { "foo:  bar",   5, "foo", "" },
+    { "foo:",        4, "foo", "" },
+  };
+  RStrKV kv = R_STR_KV_INIT;
+  const rchar * end;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    r_assert_cmpint (r_str_kv_parse (&kv, cases[i].str, cases[i].size, ":", &end), ==, R_STR_PARSE_OK);
+    r_assert_cmpptr (end, ==, cases[i].str + cases[i].size);
+    r_assert_cmpuint (kv.key.size, ==, r_strlen (cases[i].key));
+    r_assert_cmpmem (kv.key.str, ==, cases[i].key, kv.key.size);
+    r_assert_cmpuint (kv.val.size, ==, r_strlen (cases[i].val));
+    r_assert_cmpmem (kv.val.str, ==, cases[i].val, kv.val.size);
+
+    r_assert_cmpint (r_str_kv_parse_multiple (&kv, cases[i].str, cases[i].size,
+          R_STR_WITH_SIZE_ARGS (":"), R_STR_WITH_SIZE_ARGS (";"), &end), ==, R_STR_PARSE_OK);
+    r_assert_cmpptr (end, ==, cases[i].str + cases[i].size);
+    r_assert_cmpuint (kv.key.size, ==, r_strlen (cases[i].key));
+    r_assert_cmpmem (kv.key.str, ==, cases[i].key, kv.key.size);
+    r_assert_cmpuint (kv.val.size, ==, r_strlen (cases[i].val));
+    r_assert_cmpmem (kv.val.str, ==, cases[i].val, kv.val.size);
+  }
+}
+RTEST_END;
+
 RTEST (rstr, kv_parse_multiple, RTEST_FAST)
 {
   RStrKV kv = R_STR_KV_INIT;
@@ -1619,6 +1658,19 @@ RTEST (rstr, kv_parse_multiple, RTEST_FAST)
   r_assert_cmpstrn ("0", ==, kv.val.str, kv.val.size);
   r_assert_cmpint (r_str_kv_parse_multiple (&kv, next, -1, R_STR_WITH_SIZE_ARGS (" "),
         R_STR_WITH_SIZE_ARGS (" "), &next), ==, R_STR_PARSE_RANGE);
+
+  /* The two delimiters needn't be of the same length. */
+  next = "a:=1;b:=2";
+  r_assert_cmpint (r_str_kv_parse_multiple (&kv, next, -1, R_STR_WITH_SIZE_ARGS (":="),
+        R_STR_WITH_SIZE_ARGS (";"), &next), ==, R_STR_PARSE_OK);
+  r_assert_cmpstrn ("a", ==, kv.key.str, kv.key.size);
+  r_assert_cmpuint (kv.val.size, ==, 1);
+  r_assert_cmpstrn ("1", ==, kv.val.str, kv.val.size);
+  r_assert_cmpint (r_str_kv_parse_multiple (&kv, next, -1, R_STR_WITH_SIZE_ARGS (":="),
+        R_STR_WITH_SIZE_ARGS (";"), &next), ==, R_STR_PARSE_OK);
+  r_assert_cmpstrn ("b", ==, kv.key.str, kv.key.size);
+  r_assert_cmpuint (kv.val.size, ==, 1);
+  r_assert_cmpstrn ("2", ==, kv.val.str, kv.val.size);
 }
 RTEST_END;
 
