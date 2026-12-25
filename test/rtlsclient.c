@@ -7763,6 +7763,322 @@ HEAVY_RTEST_LOOP_F (rtlsclient, dtls13_key_updates_past_16_bits, RTEST_SLOW | RT
 }
 RTEST_END;
 
+static const struct {
+  ruint64 records, failures;
+  RTLSError err;
+} r_test_tls_key_limits[] = {
+  { R_TLS13_KEY_RECORDS_MAX, R_TLS13_KEY_FAILURES_MAX, R_TLS_ERROR_OK },
+  { R_TLS13_KEY_LIMIT_LOWEST, R_TLS13_KEY_LIMIT_LOWEST, R_TLS_ERROR_OK },
+  { R_TLS13_KEY_RECORDS_MAX + 1, R_TLS13_KEY_FAILURES_MAX, R_TLS_ERROR_INVAL },
+  { R_TLS13_KEY_RECORDS_MAX, R_TLS13_KEY_FAILURES_MAX + 1, R_TLS_ERROR_INVAL },
+  { R_TLS13_KEY_LIMIT_LOWEST - 1, R_TLS13_KEY_LIMIT_LOWEST, R_TLS_ERROR_INVAL },
+  { R_TLS13_KEY_LIMIT_LOWEST, R_TLS13_KEY_LIMIT_LOWEST - 1, R_TLS_ERROR_INVAL },
+};
+
+RTEST_LOOP_F (rtlsclient, tls_key_limits_validation, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_key_limits))
+{
+  ruint64 records = r_test_tls_key_limits[__i].records, failures = r_test_tls_key_limits[__i].failures;
+
+  r_assert_cmpint (r_tls_client_set_key_limits (NULL, records, failures), ==, R_TLS_ERROR_INVAL);
+  r_assert_cmpint (r_tls_server_set_key_limits (NULL, records, failures), ==, R_TLS_ERROR_INVAL);
+  r_assert_cmpint (r_tls_client_set_key_limits (fixture->client, records, failures), ==, r_test_tls_key_limits[__i].err);
+  r_assert_cmpint (r_tls_server_set_key_limits (fixture->server, records, failures), ==, r_test_tls_key_limits[__i].err);
+  r_test_tls_connect (fixture, R_TLS_VERSION_TLS_1_3);
+  r_assert_cmpint (r_tls_client_set_key_limits (fixture->client, records, failures), ==, R_TLS_ERROR_WRONG_STATE);
+  r_assert_cmpint (r_tls_server_set_key_limits (fixture->server, records, failures), ==, R_TLS_ERROR_WRONG_STATE);
+}
+RTEST_END;
+
+static void
+r_test_tls_set_key_limits (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server,
+    ruint64 records, ruint64 failures)
+{
+  r_assert_cmpint (server ? r_tls_server_set_key_limits (fixture->server, records, failures) :
+      r_tls_client_set_key_limits (fixture->client, records, failures), ==, R_TLS_ERROR_OK);
+}
+
+/* Halfway to the limit a KeyUpdate goes out ahead of the data (RFC 8446 5.5). */
+RTEST_LOOP_F (rtlsclient, tls13_key_limit_records, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const ruint8 data[] = { 'd', 'a', 't', 'a' };
+  rsize left = __i, i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  rboolean dtls = version == R_TLS_VERSION_DTLS_1_3;
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  rsize used = dtls && server ? 1 : 0;       /* by the ACK for the client's Finished */
+
+  r_test_tls_set_key_limits (fixture, server, R_TLS13_KEY_LIMIT_LOWEST, R_TLS13_KEY_FAILURES_MAX);
+  r_test_tls_connect (fixture, version);
+  for (i = 0; i < 10 * R_TLS13_KEY_LIMIT_LOWEST; i++) {
+    rboolean due = used == R_TLS13_KEY_LIMIT_LOWEST / 2;
+
+    r_assert (r_test_tls_send_end (fixture, server, data, sizeof (data)));
+    r_assert_cmpuint (r_queue_size (out), ==, due ? 2 : 1);
+    /* In DTLS that data is still under the old keys. */
+    used = due ? (dtls ? 0 : 1) : used + 1;
+    r_test_tls_relay (fixture, !server);
+    r_assert_cmpuint (r_queue_size (server ? &fixture->cli_out : &fixture->srv_out), ==, due && dtls ? 1 : 0);
+    r_test_tls_relay (fixture, server);
+    r_assert (r_queue_is_empty (out));
+    r_test_tls_assert_appdata (server ? &fixture->cli_app : &fixture->srv_app, data, sizeof (data));
+  }
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* KeyUpdates and the ACKs for them count too, but don't go on calling for one another. */
+RTEST_LOOP_F (rtlsclient, tls13_key_limits_settle, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  rsize left = __i, i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+
+  r_test_tls_set_key_limits (fixture, TRUE, R_TLS13_KEY_LIMIT_LOWEST, R_TLS13_KEY_LIMIT_LOWEST);
+  r_test_tls_set_key_limits (fixture, FALSE, R_TLS13_KEY_LIMIT_LOWEST, R_TLS13_KEY_LIMIT_LOWEST);
+  r_test_tls_connect (fixture, version);
+  for (i = 0; i < 5 * R_TLS13_KEY_LIMIT_LOWEST; i++) {
+    r_assert (r_test_tls_key_update_end (fixture, server));
+    r_test_tls_loopback_pump (fixture);
+    r_assert (r_queue_is_empty (&fixture->cli_out) && r_queue_is_empty (&fixture->srv_out));
+  }
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* Data that takes more records than that gets new keys on the way in TLS. In DTLS they
+ * have to be there before it, so what one key can't take is refused as a whole. */
+RTEST_LOOP_F (rtlsclient, tls13_key_limit_large_data, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  ruint8 data[63 * 5 * R_TLS13_KEY_LIMIT_LOWEST];
+  rsize left = __i, few = 63 * (R_TLS13_KEY_LIMIT_LOWEST - 1), i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  rboolean dtls = version == R_TLS_VERSION_DTLS_1_3;
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  RQueue * app = server ? &fixture->cli_app : &fixture->srv_app;
+
+  for (i = 0; i < sizeof (data); i++)
+    data[i] = (ruint8) (i * 7);
+  r_assert_cmpint (r_tls_client_set_record_size_limit (fixture->client, 64), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_record_size_limit (fixture->server, 64), ==, R_TLS_ERROR_OK);
+  r_test_tls_set_key_limits (fixture, server, R_TLS13_KEY_LIMIT_LOWEST, R_TLS13_KEY_FAILURES_MAX);
+  r_test_tls_connect (fixture, version);
+
+  for (i = 0; i < 3; i++) {
+    r_assert_cmpint (r_test_tls_send_end (fixture, server, data, sizeof (data)), ==, !dtls);
+    if (dtls)
+      r_assert_cmpuint (r_queue_size (out), ==, 1);     /* a KeyUpdate */
+    r_test_tls_loopback_pump (fixture);
+    if (!dtls)
+      r_test_tls_assert_appdata (app, data, sizeof (data));
+    r_assert (r_queue_is_empty (app));
+
+    /* The KeyUpdate goes out with the same keys. */
+    r_assert_cmpint (r_test_tls_send_end (fixture, server, data, few + 1), ==, !dtls);
+    r_test_tls_loopback_pump (fixture);
+    r_assert_cmpint (r_queue_is_empty (app), ==, dtls);
+    r_queue_clear (app, r_buffer_unref);
+
+    r_assert (r_test_tls_send_end (fixture, server, data, few));
+    r_test_tls_loopback_pump (fixture);
+    r_test_tls_assert_appdata (app, data, few);
+  }
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* No key is used past the limit, even if the peer doesn't acknowledge the KeyUpdate
+ * (RFC 9147 4.5.3). Data is taken again once it does. */
+RTEST_LOOP_F (rtlsclient, dtls13_key_limit_unacknowledged, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const ruint8 data[] = { 'x' };
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  RBuffer * ku = NULL;
+  rsize i;
+
+  r_test_tls_set_key_limits (fixture, server, R_TLS13_KEY_LIMIT_LOWEST, R_TLS13_KEY_FAILURES_MAX);
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_3);
+  /* One of them is the KeyUpdate, and one of the server's was for the client's Finished. */
+  for (i = 0; i + (server ? 2 : 1) < R_TLS13_KEY_LIMIT_LOWEST; i++) {
+    r_assert (r_test_tls_send_end (fixture, server, data, sizeof (data)));
+    if (r_queue_size (out) > 1) {
+      r_assert_cmpptr (ku, ==, NULL);
+      ku = r_queue_pop (out);
+    }
+    r_queue_clear (out, r_buffer_unref);
+  }
+  r_assert_cmpptr (ku, !=, NULL);
+  for (i = 0; i < 3; i++) {
+    r_assert (!r_test_tls_send_end (fixture, server, data, sizeof (data)));
+    r_assert (r_queue_is_empty (out));
+  }
+
+  r_test_tls_deliver_buffer (fixture, !server, ku);
+  r_buffer_unref (ku);
+  r_test_tls_relay (fixture, server);
+  r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, !server), ==, 0);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* Have @server or the client get @count records that aren't what the peer sent. */
+static void
+r_test_dtls13_forge (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server, rsize count)
+{
+  static const ruint8 data[] = { 'x' };
+  RBuffer * buf;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+
+  r_assert (r_test_tls_send_end (fixture, !server, data, sizeof (data)));
+  r_assert_cmpptr ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)), !=, NULL);
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_RW));
+  info.data[info.size - 1] ^= 1;
+  r_buffer_unmap (buf, &info);
+  for (; count > 0; count--)
+    r_test_tls_deliver_buffer (fixture, server, buf);
+  r_buffer_unref (buf);
+  r_assert (r_queue_is_empty (server ? &fixture->srv_app : &fixture->cli_app));
+}
+
+/* Halfway to the limit for records that fail to authenticate, the peer is asked for new
+ * keys, and those start from none (RFC 9147 4.5.3). */
+RTEST_LOOP_F (rtlsclient, dtls13_key_limit_failures, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  ruint i;
+
+  r_test_tls_set_key_limits (fixture, server, R_TLS13_KEY_RECORDS_MAX, R_TLS13_KEY_LIMIT_LOWEST);
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_3);
+  for (i = 0; i < 5; i++) {
+    r_test_dtls13_forge (fixture, server, R_TLS13_KEY_LIMIT_LOWEST / 2 - 1);
+    r_assert (r_queue_is_empty (out));
+    r_test_dtls13_forge (fixture, server, 1);
+    r_assert_cmpuint (r_queue_size (out), ==, 1);
+    r_test_tls_loopback_pump (fixture);
+    r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, TRUE), ==, (4 + i) % 4);
+    r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, FALSE), ==, (4 + i) % 4);
+  }
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* What is too short to be authenticated, or has come before, isn't one of them. */
+RTEST_LOOP_F (rtlsclient, dtls13_key_limit_failures_others, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const ruint8 data[] = { 'x' };
+  static const ruint8 runt[] = { 0x2f, 0x00, 0x40, 0x00, 0x05, 1, 2, 3, 4, 5 };
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  RBuffer * buf;
+  rsize i;
+
+  r_test_tls_set_key_limits (fixture, server, R_TLS13_KEY_RECORDS_MAX, R_TLS13_KEY_LIMIT_LOWEST);
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_3);
+  r_assert (r_test_tls_send_end (fixture, !server, data, sizeof (data)));
+  r_assert_cmpptr ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)), !=, NULL);
+  for (i = 0; i < 2 * R_TLS13_KEY_LIMIT_LOWEST; i++) {
+    r_test_tls_deliver_buffer (fixture, server, buf);
+    r_test_tls_deliver (fixture, server, runt, sizeof (runt));
+  }
+  r_buffer_unref (buf);
+  r_assert (r_queue_is_empty (out) && !fixture->srv_error && !fixture->cli_error);
+  r_test_tls_assert_appdata (server ? &fixture->srv_app : &fixture->cli_app, data, sizeof (data));
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+static RTLSError
+r_test_tls_sni_key_limits (rpointer ctx, const rchar * name, rpointer session)
+{
+  (void) ctx;
+  (void) name;
+  return r_tls_server_set_key_limits (session, R_TLS13_KEY_RECORDS_MAX, R_TLS13_KEY_LIMIT_LOWEST);
+}
+
+/* The server can also set them when it knows the name that the client asks for. */
+RTEST_F (rtlsclient, dtls13_key_limits_for_name, RTEST_FAST)
+{
+  r_assert_cmpint (r_tls_server_set_server_name_cb (fixture->server, r_test_tls_sni_key_limits), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_3);
+  r_test_dtls13_forge (fixture, TRUE, R_TLS13_KEY_LIMIT_LOWEST / 2);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 1);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* A session where the peer doesn't come with any ends with the one that is too many. */
+RTEST_LOOP_F (rtlsclient, dtls13_key_limit_failures_unanswered, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  RQueue * in = server ? &fixture->cli_out : &fixture->srv_out;
+
+  r_test_tls_set_key_limits (fixture, server, R_TLS13_KEY_RECORDS_MAX, R_TLS13_KEY_LIMIT_LOWEST);
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_3);
+  r_test_dtls13_forge (fixture, server, R_TLS13_KEY_LIMIT_LOWEST / 2);
+  r_assert_cmpuint (r_queue_size (out), ==, 1);
+  r_test_tls_relay (fixture, !server);
+  /* Its KeyUpdate is lost, and only the ACK for ours arrives. It isn't asked again. */
+  r_assert_cmpuint (r_queue_size (in), ==, 2);
+  r_buffer_unref (r_queue_pop (in));
+  r_test_tls_relay (fixture, server);
+  r_test_dtls13_forge (fixture, server, R_TLS13_KEY_LIMIT_LOWEST / 2);
+  r_assert (r_queue_is_empty (out));
+  r_assert_cmpuint (r_test_dtls13_epoch_out (fixture, server), ==, 3);
+  r_assert (!fixture->cli_error && !fixture->srv_error);
+
+  r_test_dtls13_forge (fixture, server, 1);
+  r_assert (server ? fixture->srv_error : fixture->cli_error);
+  r_assert_cmphex (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
+  r_test_tls_relay (fixture, !server);
+  r_assert (server ? fixture->cli_error : fixture->srv_error);
+}
+RTEST_END;
+
+/* Once there are new keys, it is only the old ones that go. */
+RTEST_LOOP_F (rtlsclient, dtls13_key_limit_failures_previous, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const ruint8 late[] = { 'l', 'a', 't', 'e' };
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * in = server ? &fixture->cli_out : &fixture->srv_out;
+  RQueue * app = server ? &fixture->srv_app : &fixture->cli_app;
+  RBuffer * held[2], * forged;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  rsize i;
+
+  r_test_tls_set_key_limits (fixture, server, R_TLS13_KEY_RECORDS_MAX, R_TLS13_KEY_LIMIT_LOWEST);
+  r_test_tls_connect (fixture, R_TLS_VERSION_DTLS_1_3);
+  for (i = 0; i < R_N_ELEMENTS (held); i++) {
+    r_assert (r_test_tls_send_end (fixture, !server, late, sizeof (late)));
+    r_assert_cmpptr ((held[i] = r_queue_pop (in)), !=, NULL);
+  }
+  r_assert (r_test_tls_send_end (fixture, !server, late, sizeof (late)));
+  r_assert_cmpptr ((forged = r_queue_pop (in)), !=, NULL);
+  r_assert (r_buffer_map (forged, &info, R_MEM_MAP_RW));
+  info.data[info.size - 1] ^= 1;
+  r_buffer_unmap (forged, &info);
+  r_assert (r_test_tls_key_update_end (fixture, !server));
+  r_test_tls_loopback_pump (fixture);
+
+  for (i = 0; i < R_TLS13_KEY_LIMIT_LOWEST; i++)
+    r_test_tls_deliver_buffer (fixture, server, forged);
+  r_test_tls_deliver_buffer (fixture, server, held[0]);
+  r_test_tls_assert_appdata (app, late, sizeof (late));
+  for (i = 0; i < 2 * R_TLS13_KEY_LIMIT_LOWEST; i++)
+    r_test_tls_deliver_buffer (fixture, server, forged);
+  r_test_tls_deliver_buffer (fixture, server, held[1]);
+  r_assert (r_queue_is_empty (app));
+
+  for (i = 0; i < R_N_ELEMENTS (held); i++)
+    r_buffer_unref (held[i]);
+  r_buffer_unref (forged);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
 /* A close_notify is the last that an end sends, so it doesn't ACK what comes after. */
 RTEST_LOOP_F (rtlsclient, dtls13_no_ack_after_close, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
 {

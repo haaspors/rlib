@@ -177,6 +177,8 @@ struct RTLSClient {
   RTLS13RecordKeys rk_write_prev;       /* previous write epoch, to send a flight again */
   rboolean ku_pending;                  /* DTLS, our KeyUpdate isn't acknowledged yet */
   rboolean ku_due;                      /* the peer has asked for one in the meantime */
+  rboolean ku_asked;                    /* the peer has been asked for new keys in place of rk_read */
+  ruint64 key_records, key_failures;    /* how much a key is used at most */
   ruint answers;                        /* to CertificateRequests, since the flight had none */
   const RCryptoCipherInfo * cs13_cipher;/* AEAD for the 1.3 suite */
   RTLSCipherSuite cs13_suite;           /* 0x1301 / 0x1302 */
@@ -405,6 +407,8 @@ r_tls_client_new (const RTLSCallbacks * cb, rpointer userdata, RDestroyNotify no
     ret->min_version = R_TLS_VERSION_TLS_1_2;
     ret->max_version = R_TLS_VERSION_TLS_1_3;
     ret->min_rsa_bits = R_TLS_MIN_RSA_BITS_DEFAULT;
+    ret->key_records = R_TLS13_KEY_RECORDS_MAX;
+    ret->key_failures = R_TLS13_KEY_FAILURES_MAX;
     ret->dtls_srtp_profile = R_SRTP_CS_NONE;
   }
 
@@ -531,6 +535,20 @@ r_tls_client_set_min_rsa_bits (RTLSClient * client, ruint bits)
   if (R_UNLIKELY (bits < R_TLS_MIN_RSA_BITS_LOWEST)) return R_TLS_ERROR_INVAL;
 
   client->min_rsa_bits = bits;
+  return R_TLS_ERROR_OK;
+}
+
+RTLSError
+r_tls_client_set_key_limits (RTLSClient * client, ruint64 records, ruint64 failures)
+{
+  if (R_UNLIKELY (client == NULL)) return R_TLS_ERROR_INVAL;
+  if (R_UNLIKELY (client->state != R_TLS_CLIENT_INITIAL)) return R_TLS_ERROR_WRONG_STATE;
+  if (R_UNLIKELY (records < R_TLS13_KEY_LIMIT_LOWEST || records > R_TLS13_KEY_RECORDS_MAX ||
+        failures < R_TLS13_KEY_LIMIT_LOWEST || failures > R_TLS13_KEY_FAILURES_MAX))
+    return R_TLS_ERROR_INVAL;
+
+  client->key_records = records;
+  client->key_failures = failures;
   return R_TLS_ERROR_OK;
 }
 
@@ -1848,6 +1866,8 @@ r_tls_client_install_keys13 (RTLSClient * client, RTLS13RecordKeys * rk,
     r_crypto_cipher_unref (rk->cipher);
     rk->cipher = NULL;
   }
+  if (rk == &client->rk_read)
+    client->ku_asked = FALSE;
   /* DTLS 1.3 keys additionally carry the epoch and a sequence-number key. */
   if (client->dtls13)
     return r_dtls13_traffic_keys (client->cs13_hash, secret, client->cs13_cipher,
@@ -1898,7 +1918,7 @@ r_tls_client_protect_record13_with (RTLSClient * client, RTLS13RecordKeys * keys
     if (ok) {
       r_buffer_set_size (rec, reclen);
       if (r_queue_push (&client->qsend, rec) != NULL) {
-keys->seq++;
+        keys->seq++;
         rec = NULL;
         ret = R_TLS_ERROR_OK;
       } else {
@@ -3839,6 +3859,35 @@ r_tls_client_finish_key_update13 (RTLSClient * client)
   }
 }
 
+/* Get new keys in place of those that have been used half as much as they can be, with @n
+ * records about to go out (RFC 8446 5.5, RFC 9147 4.5.3). FALSE if our own can't take them:
+ * in DTLS the new ones aren't there until the peer has acknowledged the KeyUpdate. */
+static rboolean
+r_tls_client_renew_keys13 (RTLSClient * client, rsize n)
+{
+  rboolean ask = !client->ku_asked && client->rk_read.failed >= client->key_failures / 2;
+
+  if ((ask || client->rk_write.seq + n > client->key_records / 2) &&
+      r_tls_client_send_key_update13 (client, ask) == R_TLS_ERROR_OK && ask)
+    client->ku_asked = TRUE;
+  return client->rk_write.seq + n <= client->key_records;
+}
+
+/* Count a record that isn't from the peer, or was changed on the way. Every one is an
+ * attempt to forge one, so there is an end to those with the same key (RFC 9147 4.5.3). */
+static void
+r_tls_client_count_failure13 (RTLSClient * client, RTLS13RecordKeys * rk)
+{
+  if (++rk->failed <= client->key_failures)
+    return;
+  if (rk == &client->rk_read) {
+    r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
+  } else {
+    r_crypto_cipher_unref (rk->cipher);
+    rk->cipher = NULL;
+  }
+}
+
 /* Drop what the peer has got from the flight, and send again what it lacks. */
 static void
 r_tls_client_recv_ack13 (RTLSClient * client, const RTLSParser * parser)
@@ -4282,6 +4331,8 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
         if ((err = r_dtls_parser_unprotect13 (&parser, rk)) != R_TLS_ERROR_OK) {
           /* DTLS silently discards records that fail to deprotect (RFC 9147 4.5.2). */
           R_LOG_TRACE ("DTLS 1.3 record unprotect returned: %d (dropped)", err);
+          if (err == R_TLS_ERROR_INVALID_MAC)
+            r_tls_client_count_failure13 (client, rk);
           err = R_TLS_ERROR_OK;
           continue;
         }
@@ -4467,6 +4518,8 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
     }
   }
   client->more = client->inbuf != NULL;
+  if (client->tls13 && client->state == R_TLS_CLIENT_APPDATA)
+    r_tls_client_renew_keys13 (client, 1);
   r_tls_client_send_out (client);
   r_tls_client_replay_deferred (client, oldstate);
 
@@ -4529,30 +4582,31 @@ r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer)
 {
   RMemMapInfo in = R_MEM_MAP_INFO_INIT;
   RTLSError ret;
+  rsize max, off = 0;
 
   if (R_UNLIKELY (client == NULL || buffer == NULL)) return FALSE;
   if (R_UNLIKELY (client->state != R_TLS_CLIENT_APPDATA || client->self_closed)) return FALSE;
   if (R_UNLIKELY (!r_buffer_map (buffer, &in, R_MEM_MAP_READ))) return FALSE;
 
-  if (client->tls13) {
-    ret = r_tls_client_protect_record13 (client,
-        R_TLS_CONTENT_TYPE_APPLICATION_DATA, in.data, in.size);
-  } else {
-    rsize off = 0;
+  max = r_tls_client_record_max (client);
+  do {
+    rsize chunk = MIN (in.size - off, max);
 
-    do {
-      rsize chunk = MIN (in.size - off, r_tls_client_record_max (client));
+    if (!client->tls13)
       ret = r_tls_client_send_appdata_one (client, in.data + off, chunk);
-      off += chunk;
-    } while (ret == R_TLS_ERROR_OK && off < in.size);
-  }
+    /* DTLS gets no new keys on the way, so these have to do for all that is left. */
+    else if (r_tls_client_renew_keys13 (client, client->dtls13 ? (in.size - off - chunk + max - 1) / max + 1 : 1))
+      ret = r_tls_client_protect_record13_one (client, R_TLS_CONTENT_TYPE_APPLICATION_DATA,
+          in.data + off, chunk);
+    else
+      ret = R_TLS_ERROR_WRONG_STATE;
+    off += chunk;
+  } while (ret == R_TLS_ERROR_OK && off < in.size);
   r_buffer_unmap (buffer, &in);
 
-  if (ret != R_TLS_ERROR_OK)
-    return FALSE;
-
+  /* There can be a KeyUpdate to send even if the data has to wait for it. */
   r_tls_client_send_out (client);
-  return TRUE;
+  return ret == R_TLS_ERROR_OK;
 }
 
 rboolean
