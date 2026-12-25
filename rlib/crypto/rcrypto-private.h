@@ -100,6 +100,12 @@ R_API_HIDDEN RMsgDigest * r_msg_digest_dup (const RMsgDigest * md);
 R_API_HIDDEN rboolean r_hmac_tls_cbc (RHmac * hmac, const ruint8 * header,
     const ruint8 * data, rsize size, rsize total, ruint8 * out);
 
+typedef struct {
+  RMsgDigestType mdtype;
+  RMsgDigestType mgf1;
+  rsize saltlen;
+} RRsaPssParams;
+
 R_API_HIDDEN void r_crypto_key_destroy (RCryptoKey * key);
 /* A DSA private key from its domain parameters and x alone; y is computed.
  * Returns NULL unless x is in [1, q-1]. */

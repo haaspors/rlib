@@ -576,6 +576,50 @@ R_API RCryptoResult r_rsa_pss_verify_hash (const RCryptoKey * key,
     RMsgDigestType mdtype, rconstpointer hash, rsize hashsize,
     rconstpointer sig, rsize sigsize);
 
+/**
+ * @brief RSASSA-PSS sign with chosen parameters (RFC 8017, section 8.1).
+ *
+ * Both sides must use the same @p mdtype, @p mgf1 and salt length. Otherwise
+ * like @ref r_rsa_pss_sign_hash.
+ *
+ * @param key Private RSA key.
+ * @param prng Cryptographically secure PRNG for the salt / blinding.
+ * @param mdtype Digest that produced @p hash.
+ * @param mgf1 Digest for the MGF1 mask-generation function.
+ * @param saltlen Length of the salt; may be 0.
+ * @param hash The @c mHash bytes; must be @p mdtype's digest length.
+ * @param hashsize Length of @p hash.
+ * @param sig Destination for the signature (modulus length).
+ * @param sigsize In: capacity of @p sig; out: bytes written.
+ *
+ * @retval R_CRYPTO_BUFFER_TOO_SMALL @p sig is shorter than the modulus, or the
+ * key is too short for the digest and the salt.
+ * @retval R_CRYPTO_NOT_AVAILABLE The crypto backend doesn't support the key or
+ * a digest.
+ */
+R_API RCryptoResult r_rsa_pss_sign_hash_full (const RCryptoKey * key, RPrng * prng,
+    RMsgDigestType mdtype, RMsgDigestType mgf1, rsize saltlen,
+    rconstpointer hash, rsize hashsize, rpointer sig, rsize * sigsize);
+
+/**
+ * @brief RSASSA-PSS verify with chosen parameters (RFC 8017, section 8.1).
+ *
+ * Counterpart to @ref r_rsa_pss_sign_hash_full. A signature with a salt of
+ * another length than @p saltlen isn't valid.
+ *
+ * @param key Public (or private) RSA key.
+ * @param mdtype Digest that produced @p hash.
+ * @param mgf1 Digest for the MGF1 mask-generation function.
+ * @param saltlen Length of the salt.
+ * @param hash The @c mHash bytes; must be @p mdtype's digest length.
+ * @param hashsize Length of @p hash.
+ * @param sig The signature to verify.
+ * @param sigsize Length of @p sig.
+ */
+R_API RCryptoResult r_rsa_pss_verify_hash_full (const RCryptoKey * key,
+    RMsgDigestType mdtype, RMsgDigestType mgf1, rsize saltlen,
+    rconstpointer hash, rsize hashsize, rconstpointer sig, rsize sigsize);
+
 R_END_DECLS
 
 /** @} */
