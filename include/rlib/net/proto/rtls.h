@@ -334,11 +334,14 @@ typedef enum {
   R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256              = 0x0403, /* [RFC5246] */
   R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384              = 0x0503, /* [RFC5246] */
   R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512              = 0x0603, /* [RFC5246] */
-  R_TLS_SIGN_SCHEME_RSA_PSS_SHA256                      = 0x0804, /* [TLS1.3] */
-  R_TLS_SIGN_SCHEME_RSA_PSS_SHA384                      = 0x0805, /* [TLS1.3] */
-  R_TLS_SIGN_SCHEME_RSA_PSS_SHA512                      = 0x0806, /* [TLS1.3] */
+  R_TLS_SIGN_SCHEME_RSA_PSS_SHA256                      = 0x0804, /* [TLS1.3] rsa_pss_rsae_sha256 */
+  R_TLS_SIGN_SCHEME_RSA_PSS_SHA384                      = 0x0805, /* [TLS1.3] rsa_pss_rsae_sha384 */
+  R_TLS_SIGN_SCHEME_RSA_PSS_SHA512                      = 0x0806, /* [TLS1.3] rsa_pss_rsae_sha512 */
   R_TLS_SIGN_SCHEME_ED25519                             = 0x0807, /* [TLS1.3] */
   R_TLS_SIGN_SCHEME_ED448                               = 0x0808, /* [TLS1.3] */
+  R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256                  = 0x0809, /* [TLS1.3] key is id-RSASSA-PSS */
+  R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA384                  = 0x080a, /* [TLS1.3] key is id-RSASSA-PSS */
+  R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA512                  = 0x080b, /* [TLS1.3] key is id-RSASSA-PSS */
 } RTLSSignatureScheme;
 
 /** @brief Authorization-data format for the supplemental-data extension (IANA TLS Authorization Data Formats). */

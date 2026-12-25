@@ -279,7 +279,7 @@ R_API_HIDDEN void r_tls_hs_reassembler_clear (RTLSHsReassembler * r);
 /* The schemes we can check, most preferred first, without those of EdDSA that the crypto
  * backend hasn't got. Returns how many there are. PKCS#1 v1.5 is only for certificates in
  * TLS 1.3, but for the handshake too in 1.2: @tls13 leaves it out. */
-#define R_TLS_SIGN_SCHEMES_MAX    11
+#define R_TLS_SIGN_SCHEMES_MAX    14
 R_API_HIDDEN ruint16 r_tls_sign_schemes (rboolean tls13,
     RTLSSignatureScheme schemes[R_TLS_SIGN_SCHEMES_MAX]);
 
@@ -288,11 +288,14 @@ R_API_HIDDEN ruint16 r_tls_sign_schemes (rboolean tls13,
 R_API_HIDDEN rboolean r_tls_certificate_append_to_chain (const RTLSCertificate * tlscert,
     RCryptoCert ** chain, ruint * n);
 
-/* The scheme to sign with, of the @count that the peer has at @list: the usual one for
- * @key, or else the peer's first that fits it. R_TLS_SIGN_SCHEME_NONE if there is none.
- * Any will do if @list is NULL. */
-R_API_HIDDEN RTLSSignatureScheme r_tls_sign_scheme_choose (const RCryptoKey * key,
+/* The scheme to sign with, of the @count that the peer has at @list: the usual one for the
+ * key in @cert, or else the peer's first that fits it. R_TLS_SIGN_SCHEME_NONE if there is
+ * none. Any will do if @list is NULL. */
+R_API_HIDDEN RTLSSignatureScheme r_tls_sign_scheme_choose (const RCryptoCert * cert,
     rboolean tls13, const ruint8 * list, rsize count);
+
+/* Whether a server with this certificate, or with none, can do the key exchange. */
+R_API_HIDDEN rboolean r_tls_cert_fits_key_exchange (const RCryptoCert * cert, RKeyExchangeType kx);
 
 /* Sign @data, not its hash: that is up to the scheme. */
 R_API_HIDDEN RTLSError r_tls_sign (const RCryptoKey * key, RPrng * prng,

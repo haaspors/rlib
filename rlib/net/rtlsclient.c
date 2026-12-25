@@ -2238,7 +2238,7 @@ r_tls_client_choose_cert_scheme (const RTLSClient * client, rboolean tls13,
 
   if (client->cert == NULL)
     return R_TLS_SIGN_SCHEME_NONE;
-  if ((scheme = r_tls_sign_scheme_choose (client->privkey, tls13, list, count)) == R_TLS_SIGN_SCHEME_NONE)
+  if ((scheme = r_tls_sign_scheme_choose (client->cert, tls13, list, count)) == R_TLS_SIGN_SCHEME_NONE)
     R_LOG_WARNING ("%p - the server takes no signature of our certificate's key", client);
   return scheme;
 }
