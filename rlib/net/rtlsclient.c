@@ -775,7 +775,7 @@ r_tls_client_send_record (RTLSClient * client, RBuffer * buf)
 
 static RTLSError r_tls_client_protect_record13_with (RTLSClient * client,
     RTLS13RecordKeys * keys, RTLSContentType ct, const ruint8 * plain, rsize plainlen);
-static void r_tls_client_send_out (RTLSClient * client);
+static rboolean r_tls_client_send_out (RTLSClient * client);
 static void r_tls_client_send_ack13 (RTLSClient * client);
 
 /* Send a record of our flight again, under the keys that it had. */
@@ -876,19 +876,30 @@ r_tls_client_rtx_fire (rpointer data, REvLoop * loop)
   r_tls_client_unref (client);
 }
 
-static void
+/* DTLS recovers from a record that is lost, but in TLS nothing that follows it can be read. So
+ * the session is over if one is refused: FALSE when the caller has to say that. */
+static rboolean
 r_tls_client_send_out (RTLSClient * client)
 {
   RBuffer * buf;
+  rboolean ret = TRUE;
 
   r_tls_client_ref (client);     /* a callback may drop the last one */
   while ((buf = r_queue_pop (&client->qsend)) != NULL) {
-    client->cb.out (client->userdata, buf, client);
+    rboolean sent = client->cb.out (client->userdata, buf, client);
     r_buffer_unref (buf);
+    if (R_UNLIKELY (!sent) && !r_tls_version_is_dtls (client->version)) {
+      r_queue_clear (&client->qsend, r_buffer_unref);
+      if (client->state < R_TLS_CLIENT_CLOSED) {
+        r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
+        ret = FALSE;
+      }
+    }
   }
   r_dtls_rtx_arm (&client->rtx, client->loop, client->dtls13 && client->state < R_TLS_CLIENT_APPDATA,
       r_tls_client_rtx_fire, client);
   r_tls_client_unref (client);
+  return ret;
 }
 
 static RTLSError r_tls_client_protect_record13 (RTLSClient * client,
@@ -1856,9 +1867,8 @@ r_tls_client_start (RTLSClient * client, REvLoop * loop, RPrng * prng,
   if (r_tls_client_send_hello (client, FALSE) != R_TLS_ERROR_OK)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
   client->client.msgseq++;
-  r_tls_client_send_out (client);
 
-  return R_TLS_ERROR_OK;
+  return r_tls_client_send_out (client) ? R_TLS_ERROR_OK : R_TLS_ERROR_QUEUE_FULL;
 }
 
 /* ---- TLS 1.3 (RFC 8446) 1-RTT handshake ------------------------------- */
@@ -4583,7 +4593,11 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
       r_tls_client_revive_flight (client);
     r_tls_client_renew_keys13 (client, 1);
   }
-  r_tls_client_send_out (client);
+  if (!r_tls_client_send_out (client)) {
+    if (client->cb.error != NULL)
+      client->cb.error (client->userdata, R_TLS_ALERT_TYPE_INTERNAL_ERROR, client);
+    return FALSE;
+  }
   r_tls_client_replay_deferred (client, oldstate);
 
   return err >= R_TLS_ERROR_OK || err == R_TLS_ERROR_BUF_TOO_SMALL;
@@ -4679,7 +4693,8 @@ r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer)
   r_tls_client_ref (client);     /* a callback may drop the last one */
   ret = r_tls_client_queue_appdata (client, buffer);
   /* There can be a KeyUpdate to send even if the data has to wait for it. */
-  r_tls_client_send_out (client);
+  if (!r_tls_client_send_out (client))
+    ret = R_TLS_ERROR_QUEUE_FULL;
   r_tls_client_unref (client);
   return ret == R_TLS_ERROR_OK;
 }
@@ -4698,7 +4713,8 @@ r_tls_client_key_update (RTLSClient * client, rboolean request_peer_update)
   r_tls_client_ref (client);     /* a callback may drop the last one */
   ret = r_tls_client_send_key_update13 (client, request_peer_update) == R_TLS_ERROR_OK;
   /* An earlier one can go out once more instead. */
-  r_tls_client_send_out (client);
+  if (!r_tls_client_send_out (client))
+    ret = FALSE;
   r_tls_client_unref (client);
   return ret;
 }
@@ -4719,8 +4735,7 @@ r_tls_client_close (RTLSClient * client)
     client->self_closed = TRUE;
   else
     r_tls_client_change_state (client, R_TLS_CLIENT_CLOSED);
-  r_tls_client_send_out (client);
-  return TRUE;
+  return r_tls_client_send_out (client);
 }
 
 RTLSError

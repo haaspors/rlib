@@ -69,6 +69,10 @@ typedef struct RTLSServer RTLSServer;
  * @p session is the @ref RTLSServer or @ref RTLSClient the callback bundle
  * is attached to (the bundle is shared between both); cast to the type the
  * caller registered it with.
+ *
+ * @return Only for an outgoing record: @c FALSE if it can't be sent. That ends a TLS
+ *         session, as nothing that follows could be read. The function that sent it says
+ *         so, or @ref RTLSErrorCb where that was to receive. DTLS takes it for lost.
  */
 typedef rboolean (*RTLSBufferCb) (rpointer ctx, RBuffer * buf, rpointer session);
 /** @brief Callback fired when the handshake completes (@p session as above). */

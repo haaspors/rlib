@@ -1120,8 +1120,7 @@ r_http_client_ctx_tls_out (rpointer data, RBuffer * buf, rpointer session)
   (void) session;
 
   /* Borrowed buffer: the send path queues its own reference. */
-  r_http_client_ctx_send (ctx, buf);
-  return TRUE;
+  return r_http_client_ctx_send (ctx, buf);
 }
 
 static rboolean
