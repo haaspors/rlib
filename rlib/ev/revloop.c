@@ -145,7 +145,6 @@ r_ev_loop_free (REvLoop * loop)
   r_ev_wakeup_clear (&loop->evio_wakeup);
 #endif
 
-  r_queue_clear (&loop->chg, NULL);
   r_queue_clear (&loop->active, NULL);
   r_cbrlist_destroy (loop->prepare);  loop->prepare = NULL;
   r_cbrlist_destroy (loop->idle);     loop->idle = NULL;
@@ -333,6 +332,42 @@ r_ev_io_get_iocbq_events (REvIO * evio)
   return ret;
 }
 
+/* The link is a part of the watcher, as the loop would go on polling for what was stopped
+ * if there was no memory for one. */
+static void
+r_ev_io_change (REvIO * evio)
+{
+  RQueue * q = &evio->loop->chg;
+
+  if (R_EV_IO_IS_CHANGING (evio))
+    return;
+
+  evio->flags |= R_EV_IO_CHANGING;
+  evio->chglnk.data = evio;
+  evio->chglnk.next = NULL;
+  if ((evio->chglnk.prev = q->tail) != NULL)
+    q->tail->next = &evio->chglnk;
+  else
+    q->head = &evio->chglnk;
+  q->tail = &evio->chglnk;
+  q->size++;
+}
+
+static void
+r_ev_io_change_done (REvIO * evio)
+{
+  RQueue * q = &evio->loop->chg;
+
+  if (!R_EV_IO_IS_CHANGING (evio))
+    return;
+
+  evio->flags &= ~R_EV_IO_CHANGING;
+  if (q->tail == &evio->chglnk)
+    q->tail = evio->chglnk.prev;
+  q->head = r_list_remove_link (q->head, &evio->chglnk);
+  q->size--;
+}
+
 #if defined (USE_KQUEUE)
 static int
 r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
@@ -345,8 +380,8 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
   int nev = 0;
   REvIOEvents pending, add, del;
 
-  while ((evio = r_queue_pop (&loop->chg)) != NULL) {
-    evio->chglnk = NULL;
+  while ((evio = r_queue_peek (&loop->chg)) != NULL) {
+    r_ev_io_change_done (evio);
     if (R_UNLIKELY (evio->handle == R_IO_HANDLE_INVALID))
       continue;
     if (R_UNLIKELY (R_EV_IO_IS_CLOSED (evio))) {
@@ -468,11 +503,11 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
 
   struct epoll_event events[R_EV_LOOP_MAX_EVENTS], * ev = events;
 
-  while ((evio = r_queue_pop (&loop->chg)) != NULL) {
+  while ((evio = r_queue_peek (&loop->chg)) != NULL) {
     REvIOEvents pending = 0;
     int op;
 
-    evio->chglnk = NULL;
+    r_ev_io_change_done (evio);
     if (R_UNLIKELY (evio->handle == R_IO_HANDLE_INVALID))
       continue;
     if (R_UNLIKELY (evio->flags & R_EV_IO_CLOSED)) {
@@ -519,7 +554,7 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
         r_ev_io_invoke_iocb (evio, R_EV_IO_ERROR);
       else
         abort ();
-      /*evio->chglnk = r_queue_push (&evio->loop->chg, evio)*/
+      /*r_ev_io_change (evio)*/
     }
   }
 
@@ -572,10 +607,10 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
   int ret;
   ruint i;
 
-  while ((evio = r_queue_pop (&loop->chg)) != NULL) {
+  while ((evio = r_queue_peek (&loop->chg)) != NULL) {
     REvIOEvents pending;
 
-    evio->chglnk = NULL;
+    r_ev_io_change_done (evio);
     if (R_UNLIKELY (evio->handle == R_IO_HANDLE_INVALID))
       continue;
     if (R_UNLIKELY (R_EV_IO_IS_CLOSED (evio))) {
@@ -1253,9 +1288,8 @@ r_ev_io_clear (REvIO * evio)
   if (evio->usernotify != NULL)
     evio->usernotify (evio->user);
 
-  if (R_EV_IO_IS_CHANGING (evio))
-    r_queue_remove_link (&evio->loop->chg, evio->chglnk);
-  evio->alnk = evio->chglnk = NULL;
+  r_ev_io_change_done (evio);
+  evio->alnk = NULL;
 
 #if defined (USE_RPOLL)
   /* A watcher must never reach free still in the readiness set: the set keeps
@@ -1295,7 +1329,7 @@ r_ev_io_init (REvIO * evio, REvLoop * loop, RIOHandle handle, RDestroyNotify not
   if (loop != NULL)
     r_ev_loop_ref (loop);
   evio->loop = loop;
-  evio->alnk = evio->chglnk = NULL;
+  evio->alnk = NULL;
   evio->handle = handle;
   evio->events = evio->dropped = 0;
   evio->flags = R_EV_IO_FLAGS_NONE;
@@ -1365,13 +1399,13 @@ r_ev_io_start (REvIO * evio, REvIOEvents events, REvIOCB io_cb,
   if (R_UNLIKELY ((ret = r_ev_iocb_queue_push (&evio->iocbq,
             io_cb, data, datanotify, events)) == NULL))
     return NULL;
-  if ((!R_EV_IO_IS_CHANGING (evio) && (evio->events & events) != events &&
-        (evio->chglnk = r_queue_push (&evio->loop->chg, evio)) == NULL) ||
-      (!R_EV_IO_IS_ACTIVE (evio) && !R_EV_IO_IS_INTERNAL (evio) &&
-        (evio->alnk = r_queue_push (&evio->loop->active, evio)) == NULL)) {
+  if (!R_EV_IO_IS_ACTIVE (evio) && !R_EV_IO_IS_INTERNAL (evio) &&
+      (evio->alnk = r_queue_push (&evio->loop->active, evio)) == NULL) {
     r_ev_iocb_queue_remove (&evio->iocbq, ret);
     return NULL;
   }
+  if ((evio->events & events) != events)
+    r_ev_io_change (evio);
 
   return ret;
 }
@@ -1401,8 +1435,8 @@ r_ev_io_stop (REvIO * evio, rpointer ctx)
     }
 
     evio->dropped |= evio->events & ~events;
-    if (!R_EV_IO_IS_CHANGING (evio) && evio->events != events)
-      evio->chglnk = r_queue_push (&evio->loop->chg, evio);
+    if (evio->events != events)
+      r_ev_io_change (evio);
   }
 
   /* Last: it may stop or start watchers, or drop the last reference. */
@@ -1441,20 +1475,15 @@ r_ev_io_close (REvIO * evio, REvIOFunc close_cb,
    * pruned. The run loop snapshots its dispatch list before invoking callbacks,
    * so removing here is safe even from within one. The get_user guard avoids
    * evicting a newer evio that has already taken over a recycled handle. */
-  if (R_EV_IO_IS_CHANGING (evio)) {
-    r_queue_remove_link (&evio->loop->chg, evio->chglnk);
-    evio->chglnk = NULL;
-  }
+  r_ev_io_change_done (evio);
   if (R_EV_IO_IS_ADDED (evio)) {
     if (r_poll_set_get_user (&evio->loop->pollset, evio->handle) == evio)
       r_poll_set_remove (&evio->loop->pollset, evio->handle);
     evio->flags &= ~R_EV_IO_ADDED;
   }
 #else
-  if (R_EV_IO_IS_ACTIVE (evio) || R_EV_IO_IS_INTERNAL (evio)) {
-    if (!R_EV_IO_IS_CHANGING (evio))
-      evio->chglnk = r_queue_push (&evio->loop->chg, evio);
-  }
+  if (R_EV_IO_IS_ACTIVE (evio) || R_EV_IO_IS_INTERNAL (evio))
+    r_ev_io_change (evio);
 #endif
 
   r_ev_loop_add_link_after (evio->loop, &evio->close_link, (RFunc)close_cb,
