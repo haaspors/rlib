@@ -823,6 +823,12 @@ RTEST (rstr, dup_strip, RTEST_FAST)
   r_assert_cmpptr ((tmp = r_strdup_strip ("x foobar x", "x ")), !=, NULL);
   r_assert_cmpstr (tmp, ==, foobar);
   r_free (tmp);
+
+  /* Nothing is left, and what comes after the string isn't looked at. */
+  r_assert_cmpptr ((tmp = r_strdup_strip ("fff", "f")), !=, NULL);
+  r_assert_cmpstr (tmp, ==, "");
+  r_free (tmp);
+  r_assert_cmpstr (r_str_lstrip ("ff\0foo", "f"), ==, "");
 }
 RTEST_END;
 
