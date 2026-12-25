@@ -35,13 +35,20 @@
 #include <arpa/inet.h>
 #endif
 
+#include <rlib/net/rsocketaddress.h>
 #include <rlib/net/rtlsclient.h>
+#include <rlib/rstr.h>
 
 R_BEGIN_DECLS
 
 /* The bytes of an address, in network order. FALSE if @src isn't one. */
 R_API_HIDDEN rboolean r_socket_address_parse_ipv4 (const rchar * src, ruint8 out[4]);
 R_API_HIDDEN rboolean r_socket_address_parse_ipv6 (const rchar * src, ruint8 out[16]);
+
+/* The address in @ip, of any family when it is R_SOCKET_FAMILY_NONE. Sets @oom when that
+ * is why there is none, and leaves it as it was when @ip isn't one. */
+R_API_HIDDEN RSocketAddress * r_socket_address_new_from_str_chunk (const RStrChunk * ip,
+    RSocketFamily family, ruint16 port, rboolean * oom) R_ATTR_MALLOC;
 
 /* TRUE if something follows the record that is being processed, or came as a part of
  * a record. */

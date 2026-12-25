@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "rrtc-private.h"
+#include "../net/rnet-private.h"
 #include <rlib/rtc/rrtcicecandidate.h>
 
 #include <rlib/data/rstring.h>
@@ -59,6 +60,13 @@ r_rtc_ice_ext_new (const rchar * key, rsize ksize, const rchar * val, rsize vsiz
   return ret;
 }
 
+static RRtcError
+r_rtc_ice_candidate_take_ext (RRtcIceCandidate * candidate, RStrKV * extkv)
+{
+  if (R_UNLIKELY (extkv == NULL)) return R_RTC_OOM;
+  return r_rtc_array_take (&candidate->extensions, extkv, r_free);
+}
+
 RRtcIceCandidate *
 r_rtc_ice_candidate_new_full (const rchar * foundation, rssize fsize,
     ruint64 pri, RRtcIceComponent component,
@@ -74,7 +82,11 @@ r_rtc_ice_candidate_new_full (const rchar * foundation, rssize fsize,
   if ((ret = r_mem_new (RRtcIceCandidate)) != NULL) {
     r_ref_init (ret, r_rtc_ice_candidate_free);
 
-    ret->foundation = r_strdup_size (foundation, fsize);
+    if (R_UNLIKELY ((ret->foundation = r_strdup_size (foundation, fsize)) == NULL &&
+          foundation != NULL)) {
+      r_free (ret);
+      return NULL;
+    }
     ret->component = component;
     ret->proto = proto;
     ret->pri = pri;
@@ -113,16 +125,29 @@ r_rtc_ice_candidate_new (const rchar * foundation, rssize fsize,
 RRtcIceCandidate *
 r_rtc_ice_candidate_new_from_sdp_attrib_value (const rchar * value, rssize size)
 {
+  rboolean oom;
+  return r_rtc_ice_candidate_new_from_sdp_attrib_value_full (value, size, &oom);
+}
+
+RRtcIceCandidate *
+r_rtc_ice_candidate_new_from_sdp_attrib_value_full (const rchar * value, rssize size,
+    rboolean * oom)
+{
   RRtcIceCandidate * ret = NULL;
   RStrMatchResult * res;
+  RStrMatchResultType match;
 
-  if (r_str_match_pattern (value, size, "* ? * * * * typ * *", &res) == R_STR_MATCH_RESULT_OK ||
-      r_str_match_pattern (value, size, "* ? * * * * typ *", &res) == R_STR_MATCH_RESULT_OK) {
+  if ((match = r_str_match_pattern (value, size, "* ? * * * * typ * *", &res)) == R_STR_MATCH_RESULT_NO_MATCH)
+    match = r_str_match_pattern (value, size, "* ? * * * * typ *", &res);
+
+  if (R_UNLIKELY (match == R_STR_MATCH_RESULT_OOM)) {
+    *oom = TRUE;
+  } else if (match == R_STR_MATCH_RESULT_OK) {
+    RSocketAddress * addr;
     RRtcIceComponent comp;
     RRtcIceProtocol proto;
     RRtcIceCandidateType type;
     ruint64 pri;
-    rchar * ip = NULL;
     ruint16 port;
 
     switch (res->token[2].chunk.str[0]) {
@@ -144,7 +169,6 @@ r_rtc_ice_candidate_new_from_sdp_attrib_value (const rchar * value, rssize size)
       goto parse_error;
 
     pri = r_str_to_uint64 (res->token[6].chunk.str, NULL, 0, NULL);
-    ip = r_str_chunk_dup (&res->token[8].chunk);
     port = r_str_to_uint16 (res->token[10].chunk.str, NULL, 0, NULL);
 
     if (r_str_chunk_casecmp (&res->token[12].chunk, R_STR_WITH_SIZE_ARGS ("host")) == 0)
@@ -158,10 +182,14 @@ r_rtc_ice_candidate_new_from_sdp_attrib_value (const rchar * value, rssize size)
     else
       goto parse_error;
 
-    ret = r_rtc_ice_candidate_new (res->token[0].chunk.str, res->token[0].chunk.size,
-        pri, comp, proto, ip, port, type);
-    if (R_UNLIKELY (ret == NULL))
+    if ((addr = r_socket_address_new_from_str_chunk (&res->token[8].chunk,
+            R_SOCKET_FAMILY_NONE, port, oom)) == NULL)
       goto parse_error;
+    ret = r_rtc_ice_candidate_new_full (res->token[0].chunk.str, res->token[0].chunk.size,
+        pri, comp, proto, addr, type);
+    r_socket_address_unref (addr);
+    if (R_UNLIKELY (ret == NULL))
+      goto oom;
 
     if (res->tokens > 14) {
       const rchar * next, * end, * rnext;
@@ -173,23 +201,22 @@ r_rtc_ice_candidate_new_from_sdp_attrib_value (const rchar * value, rssize size)
       if (r_str_kv_parse_multiple (&kv, rnext, RPOINTER_TO_SIZE (end - rnext),
             R_STR_WITH_SIZE_ARGS (" "), R_STR_WITH_SIZE_ARGS (" "), &rnext) == R_STR_PARSE_OK &&
           r_str_chunk_casecmp (&kv.key, R_STR_WITH_SIZE_ARGS ("raddr")) == 0) {
-        rchar * ip = r_str_kv_dup_value (&kv);
+        RStrChunk ip = kv.val;
         if (r_str_kv_parse_multiple (&kv, rnext, RPOINTER_TO_SIZE (end - rnext),
             R_STR_WITH_SIZE_ARGS (" "), R_STR_WITH_SIZE_ARGS (" "), &rnext) == R_STR_PARSE_OK &&
             r_str_chunk_casecmp (&kv.key, R_STR_WITH_SIZE_ARGS ("rport")) == 0) {
+          rboolean raddroom = FALSE;
           ruint16 rport = r_str_to_uint16_size (kv.val.str, kv.val.size, NULL, 10, NULL);
-          if ((ret->raddr = r_socket_address_ipv4_new_from_string (ip,
-                  rport)) == NULL)
-            ret->raddr = r_socket_address_ipv6_new_from_string (ip, rport);
+          ret->raddr = r_socket_address_new_from_str_chunk (&ip,
+              R_SOCKET_FAMILY_NONE, rport, &raddroom);
+          if (R_UNLIKELY (raddroom))
+            goto oom;
           next = rnext;
         }
-        r_free (ip);
       }
 
       /* Parse extensions */
       while (next < end) {
-        RStrKV * extkv;
-
         if (*next == ' ') {
           next++;
           continue;
@@ -197,18 +224,24 @@ r_rtc_ice_candidate_new_from_sdp_attrib_value (const rchar * value, rssize size)
         if (r_str_kv_parse_multiple (&kv, next, RPOINTER_TO_SIZE (end - next),
               R_STR_WITH_SIZE_ARGS (" "), R_STR_WITH_SIZE_ARGS (" "), &next) != R_STR_PARSE_OK)
           break;
-        if ((extkv = r_rtc_ice_ext_new (kv.key.str, kv.key.size,
-                kv.val.str, kv.val.size)) != NULL)
-          r_ptr_array_add (&ret->extensions, extkv, r_free);
+        if (R_UNLIKELY (r_rtc_ice_candidate_take_ext (ret, r_rtc_ice_ext_new (
+                  kv.key.str, kv.key.size, kv.val.str, kv.val.size)) != R_RTC_OK))
+          goto oom;
       }
     }
 
 parse_error:
-    r_free (ip);
     r_free (res);
   }
 
   return ret;
+
+oom:
+  *oom = TRUE;
+  if (ret != NULL)
+    r_rtc_ice_candidate_unref (ret);
+  r_free (res);
+  return NULL;
 }
 
 const rchar *
@@ -269,8 +302,6 @@ RRtcError
 r_rtc_ice_candidate_add_ext (RRtcIceCandidate * candidate,
     const rchar * key, rssize ksize, const rchar * val, rssize vsize)
 {
-  RStrKV * extkv;
-
   if (R_UNLIKELY (key == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (val == NULL)) return R_RTC_INVAL;
   if (ksize < 0) ksize = r_strlen (key);
@@ -278,11 +309,8 @@ r_rtc_ice_candidate_add_ext (RRtcIceCandidate * candidate,
   if (R_UNLIKELY (ksize == 0)) return R_RTC_INVAL;
   if (R_UNLIKELY (vsize == 0)) return R_RTC_INVAL;
 
-  if ((extkv = r_rtc_ice_ext_new (key, ksize, val, vsize)) == NULL)
-    return R_RTC_OOM;
-
-  r_ptr_array_add (&candidate->extensions, extkv, r_free);
-  return R_RTC_OK;
+  return r_rtc_ice_candidate_take_ext (candidate,
+      r_rtc_ice_ext_new (key, ksize, val, vsize));
 }
 
 
