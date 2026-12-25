@@ -44,6 +44,9 @@ r_bitset_new_from_binary (rconstpointer data, rsize size)
 {
   RBitset * ret;
 
+  if (size == 0)
+    return r_mem_new0 (RBitset);
+
   if (r_bitset_init_heap (ret, size * 8)) {
     const ruint8 * src = data;
 
@@ -485,7 +488,7 @@ r_bitset_clz (const RBitset * bitset)
 {
   rsize ret, i, rem;
 
-  if (R_UNLIKELY (bitset == NULL)) return 0;
+  if (R_UNLIKELY (bitset == NULL || bitset->words == 0)) return 0;
 
   ret = 0;
   for (i = bitset->words; i > 1 && bitset->data[i - 1] == 0; i--)
@@ -503,7 +506,7 @@ r_bitset_ctz (const RBitset * bitset)
 {
   rsize ret, i;
 
-  if (R_UNLIKELY (bitset == NULL)) return 0;
+  if (R_UNLIKELY (bitset == NULL || bitset->words == 0)) return 0;
 
   ret = 0;
   for (i = 0; i < bitset->words - 1 && bitset->data[i] == 0; i++)
@@ -644,11 +647,12 @@ r_bitset_not (RBitset * dest, const RBitset * src)
   if (R_UNLIKELY (src == NULL)) return FALSE;
   if (R_UNLIKELY (dest->bits < src->bits)) return FALSE;
 
-  for (i = 0; i < src->words - 1; i++)
+  for (i = 0; i < src->words; i++)
     dest->data[i] = ~src->data[i];
-  dest->data[i] = ~src->data[i] & RBSWORD_MAX >> (R_BSWORD_BITS - (src->bits % R_BSWORD_BITS));
+  if (src->bits % R_BSWORD_BITS != 0)
+    dest->data[i - 1] &= RBSWORD_MAX >> (R_BSWORD_BITS - src->bits % R_BSWORD_BITS);
 
-  for (i++; i < dest->words; i++)
+  for (; i < dest->words; i++)
     dest->data[i] = 0;
 
   return TRUE;

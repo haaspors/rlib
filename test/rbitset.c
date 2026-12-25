@@ -89,6 +89,37 @@ RTEST (rbitset, new_from_binary, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rbitset, new_from_binary_empty, RTEST_FAST)
+{
+  static const ruint8 data[] = { 0xff };
+  RBitset * bitset, * other;
+
+  r_assert_cmpptr ((bitset = r_bitset_new_from_binary (data, 0)), !=, NULL);
+  r_assert_cmpuint (bitset->bits, ==, 0);
+  r_assert_cmpuint (r_bitset_popcount (bitset), ==, 0);
+  r_assert (!r_bitset_is_bit_set (bitset, 0));
+  r_assert (r_bitset_shr (bitset, 0));
+  r_assert (r_bitset_shl (bitset, 1));
+  r_assert (r_bitset_set_all (bitset, TRUE));
+  r_assert_cmpuint (r_bitset_clz (bitset), ==, 0);
+  r_assert_cmpuint (r_bitset_ctz (bitset), ==, 0);
+
+  /* Nothing of the other one is taken along, and nothing is left in it. */
+  r_assert (r_bitset_init_stack (other, 65));
+  r_assert (r_bitset_set_all (other, TRUE));
+  r_assert (r_bitset_not (bitset, bitset));
+  r_assert (!r_bitset_not (bitset, other));
+  r_assert (r_bitset_not (other, bitset));
+  r_assert_cmpuint (r_bitset_popcount (other), ==, 0);
+  r_assert_cmpuint (r_bitset_popcount (bitset), ==, 0);
+  r_free (bitset);
+
+  r_assert_cmpptr ((bitset = r_bitset_new_from_binary (NULL, 0)), !=, NULL);
+  r_assert_cmpuint (bitset->bits, ==, 0);
+  r_free (bitset);
+}
+RTEST_END;
+
 RTEST (rbitset, is_bit_set_past_the_end, RTEST_FAST)
 {
   static const ruint8 data[] = { 0xff, 0xff };
@@ -391,7 +422,7 @@ RTEST_END;
 
 RTEST (rbitset, not, RTEST_FAST)
 {
-  RBitset * a, * b;
+  RBitset * a, * b, * c;
 
   r_assert (r_bitset_init_stack (a, 26));
   r_assert (r_bitset_init_stack (b, 66));
@@ -409,6 +440,13 @@ RTEST (rbitset, not, RTEST_FAST)
   r_assert (r_bitset_not (b, a));
   r_assert_cmpuint (r_bitset_popcount (b), ==, 1);
   r_assert (r_bitset_is_bit_set (b, 13));
+
+  /* Whole words, of any size. */
+  r_assert (r_bitset_init_stack (c, 128));
+  r_assert (r_bitset_set_bit (c, 100, TRUE));
+  r_assert (r_bitset_not (c, c));
+  r_assert_cmpuint (r_bitset_popcount (c), ==, 127);
+  r_assert (!r_bitset_is_bit_set (c, 100));
 }
 RTEST_END;
 
