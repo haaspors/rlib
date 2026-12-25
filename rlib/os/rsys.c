@@ -20,6 +20,7 @@
 #include "rlib-private.h"
 
 #include <rlib/file/rfile.h>
+#include <rlib/file/rio.h>
 #include <rlib/os/rsys.h>
 
 #include <rlib/rlog.h>
@@ -107,17 +108,36 @@ r_sys_cpu_win32_get_power_info (ruint * count)
 #endif
 
 #if defined (R_OS_LINUX)
-static rpointer
-_max_cpu_func (rpointer data)
-{
-  ruint ret;
-  (void) data;
-  ret = r_file_read_uint (R_SYSFS_CPU "/kernel_max", RUINT_MAX);
-  return RUINT_TO_POINTER (ret + 1);
-}
+#define R_SYS_CPU_LINUX_MAX_UNKNOWN 1024
 
-static ROnce maxcpuonce = R_ONCE_INIT;
-#define r_sys_cpu_linux_max_cpus() RPOINTER_TO_UINT (r_call_once (&maxcpuonce, _max_cpu_func, NULL))
+/* A set of CPUs is allocated by one call and gets its size from the next, so the answer must
+ * never change: this takes no memory, and also goes on with what it had to do without sysfs. */
+static ruint
+r_sys_cpu_linux_max_cpus (void)
+{
+  static rauint max_cpus = 0;
+  ruint ret;
+
+  if ((ret = r_atomic_uint_load (&max_cpus)) == 0) {
+    rchar buf[16] = { 0, };
+    RIOHandle file;
+    RStrParse res;
+    ruint max;
+
+    if ((file = r_io_open_file (R_SYSFS_CPU "/kernel_max", R_FILE_OPEN_EXISTING, R_FILE_READ,
+            R_FILE_SHARE_ALL, R_FILE_FLAG_NONE, NULL)) != R_IO_HANDLE_INVALID) {
+      r_io_read (file, buf, sizeof (buf) - 1);
+      r_io_close (file);
+    }
+    max = r_str_to_uint (buf, NULL, 10, &res);
+    max = res == R_STR_PARSE_OK && max < RUINT_MAX ? max + 1 : R_SYS_CPU_LINUX_MAX_UNKNOWN;
+    /* The first one counts, if there are several at a time. */
+    if (r_atomic_uint_cmp_xchg_strong (&max_cpus, &ret, max))
+      ret = max;
+  }
+
+  return ret;
+}
 
 static void
 r_sys_cpu_linux_package_func (rsize bit, rpointer data)
