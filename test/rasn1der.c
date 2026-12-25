@@ -890,3 +890,23 @@ RTEST (rasn1der, no_id_at_the_end, RTEST_FAST)
   r_asn1_bin_decoder_unref (dec);
 }
 RTEST_END;
+
+RTEST (rasn1der, parse_bit_string_without_bits, RTEST_FAST)
+{
+  static const ruint8 encoded[] = { 0x03, 0x01, 0x00 };
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RBitset * bitset = NULL;
+  rsize bits = 42;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, encoded, sizeof (encoded))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_bit_string_bits (&tlv, &bits), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpuint (bits, ==, 0);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_bit_string (&tlv, &bitset), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpptr (bitset, !=, NULL);
+  r_assert_cmpuint (bitset->bits, ==, 0);
+  r_free (bitset);
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;

@@ -93,7 +93,8 @@ typedef struct {
 /**
  * @brief Allocate a bitset from a packed binary blob.
  *
- * @p size bytes of @p data become @p size * 8 bits of bitset.
+ * @p size bytes of @p data become @p size * 8 bits of bitset, so a @p size of 0 gives
+ * one without any bits.
  */
 R_API RBitset * r_bitset_new_from_binary (rconstpointer data, rsize size);
 /** @brief Copy @p src into @p dest (both must have the same bit count). */
