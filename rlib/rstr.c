@@ -1499,22 +1499,24 @@ r_str_chunk_splitv (RStrChunk * buf, const rchar * delim, va_list args)
   ruint ret = 0;
   RStrChunk * cur;
   rssize s;
+  rsize dsize;
 
   if (R_UNLIKELY (buf == NULL)) return 0;
   if (R_UNLIKELY (delim == NULL)) return 0;
+  dsize = r_strlen (delim);
 
   while (buf->size > 0 && (cur = va_arg (args, RStrChunk *)) != NULL) {
     ret++;
 
-    if ((s = r_str_idx_of_str (buf->str, buf->size, delim, -1)) < 0) {
+    if ((s = r_str_idx_of_str (buf->str, buf->size, delim, dsize)) < 0) {
       r_memcpy (cur, buf, sizeof (RStrChunk));
       buf->str += buf->size;
       buf->size = 0;
     } else {
       cur->str = buf->str;
-      cur->size = s++;
-      buf->str += s;
-      buf->size -= s;
+      cur->size = s;
+      buf->str += s + dsize;
+      buf->size -= s + dsize;
     }
   }
 
