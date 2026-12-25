@@ -218,7 +218,12 @@ R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_oid (const RAsn1BinTLV * tlv, ruin
 R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_oid_to_dot (const RAsn1BinTLV * tlv, rchar ** dot);
 /** @brief Map an @c OBJECT @c IDENTIFIER for a hash algorithm to its @c RMsgDigestType. */
 R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_oid_to_msg_digest_type (const RAsn1BinTLV * tlv, RMsgDigestType * mdtype);
-/** @brief Parse a @c UTCTime / @c GeneralizedTime into a Unix timestamp. */
+/**
+ * @brief Parse a @c UTCTime / @c GeneralizedTime into a Unix timestamp.
+ *
+ * The two digits that a @c UTCTime has for the year are one of 1950 to 2049 (RFC 5280
+ * section 4.1.2.5.1). A time before 1970 is 0, the earliest there is.
+ */
 R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_time (const RAsn1BinTLV * tlv, ruint64 * time);
 /** @brief Parse a @c BIT @c STRING into an @ref RBitset. */
 R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_bit_string (const RAsn1BinTLV * tlv, RBitset ** bitset);

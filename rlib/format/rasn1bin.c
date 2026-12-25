@@ -505,7 +505,7 @@ r_asn1_bin_tlv_parse_time (const RAsn1BinTLV * tlv, ruint64 * time)
         ss = 0;
         R_ATTR_FALLTHROUGH;
       case 6:
-        y = (ruint16)yy + ((yy < 70) ? 2000 : 1900);
+        y = (ruint16)yy + ((yy < 50) ? 2000 : 1900);  /* RFC 5280 section 4.1.2.5.1 */
         break;
       default:
         return R_ASN1_DECODER_OVERFLOW;
@@ -555,10 +555,14 @@ r_asn1_bin_tlv_parse_time (const RAsn1BinTLV * tlv, ruint64 * time)
   }
 
 done:
+  /* The calendar repeats after 400 years, and is only known from 1753. */
+  if (R_UNLIKELY (d < 1 || d > r_time_days_in_month ((ruint16)(2000 + y % 400), m)))
+    return R_ASN1_DECODER_PARSE_ERROR;
   if (R_UNLIKELY (hh >= 24 || mm >= 60 || ss >= 60))
     return R_ASN1_DECODER_PARSE_ERROR;
 
   if (ptr == end - 5) {
+    ruint64 offset;
     ruint8 hd, md;
 
     if (r_strscanf (&ptr[1], "%2hhu%2hhu", &hd, &md) != 2)
@@ -568,11 +572,12 @@ done:
     if (R_UNLIKELY (*ptr != '+' && *ptr != '-'))
       return R_ASN1_DECODER_WRONG_TYPE;
 
+    offset = hd * 3600 + md * 60;
     *time = r_time_create_unix_time (y, m, d, hh, mm, ss);
-    if (*ptr == '+')
-      *time -= hd * 3600 + md * 60;
+    if (*ptr == '-')
+      *time += offset;
     else
-      *time += hd * 3600 + md * 60;
+      *time -= MIN (*time, offset);
   } else if (ptr == end) {
     *time = r_time_create_unix_time (y, m, d, hh, mm, ss);
   } else {

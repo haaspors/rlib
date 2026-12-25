@@ -413,6 +413,45 @@ RTEST (rasn1der, parse_integer_mpint_too_large, RTEST_FAST)
 }
 RTEST_END;
 
+/* Two digits are a year of 1950 to 2049, and what is before 1970 is 0. If it were later, a
+ * certificate that ended then would be good for decades. */
+RTEST (rasn1der, parse_time_first_and_last, RTEST_FAST)
+{
+  static const struct { const rchar * str; ruint8 id; ruint64 expected; } cases[] = {
+    { "491231235959Z",        R_ASN1_ID_UTC_TIME,         RUINT64_CONSTANT (2524607999) },
+    { "500101000000Z",        R_ASN1_ID_UTC_TIME,         0 },
+    { "691231235959Z",        R_ASN1_ID_UTC_TIME,         0 },
+    { "600101000000+0100",    R_ASN1_ID_UTC_TIME,         0 },
+    { "700101000001Z",        R_ASN1_ID_UTC_TIME,         1 },
+    { "700101003000+0100",    R_ASN1_ID_UTC_TIME,         0 },
+    { "700101013000+0100",    R_ASN1_ID_UTC_TIME,         1800 },
+    { "700101000000-0100",    R_ASN1_ID_UTC_TIME,         3600 },
+    { "240229000000Z",        R_ASN1_ID_UTC_TIME,         1709164800 },
+    { "00010101000000Z",      R_ASN1_ID_GENERALIZED_TIME, 0 },
+    { "19600101000000+0100",  R_ASN1_ID_GENERALIZED_TIME, 0 },
+    { "99991231235959Z",      R_ASN1_ID_GENERALIZED_TIME, RUINT64_CONSTANT (253402300799) },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RAsn1BinDecoder * dec;
+    RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+    ruint8 der[32];
+    const rsize size = r_strlen (cases[i].str);
+    ruint64 res;
+
+    der[0] = cases[i].id;
+    der[1] = (ruint8)size;
+    r_memcpy (der + 2, cases[i].str, size);
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size + 2)), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_tlv_parse_time (&tlv, &res), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpuint (res, ==, cases[i].expected);
+    r_asn1_bin_decoder_unref (dec);
+  }
+}
+RTEST_END;
+
 RTEST (rasn1der, parse_time_out_of_range, RTEST_FAST)
 {
   /* Hour, minute, second, and timezone offset components have spec
@@ -434,6 +473,12 @@ RTEST (rasn1der, parse_time_out_of_range, RTEST_FAST)
     /* UTC-TIME offset md=60 (>= 60): 100101083000+0260 */
     { 19, { 0x17, 0x11, '1','0','0','1','0','1','0','8','3','0','0','0',
             '+','0','2','6','0' } },
+    /* Dates that there aren't: 251301, 250001, 250229, 250431 and 250100 */
+    { 15, { 0x17, 0x0d, '2','5','1','3','0','1','0','8','3','0','0','0','Z' } },
+    { 15, { 0x17, 0x0d, '2','5','0','0','0','1','0','8','3','0','0','0','Z' } },
+    { 15, { 0x17, 0x0d, '2','5','0','2','2','9','0','8','3','0','0','0','Z' } },
+    { 15, { 0x17, 0x0d, '2','5','0','4','3','1','0','8','3','0','0','0','Z' } },
+    { 15, { 0x17, 0x0d, '2','5','0','1','0','0','0','8','3','0','0','0','Z' } },
   };
   ruint i;
 
