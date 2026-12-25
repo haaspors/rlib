@@ -141,7 +141,9 @@ RTEST (rstring, prepend_printf, RTEST_FAST)
   RString * str = r_string_new ("foobar");
   rchar * cstr;
 
-  r_string_prepend_printf (str, "%s %u ", "test:", 42);
+  r_assert_cmpuint (r_string_prepend_printf (str, "%s %u ", "test:", 42), ==, 9);
+  r_assert_cmpuint (r_string_prepend_printf (str, "%s", ""), ==, 0);
+  r_assert_cmpuint (r_string_length (str), ==, 15);
   cstr = r_string_free_keep (str);
   r_assert_cmpstr (cstr, ==, "test: 42 foobar");
   r_free (cstr);
