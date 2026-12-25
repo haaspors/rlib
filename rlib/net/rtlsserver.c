@@ -1416,12 +1416,14 @@ r_tls_server_write_change_cipher (RTLSServer * server)
   return ret;
 }
 
-/* Serialized session state sealed inside a ticket (format version 2):
- *   version(1) | protocol(2) | cipher_suite(2) | ems(1) | issued_at(8) | ms(48)
+/* Serialized session state sealed inside a ticket (format version 3):
+ *   version(1) | protocol(2) | cipher_suite(2) | ems(1) | issued_at(8) | ms(48) |
+ *   server_name(32)
  * issued_at is a wall-clock nanosecond stamp so the open side can enforce
  * expiry. r_tls_server_open_session_ticket parses the same layout. */
-#define R_TLS_TICKET_STATE_VERSION    2
-#define R_TLS_TICKET_STATE_SIZE       (1 + 2 + 2 + 1 + 8 + 48)
+#define R_TLS_TICKET_STATE_VERSION    3
+#define R_TLS_TICKET_NAME_SIZE        32
+#define R_TLS_TICKET_STATE_SIZE       (1 + 2 + 2 + 1 + 8 + 48 + R_TLS_TICKET_NAME_SIZE)
 
 /* Wall-clock 'now' for ticket issued-at / expiry. A synthetic loop clock drives
  * it deterministically (tests advance it); a real loop clock is monotonic and
@@ -1437,6 +1439,31 @@ r_tls_server_now (const RTLSServer * server)
     return r_clock_get_time (clock);
 
   return r_time_get_ts_wallclock ();
+}
+
+/* What a ticket has of a name, which can be of any length, and NULL for none: its
+ * SHA-256. */
+static rboolean
+r_tls_server_ticket_name (const rchar * name, rsize size, ruint8 * out)
+{
+  RMsgDigest * md;
+  rboolean ret;
+
+  if ((md = r_msg_digest_new_sha256 ()) == NULL)
+    return FALSE;
+  ret = (size == 0 || r_msg_digest_update (md, name, size)) &&
+      r_msg_digest_get_data (md, out, R_TLS_TICKET_NAME_SIZE, NULL);
+  r_msg_digest_free (md);
+  return ret;
+}
+
+static rboolean
+r_tls_server_ticket_name_matches (const ruint8 * ticket, const rchar * name, rsize size)
+{
+  ruint8 expect[R_TLS_TICKET_NAME_SIZE];
+
+  return r_tls_server_ticket_name (name, size, expect) &&
+      r_memcmp (ticket, expect, sizeof (expect)) == 0;
 }
 
 /* Mint the opaque session ticket: serialize the session state needed to resume
@@ -1456,7 +1483,9 @@ r_tls_server_create_session_ticket (RTLSServer * server)
   r_store_be64 (&plain[6], (ruint64)r_tls_server_now (server));
   r_memcpy (&plain[14], server->mastersecret, sizeof (server->mastersecret));
 
-  if (!r_tls_session_ticket_keys_seal (server->ticket_keys, plain,
+  if (!r_tls_server_ticket_name (server->sni, r_strlen (server->sni),
+        &plain[14 + sizeof (server->mastersecret)]) ||
+      !r_tls_session_ticket_keys_seal (server->ticket_keys, plain,
         sizeof (plain), &ticket, &ticketsize)) {
     r_memclear_secure (plain, sizeof (plain));
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
@@ -1814,15 +1843,15 @@ r_tls_server_read_key_share (const RTLSServer * server, RTLSSupportedGroup group
   return NULL;
 }
 
-/* Session state sealed inside a TLS 1.3 resumption ticket (format version 5):
+/* Session state sealed inside a TLS 1.3 resumption ticket (format version 6):
  *   version(1) | protocol(2) | cipher_suite(2) | issued_at(8) | age_add(4) |
- *   nonce_len(1) | nonce | resumption_master_secret(HashLen)
+ *   alpn(32) | nonce_len(1) | nonce | resumption_master_secret(HashLen)
  * The nonce and res_master together yield the PSK, which is not the same for TLS
  * and DTLS; issued_at bounds expiry and cipher_suite fixes the hash (so HashLen).
  * Distinct from the 1.2 layout. */
-#define R_TLS_TICKET13_STATE_VERSION  5
+#define R_TLS_TICKET13_STATE_VERSION  6
 #define R_TLS_TICKET13_NONCE_SIZE     4
-#define R_TLS_TICKET13_STATE_HDR_SIZE (1 + 2 + 2 + 8 + 4 + 1)
+#define R_TLS_TICKET13_STATE_HDR_SIZE (1 + 2 + 2 + 8 + 4 + R_TLS_TICKET_NAME_SIZE + 1)
 #define R_TLS_TICKET13_STATE_MAX      (R_TLS_TICKET13_STATE_HDR_SIZE + \
     R_TLS_TICKET13_NONCE_SIZE + R_TLS13_SECRET_MAX)
 
@@ -1853,6 +1882,10 @@ r_tls_server_create_session_ticket13 (RTLSServer * server,
   /* The age_add lets us recover the client's real ticket age for the 0-RTT
    * freshness check on resume (RFC 8446 8.2). */
   r_store_be32 (&plain[n], age_add); n += 4;
+  /* And this is for that data as well (RFC 8446 4.2.10). */
+  if (!r_tls_server_ticket_name (server->alpn_selected, server->alpn_selected_len, &plain[n]))
+    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  n += R_TLS_TICKET_NAME_SIZE;
   plain[n++] = noncelen;
   r_memcpy (&plain[n], nonce, noncelen); n += noncelen;
   r_memcpy (&plain[n], server->sched13.res_master, hlen); n += hlen;
@@ -1942,6 +1975,7 @@ r_tls_server_try_resume13 (RTLSServer * server)
   RTLSCipherSuite suite;
   RClockTime issued, now;
   ruint32 age_add;
+  rboolean same_alpn;
 
   server->resumed13 = FALSE;
 
@@ -1957,7 +1991,7 @@ r_tls_server_try_resume13 (RTLSServer * server)
           ident.len, plain, sizeof (plain), &plainlen))
     return R_TLS_ERROR_NOT_NEEDED;   /* unknown / stale key: full handshake */
 
-  /* version | protocol | suite | issued_at | age_add | nonce_len | nonce |
+  /* version | protocol | suite | issued_at | age_add | alpn | nonce_len | nonce |
    * res_master(hlen). */
   if (plainlen < R_TLS_TICKET13_STATE_HDR_SIZE ||
       plain[0] != R_TLS_TICKET13_STATE_VERSION ||
@@ -1966,7 +2000,9 @@ r_tls_server_try_resume13 (RTLSServer * server)
   suite = (RTLSCipherSuite) r_load_be16 (&plain[3]);
   issued = (RClockTime) r_load_be64 (&plain[5]);
   age_add = r_load_be32 (&plain[13]);
-  noncelen = plain[17];
+  same_alpn = r_tls_server_ticket_name_matches (&plain[17],
+      server->alpn_selected, server->alpn_selected_len);
+  noncelen = plain[17 + R_TLS_TICKET_NAME_SIZE];
   if ((rsize) R_TLS_TICKET13_STATE_HDR_SIZE + noncelen + hlen != plainlen ||
       suite != server->cs13_suite)
     goto decline;
@@ -2001,14 +2037,15 @@ r_tls_server_try_resume13 (RTLSServer * server)
 
   /* 0-RTT is accepted only for the first identity (this cut offers one), only
    * when configured (max_early_data13) and offered (early_data extension), not
-   * after a HelloRetryRequest, only when the reported ticket age is fresh, and
+   * after a HelloRetryRequest, only under the application protocol of the session
+   * (RFC 8446 4.2.10), only when the reported ticket age is fresh, and
    * only when this exact ClientHello has not already been accepted -- the strike
    * register on the shared ticket store rejects a replayed 0-RTT flight
    * (RFC 8446 8). */
   {
     RTLSHelloExt ed = R_TLS_HELLO_EXT_INIT;
     RClockTime until;
-    if (server->max_early_data13 > 0 && !server->hrr_sent &&
+    if (server->max_early_data13 > 0 && !server->hrr_sent && same_alpn &&
         r_tls_server_find_ext (server, R_TLS_EXT_TYPE_EARLY_DATA, &ed) &&
         r_tls_server_early_data_fresh (ident.age, age_add, issued, now, &until) &&
         r_tls_session_ticket_keys_strike (server->ticket_keys, binder, binderlen,
@@ -2191,6 +2228,28 @@ r_tls_server_nego_hello13 (RTLSServer * server)
         r_tls_hello_ext_psk_ke_modes_contains (&m, R_TLS_PSK_KE_MODE_PSK_DHE_KE);
   }
 
+  /* ALPN: pick the first configured protocol the client also offered (server
+   * preference), echoed later in EncryptedExtensions. The <=1.2 negotiation
+   * runs the same selection in nego_hello, but the 1.3 cut returns before it.
+   * An offer with no overlap aborts the handshake (RFC 7301 3.2). */
+  {
+    RTLSHelloExt a = R_TLS_HELLO_EXT_INIT;
+    if (r_tls_server_find_ext (server,
+          R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION, &a)) {
+      rsize k;
+      for (k = 0; k < server->alpn_count && server->alpn_selected == NULL; k++) {
+        rsize plen = r_strlen (server->alpn_protocols[k]);
+        if (r_tls_hello_ext_alpn_contains (&a,
+              (const ruint8 *) server->alpn_protocols[k], (ruint8) plen)) {
+          server->alpn_selected = server->alpn_protocols[k];
+          server->alpn_selected_len = plen;
+        }
+      }
+      if (server->alpn_count > 0 && server->alpn_selected == NULL)
+        return R_TLS_ERROR_NO_APPLICATION_PROTOCOL;
+    }
+  }
+
   /* Session resumption via pre_shared_key (psk_dhe_ke): accept the ticket and
    * validate the binder, or decline (NOT_NEEDED) for a full handshake. A fatal
    * error (bad binder on a valid ticket) aborts. If a HelloRetryRequest follows
@@ -2212,28 +2271,6 @@ r_tls_server_nego_hello13 (RTLSServer * server)
     if (!server->early13_accepted &&
         r_tls_server_find_ext (server, R_TLS_EXT_TYPE_EARLY_DATA, &ed))
       server->early13_skip = TRUE;
-  }
-
-  /* ALPN: pick the first configured protocol the client also offered (server
-   * preference), echoed later in EncryptedExtensions. The <=1.2 negotiation
-   * runs the same selection in nego_hello, but the 1.3 cut returns before it.
-   * An offer with no overlap aborts the handshake (RFC 7301 3.2). */
-  {
-    RTLSHelloExt a = R_TLS_HELLO_EXT_INIT;
-    if (r_tls_server_find_ext (server,
-          R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION, &a)) {
-      rsize k;
-      for (k = 0; k < server->alpn_count && server->alpn_selected == NULL; k++) {
-        rsize plen = r_strlen (server->alpn_protocols[k]);
-        if (r_tls_hello_ext_alpn_contains (&a,
-              (const ruint8 *) server->alpn_protocols[k], (ruint8) plen)) {
-          server->alpn_selected = server->alpn_protocols[k];
-          server->alpn_selected_len = plen;
-        }
-      }
-      if (server->alpn_count > 0 && server->alpn_selected == NULL)
-        return R_TLS_ERROR_NO_APPLICATION_PROTOCOL;
-    }
   }
 
   /* use_srtp (RFC 5764) is answered in EncryptedExtensions. */
@@ -3752,13 +3789,16 @@ r_tls_server_try_resume (RTLSServer * server)
    * master secret state must match this ClientHello -- nego_hello has already
    * set support_ext_master_secret from the offered extension, so resuming an
    * EMS session without the extension (or vice versa) is refused as a downgrade
-   * (RFC 7627 5.3). All these reject as "not resumable": no state mutated yet. */
+   * (RFC 7627 5.3). So is another server name (RFC 6066 3). All these reject as
+   * "not resumable": no state mutated yet. */
   now = r_tls_server_now (server);
   if (ver != server->version ||
       now < issued_at ||
       now - issued_at > (RClockTime) R_TLS_SESSION_TICKET_LIFETIME * R_SECOND ||
       ems != server->support_ext_master_secret ||
       !r_tls_hello_msg_has_cipher_suite (&server->hello, cs) ||
+      !r_tls_server_ticket_name_matches (&plain[14 + sizeof (server->mastersecret)],
+        server->sni, r_strlen (server->sni)) ||
       (csinfo = r_tls_cipher_suite_get_info (cs)) == NULL) {
     r_memclear_secure (plain, sizeof (plain));
     return R_TLS_ERROR_NOT_NEEDED;

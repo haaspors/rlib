@@ -11464,6 +11464,57 @@ RTEST_LOOP_F (rtlsclient, tls13_early_data_version, RTEST_FAST, 0, R_N_ELEMENTS 
 }
 RTEST_END;
 
+static const struct { const rchar * first, * second; } r_test_tls13_early_alpn[] = {
+  { NULL, NULL }, { "h2", "h2" }, { "h2", "http/1.1" }, { "h2", NULL }, { NULL, "h2" },
+};
+
+/* Early data is for the application protocol of the session, which is resumed all the same
+ * under another one (RFC 8446 4.2.10). */
+RTEST_LOOP_F (rtlsclient, tls13_early_data_alpn, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_early_alpn))
+{
+  static const ruint8 early[] = { '0', 'r', 't', 't' };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  const rchar * const alpn[] = { r_test_tls13_early_alpn[left].first, r_test_tls13_early_alpn[left].second };
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session = NULL;
+  RBuffer * buf;
+  rsize i;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  fixture->early_data_size = 0x4000;
+  for (i = 0; i < R_N_ELEMENTS (alpn); i++) {
+    r_tls_client_unref (fixture->client);
+    r_tls_server_unref (fixture->server);
+    fixture->server = r_test_tls13_new_server (fixture, keys);
+    r_assert_cmpptr ((fixture->client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+    if (alpn[i] != NULL) {
+      r_assert_cmpint (r_tls_server_set_alpn_protocols (fixture->server, &alpn[i], 1), ==, R_TLS_ERROR_OK);
+      r_assert_cmpint (r_tls_client_set_alpn_protocols (fixture->client, &alpn[i], 1), ==, R_TLS_ERROR_OK);
+    }
+    if (session != NULL) {
+      r_assert_cmpint (r_tls_client_set_session (fixture->client, session), ==, R_TLS_ERROR_OK);
+      r_tls_client_session_unref (session);
+      r_assert_cmpptr ((buf = r_buffer_new_dup (early, sizeof (early))), !=, NULL);
+      r_assert_cmpint (r_tls_client_set_early_data (fixture->client, buf), ==, R_TLS_ERROR_OK);
+      r_buffer_unref (buf);
+    }
+    fixture->cli_hs_done = fixture->srv_hs_done = FALSE;
+    fixture->verify_calls = 0;
+    r_test_tls_connect (fixture, version);
+    r_assert (!fixture->cli_error && !fixture->srv_error);
+    r_assert_cmpptr ((session = r_tls_client_get_session (fixture->client)), !=, NULL);
+  }
+
+  r_assert_cmpuint (fixture->verify_calls, ==, 0);
+  r_assert_cmpint (r_tls_server_get_early_data_accepted (fixture->server), ==, r_str_equals (alpn[0], alpn[1]));
+  r_test_tls_assert_appdata (&fixture->srv_app, early, sizeof (early));
+
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
 /* A pre_shared_key has to be the last extension of a ClientHello (RFC 8446 4.2.11). */
 RTEST_LOOP_F (rtlsclient, tls13_client_hello_psk_not_last, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions))
 {

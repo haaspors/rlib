@@ -2308,7 +2308,7 @@ static const ruint8 r_test_tls_session_id[32] = { 0x5e, 0x55, 0x10, 0x4e };
 
 static rsize
 r_test_tls_build_client_hello (RPrng * prng, ruint8 * ch, rsize chcap,
-    RTLSCipherSuite suite, const ruint8 * ticket, rsize ticketlen, ruint8 * crand)
+    RTLSCipherSuite suite, const rchar * host, const ruint8 * ticket, rsize ticketlen, ruint8 * crand)
 {
   /* status_request for ocsp, and signed_certificate_timestamp */
   static const ruint8 asks[] = { 0x00, 0x05, 0x00, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x00, 0x00 };
@@ -2335,6 +2335,15 @@ r_test_tls_build_client_hello (RPrng * prng, ruint8 * ch, rsize chcap,
   r_store_be16 (p, (ruint16) ticketlen); p += 2;
   if (ticketlen > 0) { r_memcpy (p, ticket, ticketlen); p += ticketlen; }
   r_memcpy (p, asks, sizeof (asks)); p += sizeof (asks);
+  if (host != NULL) {
+    ruint16 len = (ruint16) r_strlen (host);
+    r_store_be16 (p, (ruint16) R_TLS_EXT_TYPE_SERVER_NAME); p += 2;
+    r_store_be16 (p, (ruint16) (len + 5)); p += 2;
+    r_store_be16 (p, (ruint16) (len + 3)); p += 2;
+    *p++ = 0;
+    r_store_be16 (p, len); p += 2;
+    r_memcpy (p, host, len); p += len;
+  }
   r_store_be16 (extlenp, (ruint16) (p - (extlenp + 2)));
   bodylen = (rsize) (p - body);
 
@@ -2371,7 +2380,7 @@ r_test_tls_server_new_cfg (rpointer ctx)
  * in @ticket_out / @ticketlen_out (caller frees). */
 static void
 r_test_tls_client_issue (RTLSServer * server, RPrng * prng, RQueue * qout,
-    ruint8 ms[48], ruint8 ** ticket_out, rsize * ticketlen_out)
+    const rchar * host, ruint8 ms[48], ruint8 ** ticket_out, rsize * ticketlen_out)
 {
   RCryptoKey * pk;
   RMsgDigest * md;
@@ -2394,7 +2403,7 @@ r_test_tls_client_issue (RTLSServer * server, RPrng * prng, RQueue * qout,
   r_assert_cmpptr ((md = r_msg_digest_new_sha256 ()), !=, NULL);
 
   chlen = r_test_tls_build_client_hello (prng, ch, sizeof (ch),
-      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, NULL, 0, crand);
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, host, NULL, 0, crand);
   r_test_tls_server_feed (server, ch, chlen);
   r_test_tls_hash_record (md, ch, chlen);
 
@@ -2512,7 +2521,7 @@ r_test_tls_server_assert_exports (RTLSServer * server, const ruint8 ms[48],
  * H(CH||SH), then send the client Finished over H(CH||SH||serverFinished). */
 static void
 r_test_tls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
-    const ruint8 ms[48], const ruint8 * ticket, rsize ticketlen)
+    const rchar * host, const ruint8 ms[48], const ruint8 * ticket, rsize ticketlen)
 {
   RMsgDigest * md;
   RTLSParser parser = R_TLS_PARSER_INIT;
@@ -2532,7 +2541,7 @@ r_test_tls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
   r_assert_cmpptr ((md = r_msg_digest_new_sha256 ()), !=, NULL);
 
   chlen = r_test_tls_build_client_hello (prng, ch, sizeof (ch),
-      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, ticket, ticketlen, crand);
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, host, ticket, ticketlen, crand);
   r_test_tls_server_feed (server, ch, chlen);
   r_test_tls_hash_record (md, ch, chlen);
 
@@ -2647,7 +2656,8 @@ r_test_tls_client_resume (RTLSServer * server, RPrng * prng, RQueue * qout,
  * ChangeCipherSpec, and the session id isn't ours -- i.e. it declined to resume. */
 static void
 r_test_tls_client_resume_assert_full (RTLSServer * server, RPrng * prng,
-    RQueue * qout, RTLSCipherSuite suite, const ruint8 * ticket, rsize ticketlen)
+    RQueue * qout, RTLSCipherSuite suite, const rchar * host,
+    const ruint8 * ticket, rsize ticketlen)
 {
   RTLSParser parser = R_TLS_PARSER_INIT;
   RTLSHelloMsg hello;
@@ -2659,7 +2669,7 @@ r_test_tls_client_resume_assert_full (RTLSServer * server, RPrng * prng,
   rsize chlen;
 
   chlen = r_test_tls_build_client_hello (prng, ch, sizeof (ch),
-      suite, ticket, ticketlen, crand);
+      suite, host, ticket, ticketlen, crand);
   r_test_tls_server_feed (server, ch, chlen);
 
   r_assert_cmpptr ((buf = r_test_tls_server_queue_agg (qout)), !=, NULL);
@@ -2691,7 +2701,7 @@ RTEST_F (rtlsserver, tls_session_resume, RTEST_FAST)
         fixture->ticket_keys), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
-  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout,
+  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout, NULL,
       ms, &ticket, &ticketlen);
   r_assert (fixture->hs_done);
   r_assert_cmpuint (ticketlen, >, 0);
@@ -2706,11 +2716,51 @@ RTEST_F (rtlsserver, tls_session_resume, RTEST_FAST)
   r_assert_cmpint (r_tls_server_start (srv2, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
 
-  r_test_tls_client_resume (srv2, fixture->prng, &fixture->qout, ms, ticket, ticketlen);
+  r_test_tls_client_resume (srv2, fixture->prng, &fixture->qout, NULL, ms, ticket, ticketlen);
   r_assert (fixture->hs_done);
   r_assert_cmphex (r_tls_server_get_version (srv2), ==, R_TLS_VERSION_TLS_1_2);
   r_assert_cmpptr ((csinfo = r_tls_server_get_cipher_suite (srv2)), !=, NULL);
   r_assert_cmpstr (csinfo->str, ==, "TLS-RSA-WITH-AES-128-CBC-SHA");
+
+  r_free (ticket);
+  r_tls_server_unref (srv2);
+}
+RTEST_END;
+
+static const struct { const rchar * issued, * resumed; rboolean ok; } r_test_tls_ticket_hosts[] = {
+  { "a.example", "a.example", TRUE },
+  { "a.example", "b.example", FALSE },
+  { "a.example", "a.example.org", FALSE },
+  { "a.example", NULL, FALSE },
+  { NULL, "a.example", FALSE },
+};
+
+/* A ticket is only good for the server name that it was issued under (RFC 6066, section 3). */
+RTEST_LOOP_F (rtlsserver, tls_session_resume_server_name, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ticket_hosts))
+{
+  RTLSServer * srv2;
+  ruint8 ms[48], * ticket = NULL;
+  rsize ticketlen = 0;
+
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (fixture->server, fixture->ticket_keys), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout,
+      r_test_tls_ticket_hosts[__i].issued, ms, &ticket, &ticketlen);
+  r_assert (fixture->hs_done);
+
+  fixture->hs_done = FALSE;
+  r_queue_clear (&fixture->qout, r_buffer_unref);
+  r_assert_cmpptr ((srv2 = r_test_tls_server_new_cfg (fixture)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_session_ticket_keys (srv2, fixture->ticket_keys), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (srv2, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  if (r_test_tls_ticket_hosts[__i].ok)
+    r_test_tls_client_resume (srv2, fixture->prng, &fixture->qout,
+        r_test_tls_ticket_hosts[__i].resumed, ms, ticket, ticketlen);
+  else
+    r_test_tls_client_resume_assert_full (srv2, fixture->prng, &fixture->qout,
+        R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, r_test_tls_ticket_hosts[__i].resumed, ticket, ticketlen);
+  r_assert_cmpint (fixture->hs_done, ==, r_test_tls_ticket_hosts[__i].ok);
+  r_assert (!fixture->got_error);
 
   r_free (ticket);
   r_tls_server_unref (srv2);
@@ -2729,7 +2779,7 @@ RTEST_LOOP_F (rtlsserver, tls_session_resume_mtls, RTEST_FAST, 0, R_N_ELEMENTS (
         fixture->ticket_keys), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
-  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout,
+  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout, NULL,
       ms, &ticket, &ticketlen);
   r_assert_cmpuint (ticketlen, >, 0);
 
@@ -2742,7 +2792,7 @@ RTEST_LOOP_F (rtlsserver, tls_session_resume_mtls, RTEST_FAST, 0, R_N_ELEMENTS (
   r_assert_cmpint (r_tls_server_start (srv2, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
   r_test_tls_client_resume_assert_full (srv2, fixture->prng, &fixture->qout,
-      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, ticket, ticketlen);
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, NULL, ticket, ticketlen);
 
   r_free (ticket);
   r_tls_server_unref (srv2);
@@ -2764,11 +2814,11 @@ RTEST_F (rtlsserver, tls_session_resume_failing_prng, RTEST_FAST)
         fixture->ticket_keys), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
-  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout,
+  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout, NULL,
       ms, &ticket, &ticketlen);
   r_assert_cmpuint (ticketlen, >, 0);
   chlen = r_test_tls_build_client_hello (fixture->prng, ch, sizeof (ch),
-      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, ticket, ticketlen, crand);
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, NULL, ticket, ticketlen, crand);
 
   for (once = 0; once <= 1; once++) {
     for (draws = 0, fail.failed = 1; fail.failed > 0; draws++) {
@@ -2813,7 +2863,7 @@ RTEST_F (rtlsserver, tls_session_resume_downgrade_sentinel, RTEST_FAST)
         fixture->ticket_keys), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
-  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout,
+  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout, NULL,
       ms, &ticket, &ticketlen);
   r_assert_cmpuint (ticketlen, >, 0);
 
@@ -2825,7 +2875,7 @@ RTEST_F (rtlsserver, tls_session_resume_downgrade_sentinel, RTEST_FAST)
       ==, R_TLS_ERROR_OK);
 
   chlen = r_test_tls_build_client_hello (fixture->prng, ch, sizeof (ch),
-      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, ticket, ticketlen, crand);
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, NULL, ticket, ticketlen, crand);
   r_test_tls_server_feed (srv2, ch, chlen);
 
   r_assert_cmpptr ((buf = r_test_tls_server_queue_agg (&fixture->qout)), !=, NULL);
@@ -2860,7 +2910,7 @@ RTEST_F (rtlsserver, tls_session_resume_after_rotation, RTEST_FAST)
         fixture->ticket_keys), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
-  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout,
+  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout, NULL,
       ms, &ticket, &ticketlen);
   r_assert (fixture->hs_done);
 
@@ -2877,7 +2927,7 @@ RTEST_F (rtlsserver, tls_session_resume_after_rotation, RTEST_FAST)
   r_assert_cmpint (r_tls_server_start (srv2, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
 
-  r_test_tls_client_resume (srv2, fixture->prng, &fixture->qout, ms, ticket, ticketlen);
+  r_test_tls_client_resume (srv2, fixture->prng, &fixture->qout, NULL, ms, ticket, ticketlen);
   r_assert (fixture->hs_done);
 
   r_free (ticket);
@@ -2898,7 +2948,7 @@ RTEST_F (rtlsserver, tls_session_resume_rotated_out, RTEST_FAST)
         fixture->ticket_keys), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
-  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout,
+  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout, NULL,
       ms, &ticket, &ticketlen);
   r_assert (fixture->hs_done);
 
@@ -2915,7 +2965,7 @@ RTEST_F (rtlsserver, tls_session_resume_rotated_out, RTEST_FAST)
       ==, R_TLS_ERROR_OK);
 
   r_test_tls_client_resume_assert_full (srv2, fixture->prng, &fixture->qout,
-      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, ticket, ticketlen);
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, NULL, ticket, ticketlen);
   r_assert (!fixture->hs_done);
 
   r_free (ticket);
@@ -2935,7 +2985,7 @@ RTEST_F (rtlsserver, tls_session_resume_bad_ticket, RTEST_FAST)
       ==, R_TLS_ERROR_OK);
 
   r_test_tls_client_resume_assert_full (fixture->server, fixture->prng, &fixture->qout,
-      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, garbage, sizeof (garbage));
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, NULL, garbage, sizeof (garbage));
   r_assert (!fixture->hs_done);
 }
 RTEST_END;
@@ -2952,7 +3002,7 @@ RTEST_F (rtlsserver, tls_session_resume_suite_not_offered, RTEST_FAST)
         fixture->ticket_keys), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
-  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout,
+  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout, NULL,
       ms, &ticket, &ticketlen);
   r_assert (fixture->hs_done);
 
@@ -2966,7 +3016,7 @@ RTEST_F (rtlsserver, tls_session_resume_suite_not_offered, RTEST_FAST)
 
   /* the ticket is for RSA-AES128-CBC-SHA; this ClientHello offers only SHA256 */
   r_test_tls_client_resume_assert_full (srv2, fixture->prng, &fixture->qout,
-      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA256, ticket, ticketlen);
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA256, NULL, ticket, ticketlen);
 
   r_free (ticket);
   r_tls_server_unref (srv2);
@@ -2987,7 +3037,7 @@ RTEST_F (rtlsserver, tls_session_resume_expired, RTEST_FAST)
         fixture->ticket_keys), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
-  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout,
+  r_test_tls_client_issue (fixture->server, fixture->prng, &fixture->qout, NULL,
       ms, &ticket, &ticketlen);   /* issued at clock time 0 */
   r_assert (fixture->hs_done);
   r_assert_cmpuint (ticketlen, >, 0);
@@ -3005,7 +3055,7 @@ RTEST_F (rtlsserver, tls_session_resume_expired, RTEST_FAST)
       ==, R_TLS_ERROR_OK);
 
   r_test_tls_client_resume_assert_full (srv2, fixture->prng, &fixture->qout,
-      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, ticket, ticketlen);
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, NULL, ticket, ticketlen);
   r_assert (!fixture->hs_done);
 
   r_free (ticket);
@@ -3299,7 +3349,7 @@ r_test_tls_drive_bad_finished (RTLSServer * server, RPrng * prng, RQueue * qout,
   r_assert_cmpptr ((md = r_msg_digest_new_sha256 ()), !=, NULL);
 
   chlen = r_test_tls_build_client_hello (prng, ch, sizeof (ch),
-      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, NULL, 0, crand);
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, NULL, NULL, 0, crand);
   r_test_tls_server_feed (server, ch, chlen);
   r_test_tls_hash_record (md, ch, chlen);
 
@@ -3523,7 +3573,7 @@ r_test_tls_client_mtls (RTLSServer * server, RPrng * prng, RQueue * qout,
   r_assert_cmpptr ((md = r_msg_digest_new_sha256 ()), !=, NULL);
 
   chlen = r_test_tls_build_client_hello (prng, ch, sizeof (ch),
-      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, NULL, 0, crand);
+      R_TLS_CS_RSA_WITH_AES_128_CBC_SHA, NULL, NULL, 0, crand);
   r_test_tls_server_feed (server, ch, chlen);
   r_test_tls_hash_record (md, ch, chlen);
 
