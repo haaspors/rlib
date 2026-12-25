@@ -198,10 +198,29 @@ r_http_msg_init (RHttpMsg * msg, RDestroyNotify notify,
 static void
 r_http_msg_clear (RHttpMsg * msg)
 {
-  r_buffer_unref (msg->start);
-  r_buffer_unref (msg->hdr);
+  if (msg->start != NULL)
+    r_buffer_unref (msg->start);
+  if (msg->hdr != NULL)
+    r_buffer_unref (msg->hdr);
   if (msg->body != NULL)
     r_buffer_unref (msg->body);
+}
+
+/* Take a message off buf, which has its header fields in the hdrsize bytes at hdroff.
+ * FALSE if there is no memory for a part of it. Either way msg can be cleared. */
+static rboolean
+r_http_msg_init_from_buffer (RHttpMsg * msg, RDestroyNotify notify,
+    RBuffer * buf, rsize hdroff, rsize hdrsize, RBuffer ** remainder)
+{
+  rsize size = hdroff + hdrsize;
+
+  r_http_msg_init (msg, notify,
+      r_buffer_view (buf, 0, hdroff), r_buffer_view (buf, hdroff, hdrsize), NULL);
+  if (R_UNLIKELY (msg->start == NULL || msg->hdr == NULL))
+    return FALSE;
+
+  return remainder == NULL ||
+    (*remainder = r_buffer_view (buf, size, -1)) != NULL || size == r_buffer_get_size (buf);
 }
 
 RBuffer *
@@ -209,11 +228,12 @@ r_http_msg_get_buffer (RHttpMsg * msg)
 {
   RBuffer * ret;
 
-  if ((ret = r_buffer_new ()) != NULL) {
-    r_buffer_append_mem_from_buffer (ret, msg->start);
-    r_buffer_append_mem_from_buffer (ret, msg->hdr);
-    if (msg->body != NULL)
-      r_buffer_append_mem_from_buffer (ret, msg->body);
+  if ((ret = r_buffer_new ()) != NULL &&
+      (!r_buffer_append_mem_from_buffer (ret, msg->start) ||
+       !r_buffer_append_mem_from_buffer (ret, msg->hdr) ||
+       (msg->body != NULL && !r_buffer_append_mem_from_buffer (ret, msg->body)))) {
+    r_buffer_unref (ret);
+    ret = NULL;
   }
 
   return ret;
@@ -597,52 +617,64 @@ r_http_msg_add_header (RHttpMsg * msg, const rchar * field, rssize fsize,
   return TRUE;
 }
 
-rboolean
-r_http_msg_remove_header (RHttpMsg * msg, const rchar * field, rssize fsize)
+/* FALSE if there may still be one left, for lack of memory. */
+static rboolean
+r_http_msg_remove_all (RHttpMsg * msg, const rchar * field, rssize fsize, rboolean * removed)
 {
   RBuffer * empty;
-  rboolean removed = FALSE;
+  rboolean ret = FALSE;
 
-  if (R_UNLIKELY (msg == NULL)) return FALSE;
-  if (R_UNLIKELY (field == NULL)) return FALSE;
-  if (fsize < 0) fsize = r_strlen (field);
-  if (R_UNLIKELY (fsize == 0)) return FALSE;
-  if (R_UNLIKELY (msg->hdr == NULL)) return FALSE;
+  *removed = FALSE;
   if ((empty = r_buffer_new ()) == NULL) return FALSE;
 
   /* Splice out each matching line so the other headers keep their exact
    * bytes; re-scan after each removal since offsets shift. */
   for (;;) {
     RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-    rsize off = 0, len = 0;
+    const rchar * data, * end, * p, * name, * value;
+    rsize off = 0, len = 0, nsize, vsize;
     rboolean found = FALSE;
     RBuffer * next;
 
-    if (r_buffer_map (msg->hdr, &info, R_MEM_MAP_READ)) {
-      const rchar * data = (const rchar *) info.data, * end = data + info.size;
-      const rchar * p = data, * name, * value;
-      rsize nsize, vsize;
-      while (r_http_header_next (&p, end, &name, &nsize, &value, &vsize)) {
-        if (nsize == (rsize) fsize && r_strncasecmp (name, field, nsize) == 0) {
-          off = (rsize) (name - data);
-          len = (rsize) (p - name);     /* the line, including its CRLF */
-          found = TRUE;
-          break;
-        }
+    if (!r_buffer_map (msg->hdr, &info, R_MEM_MAP_READ))
+      break;
+    p = data = (const rchar *) info.data;
+    end = data + info.size;
+    while (r_http_header_next (&p, end, &name, &nsize, &value, &vsize)) {
+      if (nsize == (rsize) fsize && r_strncasecmp (name, field, nsize) == 0) {
+        off = (rsize) (name - data);
+        len = (rsize) (p - name);     /* the line, including its CRLF */
+        found = TRUE;
+        break;
       }
-      r_buffer_unmap (msg->hdr, &info);
     }
+    r_buffer_unmap (msg->hdr, &info);
 
-    if (!found)
+    if ((ret = !found))
       break;
     if ((next = r_buffer_replace_byte_range (msg->hdr, off, (rssize) len, empty)) == NULL)
       break;
     r_buffer_unref (msg->hdr);
     msg->hdr = next;
-    removed = TRUE;
+    *removed = TRUE;
   }
 
   r_buffer_unref (empty);
+  return ret;
+}
+
+rboolean
+r_http_msg_remove_header (RHttpMsg * msg, const rchar * field, rssize fsize)
+{
+  rboolean removed;
+
+  if (R_UNLIKELY (msg == NULL)) return FALSE;
+  if (R_UNLIKELY (field == NULL)) return FALSE;
+  if (fsize < 0) fsize = r_strlen (field);
+  if (R_UNLIKELY (fsize == 0)) return FALSE;
+  if (R_UNLIKELY (msg->hdr == NULL)) return FALSE;
+
+  r_http_msg_remove_all (msg, field, fsize, &removed);
   return removed;
 }
 
@@ -650,13 +682,17 @@ rboolean
 r_http_msg_set_header (RHttpMsg * msg, const rchar * field, rssize fsize,
     const rchar * value, rssize vsize)
 {
+  rboolean removed;
+
   if (R_UNLIKELY (msg == NULL)) return FALSE;
   if (R_UNLIKELY (field == NULL)) return FALSE;
   if (R_UNLIKELY (value == NULL)) return FALSE;
+  if (fsize < 0) fsize = r_strlen (field);
+  if (R_UNLIKELY (fsize == 0)) return FALSE;
 
   /* Replace any existing instances, then append once. */
-  r_http_msg_remove_header (msg, field, fsize);
-  return r_http_msg_add_header (msg, field, fsize, value, vsize);
+  return (msg->hdr == NULL || r_http_msg_remove_all (msg, field, fsize, &removed)) &&
+    r_http_msg_add_header (msg, field, fsize, value, vsize);
 }
 
 /* A character of a token (RFC 9110 5.6.2): a method, or a field name. */
@@ -881,7 +917,7 @@ r_http_create_request_line (RHttpMethod method, RUri * uri,
       return NULL;
   }
 
-  return r_buffer_new_take (line, r_strlen (line));
+  return line != NULL ? r_buffer_new_take (line, r_strlen (line)) : NULL;
 }
 
 
@@ -919,7 +955,8 @@ r_http_request_new_with_uri (RHttpMethod method,
 {
   RHttpRequest * ret;
 
-  if (R_UNLIKELY (uri == NULL)) {
+  if (R_UNLIKELY (uri == NULL || method < 0 ||
+        (rsize) method >= R_N_ELEMENTS (r_http_method_supported))) {
     if (err != NULL) *err = R_HTTP_INVAL;
     return NULL;
   }
@@ -935,10 +972,15 @@ r_http_request_new_with_uri (RHttpMethod method,
         r_http_create_request_line (method, uri, ver), NULL, NULL);
     ret->method = method;
     ret->uri = r_uri_ref (uri);
-    if ((hp = r_uri_get_hostname_port_ptr (uri, &hpsize)) != NULL)
+    if ((hp = r_uri_get_hostname_port_ptr (uri, &hpsize)) != NULL && hpsize > 0)
       r_http_msg_add_header ((RHttpMsg *)ret, "Host", 4, hp, hpsize);
     else
       ret->msg.hdr = r_http_create_empty_header_buffer ();
+    if (R_UNLIKELY (ret->msg.start == NULL || ret->msg.hdr == NULL)) {
+      if (err != NULL) *err = R_HTTP_OOM;
+      r_http_request_unref (ret);
+      ret = NULL;
+    }
   } else {
     if (err != NULL) *err = R_HTTP_OOM;
   }
@@ -1130,14 +1172,14 @@ r_http_request_new_from_buffer (RBuffer * buf, RHttpError * err,
       if ((uri = r_http_request_create_uri (method, &target, host, hostsize)) == NULL) {
         res = R_HTTP_INVALID_URI;
       } else if ((ret = r_mem_new (RHttpRequest)) != NULL) {
-        r_http_msg_init ((RHttpMsg *)ret, (RDestroyNotify)r_http_request_free,
-            r_buffer_view (buf, 0, hdroff),
-            r_buffer_view (buf, hdroff, hdrsize),
-            NULL);
         ret->method = method;
         ret->uri = uri;
-        if (remainder != NULL)
-          *remainder = r_buffer_view (buf, hdroff + hdrsize, -1);
+        if (!r_http_msg_init_from_buffer ((RHttpMsg *)ret, (RDestroyNotify)r_http_request_free,
+              buf, hdroff, hdrsize, remainder)) {
+          r_http_request_unref (ret);
+          ret = NULL;
+          res = R_HTTP_OOM;
+        }
       } else {
         r_uri_unref (uri);
         res = R_HTTP_OOM;
@@ -1228,7 +1270,7 @@ r_http_create_status_line (RHttpStatus status, const rchar * phrase,
       (int)status,
       phrase != NULL ? phrase : r_http_status_get_phrase (status));
 
-  return r_buffer_new_take (line, r_strlen (line));
+  return line != NULL ? r_buffer_new_take (line, r_strlen (line)) : NULL;
 }
 
 static void
@@ -1255,6 +1297,11 @@ r_http_response_new (RHttpRequest * req,
         NULL);
     ret->status = status;
     ret->request = req != NULL ? r_http_request_ref (req) : NULL;
+    if (R_UNLIKELY (ret->msg.start == NULL || ret->msg.hdr == NULL)) {
+      if (err != NULL) *err = R_HTTP_OOM;
+      r_http_response_unref (ret);
+      ret = NULL;
+    }
   } else {
     if (err != NULL) *err = R_HTTP_OOM;
   }
@@ -1335,14 +1382,14 @@ r_http_response_new_from_buffer (RHttpRequest * req,
     if ((res = r_http_response_parse (info.data, info.size,
             &status, &hdroff, &hdrsize)) == R_HTTP_OK) {
       if ((ret = r_mem_new (RHttpResponse)) != NULL) {
-        r_http_msg_init ((RHttpMsg *)ret, (RDestroyNotify)r_http_response_free,
-            r_buffer_view (buf, 0, hdroff),
-            r_buffer_view (buf, hdroff, hdrsize),
-            NULL);
         ret->status = status;
         ret->request = req != NULL ? r_http_request_ref (req) : NULL;
-        if (remainder != NULL)
-          *remainder = r_buffer_view (buf, hdroff + hdrsize, -1);
+        if (!r_http_msg_init_from_buffer ((RHttpMsg *)ret, (RDestroyNotify)r_http_response_free,
+              buf, hdroff, hdrsize, remainder)) {
+          r_http_response_unref (ret);
+          ret = NULL;
+          res = R_HTTP_OOM;
+        }
       } else {
         res = R_HTTP_OOM;
       }
@@ -1425,12 +1472,16 @@ r_http_response_set_body_buffer_full (RHttpResponse * res, RBuffer * buf,
   RHttpError ret;
 
   if ((ret = r_http_response_set_body_buffer (res, buf)) == R_HTTP_OK) {
-    if (contenttype != NULL)
-      r_http_response_set_header (res, "Content-Type", -1, contenttype, size);
+    if (size < 0)
+      size = r_strlen (contenttype);
+    if (contenttype != NULL && size > 0 &&
+        !r_http_response_set_header (res, "Content-Type", -1, contenttype, size))
+      ret = R_HTTP_OOM;
     if (contentlen) {
-      rchar len[16];
+      rchar len[24];
       r_sprintf (len, "%"RSIZE_FMT, r_buffer_get_size (buf));
-      r_http_response_set_header (res, "Content-Length", -1, len, -1);
+      if (!r_http_response_set_header (res, "Content-Length", -1, len, -1))
+        ret = R_HTTP_OOM;
     }
   }
 

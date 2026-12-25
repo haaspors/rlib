@@ -1637,6 +1637,8 @@ r_test_http_outcome_notify (rpointer data)
   ((RTestHttpOutcome *) data)->notified++;
 }
 
+static const ruint r_test_http_oom_max[] = { 1, RUINT_MAX };
+
 /* Request @uri with 10 seconds for it. It is under way for 9 of them. */
 static void
 r_test_http_client_start (REvLoop * loop, RClock * clock, RHttpClient * client,
@@ -2080,6 +2082,123 @@ r_test_http_echo_handler (rpointer data, RHttpRequest * req,
   r_buffer_unref (body);
   return res;
 }
+
+#define R_TEST_HTTP_OOM_BODY    "0123456789"
+
+/* Echoes the body, which has to be all there. */
+static RHttpResponse *
+r_test_http_oom_handler (rpointer data, RHttpRequest * req,
+    RSocketAddress * addr, RHttpServer * server)
+{
+  RHttpResponse * res;
+  RBuffer * body;
+
+  (void) data;
+  (void) addr;
+  (void) server;
+
+  r_assert_cmpptr ((body = r_http_request_get_body_buffer (req)), !=, NULL);
+  r_assert_cmpbufsstr (body, 0, -1, ==, R_TEST_HTTP_OOM_BODY);
+  if ((res = r_http_response_new (req, R_HTTP_STATUS_OK, NULL, NULL, NULL)) != NULL &&
+      r_http_response_set_body_buffer_full (res, body, "text/plain", -1, TRUE) != R_HTTP_OK) {
+    r_http_response_unref (res);
+    res = NULL;
+  }
+  r_buffer_unref (body);
+  return res;
+}
+
+typedef struct {
+  RHttpClientResult result;
+  RHttpStatus status;
+  ruint delivered;
+} RTestHttpOomOutcome;
+
+static void
+r_test_http_oom_cb (rpointer data, RHttpResponse * res, RHttpClientResult result, RHttpClient * client)
+{
+  RTestHttpOomOutcome * o = data;
+  RBuffer * body;
+  (void) client;
+
+  o->result = result;
+  o->delivered++;
+  if (result != R_HTTP_CLIENT_OK)
+    return;
+  if ((o->status = r_http_response_get_status (res)) == R_HTTP_STATUS_OK) {
+    r_assert_cmpptr ((body = r_http_response_get_body_buffer (res)), !=, NULL);
+    r_assert_cmpbufsstr (body, 0, -1, ==, R_TEST_HTTP_OOM_BODY);
+    r_buffer_unref (body);
+  }
+}
+
+/* Whatever there is no memory for, on either side, a request ends, and what is taken for
+ * a response is one. */
+RTEST_LOOP (rhttpclient, exchange_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_oom_max))
+{
+  REvLoop * loop;
+  RClock * clock;
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  ruint n = 0, failed, i;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_http_oom_max[__i];
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  r_assert (r_http_server_set_handler (srv, "/", -1, r_test_http_oom_handler, NULL, NULL));
+  r_assert_cmpptr ((addr = r_test_http_listen_ephemeral (srv)), !=, NULL);
+
+  do {
+    RTestHttpOomOutcome o = { R_HTTP_CLIENT_OK, R_HTTP_STATUS_OK, 0 };
+    RHttpClient * client;
+    RHttpRequest * req;
+    RBuffer * body;
+
+    r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+    r_http_client_set_request_timeout (client, 10 * R_SECOND);
+    r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_POST, "http://127.0.0.1/", NULL, NULL)), !=, NULL);
+    r_assert (r_http_request_add_header (req, "Content-Length", -1, "10", -1));
+    r_assert_cmpptr ((body = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (R_TEST_HTTP_OOM_BODY))), !=, NULL);
+    r_assert_cmpint (r_http_request_set_body_buffer (req, body), ==, R_HTTP_OK);
+    r_buffer_unref (body);
+    r_assert (r_http_client_request_to_addr (client, req, addr, r_test_http_oom_cb, &o, NULL));
+    r_http_request_unref (req);
+
+    r_test_oom_arm (n);
+    for (i = 0; i < 50 && o.delivered == 0; i++)
+      r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    failed = r_test_oom_disarm ();
+    n += 1 + n / 64;
+    while (o.delivered == 0) {
+      r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 1 * R_SECOND));
+      r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    }
+    r_assert_cmpuint (o.delivered, ==, 1);
+    if (failed == 0) {
+      r_assert_cmpint (o.result, ==, R_HTTP_CLIENT_OK);
+      r_assert_cmpint (o.status, ==, R_HTTP_STATUS_OK);
+    }
+    r_assert_cmpuint (r_ref_refcount (client), ==, 1);
+    r_http_client_unref (client);
+    /* The server may be waiting to accept again. */
+    r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 1 * R_SECOND));
+    for (i = 0; i < 4; i++)
+      r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  } while (failed > 0);
+
+  r_socket_address_unref (addr);
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  while (r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT) > 0)
+    r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 1 * R_SECOND));
+  r_http_server_unref (srv);
+  r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
 
 static const struct {
   rsize size;
