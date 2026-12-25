@@ -496,6 +496,38 @@ RTEST (rasn1ber, indefinite_length_primitive, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  rsize size;
+  ruint8 data[16];
+} bad_eoc[] = {
+  { 11, { 0x30, 0x80, 0x01, 0x01, 0xff, 0x00, 0x01, 0x07, 0x02, 0x01, 0x2a } },
+  { 11, { 0x30, 0x80, 0x01, 0x01, 0xff, 0x00, 0x81, 0x00, 0x02, 0x01, 0x2a } },
+  { 10, { 0x30, 0x80, 0x01, 0x01, 0xff, 0x20, 0x00, 0x02, 0x01, 0x2a } },
+};
+
+/* An end-of-contents has no contents, and says so in one octet (X.690 8.1.5). */
+RTEST_LOOP (rasn1ber, end_of_contents_with_length, RTEST_FAST, 0, R_N_ELEMENTS (bad_eoc))
+{
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT, seq;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_BER,
+          bad_eoc[__i].data, bad_eoc[__i].size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  seq = tlv;
+
+  /* Stepping over it, through it and out of it. */
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_PARSE_ERROR);
+  tlv = seq;
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert (R_ASN1_BIN_TLV_ID_IS_TAG (&tlv, R_ASN1_ID_BOOLEAN));
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_PARSE_ERROR);
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_PARSE_ERROR);
+
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;
+
 /* An element of indefinite length that is the last one of a definite length. */
 RTEST (rasn1ber, indefinite_length_in_definite, RTEST_FAST)
 {
