@@ -1825,6 +1825,54 @@ RTEST (rhttpclient, request_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* https never goes out in the clear, whatever there is no memory for. An answer in the
+ * clear would be taken then. */
+RTEST (rhttpclient, https_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const rchar answer[] = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx";
+  REvLoop * loop;
+  RHttpRequest * req;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "https://127.0.0.1/", NULL, NULL)), !=, NULL);
+
+  do {
+    RTestHttpOutcome o = { R_HTTP_CLIENT_TLS_FAILED, 0, 0 };
+    RTestRawServer * raw;
+    RHttpClient * client;
+    RSocketAddress * addr;
+    rboolean started;
+
+    raw = r_test_raw_server_new (loop, answer, sizeof (answer) - 1, &addr);
+    raw->stay = TRUE;
+    r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+    r_http_client_set_insecure (client, TRUE);
+
+    r_test_oom_arm (n++);
+    started = r_http_client_request_to_addr (client, req, addr,
+        r_test_http_outcome_cb, &o, r_test_http_outcome_notify);
+    failed = r_test_oom_disarm ();
+    while (started && o.notified == 0)
+      r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+    r_assert_cmpint (o.result, !=, R_HTTP_CLIENT_OK);
+    r_assert_cmpuint (o.delivered, ==, started ? 1 : 0);
+
+    r_socket_address_unref (addr);
+    r_http_client_unref (client);
+    r_test_raw_server_free (raw);
+    r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+    r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  } while (failed > 0);
+
+  r_http_request_unref (req);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
 /* The connection is there, as the system accepts it, but nobody answers. The client has
  * closed it when it returns. */
 RTEST (rhttpclientsync, request_timeout, RTEST_FAST | RTEST_SYSTEM)
