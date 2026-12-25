@@ -370,8 +370,10 @@ r_tls_server_change_state (RTLSServer * server, RTLSServerState state)
     if (state >= R_TLS_SERVER_CLOSED && server->state < R_TLS_SERVER_APPDATA)
       r_tls_server_drop_peer_cert (server);
     server->state = state;
-    if (state >= R_TLS_SERVER_CLOSED)
+    if (state >= R_TLS_SERVER_CLOSED) {
       r_dtls_rtx_cancel (&server->rtx, server->loop);
+      server->ku_pending = FALSE;     /* nothing follows it */
+    }
     return R_TLS_ERROR_OK;
   }
 
