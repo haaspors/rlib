@@ -151,10 +151,9 @@ main (int argc, char ** argv)
     dump_macho32 (parser, hdr32);
   } else if ((hdr64 = r_macho_parser_get_hdr64 (parser)) != NULL) {
     dump_macho64 (parser, hdr64);
-  } else {
-    return -1;
   }
 
+  r_macho_parser_unref (parser);
   return 0;
 }
 

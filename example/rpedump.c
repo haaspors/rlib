@@ -28,7 +28,7 @@ dump_pe32_image (RPe32ImageHdr * img)
   r_print ("\tStack:        0x%.8x (res) 0x%.8x (commit)\n",
       img->winopt.size_stack_reserve, img->winopt.size_stack_commit);
   r_print ("\tHeap:         0x%.8x (res) 0x%.8x (commit)\n",
-      img->winopt.size_stack_reserve, img->winopt.size_stack_commit);
+      img->winopt.size_heap_reserve, img->winopt.size_heap_commit);
 }
 
 static void
@@ -50,7 +50,7 @@ dump_pe32p_image (RPe32PlusImageHdr * img)
   r_print ("\tStack:        0x%.12"RINT64_MODIFIER"x (res) 0x%.12"RINT64_MODIFIER"x (commit)\n",
       img->winopt.size_stack_reserve, img->winopt.size_stack_commit);
   r_print ("\tHeap:         0x%.12"RINT64_MODIFIER"x (res) 0x%.12"RINT64_MODIFIER"x (commit)\n",
-      img->winopt.size_stack_reserve, img->winopt.size_stack_commit);
+      img->winopt.size_heap_reserve, img->winopt.size_heap_commit);
 }
 
 static void
@@ -82,7 +82,7 @@ main (int argc, char ** argv)
     r_printerr ("Usage: %s <filename>\n", argv[0]);
     return -1;
   } else if ((parser = r_pe_parser_new (argv[1])) == NULL) {
-    r_printerr ("Unable to parse '%s' as Mach-O\n", argv[1]);
+    r_printerr ("Unable to parse '%s' as PE\n", argv[1]);
     return -1;
   }
 
@@ -95,6 +95,7 @@ main (int argc, char ** argv)
       break;
     default:
       r_print ("Unknown PE format\n");
+      r_pe_parser_unref (parser);
       return -1;
   }
 
@@ -112,6 +113,7 @@ main (int argc, char ** argv)
   for (i = 0; (sec = r_pe_parser_get_section_hdr_by_idx (parser, i)) != NULL; i++)
     dump_section (parser, sec);
 
+  r_pe_parser_unref (parser);
   return 0;
 }
 
