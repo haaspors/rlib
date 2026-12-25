@@ -507,6 +507,13 @@ RTEST (rrtcp, sr_after_other_packet, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrtcp, xr_long_block, RTEST_FAST)
+{
+  static const ruint8 header[] = { 0x05, 0x00, 0x40, 0x01 };
+  r_assert_cmpuint (r_rtcp_packet_xr_block_get_length ((const RRTCPXRBlock *)header), ==, 0x10004);
+}
+RTEST_END;
+
 RTEST (rrtcp, rr_two_blocks_wire, RTEST_FAST)
 {
   /* RR with two report blocks (RC=2): exercises the idx>0 block offsets. */

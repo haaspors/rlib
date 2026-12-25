@@ -536,7 +536,7 @@ R_API RRTCPXRBlock * r_rtcp_packet_xr_get_next_block (RRTCPPacket * packet,
 /** @brief Return the block type (@ref RRTCPXRBlockType) of an XR @p block. */
 R_API RRTCPXRBlockType r_rtcp_packet_xr_block_get_type (const RRTCPXRBlock * block);
 /** @brief Length in bytes of an XR @p block's content (excluding the 4-octet block header). */
-R_API ruint16 r_rtcp_packet_xr_block_get_length (const RRTCPXRBlock * block);
+R_API ruint r_rtcp_packet_xr_block_get_length (const RRTCPXRBlock * block);
 /** @brief Number of source SSRCs an XR @p block reports on (0 for RRT and unknown types, 1 for most, N for DLRR). */
 R_API ruint r_rtcp_packet_xr_block_get_ssrc_count (const RRTCPPacket * packet,
     const RRTCPXRBlock * block);
