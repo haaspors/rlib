@@ -12378,6 +12378,49 @@ r_test_tls13_peer_send_ack (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_test_tls13_peer_send_content (fixture, peer, R_TLS_CONTENT_TYPE_ACK, body, size);
 }
 
+/* What the server has for a client whose Finished it doesn't acknowledge, and whether that
+ * shows that it got it. */
+static const struct { RTLSContentType content; ruint8 data[5]; rsize size; rboolean shows; } r_test_dtls13_served[] = {
+  { R_TLS_CONTENT_TYPE_ACK, { 0, 0 }, 2, FALSE },
+  { R_TLS_CONTENT_TYPE_APPLICATION_DATA, { 'x' }, 1, TRUE },
+};
+
+/* A server that can't read all of the client's flight can still have an ACK for the rest, and
+ * gives up on the handshake in the end. A client that takes the ACK for a sign that there is a
+ * session would keep one that isn't there. */
+RTEST_LOOP_F (rtlsclient, dtls13_unacknowledged_finished, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls13_served))
+{
+  RTestTls13Peer peer;
+  rboolean shows = r_test_dtls13_served[__i].shows;
+  rsize i;
+
+  r_test_tls13_peer_open (fixture, &peer, R_TLS_VERSION_DTLS_1_3, FALSE);
+  r_assert (fixture->cli_hs_done);
+  r_test_tls13_peer_send_content (fixture, &peer, r_test_dtls13_served[__i].content,
+      r_test_dtls13_served[__i].data, r_test_dtls13_served[__i].size);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_app), ==, shows);
+  for (i = 0; i < 20 && !fixture->cli_error; i++)
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+  r_assert_cmpint (fixture->cli_error, ==, !shows);
+  r_assert_cmpint (r_tls_client_get_timed_out (fixture->client), ==, !shows);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* Once all of its flight has been acknowledged, what the server doesn't acknowledge after that
+ * has no part in it. */
+RTEST_F (rtlsclient, dtls13_unacknowledged_key_update, RTEST_FAST)
+{
+  RTestTls13Peer peer;
+
+  r_test_tls13_peer_open (fixture, &peer, R_TLS_VERSION_DTLS_1_3, FALSE);
+  r_test_tls13_peer_send_ack (fixture, &peer, 2, 0, 8);
+  r_assert (r_tls_client_key_update (fixture->client, FALSE));
+  r_test_dtls13_outage (fixture, FALSE);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 /* A record that overtakes the KeyUpdate ahead of it waits for that. The header has only the
  * lowest two bits of the epoch, and with the third KeyUpdate they are those of the handshake
  * again, which the server has keys for longer than for others. */

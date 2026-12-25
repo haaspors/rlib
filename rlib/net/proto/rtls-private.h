@@ -109,6 +109,8 @@ R_API_HIDDEN rboolean r_dtls_rtx_ack (RDtlsRtx * rtx, REvLoop * loop, ruint64 ep
     const ruint8 * ack, rsize acklen);
 /* Whether a message of @type that went out under 1.3 keys is still to be acknowledged. */
 R_API_HIDDEN rboolean r_dtls_rtx_has (RDtlsRtx * rtx, RTLSHandshakeType type);
+/* Whether anything from before @epoch is still to be acknowledged. */
+R_API_HIDDEN rboolean r_dtls_rtx_has_before (RDtlsRtx * rtx, ruint64 epoch);
 /* Drop the messages of @type, sent under 1.3 keys, as the peer has answered them. */
 R_API_HIDDEN void r_dtls_rtx_answered (RDtlsRtx * rtx, REvLoop * loop, RTLSHandshakeType type);
 /* The timer fired: double the backoff (capped) for when the flight is out again. FALSE
