@@ -560,30 +560,28 @@ r_pem_legacy_bytes_to_key (const ruint8 * passphrase, rsize ppsize,
   RMsgDigest * md;
   ruint8 d[16];           /* MD5 produces 16 bytes per round */
   rsize off = 0, used;
+  rboolean ret = TRUE;
 
   if (R_UNLIKELY (passphrase == NULL || salt == NULL || key == NULL))
     return FALSE;
 
-  while (off < keysize) {
-    if ((md = r_md5_new ()) == NULL)
-      return FALSE;
-    if (off > 0 && !r_msg_digest_update (md, d, sizeof (d))) {
-      r_msg_digest_free (md);
-      return FALSE;
-    }
-    if (!r_msg_digest_update (md, passphrase, ppsize) ||
-        !r_msg_digest_update (md, salt, 8) ||
-        !r_msg_digest_get_data (md, d, sizeof (d), NULL)) {
-      r_msg_digest_free (md);
-      return FALSE;
-    }
+  while (ret && off < keysize) {
+    ret = (md = r_md5_new ()) != NULL &&
+      (off == 0 || r_msg_digest_update (md, d, sizeof (d))) &&
+      r_msg_digest_update (md, passphrase, ppsize) &&
+      r_msg_digest_update (md, salt, 8) &&
+      r_msg_digest_get_data (md, d, sizeof (d), NULL);
     r_msg_digest_free (md);
-    used = MIN (sizeof (d), keysize - off);
-    r_memcpy (key + off, d, used);
-    off += used;
+    if (ret) {
+      used = MIN (sizeof (d), keysize - off);
+      r_memcpy (key + off, d, used);
+      off += used;
+    }
   }
   r_memclear_secure (d, sizeof (d));
-  return TRUE;
+  if (!ret)
+    r_memclear_secure (key, off);
+  return ret;
 }
 
 static ruint8 *
