@@ -28,6 +28,10 @@
 #define RMACHO32_IDX  0
 #define RMACHO64_IDX  1
 
+/* The size of one entry in the symbol table */
+#define R_MACHO_NLIST32_SIZE  12
+#define R_MACHO_NLIST64_SIZE  16
+
 struct RMachoParser {
   RRef ref;
   RMemFile * file;
@@ -35,7 +39,6 @@ struct RMachoParser {
   rsize size;
   int machoidx;
   rpointer lc;
-  rpointer data;
 };
 
 
@@ -97,7 +100,7 @@ rsize
 r_macho_calc_size (rconstpointer mem)
 {
   const ruint8 * ptr = mem;
-  rsize hdrsize, datasize;
+  rsize size, hdrsize, symsize;
   ruint32 ncmds;
 
   switch (((ruint32 *)mem)[0]) {
@@ -107,6 +110,7 @@ r_macho_calc_size (rconstpointer mem)
         ncmds = hdr->ncmds;
         ptr += sizeof (RMacho32Hdr);
         hdrsize = sizeof (RMacho32Hdr) + hdr->sizeofcmds;
+        symsize = R_MACHO_NLIST32_SIZE;
       }
       break;
     case R_MACHO_MAGIC_64:
@@ -115,38 +119,42 @@ r_macho_calc_size (rconstpointer mem)
         ncmds = hdr->ncmds;
         ptr += sizeof (RMacho64Hdr);
         hdrsize = sizeof (RMacho64Hdr) + hdr->sizeofcmds;
+        symsize = R_MACHO_NLIST64_SIZE;
       }
       break;
     default:
      return 0;
   }
 
-  for (datasize = 0; ncmds > 0; ncmds--) {
+  for (size = hdrsize; ncmds > 0; ncmds--) {
     const RMachoLoadCmd * lc = (const RMachoLoadCmd *)ptr;
-    rsize cursize;
 
     switch (lc->cmd) {
       case R_MACHO_LC_SEGMENT:
         {
           const RMachoSegment32Cmd * cmd = (const RMachoSegment32Cmd *)lc;
-          cursize = cmd->fileoff + cmd->filesize;
-          if (cursize > datasize)
-            datasize = cursize;
+          size = MAX (size, (rsize)cmd->fileoff + cmd->filesize);
         }
         break;
       case R_MACHO_LC_SEGMENT_64:
         {
           const RMachoSegment64Cmd * cmd = (const RMachoSegment64Cmd *)lc;
-          cursize = cmd->fileoff + cmd->filesize;
-          if (cursize > datasize)
-            datasize = cursize;
+          size = MAX (size, (rsize)(cmd->fileoff + cmd->filesize));
+        }
+        break;
+      case R_MACHO_LC_SYMTAB:
+        {
+          /* No segment of an object file covers its symbols and strings. */
+          const RMachoSymTabCmd * cmd = (const RMachoSymTabCmd *)lc;
+          size = MAX (size, (rsize)cmd->symoff + (rsize)cmd->nsyms * symsize);
+          size = MAX (size, (rsize)cmd->stroff + cmd->strsize);
         }
         break;
     }
     ptr += lc->cmdsize;
   }
 
-  return hdrsize + datasize;
+  return size;
 }
 
 
@@ -182,8 +190,6 @@ r_macho_parser_new_from_mem (rpointer mem, rsize size)
         default:
           r_assert_not_reached ();
       }
-
-      ret->data = (ruint8 *)ret->lc + ((RMacho32Hdr *)ret->mem)->sizeofcmds;
     }
   } else {
     ret = NULL;
@@ -434,9 +440,13 @@ r_macho_parser_s32cmd_get_data (RMachoParser * parser, RMachoSegment32Cmd * sc, 
   if (R_UNLIKELY (parser == NULL || sc == NULL))
     return NULL;
 
+  if (R_UNLIKELY (sc->fileoff > parser->size ||
+        sc->filesize > parser->size - sc->fileoff))
+    return NULL;
+
   if (size != NULL)
     *size = (rsize)sc->filesize;
-  return (ruint8 *)parser->data + sc->fileoff;
+  return (ruint8 *)parser->mem + (rsize)sc->fileoff;
 }
 
 rpointer
@@ -445,8 +455,12 @@ r_macho_parser_s64cmd_get_data (RMachoParser * parser, RMachoSegment64Cmd * sc, 
   if (R_UNLIKELY (parser == NULL || sc == NULL))
     return NULL;
 
+  if (R_UNLIKELY (sc->fileoff > parser->size ||
+        sc->filesize > parser->size - sc->fileoff))
+    return NULL;
+
   if (size != NULL)
     *size = (rsize)sc->filesize;
-  return (ruint8 *)parser->data + sc->fileoff;
+  return (ruint8 *)parser->mem + (rsize)sc->fileoff;
 }
 
