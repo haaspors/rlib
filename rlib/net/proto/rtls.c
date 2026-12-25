@@ -3079,6 +3079,14 @@ r_tls_parser_parse_finished (const RTLSParser * parser,
   return R_TLS_ERROR_OK;
 }
 
+rboolean
+r_tls_alert_is_error (rboolean tls13, RTLSAlertLevel level, RTLSAlertType type)
+{
+  if (!tls13)
+    return level == R_TLS_ALERT_LEVEL_FATAL;
+  return type != R_TLS_ALERT_TYPE_CLOSE_NOTIFY && type != R_TLS_ALERT_TYPE_USER_CANCELED;
+}
+
 RTLSError
 r_tls_parser_parse_alert (const RTLSParser * parser,
     RTLSAlertLevel * level, RTLSAlertType * type)

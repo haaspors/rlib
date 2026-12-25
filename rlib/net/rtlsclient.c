@@ -4203,7 +4203,8 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
 
       if (r_tls_parser_parse_alert (&parser, &alevel, &atype) == R_TLS_ERROR_OK) {
         R_LOG_WARNING ("Received Alert, %.2x %.2x", alevel, atype);
-        if (alevel == R_TLS_ALERT_LEVEL_FATAL) {
+        if (r_tls_alert_is_error (client->tls13 || client->dtls13 ||
+              client->min_version == R_TLS_VERSION_TLS_1_3, alevel, atype)) {
           if (client->state < R_TLS_CLIENT_CLOSED) {
             r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
             if (client->cb.error != NULL)

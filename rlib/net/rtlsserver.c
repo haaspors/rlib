@@ -5049,7 +5049,7 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
       if ((err = r_tls_parser_parse_alert (&parser, &alevel, &atype)) == R_TLS_ERROR_OK) {
         R_LOG_WARNING ("Received Alert, %.2x %.2x", alevel, atype);
 
-        if (alevel == R_TLS_ALERT_LEVEL_FATAL) {
+        if (r_tls_alert_is_error (server->tls13, alevel, atype)) {
           if (server->state < R_TLS_SERVER_CLOSED) {
             r_tls_server_change_state (server, R_TLS_SERVER_ERROR);
             if (server->cb.error != NULL)
