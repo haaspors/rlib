@@ -187,11 +187,31 @@ r_task_wait (RTask * task)
   return TRUE;
 }
 
+static void r_task_queue_free (RTaskQueue * queue);
+
+static rpointer
+r_task_queue_free_func (rpointer data)
+{
+  r_task_queue_free (data);
+  return NULL;
+}
+
 static void
 r_task_queue_free (RTaskQueue * queue)
 {
   if (queue != NULL) {
     ruint i;
+
+    if (r_task_queue_current () == queue) {
+      /* A task has dropped the last reference. Its thread can't wait for itself. */
+      RThread * thread = r_thread_new ("taskqueue-free", r_task_queue_free_func, queue);
+
+      if (thread != NULL)
+        r_thread_unref (thread);
+      else
+        R_LOG_ERROR ("TQ: %p can't be freed from one of its tasks", queue);
+      return;
+    }
 
     for (i = 0; i < queue->ctxcount; i++) {
       r_mutex_lock (&queue->ctx[i].mutex);

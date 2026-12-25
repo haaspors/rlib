@@ -160,7 +160,9 @@ R_API rboolean r_ev_loop_cancel_timer (REvLoop * loop, RClockEntry * entry);
  * (@c NULL-terminated).
  *
  * If the task is cancelled before it runs, @p done isn't called.
- * @p datanotify is called on the loop thread either way.
+ * @p datanotify is called on the loop thread either way. The task keeps the
+ * loop, but if that has no other reference left when the task ends, nobody runs
+ * it, so @p done isn't called and @p datanotify is by the thread of the task.
  * @return The task, or @c NULL if there is no such group or no memory, or if
  *         a dependency can't be used; see @ref r_task_add_dep.
  *         @p datanotify isn't called then.
