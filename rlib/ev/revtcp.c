@@ -1193,6 +1193,7 @@ r_ev_tcp_buffer_alloc_default (rpointer data, REvTCP * evtcp)
   return r_buffer_new_alloc (NULL, R_EV_TCP_BUFFER_SIZE, NULL);
 }
 
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
 /* Stop receiving and notify the application that the stream is done.
  * @res is R_SOCKET_OK for a clean close (end-of-stream) and a failing
  * status for a socket error. With an error handler installed an error
@@ -1263,6 +1264,7 @@ r_ev_tcp_recv_iocb (REvTCP * evtcp)
   if (res != R_SOCKET_OK && res != R_SOCKET_WOULD_BLOCK && evtcp->recv_iocb_ctx != NULL)
     r_ev_tcp_recv_teardown (evtcp, res);
 }
+#endif
 
 /* A send failed: hand over what the peer sent before the connection broke, as it can
  * be the reason. That the stream ends there isn't a clean close, and is left out. */
@@ -1286,7 +1288,7 @@ r_ev_tcp_recv_rest (REvTCP * evtcp)
   }
 }
 
-static void r_ev_tcp_iocb (rpointer data, REvIOEvents events, REvIO * evio);
+static void r_ev_tcp_send_ready (rpointer data, REvIOEvents events, REvIO * evio);
 
 #if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
 static void r_ev_tcp_send_iocb_ev (rpointer data, REvLoop * loop);
@@ -1343,7 +1345,7 @@ r_ev_tcp_send_iocb (REvTCP * evtcp)
     } else if (res == R_SOCKET_WOULD_BLOCK) {
       if (evtcp->send_iocb_ctx == NULL)
         evtcp->send_iocb_ctx = r_ev_io_start (&evtcp->evio, R_EV_IO_WRITABLE,
-          r_ev_tcp_iocb, NULL, NULL);
+          r_ev_tcp_send_ready, NULL, NULL);
       break;
     } else {
       /* The connection is broken: stop the writable watcher so it does
@@ -1408,12 +1410,22 @@ r_ev_tcp_send_iocb_ev (rpointer data, REvLoop * loop)
 }
 #endif
 
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
 static void
-r_ev_tcp_iocb (rpointer data, REvIOEvents events, REvIO * evio)
+r_ev_tcp_recv_ready (rpointer data, REvIOEvents events, REvIO * evio)
 {
   (void) data;
 
   if (events & R_EV_IO_READABLE) r_ev_tcp_recv_iocb ((REvTCP *)evio);
+  if (events & R_EV_IO_ERROR) r_ev_tcp_error_iocb ((REvTCP *)evio);
+}
+#endif
+
+static void
+r_ev_tcp_send_ready (rpointer data, REvIOEvents events, REvIO * evio)
+{
+  (void) data;
+
   if (events & R_EV_IO_WRITABLE) r_ev_tcp_send_iocb ((REvTCP *)evio);
   if (events & R_EV_IO_ERROR) r_ev_tcp_error_iocb ((REvTCP *)evio);
 }
@@ -1449,7 +1461,7 @@ r_ev_tcp_recv_start (REvTCP * evtcp,
       r_ev_tcp_iocp_recv_resume, r_ev_tcp_ref (evtcp), r_ev_tcp_unref);
 #else
   if ((evtcp->recv_iocb_ctx = r_ev_io_start (&evtcp->evio, R_EV_IO_READABLE,
-      r_ev_tcp_iocb, data, datanotify))) {
+      r_ev_tcp_recv_ready, data, datanotify))) {
     if (alloc == NULL)
       alloc = r_ev_tcp_buffer_alloc_default;
 

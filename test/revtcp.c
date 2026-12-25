@@ -1195,6 +1195,42 @@ RTEST (revtcp, idle_without_connection, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+typedef struct {
+  rsize bytes;
+  ruint allocs;
+} RTestRecvAllocs;
+
+static RBuffer *
+r_test_alloc_counted (rpointer data, REvTCP * evtcp)
+{
+  RTestRecvAllocs * ra = data;
+  (void) evtcp;
+  ra->allocs++;
+  return r_buffer_new_alloc (NULL, 64, NULL);
+}
+
+/* What arrives while a send is blocked is received once: a buffer for it, and one
+ * to find that there is no more. */
+RTEST (revtcp, recv_with_send_blocked, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestRecvAllocs ra = { 0, 0 };
+  rsize n;
+
+  r_test_conn_init (&c);
+  r_assert (r_ev_tcp_recv_start (c.conn, r_test_alloc_counted, data_counted, &ra, NULL));
+  r_test_conn_block_send (&c);
+  ra.allocs = 0;
+  r_assert_cmpint (r_socket_send (c.peer, (const ruint8 *) "x", 1, &n), ==, R_SOCKET_OK);
+  while (ra.bytes == 0)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (ra.bytes, ==, 1);
+  r_assert_cmpuint (ra.allocs, <=, 2);
+
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+
 static void
 abort_on_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
