@@ -52,6 +52,7 @@ typedef struct {
   RCryptoSign sign;
   RCryptoVerify verify;
   RCryptoKeyExportAsn1 export;
+  RCryptoKeyExportAsn1 export_public; /* the SubjectPublicKeyInfo, also of a private key */
 } RCryptoAlgoInfo;
 
 typedef struct RCryptoKeyBackend RCryptoKeyBackend;

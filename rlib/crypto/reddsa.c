@@ -78,14 +78,14 @@ static const ruint8 ed448_L_be[56] = {
 };
 
 static const REdDsaParams g_ed25519 = {
-  { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, NULL, r_eddsa_verify_vt, NULL },
-  { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt, NULL },
+  { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, NULL, r_eddsa_verify_vt, NULL, NULL },
+  { R_CRYPTO_ALGO_ED25519, R_ED25519_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt, NULL, NULL },
   R_ECURVE_ID_X25519, 255, R_ED25519_PUB_KEY_SIZE, ed25519_L_be, sizeof (ed25519_L_be),
 };
 
 static const REdDsaParams g_ed448 = {
-  { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, NULL, r_eddsa_verify_vt, NULL },
-  { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt, NULL },
+  { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, NULL, r_eddsa_verify_vt, NULL, NULL },
+  { R_CRYPTO_ALGO_ED448, R_ED448_STR, NULL, NULL, r_eddsa_sign_vt, r_eddsa_verify_vt, NULL, NULL },
   R_ECURVE_ID_X448, 448, R_ED448_PUB_KEY_SIZE, ed448_L_be, sizeof (ed448_L_be),
 };
 

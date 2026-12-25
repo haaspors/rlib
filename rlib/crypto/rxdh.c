@@ -101,7 +101,7 @@ r_xdh_priv_key_free (rpointer data)
  * dedicated r_xdh_* functions in this module. */
 static const RCryptoAlgoInfo g_xdh_key_info = {
   R_CRYPTO_ALGO_XDH, R_XDH_STR,
-  NULL, NULL, NULL, NULL, NULL
+  NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static void
