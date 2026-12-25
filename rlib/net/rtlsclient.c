@@ -4315,8 +4315,9 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
     /* Honour a negotiated record_size_limit (RFC 8449): a post-handshake record
      * whose plaintext -- in 1.3 with the content-type byte and padding -- exceeds the
      * limit we advertised is a fatal record_overflow. The handshake flight is exempt (see
-     * r_tls_client_protect_record13). */
+     * r_tls_client_protect_record13), and can also come later in DTLS. */
     if (client->state == R_TLS_CLIENT_APPDATA &&
+        (!client->dtls13 || r_dtls13_record_epoch (&client->rk_read, &client->rk_read_prev, &parser) >= R_DTLS13_EPOCH_APPLICATION) &&
         client->record_size_limit != 0 && client->peer_record_size_limit != 0 &&
         MAX (inner, parser.fragment.size) > (rsize) client->record_size_limit) {
       r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);

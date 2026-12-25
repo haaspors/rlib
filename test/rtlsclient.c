@@ -11201,6 +11201,44 @@ r_test_tls13_peer_send_ack (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_test_tls13_peer_send_content (fixture, peer, R_TLS_CONTENT_TYPE_ACK, body, size);
 }
 
+/* What is late from the handshake can be larger than the limit for records, which not every
+ * end knows, or keeps to, at the time. */
+RTEST_LOOP_F (rtlsclient, dtls13_late_record_over_limit, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const ruint8 ee[] = { 0x00, 0x1c, 0x00, 0x02, 0x40, 0x01 };    /* record_size_limit */
+  static const ruint8 body[200] = { 0 };
+  rboolean server = r_test_tls_ends[__i];
+  RTestTls13Peer peer;
+  RBuffer * ch;
+
+  r_assert_cmpint (r_tls_client_set_record_size_limit (fixture->client, 100), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_record_size_limit (fixture->server, 100), ==, R_TLS_ERROR_OK);
+  if (server) {
+    r_test_tls13_peer_open (fixture, &peer, R_TLS_VERSION_DTLS_1_3, TRUE);
+  } else {
+    ch = r_test_tls13_peer_start (fixture, &peer, R_TLS_VERSION_DTLS_1_3);
+    peer.ee = ee;
+    peer.eesize = sizeof (ee);
+    r_test_tls13_peer_answer (fixture, &peer, ch);
+    r_test_tls13_peer_finish (fixture, &peer);
+    r_buffer_unref (ch);
+  }
+
+  r_test_tls13_peer_set_key (&peer, server ? peer.sched.chs : peer.sched.shs, 2);
+  peer.wk.seq = 32;
+  peer.msgseq = 1;
+  r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_CERTIFICATE, body, sizeof (body));
+  r_assert (!fixture->cli_error && !fixture->srv_error);
+
+  r_test_tls13_peer_set_key (&peer, server ? peer.sched.cap : peer.sched.sap, 3);
+  peer.wk.seq = 32;
+  r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA, body, sizeof (body));
+  r_assert (server ? fixture->srv_error : fixture->cli_error);
+  r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 /* An ACK is for the record with that number in that epoch, and no other (RFC 9147 7). It is
  * the Finished of the client here, and a KeyUpdate of the server. */
 RTEST_LOOP_F (rtlsclient, dtls13_ack_epoch, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
