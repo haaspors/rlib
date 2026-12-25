@@ -627,35 +627,43 @@ r_asn1_bin_tlv_parse_attribute_type_and_value (RAsn1BinDecoder * dec,
     RAsn1BinTLV * tlv, RString * strbld)
 {
   RAsn1DecoderStatus ret;
-  const rchar * t, * v;
-  rsize vlen;
+  const rchar * t, * sep = r_string_length (strbld) > 0 ? "," : "";
+  rchar * dot = NULL, * hex = NULL;
+  rboolean text = FALSE;
 
   /* AttributeType */
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
-      (t = r_asn1_x500_name_from_oid (tlv->value, tlv->len)) == NULL)
+  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
     return R_ASN1_DECODER_WRONG_TYPE;
+  if ((t = r_asn1_x500_name_from_oid (tlv->value, tlv->len)) == NULL &&
+      (ret = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &dot)) != R_ASN1_DECODER_OK)
+    return ret;
 
   /* AttributeValue */
-  if ((ret = r_asn1_bin_decoder_next (dec, tlv)) != R_ASN1_DECODER_OK)
+  if ((ret = r_asn1_bin_decoder_next (dec, tlv)) != R_ASN1_DECODER_OK) {
+    r_free (dot);
     return ret;
-  switch (R_ASN1_BIN_TLV_ID_TAG (tlv)) {
-    case R_ASN1_ID_PRINTABLE_STRING:
-    case R_ASN1_ID_VISIBLE_STRING:
-    case R_ASN1_ID_IA5_STRING:
-    case R_ASN1_ID_UTF8_STRING:
-      v = (const rchar *)tlv->value;
-      vlen = tlv->len;
-      break;
-    default:
-      return R_ASN1_DECODER_WRONG_TYPE;
+  }
+  if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_PRINTABLE_STRING) ||
+      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_VISIBLE_STRING) ||
+      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_IA5_STRING) ||
+      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_UTF8_STRING))
+    text = tlv->len == 0 || r_mem_scan_byte (tlv->value, tlv->len, 0) == NULL;
+
+  /* A type without a name, or a value that isn't text, in the form that RFC 4514 section
+   * 2.4 has for them. Text mustn't look like that, so its first '#' is escaped. */
+  if (t != NULL && text) {
+    r_string_prepend_printf (strbld, "%s=%s%.*s%s", t,
+        tlv->len > 0 && tlv->value[0] == '#' ? "\\" : "", (int)tlv->len, (const rchar *)tlv->value, sep);
+  } else if ((t != NULL || dot != NULL) && (hex = r_str_mem_hex (tlv->start,
+          RPOINTER_TO_SIZE (tlv->value - tlv->start) + tlv->len)) != NULL) {
+    r_string_prepend_printf (strbld, "%s=#%s%s", t != NULL ? t : dot, hex, sep);
+  } else {
+    ret = R_ASN1_DECODER_OOM;
   }
 
-  if (r_string_length (strbld) > 0)
-    r_string_prepend_printf (strbld, "%s=%.*s,", t, (int)vlen, v);
-  else
-    r_string_prepend_printf (strbld, "%s=%.*s", t, (int)vlen, v);
-
-  return R_ASN1_DECODER_OK;
+  r_free (hex);
+  r_free (dot);
+  return ret;
 }
 
 RAsn1DecoderStatus

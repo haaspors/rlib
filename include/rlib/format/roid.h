@@ -177,6 +177,7 @@ R_API rboolean r_asn1_oid_has_dot_prefix (const ruint32 * oid, rsize oidlen,
 #define R_RSA_OID_PKCS_7                        R_RSA_OID_RSADSI"\x01\x07"
 #define R_RSA_OID_PKCS_8                        R_RSA_OID_RSADSI"\x01\x08"
 #define R_RSA_OID_PKCS_9                        R_RSA_OID_RSADSI"\x01\x09"
+#define R_PKCS9_OID_EMAIL_ADDRESS               R_RSA_OID_PKCS_9"\x01"
 #define R_RSA_OID_PKCS_10                       R_RSA_OID_RSADSI"\x01\x0a"
 #define R_RSA_OID_PKCS_11                       R_RSA_OID_RSADSI"\x01\x0b"
 #define R_RSA_OID_PKCS_12                       R_RSA_OID_RSADSI"\x01\x0c"
@@ -279,6 +280,7 @@ R_API rboolean r_asn1_oid_has_dot_prefix (const ruint32 * oid, rsize oidlen,
 #define R_ID_AT_OID_GENERATION_QUALIFIER        R_X500_OID_ID_AT"\x2c"
 #define R_ID_AT_OID_DN_QUALIFIER                R_X500_OID_ID_AT"\x2e"
 #define R_ID_AT_OID_DN_PSEUDONYM                R_X500_OID_ID_AT"\x41"
+#define R_ID_AT_OID_ORGANIZATION_IDENTIFIER     R_X500_OID_ID_AT"\x61"
 
 #define R_PSS_OID_USER_ID                       R_ASN1_OID_ITU_DATA"\x92\x26\x89\x93\xf2\x2c\x64\x01\x01"
 #define R_PSS_OID_DOMAIN_COMPONENT              R_ASN1_OID_ITU_DATA"\x92\x26\x89\x93\xf2\x2c\x64\x01\x19"

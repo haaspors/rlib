@@ -136,6 +136,51 @@ RTEST (rasn1der, x500_distinguished_name, RTEST_FAST)
 }
 RTEST_END;
 
+/* Names of one attribute. RFC 4514 section 2.4 has a form for a type without a name, and for a
+ * value that isn't text. Text that looks like it, or that ends early, mustn't pass for another. */
+static const struct { const rchar * oid, * value, * name; } r_test_x500_attributes[] = {
+  { "060355040a",               "0c0161",     "O=a" },
+  { "060355040a",               "0c00",       "O=" },
+  { "0603550405",               "13023132",   "serialNumber=12" },
+  { "060355042e",               "130161",     "dnQualifier=a" },
+  { "0603550461",               "0c0161",     "organizationIdentifier=a" },
+  { "06092a864886f70d010901",   "1603614062", "emailAddress=a@b" },
+  { "06022a03",                 "0c0161",     "1.2.3=#0c0161" },
+  { "06022a03",                 "020105",     "1.2.3=#020105" },
+  { "0603550403",               "1e020061",   "CN=#1e020061" },
+  { "0603550403",               "0c03610062", "CN=#0c03610062" },
+  { "0603550403",               "0c03233061", "CN=\\#0a" },
+};
+
+RTEST_LOOP (rasn1der, x500_distinguished_name_attribute, RTEST_FAST, 0, R_N_ELEMENTS (r_test_x500_attributes))
+{
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RAsn1DecoderStatus ret;
+  ruint8 der[64], * oid, * value;
+  rsize oidsize, valsize;
+  rchar * dn;
+
+  r_assert_cmpptr ((oid = r_str_hex_mem (r_test_x500_attributes[__i].oid, &oidsize)), !=, NULL);
+  r_assert_cmpptr ((value = r_str_hex_mem (r_test_x500_attributes[__i].value, &valsize)), !=, NULL);
+  der[0] = 0x30; der[1] = (ruint8) (oidsize + valsize + 4);
+  der[2] = 0x31; der[3] = (ruint8) (oidsize + valsize + 2);
+  der[4] = 0x30; der[5] = (ruint8) (oidsize + valsize);
+  r_memcpy (der + 6, oid, oidsize);
+  r_memcpy (der + 6 + oidsize, value, valsize);
+  r_free (value);
+  r_free (oid);
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, 6 + oidsize + valsize)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  ret = r_asn1_bin_tlv_parse_distinguished_name (dec, &tlv, &dn);
+  r_assert (R_ASN1_DECODER_STATUS_SUCCESS (ret));
+  r_assert_cmpstr (dn, ==, r_test_x500_attributes[__i].name);
+  r_free (dn);
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;
+
 RTEST (rasn1der, parse_bit_string, RTEST_FAST)
 {
   static ruint8 der_encoded[] = { 0x03, 0x02, 0x04, 0xf0 };

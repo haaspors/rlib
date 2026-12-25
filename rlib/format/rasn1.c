@@ -38,6 +38,16 @@ static const struct x500attrtype {
   { R_STR_WITH_SIZE_ARGS ("OU"),     R_STR_WITH_SIZE_ARGS (R_ID_AT_OID_ORGANIZATIONAL_UNIT_NAME) },
   { R_STR_WITH_SIZE_ARGS ("UID"),    R_STR_WITH_SIZE_ARGS (R_PSS_OID_USER_ID) },
   { R_STR_WITH_SIZE_ARGS ("DC"),     R_STR_WITH_SIZE_ARGS (R_PSS_OID_DOMAIN_COMPONENT) },
+  { R_STR_WITH_SIZE_ARGS ("serialNumber"),            R_STR_WITH_SIZE_ARGS (R_ID_AT_OID_SERIAL_NUMBER) },
+  { R_STR_WITH_SIZE_ARGS ("title"),                   R_STR_WITH_SIZE_ARGS (R_ID_AT_OID_TITLE) },
+  { R_STR_WITH_SIZE_ARGS ("name"),                    R_STR_WITH_SIZE_ARGS (R_ID_AT_OID_NAME) },
+  { R_STR_WITH_SIZE_ARGS ("givenName"),               R_STR_WITH_SIZE_ARGS (R_ID_AT_OID_GIVEN_NAME) },
+  { R_STR_WITH_SIZE_ARGS ("initials"),                R_STR_WITH_SIZE_ARGS (R_ID_AT_OID_INITIALS) },
+  { R_STR_WITH_SIZE_ARGS ("generationQualifier"),     R_STR_WITH_SIZE_ARGS (R_ID_AT_OID_GENERATION_QUALIFIER) },
+  { R_STR_WITH_SIZE_ARGS ("dnQualifier"),             R_STR_WITH_SIZE_ARGS (R_ID_AT_OID_DN_QUALIFIER) },
+  { R_STR_WITH_SIZE_ARGS ("pseudonym"),               R_STR_WITH_SIZE_ARGS (R_ID_AT_OID_DN_PSEUDONYM) },
+  { R_STR_WITH_SIZE_ARGS ("organizationIdentifier"),  R_STR_WITH_SIZE_ARGS (R_ID_AT_OID_ORGANIZATION_IDENTIFIER) },
+  { R_STR_WITH_SIZE_ARGS ("emailAddress"),            R_STR_WITH_SIZE_ARGS (R_PKCS9_OID_EMAIL_ADDRESS) },
 };
 
 const rchar *
