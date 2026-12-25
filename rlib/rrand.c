@@ -32,7 +32,9 @@
 #include <windows.h>
 #include <wincrypt.h>
 #elif defined (R_OS_UNIX)
-#include <rlib/file/rfile.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 /* Read exactly @size bytes from the OS entropy source into @buf.
@@ -96,19 +98,19 @@ r_rand_entropy_read (ruint8 * buf, rsize size)
     return (res && total == size) ? TRUE : FALSE;
   }
 #elif defined (R_OS_UNIX)
-  RFile * devurand;
+  int fd;
 
-  if ((devurand = r_file_open ("/dev/urandom", "rb")) != NULL) {
+  /* Not with an RFile: there would be no entropy when there is no memory for one. */
+  if ((fd = open ("/dev/urandom", O_RDONLY | O_CLOEXEC)) >= 0) {
     rsize total = 0;
 
     while (total < size) {
-      rsize res = 0;
-      if (r_file_read (devurand, buf + total, size - total, &res) != R_FILE_ERROR_OK ||
-          res == 0)
-        break;
-      total += res;
+      rssize res = read (fd, buf + total, size - total);
+      if (res < 0 && errno == EINTR) continue;
+      if (res <= 0) break;
+      total += (rsize)res;
     }
-    r_file_unref (devurand);
+    close (fd);
 
     return total == size;
   }
