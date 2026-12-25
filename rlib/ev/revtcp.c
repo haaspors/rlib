@@ -1343,6 +1343,11 @@ r_ev_tcp_send_iocb (REvTCP * evtcp)
 
   while ((ctx = r_queue_peek (&evtcp->qsend)) != NULL) {
     res = r_ev_tcp_send_rest (evtcp, ctx);
+    /* Without a watcher nothing would ever send the rest. */
+    if (res == R_SOCKET_WOULD_BLOCK && evtcp->send_iocb_ctx == NULL &&
+        (evtcp->send_iocb_ctx = r_ev_io_start (&evtcp->evio, R_EV_IO_WRITABLE,
+          r_ev_tcp_send_ready, NULL, NULL)) == NULL)
+      res = r_ev_io_start_error (&evtcp->evio);
     R_LOG_TRACE ("loop %p evio "R_EV_IO_FORMAT" res %d sent %"RSIZE_FMT,
         evtcp->evio.loop, R_EV_IO_ARGS (evtcp), res, ctx->sent);
     if (res == R_SOCKET_OK) {
@@ -1354,9 +1359,6 @@ r_ev_tcp_send_iocb (REvTCP * evtcp)
       r_ev_tcp_send_ctx_clear (ctx);
       r_free (ctx);
     } else if (res == R_SOCKET_WOULD_BLOCK) {
-      if (evtcp->send_iocb_ctx == NULL)
-        evtcp->send_iocb_ctx = r_ev_io_start (&evtcp->evio, R_EV_IO_WRITABLE,
-          r_ev_tcp_send_ready, NULL, NULL);
       break;
     } else {
       /* The connection is broken: stop the writable watcher so it does

@@ -1232,6 +1232,61 @@ RTEST (revtcp, connect_end_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 static void
+r_test_tcp_error_count (rpointer data, REvTCP * evtcp, RSocketStatus error)
+{
+  (void) evtcp;
+  (void) error;
+  (*(ruint *) data)++;
+}
+
+/* A connection that is closed once all is sent is told of what it can't send, and is
+ * closed nevertheless. */
+RTEST (revtcp, send_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  ruint8 * in;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((in = r_malloc (RTEST_BLOCKING_SEND_SIZE)), !=, NULL);
+  do {
+    RTestConn c;
+    RTestCloseAgain closes = { NULL, 0, 0 };
+    rsize got = 0, len;
+    ruint errors = 0, i;
+
+    r_test_conn_init (&c);
+    r_assert (r_socket_set_blocking (c.peer, FALSE));
+    r_ev_tcp_set_error_handler (c.conn, r_test_tcp_error_count, &errors, NULL);
+    for (i = 0; i < 4; i++)
+      r_assert (r_ev_tcp_send_take (c.conn, r_malloc0 (RTEST_BLOCKING_SEND_SIZE),
+            RTEST_BLOCKING_SEND_SIZE, NULL, NULL, NULL));
+    r_assert (r_ev_tcp_close (c.conn, closed_once, &closes, close_notified));
+
+    r_test_oom_arm (n++);
+    r_test_conn_run (&c, 4);
+    failed = r_test_oom_disarm ();
+    while (closes.notified == 0) {
+      if (r_socket_receive (c.peer, in, RTEST_BLOCKING_SEND_SIZE, &len) == R_SOCKET_OK)
+        got += len;
+      r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+    }
+    while (r_socket_receive (c.peer, in, RTEST_BLOCKING_SEND_SIZE, &len) == R_SOCKET_OK && len > 0)
+      got += len;
+
+    if (failed == 0)
+      r_assert_cmpuint (errors, ==, 0);
+    if (errors == 0)
+      r_assert_cmpuint (got, ==, 4 * RTEST_BLOCKING_SEND_SIZE);
+    r_assert_cmpuint (closes.closed, ==, 1);
+    r_assert_cmpuint (r_ref_refcount (c.conn), ==, 1);
+    r_test_conn_clear (&c);
+  } while (failed > 0);
+  r_free (in);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+static void
 send_next (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
   const rchar ** next = data;
