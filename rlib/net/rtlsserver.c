@@ -93,6 +93,7 @@ struct RTLSServer {
   RTLSVersion recordver;        /* version of the last record seen, for pre-nego alerts */
   RTLSVersion min_version;      /* lowest version the server will negotiate, that of TLS for DTLS too */
   RTLSVersion max_version;      /* highest; < 1.3 means the server is not 1.3-capable */
+  rboolean dtls_range;          /* it was given as one of DTLS, so there is no TLS to expect */
   RTLSCompressionMethod comp;
   const RTLSCipherSuiteInfo * csinfo;
   rboolean support_renego;
@@ -412,6 +413,7 @@ r_tls_server_set_version_range (RTLSServer * server,
     RTLSVersion min, RTLSVersion max)
 {
   RTLSError err;
+  rboolean dtls = r_tls_version_is_dtls (min);
 
   if (R_UNLIKELY (server == NULL)) return R_TLS_ERROR_INVAL;
   /* The range gates version negotiation in the ServerHello; fix it first. */
@@ -421,6 +423,7 @@ r_tls_server_set_version_range (RTLSServer * server,
 
   server->min_version = min;
   server->max_version = max;
+  server->dtls_range = dtls;
   return R_TLS_ERROR_OK;
 }
 
@@ -5114,6 +5117,8 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
     if (r_dtls13_is_unified_hdr ((ruint8) parser.content) && server->rk_read.cipher == NULL &&
         (server->version == 0 || r_tls_version_is_dtls (server->version)))
       continue;
+    if (server->version == 0 && server->dtls_range && !r_tls_parser_is_dtls (&parser))
+      continue;
 
     /* Remember the record-layer version so a fatal alert can be framed
      * correctly even before the version is negotiated. */
@@ -5363,7 +5368,8 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
   /* DTLS preserves the association: what can't be read is dropped along with the rest of
    * its datagram, as no record goes on in the next (RFC 6347 4.1.1, 4.1.2.7). */
   dtls = r_tls_version_is_dtls (server->version != 0 ? server->version :
-      parser.version != 0 ? parser.version : server->recordver);
+      parser.version != 0 ? parser.version : server->recordver) ||
+      (server->version == 0 && server->dtls_range);
   r_tls_parser_clear (&parser);
 
   if (err == R_TLS_ERROR_BUF_TOO_SMALL && !dtls) {

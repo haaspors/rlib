@@ -4315,6 +4315,13 @@ static const struct { ruint8 data[20]; rsize size; rboolean cut; } r_test_dtls_g
   { { R_TLS_CONTENT_TYPE_ALERT, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0 }, 9, TRUE },
   { { R_TLS_CONTENT_TYPE_ALERT }, 1, TRUE },
   { { 0x2f, 0x00, 0x01, 0x3f, 0xff, 0 }, 6, TRUE },
+  /* Records of TLS. */
+  { { R_TLS_CONTENT_TYPE_ALERT, 3, 3, 0, 2, 2, 40 }, 7, TRUE },
+  { { R_TLS_CONTENT_TYPE_ALERT, 3, 3, 0, 2, 1, 0 }, 7, TRUE },
+  { { R_TLS_CONTENT_TYPE_HANDSHAKE, 3, 1, 0, 4, R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO, 0, 0, 0 }, 9, TRUE },
+  { { R_TLS_CONTENT_TYPE_HANDSHAKE, 3, 3, 0, 0 }, 5, TRUE },
+  { { R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC, 3, 3, 0, 1, 1 }, 6, TRUE },
+  { { R_TLS_CONTENT_TYPE_APPLICATION_DATA, 3, 3, 0, 5, 1, 2, 3, 4, 5 }, 10, TRUE },
 };
 
 /* A datagram that isn't made of records is dropped, and so is one that stops short: the
@@ -4344,6 +4351,38 @@ RTEST_LOOP_F (rtlsclient, dtls_garbage, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls
   r_buffer_unref (buf);
   r_assert (server ? fixture->srv_closed : fixture->cli_closed);
   r_assert_cmpuint (r_queue_size (out), ==, 1);
+}
+RTEST_END;
+
+/* Nor does it matter to a server that hasn't got anything else yet, if it knows that it
+ * has datagrams. */
+RTEST_LOOP_F (rtlsclient, dtls_garbage_before_hello, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions) * R_N_ELEMENTS (r_test_dtls_garbage))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_dtls_versions);
+
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_test_tls_deliver (fixture, TRUE, r_test_dtls_garbage[left].data,
+        r_test_dtls_garbage[left].size), ==, r_test_dtls_garbage[left].cut);
+  r_assert (r_queue_is_empty (&fixture->srv_out) && !fixture->srv_error);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+RTEST_F (rtlsclient, dtls_range_tls_client, RTEST_FAST)
+{
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+  r_assert_cmphex (r_tls_server_get_version (fixture->server), ==, 0);
+  r_assert (!fixture->srv_error && !fixture->srv_hs_done);
 }
 RTEST_END;
 
