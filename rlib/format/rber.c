@@ -203,10 +203,9 @@ r_asn1_ber_decoder_into (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   if ((ret = r_asn1_ber_tlv_init (&inner, ptr, size, tlv->len == 0)) != R_ASN1_DECODER_OK)
     return ret;
 
-  dec->stack = r_slist_prepend (dec->stack,
-      r_memdup (tlv, sizeof (RAsn1BinTLV)));
-  *tlv = inner;
-  return R_ASN1_DECODER_OK;
+  if ((ret = r_asn1_bin_decoder_push (dec, tlv)) == R_ASN1_DECODER_OK)
+    *tlv = inner;
+  return ret;
 }
 
 RAsn1DecoderStatus
