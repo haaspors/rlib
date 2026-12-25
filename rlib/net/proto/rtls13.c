@@ -193,11 +193,13 @@ r_tls13_open (const RCryptoCipher * cipher, const ruint8 * iv, rsize ivlen,
     return FALSE;
 
   /* Strip the optional trailing zero padding; the last non-zero octet is the
-   * real content type (RFC 8446 5.4). An all-zero plaintext is malformed. */
+   * real content type (RFC 8446 5.4). An all-zero plaintext has none. */
   for (i = (rssize) innerlen - 1; i >= 0 && out[i] == 0; i--)
     ;
-  if (R_UNLIKELY (i < 0))
+  if (R_UNLIKELY (i < 0)) {
+    *type = (RTLSContentType) 0;
     return FALSE;
+  }
 
   *type = (RTLSContentType) out[i];
   *outlen = (rsize) i;

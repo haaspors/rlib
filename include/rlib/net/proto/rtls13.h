@@ -188,7 +188,8 @@ R_API rboolean r_tls13_record_protect (const RCryptoCipher * cipher,
  * @param outlen  Out: plaintext length written to @p out.
  * @param type    Out: recovered content type (@ref RTLSContentType).
  * @return @c TRUE on success; @c FALSE on invalid arguments, authentication
- *  failure, an all-zero (typeless) plaintext, or too-small @p out.
+ *  failure, an all-zero (typeless) plaintext, or too-small @p out. For an
+ *  all-zero plaintext, @p type is set to 0; it is left alone otherwise.
  */
 R_API rboolean r_tls13_record_unprotect (const RCryptoCipher * cipher,
     const ruint8 * iv, rsize ivlen, ruint64 seq,
@@ -297,7 +298,8 @@ R_API rboolean r_dtls13_record_protect (const RCryptoCipher * cipher,
  * @param outlen  Out: plaintext length written to @p out.
  * @param type    Out: recovered content type.
  * @return @c TRUE on success; @c FALSE on invalid arguments, authentication
- *  failure, an all-zero (typeless) plaintext, or too-small @p out.
+ *  failure, an all-zero (typeless) plaintext, or too-small @p out. For an
+ *  all-zero plaintext, @p type is set to 0; it is left alone otherwise.
  */
 R_API rboolean r_dtls13_record_unprotect (const RCryptoCipher * cipher,
     const ruint8 * iv, rsize ivlen, ruint64 seq,
@@ -644,8 +646,9 @@ R_API RTLSError r_dtls_write_protected_record13 (rpointer data, rsize size,
  * @param parser Parser positioned on a unified-header record.
  * @param keys   DTLS 1.3 read keys (@ref r_dtls13_traffic_keys);
  *               @c keys->seq is the next expected sequence number.
- * @return @c R_TLS_ERROR_OK, or @c R_TLS_ERROR_INVALID_MAC on authentication
- *  failure / a malformed plaintext.
+ * @return @c R_TLS_ERROR_OK, @c R_TLS_ERROR_INVALID_MAC on authentication
+ *  failure, or @c R_TLS_ERROR_WRONG_TYPE if the plaintext is all zeros and so has
+ *  no content type.
  */
 R_API RTLSError r_dtls_parser_unprotect13 (RTLSParser * parser,
     const RTLS13RecordKeys * keys);

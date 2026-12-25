@@ -3882,7 +3882,8 @@ r_tls_client_state_appdata (RTLSClient * client, const RTLSParser * parser)
   } else if (parser->content == R_TLS_CONTENT_TYPE_HANDSHAKE) {
     /* Post-handshake messages (1.3): store a NewSessionTicket for resumption,
      * rekey on a KeyUpdate, answer a CertificateRequest (RFC 8446 4.6.2) when we
-     * offered post_handshake_auth, ignore the rest. */
+     * offered post_handshake_auth. We ignore those that offer or ask for another
+     * connection ID (RFC 9147 9). */
     RTLSHandshakeType type;
     if (client->tls13 &&
         r_tls_parser_parse_handshake_peek_type (parser, &type) == R_TLS_ERROR_OK) {
@@ -3893,9 +3894,15 @@ r_tls_client_state_appdata (RTLSClient * client, const RTLSParser * parser)
       else if (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST &&
           client->post_handshake_auth)
         return r_tls_client_recv_certificate_request13 (client, parser);
+      else if (!client->cid_negotiated || (type != R_TLS_HANDSHAKE_TYPE_REQUEST_CONNECTION_ID &&
+            type != R_TLS_HANDSHAKE_TYPE_NEW_CONNECTION_ID)) {
+        r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+        return R_TLS_ERROR_WRONG_TYPE;
+      }
     }
-  } else {
-    R_LOG_WARNING ("Received non-app-data record");
+  } else if (!r_tls_version_is_dtls (client->version)) {
+    r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+    return R_TLS_ERROR_WRONG_TYPE;
   }
 
   return R_TLS_ERROR_OK;
@@ -4170,23 +4177,24 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
         if (!r_dtls13_replay_check (rk, parser.seqno))
           continue;
         rk->seq = MAX (rk->seq, parser.seqno + 1);     /* RFC 9147 4.2.2 */
-      } else if (client->rk_read.cipher != NULL) {
+      } else if (client->rk_read.cipher != NULL ||
+          parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC) {
         /* All that follows the ServerHello is protected, so this can come from anyone. */
         R_LOG_TRACE ("Unprotected DTLS 1.3 record, type %u (dropped)", (ruint) parser.content);
         continue;
       }
+    } else if (!dtls && client->version == R_TLS_VERSION_TLS_1_3 &&
+        client->state < R_TLS_CLIENT_APPDATA && r_tls13_is_compat_change_cipher (&parser)) {
+      continue;
     } else if (client->tls13) {
-      /* TLS 1.3: ignore middlebox-compat ChangeCipherSpec; protected records
-       * arrive as application_data once read keys are installed. */
-      if (parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC)
-        continue;
       if (client->rk_read.cipher != NULL &&
           parser.content == R_TLS_CONTENT_TYPE_APPLICATION_DATA) {
         if ((err = r_tls_parser_unprotect13 (&parser, client->rk_read.cipher,
                 client->rk_read.iv, client->rk_read.ivlen,
                 client->rk_read.seq)) != R_TLS_ERROR_OK) {
           R_LOG_WARNING ("1.3 record unprotect returned: %d", err);
-          r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
+          r_tls_client_send_alert (client, err == R_TLS_ERROR_WRONG_TYPE ?
+              R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE : R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
           continue;
         }
         client->rk_read.seq++;

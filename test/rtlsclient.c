@@ -11741,6 +11741,183 @@ RTEST_LOOP_F (rtlsclient, tls13_ticket_without_lifetime, RTEST_FAST, 0, R_N_ELEM
 }
 RTEST_END;
 
+static const struct { rboolean server; RTLSHandshakeType type; } r_test_tls13_misplaced[] = {
+  { TRUE, R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO },
+  { TRUE, R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET },
+  { TRUE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE },
+  { TRUE, R_TLS_HANDSHAKE_TYPE_FINISHED },
+  { TRUE, R_TLS_HANDSHAKE_TYPE_NEW_CONNECTION_ID },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_HELLO_REQUEST },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_SERVER_HELLO },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_FINISHED },
+  { FALSE, R_TLS_HANDSHAKE_TYPE_NEW_CONNECTION_ID },
+};
+
+/* After the handshake there are just a few messages that can still come (RFC 8446 4.6). */
+RTEST_LOOP_F (rtlsclient, tls13_misplaced_message, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_misplaced))
+{
+  static const ruint8 body[32] = { 0, };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean server = r_test_tls13_misplaced[left].server;
+  RTestTls13Peer peer;
+
+  r_test_tls13_peer_open (fixture, &peer, version, server);
+  r_test_tls13_peer_send (fixture, &peer, r_test_tls13_misplaced[left].type, body, sizeof (body));
+  r_assert (server ? fixture->srv_error : fixture->cli_error);
+  r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+static const RTLSHandshakeType r_test_dtls13_cid_messages[] = {
+  R_TLS_HANDSHAKE_TYPE_REQUEST_CONNECTION_ID,
+  R_TLS_HANDSHAKE_TYPE_NEW_CONNECTION_ID,
+};
+
+/* With connection IDs the peer can offer more of them, or ask for them (RFC 9147 9), also
+ * while the server waits for its certificate. */
+RTEST_LOOP_F (rtlsclient, dtls13_connection_id_message, RTEST_FAST, 0, R_N_ELEMENTS (r_test_on_off) * R_N_ELEMENTS (r_test_dtls13_cid_messages))
+{
+  static const ruint8 cid[] = { 0xbe, 0xef }, body[] = { 0x00 }, data[] = { 'd', 'a', 't', 'a' };
+  rsize left = __i;
+  rboolean auth = R_TEST_PICK (&left, r_test_on_off);
+  RTestTls13Peer peer;
+
+  r_assert_cmpint (r_tls_client_set_connection_id (fixture->client, cid, 0), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_connection_id (fixture->server, cid, sizeof (cid)), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_open (fixture, &peer, R_TLS_VERSION_DTLS_1_3, TRUE);
+  if (auth)
+    r_assert_cmpint (r_tls_server_request_post_handshake_auth (fixture->server), ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_send (fixture, &peer, r_test_dtls13_cid_messages[left], body, sizeof (body));
+  r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA, data, sizeof (data));
+  r_assert (!fixture->srv_error);
+  r_test_tls_assert_appdata (&fixture->srv_app, data, sizeof (data));
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+static const struct { ruint8 type, data[3]; rsize size; } r_test_tls13_bad_contents[] = {
+  { R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC, { 1 }, 1 },
+  { 99, { 1 }, 1 },
+  { 0, { 0 }, 0 },          /* nothing but padding, which leaves no type */
+  { 0, { 0, 0, 0 }, 3 },
+};
+
+/* A protected record for something else than 1.3 has (RFC 8446 5 and 5.4), which DTLS
+ * ignores. */
+RTEST_LOOP_F (rtlsclient, tls13_unexpected_content, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_tls13_bad_contents))
+{
+  static const ruint8 data[] = { 'd', 'a', 't', 'a' };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  RTestTls13Peer peer;
+
+  r_test_tls13_peer_open (fixture, &peer, version, server);
+  r_test_tls13_peer_send_content (fixture, &peer, (RTLSContentType) r_test_tls13_bad_contents[left].type,
+      r_test_tls13_bad_contents[left].data, r_test_tls13_bad_contents[left].size);
+  if (r_tls_version_is_dtls (version)) {
+    r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA, data, sizeof (data));
+    r_assert (!fixture->srv_error && !fixture->cli_error);
+    r_test_tls_assert_appdata (server ? &fixture->srv_app : &fixture->cli_app, data, sizeof (data));
+  } else {
+    r_assert (server ? fixture->srv_error : fixture->cli_error);
+    r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+  }
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* The ChangeCipherSpec of middlebox compatibility can come at any time until the peer's
+ * Finished (RFC 8446 5), also ahead of its first message in the case of a server. */
+RTEST_LOOP_F (rtlsclient, tls13_compat_change_cipher, RTEST_FAST, 0, R_N_ELEMENTS (r_test_on_off))
+{
+  static const ruint8 ccs[] = { R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC, 3, 3, 0, 1, 1 };
+  RBuffer * buf;
+
+  if (r_test_on_off[__i]) {
+    r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server, R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
+  }
+  buf = r_test_tls_client_hello (fixture, R_TLS_VERSION_TLS_1_3);
+  r_test_tls_deliver_buffer (fixture, TRUE, buf);
+  r_buffer_unref (buf);
+  while (!fixture->srv_hs_done || !fixture->cli_hs_done) {
+    rboolean server = !r_queue_is_empty (&fixture->cli_out);
+
+    r_assert_cmpptr ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)), !=, NULL);
+    if (server ? !fixture->srv_hs_done : !fixture->cli_hs_done)
+      r_test_tls_deliver (fixture, server, ccs, sizeof (ccs));
+    r_test_tls_deliver_buffer (fixture, server, buf);
+    r_buffer_unref (buf);
+    r_assert (!fixture->srv_error && !fixture->cli_error);
+  }
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+static const struct { ruint8 data[2]; ruint8 size; } r_test_tls13_bad_ccs[] = {
+  { { 2 }, 1 },
+  { { 1, 1 }, 2 },
+};
+
+/* Another one isn't ignored, and none is after the handshake. */
+RTEST_LOOP_F (rtlsclient, tls13_bad_change_cipher, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends) * (1 + R_N_ELEMENTS (r_test_tls13_bad_ccs)))
+{
+  ruint8 ccs[] = { R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC, 3, 3, 0, 1, 1, 0 };
+  rsize left = __i, size = 6;
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+
+  if (left < R_N_ELEMENTS (r_test_tls13_bad_ccs)) {
+    RBuffer * buf = r_test_tls_client_hello (fixture, R_TLS_VERSION_TLS_1_3);
+
+    r_test_tls_deliver_buffer (fixture, TRUE, buf);
+    r_buffer_unref (buf);
+    if (!server) {
+      r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+      r_test_tls_deliver_buffer (fixture, FALSE, buf);
+      r_buffer_unref (buf);
+    }
+    ccs[4] = r_test_tls13_bad_ccs[left].size;
+    r_memcpy (ccs + 5, r_test_tls13_bad_ccs[left].data, 2);
+    size = 5 + ccs[4];
+  } else {
+    r_test_tls_connect (fixture, R_TLS_VERSION_TLS_1_3);
+  }
+  r_assert (!fixture->srv_error && !fixture->cli_error);
+  r_test_tls_deliver (fixture, server, ccs, size);
+  r_assert (server ? fixture->srv_error : fixture->cli_error);
+  r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+}
+RTEST_END;
+
+/* DTLS 1.3 has none at all, so one that comes ahead of the ServerHello or the
+ * ClientHello that answers a HelloRetryRequest isn't from the peer (RFC 9147 5). */
+RTEST_LOOP_F (rtlsclient, dtls13_change_cipher_before_hello, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const ruint8 ccs[] = { R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 9, 0, 1, 1 };
+  rboolean server = r_test_tls_ends[__i];
+  RBuffer * buf;
+
+  r_assert_cmpint (r_tls_server_set_key_share_group (fixture->server, R_TLS_SUPPORTED_GROUP_SECP384R1), ==, R_TLS_ERROR_OK);
+  buf = r_test_tls_client_hello (fixture, R_TLS_VERSION_DTLS_1_3);
+  if (server) {
+    r_test_tls_deliver_buffer (fixture, TRUE, buf);
+    r_test_tls_deliver (fixture, TRUE, ccs, sizeof (ccs));
+  } else {
+    r_test_tls_deliver (fixture, FALSE, ccs, sizeof (ccs));
+    r_test_tls_deliver_buffer (fixture, TRUE, buf);
+  }
+  r_buffer_unref (buf);
+  r_assert (!fixture->srv_error && !fixture->cli_error);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
 /* The header of a record always has the version of 1.2, that of an alert too (RFC 8446 5.1,
  * RFC 9147 4). */
 RTEST_LOOP_F (rtlsclient, tls_alert_record_version, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_ends))

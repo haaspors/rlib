@@ -183,6 +183,8 @@ typedef enum {
   R_TLS_HANDSHAKE_TYPE_NEW_SESSION_TICKET               = 0x04, /* [RFC4507][RFC8446] */
   R_TLS_HANDSHAKE_TYPE_END_OF_EARLY_DATA                = 0x05, /* [RFC8446] */
   R_TLS_HANDSHAKE_TYPE_ENCRYPTED_EXTENSIONS             = 0x08, /* [RFC8446] */
+  R_TLS_HANDSHAKE_TYPE_REQUEST_CONNECTION_ID            = 0x09, /* [RFC9147] */
+  R_TLS_HANDSHAKE_TYPE_NEW_CONNECTION_ID                = 0x0a, /* [RFC9147] */
   R_TLS_HANDSHAKE_TYPE_CERTIFICATE                      = 0x0b, /* [RFC5246] */
   R_TLS_HANDSHAKE_TYPE_SERVER_KEY_EXCHANGE              = 0x0c, /* [RFC5246] */
   R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST              = 0x0d, /* [RFC5246] */
@@ -550,8 +552,9 @@ R_API RTLSError r_tls_parser_decrypt (RTLSParser * parser,
  * @param iv Static read-IV; @p ivlen bytes.
  * @param ivlen Nonce length.
  * @param seq Record sequence number for this read key.
- * @return @c R_TLS_ERROR_OK, or @c R_TLS_ERROR_INVALID_MAC on authentication
- *  failure / a malformed plaintext.
+ * @return @c R_TLS_ERROR_OK, @c R_TLS_ERROR_INVALID_MAC on authentication
+ *  failure, or @c R_TLS_ERROR_WRONG_TYPE if the plaintext is all zeros and so has
+ *  no content type.
  */
 R_API RTLSError r_tls_parser_unprotect13 (RTLSParser * parser,
     const RCryptoCipher * cipher, const ruint8 * iv, rsize ivlen, ruint64 seq);

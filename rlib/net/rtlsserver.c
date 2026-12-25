@@ -4496,9 +4496,15 @@ r_tls_server_state_appdata (RTLSServer * server, const RTLSParser * parser)
       R_LOG_WARNING ("Received non-app-data record");
     else if (server->tls13 && hstype == R_TLS_HANDSHAKE_TYPE_KEY_UPDATE)
       return r_tls_server_recv_key_update13 (server, parser);
+    else if (server->cid_negotiated && (hstype == R_TLS_HANDSHAKE_TYPE_REQUEST_CONNECTION_ID ||
+          hstype == R_TLS_HANDSHAKE_TYPE_NEW_CONNECTION_ID))
+      R_LOG_TRACE ("Another connection ID is offered or asked for (ignored)");
     else if (server->tls13 && server->ph_auth_pending)
       return r_tls_server_recv_post_handshake_auth13 (server, parser, hstype);
-    else if (hstype == R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO)
+    else if (server->tls13) {
+      r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+      return R_TLS_ERROR_WRONG_TYPE;
+    } else if (hstype == R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO)
       /* A post-handshake ClientHello is a renegotiation attempt. We do not
        * renegotiate; decline with a warning and keep the session running
        * (RFC 5246 7.2.1). The caller flushes via send_out after dispatch. */
@@ -4506,8 +4512,9 @@ r_tls_server_state_appdata (RTLSServer * server, const RTLSParser * parser)
           R_TLS_ALERT_TYPE_NO_RENEGOTIATION);
     else
       R_LOG_WARNING ("Received non-app-data record");
-  } else {
-    R_LOG_WARNING ("Received non-app-data record");
+  } else if (!r_tls_version_is_dtls (server->version)) {
+    r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+    return R_TLS_ERROR_WRONG_TYPE;
   }
 
   return R_TLS_ERROR_OK;
@@ -4919,16 +4926,17 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
         if (rk == &server->rk_read)
           server->early13_skip = FALSE;
         rk->seq = MAX (rk->seq, parser.seqno + 1);     /* RFC 9147 4.2.2 */
-      } else if (!r_tls_server_takes_plaintext13 (server, &parser)) {
+      } else if (!r_tls_server_takes_plaintext13 (server, &parser) ||
+          parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC) {
         R_LOG_TRACE ("Unprotected DTLS 1.3 record, type %u (dropped)", (ruint) parser.content);
         continue;
       }
     } else if (server->tls13) {
-      /* TLS 1.3: a middlebox-compat ChangeCipherSpec is ignored entirely
-       * (RFC 8446 5). Once read keys are installed, the peer's records are
+      /* TLS 1.3: until the Finished a middlebox-compat ChangeCipherSpec is ignored
+       * entirely (RFC 8446 5). Once read keys are installed, the peer's records are
        * AEAD-protected application_data; the ClientHello before that is
        * plaintext and passes through to the state handler. */
-      if (parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC)
+      if (server->state < R_TLS_SERVER_APPDATA && r_tls13_is_compat_change_cipher (&parser))
         continue;
       if (server->rk_read.cipher != NULL &&
           parser.content == R_TLS_CONTENT_TYPE_APPLICATION_DATA) {
@@ -4938,10 +4946,11 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
           /* Rejected 0-RTT: the client's early-data records fail under the
            * handshake key. Discard them (no alert) up to a bound, until the
            * client Finished decrypts (RFC 8446 4.2.10). */
-          if (r_tls_server_skip_early13 (server, &parser))
+          if (err != R_TLS_ERROR_WRONG_TYPE && r_tls_server_skip_early13 (server, &parser))
             continue;
           R_LOG_WARNING ("1.3 record unprotect returned: %d", err);
-          r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
+          r_tls_server_send_alert (server, err == R_TLS_ERROR_WRONG_TYPE ?
+              R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE : R_TLS_ALERT_TYPE_BAD_RECORD_MAC);
           continue;
         }
         server->early13_skip = FALSE;   /* a record decrypted: early data is over */
