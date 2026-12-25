@@ -118,12 +118,16 @@ R_API rsize r_ptr_array_find_range (RPtrArray * array, rpointer data, rsize idx,
  * @param data    Pointer to store.
  * @param notify  Destroy notifier invoked when the slot is later
  *                cleared / removed, or @c NULL.
- * @return Index at which @p data was stored.
+ * @return Index at which @p data was stored, or @c R_PTR_ARRAY_INVALID_IDX
+ *         with the array and @p data as they were if there is no memory.
  */
 R_API rsize r_ptr_array_add (RPtrArray * array,
     rpointer data, RDestroyNotify notify);
 /**
  * @brief Insert @p data at @p idx, shifting later items up by one.
+ *
+ * @return @p idx, or @c R_PTR_ARRAY_INVALID_IDX as for @ref r_ptr_array_add
+ *         and when @p idx is beyond the end.
  */
 R_API rsize r_ptr_array_insert (RPtrArray * array, rsize idx,
     rpointer data, RDestroyNotify notify);

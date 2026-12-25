@@ -72,19 +72,25 @@ r_kv_ptr_array_free (RKVPtrArray * array)
   r_free (array);
 }
 
-static void
+static rboolean
 r_kv_ptr_array_ensure_size (RKVPtrArray * array, rsize size)
 {
   if (size < R_KV_PTR_ARRAY_MIN_SIZE)
     size = R_KV_PTR_ARRAY_MIN_SIZE;
 
   if (size > array->nalloc) {
+    rpointer mem;
+
     if (RSIZE_POPCOUNT (size) != 1)
       size = (rsize)1 << ((sizeof (rsize) * 8) - RSIZE_CLZ (size));
 
-    array->mem = r_realloc (array->mem, size * sizeof (RKVPtrNode));
+    if (R_UNLIKELY ((mem = r_realloc (array->mem, size * sizeof (RKVPtrNode))) == NULL))
+      return FALSE;
+    array->mem = mem;
     array->nalloc = size;
   }
+
+  return TRUE;
 }
 
 RKVPtrArray *
@@ -95,7 +101,10 @@ r_kv_ptr_array_new_sized (rsize size, REqualFunc eqfunc)
   if ((ret = r_mem_new (RKVPtrArray)) != NULL) {
     r_kv_ptr_array_init (ret, eqfunc);
     r_ref_init (ret, r_kv_ptr_array_free);
-    r_kv_ptr_array_ensure_size (ret, size);
+    if (R_UNLIKELY (!r_kv_ptr_array_ensure_size (ret, size))) {
+      r_kv_ptr_array_unref (ret);
+      ret = NULL;
+    }
   }
 
   return ret;
@@ -163,7 +172,8 @@ r_kv_ptr_array_add (RKVPtrArray * array,
     rpointer key, RDestroyNotify keynotify,
     rpointer val, RDestroyNotify valnotify)
 {
-  r_kv_ptr_array_ensure_size (array, array->nsize + 1);
+  if (R_UNLIKELY (!r_kv_ptr_array_ensure_size (array, array->nsize + 1)))
+    return R_KV_PTR_ARRAY_INVALID_IDX;
   R_KV_PTR_ARRAY_N (array, array->nsize).key = key;
   R_KV_PTR_ARRAY_N (array, array->nsize).val = val;
   R_KV_PTR_ARRAY_N (array, array->nsize).keynotify = keynotify;

@@ -81,19 +81,25 @@ r_ptr_array_free (RPtrArray * array)
   r_free (array);
 }
 
-static void
+static rboolean
 r_ptr_array_ensure_size (RPtrArray * array, rsize size)
 {
   if (size < R_PTR_ARRAY_MIN_SIZE)
     size = R_PTR_ARRAY_MIN_SIZE;
 
   if (size > array->nalloc) {
+    rpointer mem;
+
     if (RSIZE_POPCOUNT (size) != 1)
       size = (rsize)1 << ((sizeof (rsize) * 8) - RSIZE_CLZ (size));
 
-    array->mem = r_realloc (array->mem, size * sizeof (RPtrNode));
+    if (R_UNLIKELY ((mem = r_realloc (array->mem, size * sizeof (RPtrNode))) == NULL))
+      return FALSE;
+    array->mem = mem;
     array->nalloc = size;
   }
+
+  return TRUE;
 }
 
 RPtrArray *
@@ -104,7 +110,10 @@ r_ptr_array_new_sized (rsize size)
   if ((ret = r_mem_new (RPtrArray)) != NULL) {
     r_ptr_array_init (ret);
     r_ref_init (ret, r_ptr_array_free);
-    r_ptr_array_ensure_size (ret, size);
+    if (R_UNLIKELY (!r_ptr_array_ensure_size (ret, size))) {
+      r_ptr_array_unref (ret);
+      ret = NULL;
+    }
   }
 
   return ret;
@@ -127,7 +136,8 @@ r_ptr_array_get_const (const RPtrArray * array, rsize idx)
 rsize
 r_ptr_array_add (RPtrArray * array, rpointer data, RDestroyNotify notify)
 {
-  r_ptr_array_ensure_size (array, array->nsize + 1);
+  if (R_UNLIKELY (!r_ptr_array_ensure_size (array, array->nsize + 1)))
+    return R_PTR_ARRAY_INVALID_IDX;
   R_PTR_ARRAY_N (array, array->nsize).ptr = data;
   R_PTR_ARRAY_N (array, array->nsize).notify = notify;
   return array->nsize++;
@@ -159,7 +169,8 @@ r_ptr_array_insert (RPtrArray * array, rsize idx, rpointer data,
     RDestroyNotify notify)
 {
   if (R_UNLIKELY (idx > array->nsize)) return R_PTR_ARRAY_INVALID_IDX;
-  r_ptr_array_ensure_size (array, array->nsize + 1);
+  if (R_UNLIKELY (!r_ptr_array_ensure_size (array, array->nsize + 1)))
+    return R_PTR_ARRAY_INVALID_IDX;
   if (idx < array->nsize) {
     r_memmove (&R_PTR_ARRAY_N (array, idx + 1), &R_PTR_ARRAY_N (array, idx),
         (array->nsize - idx) * sizeof (RPtrNode));

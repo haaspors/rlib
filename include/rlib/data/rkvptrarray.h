@@ -136,7 +136,8 @@ R_API rsize r_kv_ptr_array_find_range (const RKVPtrArray * array, rconstpointer 
  * @param keynotify  Destroy notifier for @p key, or @c NULL.
  * @param val        Value pointer.
  * @param valnotify  Destroy notifier for @p val, or @c NULL.
- * @return Index at which the pair was stored.
+ * @return Index at which the pair was stored, or @c R_KV_PTR_ARRAY_INVALID_IDX
+ *         with the array and the pair as they were if there is no memory.
  */
 R_API rsize r_kv_ptr_array_add (RKVPtrArray * array,
     rpointer key, RDestroyNotify keynotify, rpointer val, RDestroyNotify valnotify);
