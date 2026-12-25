@@ -303,6 +303,9 @@ R_API RAsn1DecoderStatus r_asn1_bin_decoder_out (RAsn1BinDecoder * dec, RAsn1Bin
 /**
  * @brief Decode an X.500 distinguished name into a comma-separated
  * string (e.g. @c "CN=foo,O=Acme,C=US").
+ *
+ * An attribute type without a short name is written as its OID, and a value that isn't text
+ * as @c # with the hex of its encoding (RFC 4514 section 2.4), e.g. @c "1.2.3=#0c0161".
  */
 R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_distinguished_name (RAsn1BinDecoder * dec,
     RAsn1BinTLV * tlv, rchar ** name);
