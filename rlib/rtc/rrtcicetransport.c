@@ -163,6 +163,7 @@ r_rtc_ice_tcp_conn_free (rpointer data)
   RRtcIceTcpConn * conn = data;
 
   if (conn->tcp != NULL) {
+    r_ev_tcp_set_error_handler (conn->tcp, NULL, NULL, NULL);
     r_ev_tcp_recv_stop (conn->tcp);
     r_ev_tcp_abort (conn->tcp, NULL, NULL, NULL);
     r_ev_tcp_unref (conn->tcp);
@@ -2313,6 +2314,24 @@ done:
   r_rtc_ice_transport_unref (ice);
 }
 
+static void
+r_rtc_ice_tcp_error (rpointer data, REvTCP * evtcp, RSocketStatus error)
+{
+  RRtcIceTcpConn * conn = data;
+  (void) evtcp;
+
+  R_LOG_INFO ("RtcIceTransport %p TCP connection failed (%d)", conn->ice, error);
+  r_rtc_ice_drop_conn (conn->ice, conn);
+}
+
+static void
+r_rtc_ice_tcp_conn_start (RRtcIceTcpConn * conn)
+{
+  conn->up = TRUE;
+  r_ev_tcp_set_error_handler (conn->tcp, r_rtc_ice_tcp_error, conn, NULL);
+  r_ev_tcp_recv_start (conn->tcp, NULL, r_rtc_ice_tcp_recv_cb, conn, NULL);
+}
+
 /* Pair each remote candidate with @local (its socket @udp) and, once the
  * transport is running with credentials, launch a check. */
 static void
@@ -2404,8 +2423,7 @@ r_rtc_ice_tcp_on_accept (rpointer data, REvTCP * newtcp, REvTCP * listening)
 
   conn = r_rtc_ice_tcp_conn_new (ice, r_ev_tcp_ref (newtcp), local, NULL,
       r_ev_tcp_get_remote_address (newtcp));
-  conn->up = TRUE;
-  r_ev_tcp_recv_start (newtcp, NULL, r_rtc_ice_tcp_recv_cb, conn, NULL);
+  r_rtc_ice_tcp_conn_start (conn);
   R_LOG_TRACE ("RtcIceTransport %p accepted TCP connection", ice);
 }
 
@@ -2445,8 +2463,7 @@ r_rtc_ice_tcp_connected (rpointer data, REvTCP * evtcp, int status)
     return;
   }
 
-  conn->up = TRUE;
-  r_ev_tcp_recv_start (conn->tcp, NULL, r_rtc_ice_tcp_recv_cb, conn, NULL);
+  r_rtc_ice_tcp_conn_start (conn);
   R_LOG_TRACE ("RtcIceTransport %p TCP connected", ice);
 
   if ((pair = r_rtc_ice_find_pair (ice, conn->local, conn->remote)) == NULL) {
