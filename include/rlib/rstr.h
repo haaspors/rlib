@@ -394,8 +394,7 @@ R_API rchar * r_strjoin (const rchar * delim, ...) R_ATTR_NULL_TERMINATED;
 R_API rchar * r_strjoinv (const rchar * delim, va_list args);
 /**
  * @brief Join into a caller-supplied buffer of @p size bytes.
- * @return @p str on success; output is always NUL-terminated.
- *         Truncates rather than failing if @p size is too small.
+ * @return @p str, or @c NULL if @p size is too small for all of it.
  */
 R_API rchar * r_strnjoin (rchar * str, rsize size, const rchar * delim, ...) R_ATTR_NULL_TERMINATED;
 /** @brief va_list flavour of r_strnjoin. */
