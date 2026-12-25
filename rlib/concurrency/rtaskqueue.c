@@ -104,9 +104,14 @@ rboolean
 r_task_add_dep_v (RTask * task, RTask * dep, va_list args)
 {
   for (; dep != NULL; dep = va_arg (args, RTask *)) {
+    RSList * link;
+
     if (R_UNLIKELY (r_atomic_uint_load (&dep->state) < R_TASK_QUEUED))
       return FALSE;
-    task->dep = r_slist_prepend (task->dep, r_task_ref (dep));
+    if (R_UNLIKELY ((link = r_slist_alloc_copy (dep)) == NULL))
+      return FALSE;
+    r_task_ref (dep);
+    task->dep = r_slist_prepend_link (task->dep, link);
   }
 
   return TRUE;
