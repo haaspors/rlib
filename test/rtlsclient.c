@@ -1816,110 +1816,8 @@ RTEST_F (rtlsclient, tls13_record_size_limit_invalid, RTEST_FAST)
 }
 RTEST_END;
 
-/* OCSP stapling (status_request, RFC 6066 / RFC 8446 4.4.2.1): the client offers
- * status_request and the server, with a response configured, staples it in the
- * leaf CertificateEntry; the client retrieves the identical bytes. @staplelen
- * spans small and multi-KB responses (the latter outgrows the certificate scratch
- * buffer, exercising the heap-built Certificate message). */
-static void
-r_test_tls13_ocsp_staple (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rsize staplelen)
-{
-  ruint8 * staple;
-  const ruint8 * got;
-  rsize gotlen = 0, i;
-
-  r_assert_cmpptr ((staple = r_malloc (staplelen)), !=, NULL);
-  for (i = 0; i < staplelen; i++)
-    staple[i] = (ruint8) ((i * 7 + 3) & 0xff);
-
-  r_assert_cmpint (r_tls_client_request_ocsp (fixture->client, TRUE),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_server_set_ocsp_response (fixture->server, staple, staplelen),
-      ==, R_TLS_ERROR_OK);
-
-  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
-  r_test_tls_loopback_pump (fixture);
-  r_assert (fixture->cli_hs_done);
-  r_assert (fixture->srv_hs_done);
-  r_assert (!fixture->cli_error);
-  r_assert (!fixture->srv_error);
-
-  got = r_tls_client_get_ocsp_response (fixture->client, &gotlen);
-  r_assert_cmpptr (got, !=, NULL);
-  r_assert_cmpuint (gotlen, ==, staplelen);
-  r_assert_cmpmem (got, ==, staple, staplelen);
-
-  r_free (staple);
-}
-
-RTEST_F (rtlsclient, tls13_ocsp_staple, RTEST_FAST)
-{
-  r_test_tls13_ocsp_staple (fixture, 128);
-}
-RTEST_END;
-
-/* A multi-KB staple forces the Certificate message past the stack scratch buffer. */
-RTEST_F (rtlsclient, tls13_ocsp_staple_large, RTEST_FAST)
-{
-  r_test_tls13_ocsp_staple (fixture, 6000);
-}
-RTEST_END;
-
-/* No staple is delivered when the client did not ask, even if the server has one
- * configured; and none when the client asks but the server has none. Either way
- * the handshake completes. */
-RTEST_F (rtlsclient, tls13_ocsp_not_delivered, RTEST_FAST)
-{
-  static const ruint8 staple[] = { 0x30, 0x03, 0x0a, 0x01, 0x00 };
-  const ruint8 * got;
-  rsize gotlen = 1;
-
-  /* Server has a response, but the client never offers status_request. */
-  r_assert_cmpint (r_tls_server_set_ocsp_response (fixture->server, staple,
-        sizeof (staple)), ==, R_TLS_ERROR_OK);
-
-  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
-  r_test_tls_loopback_pump (fixture);
-  r_assert (fixture->cli_hs_done);
-  r_assert (!fixture->cli_error);
-
-  got = r_tls_client_get_ocsp_response (fixture->client, &gotlen);
-  r_assert_cmpptr (got, ==, NULL);
-  r_assert_cmpuint (gotlen, ==, 0);
-}
-RTEST_END;
-
-/* status_request offered, but the server stapled nothing: no OCSP delivered. */
-RTEST_F (rtlsclient, tls13_ocsp_requested_server_none, RTEST_FAST)
-{
-  const ruint8 * got;
-  rsize gotlen = 1;
-
-  r_assert_cmpint (r_tls_client_request_ocsp (fixture->client, TRUE),
-      ==, R_TLS_ERROR_OK);
-
-  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
-  r_test_tls_loopback_pump (fixture);
-  r_assert (fixture->cli_hs_done);
-  r_assert (!fixture->cli_error);
-
-  got = r_tls_client_get_ocsp_response (fixture->client, &gotlen);
-  r_assert_cmpptr (got, ==, NULL);
-  r_assert_cmpuint (gotlen, ==, 0);
-}
-RTEST_END;
-
 /* set_ocsp_response validates its arguments. */
-RTEST_F (rtlsclient, tls13_ocsp_set_validation, RTEST_FAST)
+RTEST_F (rtlsclient, ocsp_set_validation, RTEST_FAST)
 {
   static const ruint8 der[] = { 0x30, 0x03, 0x0a, 0x01, 0x00 };
 
@@ -1934,102 +1832,8 @@ RTEST_F (rtlsclient, tls13_ocsp_set_validation, RTEST_FAST)
 }
 RTEST_END;
 
-/* signed_certificate_timestamp (RFC 6962): the client offers the extension and
- * the server carries the SignedCertificateTimestampList verbatim in the leaf
- * CertificateEntry; the client retrieves the identical bytes. */
-RTEST_F (rtlsclient, tls13_sct, RTEST_FAST)
-{
-  static const ruint8 scts[] = {
-    0x00, 0x12, 0x00, 0x10, 0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04,
-    0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c };
-  const ruint8 * got;
-  rsize gotlen = 0;
-
-  r_assert_cmpint (r_tls_client_request_sct (fixture->client, TRUE),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_server_set_sct_list (fixture->server, scts, sizeof (scts)),
-      ==, R_TLS_ERROR_OK);
-
-  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
-  r_test_tls_loopback_pump (fixture);
-  r_assert (fixture->cli_hs_done);
-  r_assert (fixture->srv_hs_done);
-  r_assert (!fixture->cli_error);
-
-  got = r_tls_client_get_sct_list (fixture->client, &gotlen);
-  r_assert_cmpptr (got, !=, NULL);
-  r_assert_cmpuint (gotlen, ==, sizeof (scts));
-  r_assert_cmpmem (got, ==, scts, sizeof (scts));
-}
-RTEST_END;
-
-/* OCSP staple and SCTs ride the same leaf CertificateEntry: both are delivered
- * when both are requested and configured. */
-RTEST_F (rtlsclient, tls13_ocsp_and_sct, RTEST_FAST)
-{
-  static const ruint8 ocsp[] = { 0x30, 0x05, 0x0a, 0x01, 0x00, 0x02, 0x00 };
-  static const ruint8 scts[] = { 0x00, 0x06, 0x00, 0x04, 0xaa, 0xbb, 0xcc, 0xdd };
-  const ruint8 * got;
-  rsize gotlen = 0;
-
-  r_assert_cmpint (r_tls_client_request_ocsp (fixture->client, TRUE),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_client_request_sct (fixture->client, TRUE),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_server_set_ocsp_response (fixture->server, ocsp, sizeof (ocsp)),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_server_set_sct_list (fixture->server, scts, sizeof (scts)),
-      ==, R_TLS_ERROR_OK);
-
-  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
-  r_test_tls_loopback_pump (fixture);
-  r_assert (fixture->cli_hs_done);
-  r_assert (!fixture->cli_error);
-
-  got = r_tls_client_get_ocsp_response (fixture->client, &gotlen);
-  r_assert_cmpptr (got, !=, NULL);
-  r_assert_cmpuint (gotlen, ==, sizeof (ocsp));
-  r_assert_cmpmem (got, ==, ocsp, sizeof (ocsp));
-
-  got = r_tls_client_get_sct_list (fixture->client, &gotlen);
-  r_assert_cmpptr (got, !=, NULL);
-  r_assert_cmpuint (gotlen, ==, sizeof (scts));
-  r_assert_cmpmem (got, ==, scts, sizeof (scts));
-}
-RTEST_END;
-
-/* No SCTs are delivered when the client did not ask, even with some configured. */
-RTEST_F (rtlsclient, tls13_sct_not_delivered, RTEST_FAST)
-{
-  static const ruint8 scts[] = { 0x00, 0x06, 0x00, 0x04, 0xaa, 0xbb, 0xcc, 0xdd };
-  const ruint8 * got;
-  rsize gotlen = 1;
-
-  r_assert_cmpint (r_tls_server_set_sct_list (fixture->server, scts, sizeof (scts)),
-      ==, R_TLS_ERROR_OK);
-
-  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
-  r_test_tls_loopback_pump (fixture);
-  r_assert (fixture->cli_hs_done);
-  r_assert (!fixture->cli_error);
-
-  got = r_tls_client_get_sct_list (fixture->client, &gotlen);
-  r_assert_cmpptr (got, ==, NULL);
-  r_assert_cmpuint (gotlen, ==, 0);
-}
-RTEST_END;
-
 /* set_sct_list validates its arguments. */
-RTEST_F (rtlsclient, tls13_sct_set_validation, RTEST_FAST)
+RTEST_F (rtlsclient, sct_set_validation, RTEST_FAST)
 {
   static const ruint8 scts[] = { 0x00, 0x06, 0x00, 0x04, 0xaa, 0xbb, 0xcc, 0xdd };
 
@@ -11255,6 +11059,10 @@ static const struct {
   { TRUE, 4, { 0x00, 0x23 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
   { TRUE, 6, { 0x00, 0x1c, 0x00, 0x02, 0x40 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
   { FALSE, 4, { 0x00, 0x05 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { FALSE, 8, { 0x00, 0x12, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00 }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
+  { TRUE, 8, { 0x00, 0x12, 0x00, 0x04, 0x00, 0x03, 0x00, 0x00 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { TRUE, 6, { 0x00, 0x12, 0x00, 0x02 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { TRUE, 4, { 0x00, 0x12 }, R_TLS_ALERT_TYPE_DECODE_ERROR },
   { FALSE, 9, { 0x00, 0x10, 0x00, 0x05, 0x00, 0x03, 0x02, 'h', '2' }, R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION },
   { TRUE, 9, { 0x00, 0x10, 0x00, 0x05, 0x00, 0x03, 0x02, 'h', '3' }, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
   { TRUE, 12, { 0x00, 0x10, 0x00, 0x08, 0x00, 0x06, 0x02, 'h', '2', 0x02, 'h', '3' }, R_TLS_ALERT_TYPE_DECODE_ERROR },
@@ -12153,6 +11961,72 @@ RTEST_LOOP_F (rtlsclient, tls13_alert_before_server_hello, RTEST_FAST, 0, R_N_EL
   r_assert_cmpint (fixture->cli_error, ==, r_test_tls_early_alerts[__i].error);
   if (r_test_tls_early_alerts[__i].error)
     r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+}
+RTEST_END;
+
+static const struct { RTLSVersion version, max; } r_test_tls_staple_versions[] = {
+  { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_3 },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_TLS_1_3 },
+  { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_3 },
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_TLS_1_3 },
+  { R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_2 },     /* 1.2 is offered too */
+};
+
+static const struct { rboolean request; rsize size; } r_test_tls_staples[] = {
+  { TRUE, 0 }, { TRUE, 5 }, { TRUE, 6000 }, { TRUE, R_TLS_MAX_PLAINTEXT + 100 },
+  { FALSE, 0 }, { FALSE, 5 },
+};
+
+/* What the server has of an OCSP response (RFC 6066, 8) and of SCTs (RFC 6962, 3.3) gets
+ * to a client that asks for it, also if that takes more than one record. */
+RTEST_LOOP_F (rtlsclient, staples, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_staple_versions) * R_N_ELEMENTS (r_test_tls_staples) * R_N_ELEMENTS (r_test_tls_staples))
+{
+  rsize left = __i, i, size = 1;
+  RTLSVersion version = r_test_tls_staple_versions[left % R_N_ELEMENTS (r_test_tls_staple_versions)].version;
+  RTLSVersion max = r_test_tls_staple_versions[left % R_N_ELEMENTS (r_test_tls_staple_versions)].max;
+  rboolean ask_ocsp, ask_sct;
+  rsize ocsplen, sctlen;
+  ruint8 * ocsp, * sct;
+  const ruint8 * got;
+
+  left /= R_N_ELEMENTS (r_test_tls_staple_versions);
+  ask_ocsp = r_test_tls_staples[left % R_N_ELEMENTS (r_test_tls_staples)].request;
+  ocsplen = r_test_tls_staples[left % R_N_ELEMENTS (r_test_tls_staples)].size;
+  left /= R_N_ELEMENTS (r_test_tls_staples);
+  ask_sct = r_test_tls_staples[left].request;
+  sctlen = r_test_tls_staples[left].size;
+
+  r_assert_cmpptr ((ocsp = r_malloc (ocsplen + 1)), !=, NULL);
+  for (i = 0; i < ocsplen; i++)
+    ocsp[i] = (ruint8) (i * 7 + 3);
+  r_assert_cmpptr ((sct = r_malloc (sctlen + 2)), !=, NULL);
+  for (i = 2; i < sctlen; i++)
+    sct[i] = (ruint8) (i * 11 + 5);
+  if (sctlen > 0)
+    r_store_be16 (sct, (ruint16) (sctlen - 2));
+
+  r_assert_cmpint (r_tls_client_request_ocsp (fixture->client, ask_ocsp), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_request_sct (fixture->client, ask_sct), ==, R_TLS_ERROR_OK);
+  if (ocsplen > 0)
+    r_assert_cmpint (r_tls_server_set_ocsp_response (fixture->server, ocsp, ocsplen), ==, R_TLS_ERROR_OK);
+  if (sctlen > 0)
+    r_assert_cmpint (r_tls_server_set_sct_list (fixture->server, sct, sctlen), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server, R_TLS_VERSION_TLS_1_2, max), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, version);
+  r_assert (!fixture->cli_error && !fixture->srv_error);
+
+  got = r_tls_client_get_ocsp_response (fixture->client, &size);
+  r_assert_cmpuint (size, ==, ask_ocsp ? ocsplen : 0);
+  if (size > 0)
+    r_assert_cmpmem (got, ==, ocsp, size);
+  got = r_tls_client_get_sct_list (fixture->client, &size);
+  r_assert_cmpuint (size, ==, ask_sct ? sctlen : 0);
+  if (size > 0)
+    r_assert_cmpmem (got, ==, sct, size);
+  r_test_tls_assert_works (fixture);
+
+  r_free (ocsp);
+  r_free (sct);
 }
 RTEST_END;
 

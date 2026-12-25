@@ -764,6 +764,18 @@ r_tls_server_alloc_buffer (RTLSServer * server)
   return r_buffer_new_alloc (NULL, 4096, NULL);
 }
 
+static rboolean
+r_tls_server_staples_ocsp (const RTLSServer * server)
+{
+  return server->status_request_offered && server->ocsp_response != NULL;
+}
+
+static rboolean
+r_tls_server_sends_scts (const RTLSServer * server)
+{
+  return server->sct_offered && server->sct_list != NULL;
+}
+
 static ruint16
 r_tls_server_write_hs_ext_renegotiation (const RTLSServer * server, ruint8 * ptr)
 {
@@ -920,6 +932,35 @@ r_tls_server_write_hs_ext_record_size_limit (const RTLSServer * server, ruint8 *
   return 6;
 }
 
+/* status_request (RFC 6066) for a 1.2 ServerHello: a CertificateStatus follows the
+ * Certificate, which an abbreviated handshake doesn't have. */
+static ruint16
+r_tls_server_write_hs_ext_status_request (const RTLSServer * server, ruint8 * ptr)
+{
+  if (server->resumed || !r_tls_server_staples_ocsp (server))
+    return 0;
+
+  r_store_be16 (&ptr[0], (ruint16)R_TLS_EXT_TYPE_STATUS_REQUEST);
+  r_store_be16 (&ptr[2], 0);
+
+  return 4;
+}
+
+/* signed_certificate_timestamp (RFC 6962) for a 1.2 ServerHello. Left out if there
+ * isn't @size bytes for it. */
+static ruint16
+r_tls_server_write_hs_ext_sct (const RTLSServer * server, ruint8 * ptr, rsize size)
+{
+  if (server->resumed || !r_tls_server_sends_scts (server) || size < 4 + server->sct_len)
+    return 0;
+
+  r_store_be16 (&ptr[0], (ruint16)R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP);
+  r_store_be16 (&ptr[2], (ruint16)server->sct_len);
+  r_memcpy (&ptr[4], server->sct_list, server->sct_len);
+
+  return (ruint16)(4 + server->sct_len);
+}
+
 /* Fold a handshake message -- in its on-the-wire form -- into the
  * transcript. DTLS 1.3 excludes the handshake header's message_seq /
  * fragment_offset / fragment_length fields (RFC 9147 5.2), so for DTLS only the
@@ -953,7 +994,7 @@ r_tls_server_write_hello (RTLSServer * server)
     server->servrandompinned = TRUE;
   }
 
-  if ((buf = r_tls_server_alloc_buffer (server)) == NULL)
+  if ((buf = r_buffer_new_alloc (NULL, 4096 + server->sct_len, NULL)) == NULL)
     return R_TLS_ERROR_OOM;
 
   if (r_buffer_map (buf, &info, R_MEM_MAP_WRITE)) {
@@ -994,6 +1035,9 @@ r_tls_server_write_hello (RTLSServer * server)
     extsize += r_tls_server_write_hs_ext_alpn (server, ptr + 2 + extsize);
     extsize += r_tls_server_write_hs_ext_max_fragment_length (server, ptr + 2 + extsize);
     extsize += r_tls_server_write_hs_ext_record_size_limit (server, ptr + 2 + extsize);
+    extsize += r_tls_server_write_hs_ext_status_request (server, ptr + 2 + extsize);
+    extsize += r_tls_server_write_hs_ext_sct (server, ptr + 2 + extsize,
+        RUINT16_MAX - (size + 2 + extsize));
 
     if (extsize > 0) {
       r_store_be16 (ptr, extsize);
@@ -1133,6 +1177,56 @@ r_tls_server_write_certificate (RTLSServer * server)
 
   r_buffer_unref (buf);
   r_buffer_unref (certbuf);
+  return ret;
+}
+
+/* CertificateStatus (RFC 6066, 8): status_type(1), which is ocsp(1), and
+ * OCSPResponse<1..2^24-1>. */
+static RTLSError
+r_tls_server_write_certificate_status (RTLSServer * server)
+{
+  RBuffer * buf;
+  RTLSError ret;
+  RMemMapInfo info;
+  rboolean dtls = r_tls_version_is_dtls (server->version);
+  rsize hdrsize = dtls ? R_DTLS_RECORD_HDR_SIZE : R_TLS_RECORD_HDR_SIZE;
+  rsize bodylen = 4 + server->ocsp_len, size;
+
+  if (!r_tls_server_staples_ocsp (server))
+    return R_TLS_ERROR_NOT_NEEDED;
+
+  R_LOG_DEBUG ("%p - server certificate status", server);
+
+  if ((buf = r_buffer_new_alloc (NULL, hdrsize + R_DTLS_HS_HDR_SIZE + bodylen, NULL)) == NULL)
+    return R_TLS_ERROR_OOM;
+
+  if (r_buffer_map (buf, &info, R_MEM_MAP_WRITE)) {
+    if (dtls)
+      ret = r_dtls_write_handshake (info.data, info.size, &size,
+          server->version, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_STATUS, (ruint16)bodylen,
+          server->server.epoch, server->server.seqno, server->server.msgseq,
+          0, (ruint32)bodylen);
+    else
+      ret = r_tls_write_handshake (info.data, info.size, &size,
+          server->version, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_STATUS, (ruint16)bodylen);
+
+    if (ret == R_TLS_ERROR_OK) {
+      info.data[size] = 1;
+      _r_write_u24 (&info.data[size + 1], (ruint32)server->ocsp_len);
+      r_memcpy (&info.data[size + 4], server->ocsp_response, server->ocsp_len);
+      size += bodylen;
+      r_tls_server_hs_fold (server, info.data + hdrsize, size - hdrsize);
+    }
+    r_buffer_unmap (buf, &info);
+    if (ret == R_TLS_ERROR_OK) {
+      r_buffer_set_size (buf, size);
+      ret = r_tls_server_send_record (server, buf);
+    }
+  } else {
+    ret = R_TLS_ERROR_OOM;
+  }
+
+  r_buffer_unref (buf);
   return ret;
 }
 
@@ -1649,6 +1743,20 @@ r_tls_server_nego_record_size_limit (RTLSServer * server)
   return R_TLS_ERROR_OK;
 }
 
+/* Whether the client asks for an OCSP response (RFC 6066, 8) and for SCTs
+ * (RFC 6962, 3.3.1) with the certificate. */
+static void
+r_tls_server_nego_cert_exts (RTLSServer * server)
+{
+  RTLSHelloExt ext = R_TLS_HELLO_EXT_INIT;
+
+  server->status_request_offered =
+      r_tls_server_find_ext (server, R_TLS_EXT_TYPE_STATUS_REQUEST, &ext) &&
+      ext.len > 0 && ext.data[0] == 1 /* ocsp */;
+  server->sct_offered =
+      r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP, &ext);
+}
+
 /* Whether the ClientHello's supported_groups lists @group. */
 static rboolean
 r_tls_server_client_offers_group (const RTLSServer * server,
@@ -2136,21 +2244,7 @@ r_tls_server_nego_hello13 (RTLSServer * server)
   if ((r = r_tls_server_nego_record_size_limit (server)) != R_TLS_ERROR_OK)
     return r;
 
-  /* status_request (RFC 6066): note the OCSP-staple request so the leaf
-   * CertificateEntry can carry a CertificateStatus (RFC 8446 4.4.2.1). */
-  {
-    RTLSHelloExt sr = R_TLS_HELLO_EXT_INIT;
-    server->status_request_offered =
-        r_tls_server_find_ext (server, R_TLS_EXT_TYPE_STATUS_REQUEST, &sr);
-  }
-
-  /* signed_certificate_timestamp (RFC 6962): note the SCT request so the leaf
-   * CertificateEntry can carry the SignedCertificateTimestampList. */
-  {
-    RTLSHelloExt sct = R_TLS_HELLO_EXT_INIT;
-    server->sct_offered =
-        r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP, &sct);
-  }
+  r_tls_server_nego_cert_exts (server);
 
   /* post_handshake_auth (RFC 8446 4.6.2): note the client's willingness so
    * r_tls_server_request_post_handshake_auth may later prompt for a cert. */
@@ -2659,8 +2753,8 @@ r_tls_server_sign_certificate_verify13 (RTLSServer * server,
 static ruint8 *
 r_tls_server_build_leaf_cert_exts (RTLSServer * server, ruint16 * out)
 {
-  rboolean staple = server->status_request_offered && server->ocsp_response != NULL;
-  rboolean sct = server->sct_offered && server->sct_list != NULL;
+  rboolean staple = r_tls_server_staples_ocsp (server);
+  rboolean sct = r_tls_server_sends_scts (server);
   ruint8 * exts, * p;
   rsize need = 0;
 
@@ -3155,6 +3249,7 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
     server->cv_scheme = r_tls_sign_scheme_choose (server->cert, FALSE, NULL, 0);
   if ((r = r_tls_server_nego_record_size_limit (server)) != R_TLS_ERROR_OK)
     return r;
+  r_tls_server_nego_cert_exts (server);
 
   for (r = r_tls_hello_msg_extension_first (&server->hello, &hsext);
       r == R_TLS_ERROR_OK;
@@ -3857,6 +3952,7 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
       } else {
         err = r_tls_server_write_next (server, err, r_tls_server_write_hello);
         err = r_tls_server_write_next (server, err, r_tls_server_write_certificate);
+        err = r_tls_server_write_next (server, err, r_tls_server_write_certificate_status);
         err = r_tls_server_write_next (server, err, r_tls_server_write_key_exchange);
         err = r_tls_server_write_next (server, err, r_tls_server_write_cert_req);
         err = r_tls_server_write_next (server, err, r_tls_server_write_hello_done);

@@ -217,7 +217,7 @@ R_API const ruint8 * r_tls_client_get_ocsp_response (const RTLSClient * client,
  * carries them, the serialized @c SignedCertificateTimestampList is available
  * after the handshake via @ref r_tls_client_get_sct_list. The list is delivered
  * as-is -- the library does not validate it. Off by default; must be called
- * before @ref r_tls_client_start. Applies to TLS 1.3 only.
+ * before @ref r_tls_client_start.
  */
 R_API RTLSError r_tls_client_request_sct (RTLSClient * client, rboolean request);
 /**

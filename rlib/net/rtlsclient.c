@@ -1322,6 +1322,18 @@ r_tls_client_take_ocsp_response (RTLSClient * client, const ruint8 * data, rsize
   client->ocsp_len = (client->ocsp_response != NULL) ? size : 0;
 }
 
+static RTLSError
+r_tls_client_apply_sct (RTLSClient * client, const RTLSHelloExt * ext)
+{
+  if (ext->len <= sizeof (ruint16) || r_load_be16 (ext->data) != ext->len - sizeof (ruint16))
+    return R_TLS_ERROR_CORRUPT_RECORD;
+
+  r_free (client->sct_list);
+  client->sct_list = r_memdup (ext->data, ext->len);
+  client->sct_len = (client->sct_list != NULL) ? ext->len : 0;
+  return R_TLS_ERROR_OK;
+}
+
 /* Extract the per-entry extensions carried in a leaf CertificateEntry
  * (RFC 8446 4.4.2.1): a stapled OCSP response (status_request,
  * CertificateStatus{ status_type=ocsp(1); OCSPResponse }) and/or Signed
@@ -1347,11 +1359,8 @@ r_tls_client_apply_cert_exts (RTLSClient * client, const RTLSCertificate * leaf)
         return R_TLS_ERROR_CORRUPT_RECORD;
       r_tls_client_take_ocsp_response (client, ext.data + 4, rlen);
     } else if (ext.type == R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP) {
-      if (ext.len <= sizeof (ruint16) || r_load_be16 (ext.data) != ext.len - sizeof (ruint16))
-        return R_TLS_ERROR_CORRUPT_RECORD;
-      r_free (client->sct_list);
-      client->sct_list = r_memdup (ext.data, ext.len);
-      client->sct_len = (client->sct_list != NULL) ? ext.len : 0;
+      if ((r = r_tls_client_apply_sct (client, &ext)) != R_TLS_ERROR_OK)
+        return r;
     }
   }
 
@@ -1656,6 +1665,8 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
             ptr + 2 + extsize, client->record_size_limit);
       if (client->request_ocsp)
         extsize += r_tls_client_write_hs_ext_status_request (ptr + 2 + extsize);
+      if (client->request_sct)
+        extsize += r_tls_client_write_hs_ext_sct (ptr + 2 + extsize);
       if (dtls)
         extsize += r_tls_client_write_hs_ext_use_srtp (ptr + 2 + extsize);
     }
@@ -2779,6 +2790,10 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
         if (ext.len != 0)
           return R_TLS_ERROR_CORRUPT_RECORD;
         client->ocsp_expected = TRUE;
+        break;
+      case R_TLS_EXT_TYPE_SIGNED_CERTIFICATE_TIMESTAMP:
+        if ((r = r_tls_client_apply_sct (client, &ext)) != R_TLS_ERROR_OK)
+          return r;
         break;
       case R_TLS_EXT_TYPE_RECORD_SIZE_LIMIT:
         if ((r = r_tls_client_apply_record_size_limit (client, &ext)) != R_TLS_ERROR_OK)
