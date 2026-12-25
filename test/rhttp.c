@@ -1,4 +1,5 @@
 #include <rlib/rnet.h>
+#include "oomhook.h"
 
 static const rchar http_get_request[] =
   "GET / HTTP/1.1\r\n"
@@ -1062,5 +1063,156 @@ RTEST (rhttp, msg_is_keepalive, RTEST_FAST)
   r_http_request_unref (req);
   r_http_request_unref (reqclose);
   r_http_request_unref (reqka);
+}
+RTEST_END;
+
+static RBuffer *
+r_test_http_request_build (void)
+{
+  RHttpRequest * req;
+  RBuffer * ret = NULL, * body;
+
+  if ((req = r_http_request_new (R_HTTP_METHOD_PUT, "http://example.org:8080/a?b", NULL, NULL)) == NULL)
+    return NULL;
+  if ((body = r_buffer_new_dup ("body", 4)) != NULL) {
+    if (r_http_request_add_header (req, "Content-Length", -1, "1", -1) &&
+        r_http_request_add_header (req, "X", -1, "y", -1) &&
+        r_http_request_set_header (req, "Content-Length", -1, "4", -1) &&
+        r_http_request_set_body_buffer (req, body) == R_HTTP_OK)
+      ret = r_http_request_get_buffer (req);
+    r_buffer_unref (body);
+  }
+  r_http_request_unref (req);
+  return ret;
+}
+
+static RBuffer *
+r_test_http_response_build (void)
+{
+  RHttpResponse * res;
+  RBuffer * ret = NULL, * body;
+
+  if ((res = r_http_response_new (NULL, R_HTTP_STATUS_OK, NULL, NULL, NULL)) == NULL)
+    return NULL;
+  if ((body = r_buffer_new_dup ("body", 4)) != NULL) {
+    if (r_http_response_set_body_buffer_full (res, body, "text/plain", -1, TRUE) == R_HTTP_OK)
+      ret = r_http_response_get_buffer (res);
+    r_buffer_unref (body);
+  }
+  r_http_response_unref (res);
+  return ret;
+}
+
+static RBuffer *
+r_test_http_request_split (void)
+{
+  static const rchar in[] = "GET /a HTTP/1.1\r\nHost: x\r\n\r\nrest";
+  RHttpRequest * req;
+  RBuffer * buf, * rest = NULL, * ret = NULL;
+
+  if ((buf = r_buffer_new_dup (in, sizeof (in) - 1)) == NULL)
+    return NULL;
+  if ((req = r_http_request_new_from_buffer (buf, NULL, &rest)) != NULL) {
+    r_assert_cmpptr (rest, !=, NULL);
+    r_assert_cmpbufsstr (rest, 0, -1, ==, "rest");
+    ret = r_http_request_get_buffer (req);
+    r_http_request_unref (req);
+  }
+  if (rest != NULL)
+    r_buffer_unref (rest);
+  r_buffer_unref (buf);
+  return ret;
+}
+
+static RBuffer *
+r_test_http_response_split (void)
+{
+  static const rchar in[] = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nrest";
+  RHttpResponse * res;
+  RBuffer * buf, * rest = NULL, * ret = NULL;
+
+  if ((buf = r_buffer_new_dup (in, sizeof (in) - 1)) == NULL)
+    return NULL;
+  if ((res = r_http_response_new_from_buffer (NULL, buf, NULL, &rest)) != NULL) {
+    r_assert_cmpptr (rest, !=, NULL);
+    r_assert_cmpbufsstr (rest, 0, -1, ==, "rest");
+    ret = r_http_response_get_buffer (res);
+    r_http_response_unref (res);
+  }
+  if (rest != NULL)
+    r_buffer_unref (rest);
+  r_buffer_unref (buf);
+  return ret;
+}
+
+/* The body has as many parts as there is room for in a buffer. */
+static RBuffer *
+r_test_http_response_parts (void)
+{
+  RHttpResponse * res;
+  RBuffer * body, * part, * ret = NULL;
+  rboolean ok;
+  rsize i;
+
+  if ((body = r_buffer_new ()) == NULL)
+    return NULL;
+  for (ok = TRUE, i = 0; ok && i < 32; i++) {
+    if ((ok = (part = r_buffer_new_dup ("x", 1)) != NULL)) {
+      ok = r_buffer_append_mem_from_buffer (body, part);
+      r_buffer_unref (part);
+    }
+  }
+  if (ok && (res = r_http_response_new (NULL, R_HTTP_STATUS_OK, NULL, NULL, NULL)) != NULL) {
+    r_assert_cmpuint (r_buffer_mem_count (body), ==, 32);
+    r_assert_cmpint (r_http_response_set_body_buffer (res, body), ==, R_HTTP_OK);
+    ret = r_http_response_get_buffer (res);
+    r_http_response_unref (res);
+  }
+  r_buffer_unref (body);
+  return ret;
+}
+
+static const struct {
+  RBuffer * (*func) (void);
+  const rchar * expect;
+} r_test_http_oom[] = {
+  { r_test_http_request_build, "PUT /a?b HTTP/1.1\r\nHost: example.org:8080\r\nX: y\r\nContent-Length: 4\r\n\r\nbody" },
+  { r_test_http_response_build, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nbody" },
+  { r_test_http_request_split, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n" },
+  { r_test_http_response_split, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n" },
+  { r_test_http_response_parts, "HTTP/1.1 200 OK\r\n\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" },
+};
+static const ruint r_test_http_oom_max[] = { 1, RUINT_MAX };
+
+/* A message is all there or there is none, whether memory is short for once or for good. */
+RTEST_LOOP (rhttp, out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_oom) * R_N_ELEMENTS (r_test_http_oom_max))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_http_oom_max);
+  RBuffer * buf;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_http_oom_max[__i % R_N_ELEMENTS (r_test_http_oom_max)];
+  do {
+    r_test_oom_arm (n++);
+    buf = r_test_http_oom[idx].func ();
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpptr (buf, !=, NULL);
+    if (buf != NULL) {
+      r_assert_cmpbufmem (buf, 0, -1, ==, r_test_http_oom[idx].expect, r_strlen (r_test_http_oom[idx].expect));
+      r_buffer_unref (buf);
+    }
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+RTEST (rhttp, request_new_invalid, RTEST_FAST)
+{
+  RHttpError err = R_HTTP_OK;
+
+  r_assert_cmpptr (r_http_request_new (R_HTTP_METHOD_UNKNOWN, "http://example.org/", NULL, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_HTTP_INVAL);
 }
 RTEST_END;

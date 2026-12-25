@@ -357,7 +357,8 @@ r_http_client_ctx_create_response_buffer (RHttpClientCtx * ctx, RHttpResponse * 
     rchar len[24];
 
     r_sprintf (len, "%"RSIZE_FMT, size);
-    r_http_response_set_header (res, "Content-Length", -1, len, -1);
+    if (!r_http_response_set_header (res, "Content-Length", -1, len, -1))
+      return NULL;
   }
 
   if ((buf = r_http_response_get_buffer (res)) == NULL)
@@ -519,20 +520,22 @@ r_http_client_ctx_process (RHttpClientCtx * ctx)
 }
 
 /* Empty lines in front of a request are to be ignored (RFC 9112 2.2), so they don't
- * begin one either. */
-static void
+ * begin one either. FALSE if there is no memory for that. */
+static rboolean
 r_http_client_ctx_skip_empty_lines (RHttpClientCtx * ctx)
 {
-  RBuffer * rest;
+  RBuffer * rest = NULL;
   rsize off = 0, size = r_buffer_get_size (ctx->inbuf);
 
   while (off + 2 <= size && r_buffer_memcmp (ctx->inbuf, off, "\r\n", 2) == 0)
     off += 2;
   if (off > 0) {
-    rest = off < size ? r_buffer_view (ctx->inbuf, off, -1) : NULL;
+    if (off < size && (rest = r_buffer_view (ctx->inbuf, off, -1)) == NULL)
+      return FALSE;
     r_buffer_unref (ctx->inbuf);
     ctx->inbuf = rest;
   }
+  return TRUE;
 }
 
 /* The request is one to go on with, and the rest of it has to come (RFC 9110 10.1.1). */
@@ -578,7 +581,11 @@ r_http_client_ctx_parse_chunks (RHttpClientCtx * ctx)
   r_sprintf (len, "%"RSIZE_FMT, r_buffer_get_size (body));
   r_http_request_remove_header (ctx->req, "Transfer-Encoding", -1);
   r_http_request_remove_header (ctx->req, "Trailer", -1);
-  r_http_request_set_header (ctx->req, "Content-Length", -1, len, -1);
+  if (!r_http_request_set_header (ctx->req, "Content-Length", -1, len, -1)) {
+    r_buffer_unref (body);
+    r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    return FALSE;
+  }
   r_http_request_set_body_buffer (ctx->req, body);
   r_buffer_unref (body);
   return TRUE;
@@ -592,7 +599,10 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
     RBuffer * rest = NULL;
     RHttpError err;
 
-    r_http_client_ctx_skip_empty_lines (ctx);
+    if (!r_http_client_ctx_skip_empty_lines (ctx)) {
+      r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+      return;
+    }
     if (ctx->inbuf == NULL)
       return;
 
@@ -604,7 +614,8 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
         R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" request not parsed. err: %d",
             ctx->server, R_EV_IO_ARGS (ctx->evtcp), (int)err);
         r_http_client_ctx_refuse (ctx, err == R_HTTP_NOT_SUPPORTED ?
-            R_HTTP_STATUS_VERSION_NOT_SUPPORTED : R_HTTP_STATUS_BAD_REQUEST);
+            R_HTTP_STATUS_VERSION_NOT_SUPPORTED : err == R_HTTP_OOM ?
+            R_HTTP_STATUS_INTERNAL_SERVER_ERROR : R_HTTP_STATUS_BAD_REQUEST);
       } else if (r_buffer_get_size (ctx->inbuf) > (64 * 1024)) {
         /* Cap the unparsed request-header bytes so a client that never
          * sends the terminating CRLFCRLF can't grow inbuf without bound. */
@@ -658,6 +669,14 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
     } else {
       body = r_buffer_view (ctx->inbuf, 0, ctx->bodysize);
       rest = r_buffer_view (ctx->inbuf, (rsize) ctx->bodysize, -1);
+      if (R_UNLIKELY (body == NULL || rest == NULL)) {
+        if (body != NULL)
+          r_buffer_unref (body);
+        if (rest != NULL)
+          r_buffer_unref (rest);
+        r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+        return;
+      }
       r_buffer_unref (ctx->inbuf);
     }
     ctx->inbuf = rest;
@@ -692,10 +711,12 @@ r_http_client_ctx_tcp_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
       ctx->server, buf, R_EV_IO_ARGS (evtcp), r_buffer_get_size (buf));
   R_LOG_BUF_DUMP (R_LOG_LEVEL_TRACE, buf);
 
-  if (ctx->inbuf == NULL)
+  if (ctx->inbuf == NULL) {
     ctx->inbuf = r_buffer_ref (buf);
-  else
-    r_buffer_append_mem_from_buffer (ctx->inbuf, buf);
+  } else if (!r_buffer_append_mem_from_buffer (ctx->inbuf, buf)) {
+    r_http_client_ctx_close (ctx);
+    return;
+  }
 
   /* One buffer from the socket can hold several TLS records. */
   if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING)

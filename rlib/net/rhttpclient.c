@@ -769,10 +769,12 @@ r_http_client_req_recv_data (RHttpClientReqCtx * ctx, RBuffer * buf)
   }
 
   ctx->answered = TRUE;
-  if (ctx->inbuf == NULL)
+  if (ctx->inbuf == NULL) {
     ctx->inbuf = r_buffer_ref (buf);
-  else
-    r_buffer_append_mem_from_buffer (ctx->inbuf, buf);
+  } else if (!r_buffer_append_mem_from_buffer (ctx->inbuf, buf)) {
+    r_http_client_req_complete (ctx, R_HTTP_CLIENT_RECV_FAILED, TRUE);
+    return;
+  }
 
   /* Parse the status line + headers once enough bytes have arrived. */
   while (ctx->res == NULL) {
@@ -819,6 +821,10 @@ r_http_client_req_recv_data (RHttpClientReqCtx * ctx, RBuffer * buf)
       } else if (ctx->inbuf != NULL &&
           r_buffer_get_size (ctx->inbuf) >= (rsize) ctx->bodysize) {
         RBuffer * body = r_buffer_view (ctx->inbuf, 0, (rsize) ctx->bodysize);
+        if (R_UNLIKELY (body == NULL)) {
+          r_http_client_req_complete (ctx, R_HTTP_CLIENT_RECV_FAILED, TRUE);
+          return;
+        }
         r_http_response_set_body_buffer (ctx->res, body);
         r_buffer_unref (body);
         r_http_client_req_complete (ctx, R_HTTP_CLIENT_OK, TRUE);
