@@ -28,7 +28,8 @@ static RRWMutex r_ref_weak_mutex = NULL;
 void
 r_ref__init (void)
 {
-  r_rwmutex_init (&r_ref_weak_mutex);
+  if (R_UNLIKELY (!r_rwmutex_init (&r_ref_weak_mutex)))
+    abort ();
 }
 
 void

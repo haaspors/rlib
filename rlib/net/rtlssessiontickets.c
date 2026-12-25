@@ -90,13 +90,13 @@ r_tls_session_ticket_keys_new (void)
   RTLSSessionTicketKeys * ret;
 
   if ((ret = r_mem_new0 (RTLSSessionTicketKeys)) != NULL) {
-    if (!r_tls_session_ticket_key_generate (&ret->keys[0])) {
-      r_free (ret);
+    r_ref_init (ret, r_tls_session_ticket_keys_free);
+    if (!r_rwmutex_init (&ret->lock) ||
+        !r_tls_session_ticket_key_generate (&ret->keys[0])) {
+      r_ref_unref (ret);
       return NULL;
     }
     ret->count = 1;
-    r_rwmutex_init (&ret->lock);
-    r_ref_init (ret, r_tls_session_ticket_keys_free);
   }
 
   return ret;

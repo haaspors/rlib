@@ -1,10 +1,13 @@
 #include <rlib/rlib.h>
+#include <rlib/rnet.h>
 #include <rlib/ros.h>
 #ifdef R_OS_LINUX
 #include <sys/resource.h>
 #endif
 
 #ifdef RLIB_HAVE_THREADS
+#include "oomhook.h"
+
 RTEST_FIXTURE_STRUCT (rthread)
 {
   RCond cond;
@@ -208,6 +211,130 @@ RTEST_F (rthread, set_affinity, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 #endif
+
+/* One that failed can be cleared, and so can one that was cleared before. */
+RTEST (rthread, init_out_of_memory, RTEST_FAST)
+{
+  RMutex mutex;
+  RRMutex rmutex;
+  RRWMutex rwmutex;
+  RCond cond;
+  rboolean ok[4];
+  rsize i;
+
+  r_test_oom_install ();
+  r_test_oom_arm (0);
+  ok[0] = r_mutex_init (&mutex);
+  ok[1] = r_rmutex_init (&rmutex);
+  ok[2] = r_rwmutex_init (&rwmutex);
+  ok[3] = r_cond_init (&cond);
+  r_test_oom_disarm ();
+  r_test_oom_uninstall ();
+
+  for (i = 0; i < R_N_ELEMENTS (ok); i++)
+    r_assert (!ok[i]);
+  for (i = 0; i < 2; i++) {
+    r_mutex_clear (&mutex);
+    r_rmutex_clear (&rmutex);
+    r_rwmutex_clear (&rwmutex);
+    r_cond_clear (&cond);
+  }
+
+  r_assert (r_mutex_init (&mutex));
+  r_assert (r_rmutex_init (&rmutex));
+  r_assert (r_rwmutex_init (&rwmutex));
+  r_assert (r_cond_init (&cond));
+  for (i = 0; i < 2; i++) {
+    r_mutex_clear (&mutex);
+    r_rmutex_clear (&rmutex);
+    r_rwmutex_clear (&rwmutex);
+    r_cond_clear (&cond);
+  }
+}
+RTEST_END;
+
+static rpointer
+rthread_test_return_data (rpointer data)
+{
+  return data;
+}
+
+static rpointer
+rthread_test_return_common (rpointer common, rpointer spec)
+{
+  (void) spec;
+  return common;
+}
+
+static rpointer
+rthread_test_new_thread (void)
+{
+  return r_thread_new ("oom", rthread_test_return_data, NULL);
+}
+
+static rpointer
+rthread_test_new_pool (void)
+{
+  return r_thread_pool_new ("oom", rthread_test_return_common, NULL);
+}
+
+static rpointer
+rthread_test_new_task_queue (void)
+{
+  return r_task_queue_new (1, 1);
+}
+
+static rpointer
+rthread_test_new_test_clock (void)
+{
+  return r_test_clock_new (FALSE);
+}
+
+static rpointer
+rthread_test_new_ticket_keys (void)
+{
+  return r_tls_session_ticket_keys_new ();
+}
+
+static const struct {
+  rpointer (*create) (void);
+  RDestroyNotify destroy;
+  ruint oommax;
+} rthread_test_new_cases[] = {
+  { rthread_test_new_thread,      r_thread_join_unref, RUINT_MAX },
+  { rthread_test_new_pool,        r_ref_unref, 1 },
+  { rthread_test_new_pool,        r_ref_unref, RUINT_MAX },
+  { rthread_test_new_task_queue,  r_ref_unref, 1 },
+  { rthread_test_new_task_queue,  r_ref_unref, RUINT_MAX },
+  { rthread_test_new_test_clock,  r_ref_unref, 1 },
+  { rthread_test_new_test_clock,  r_ref_unref, RUINT_MAX },
+  { rthread_test_new_ticket_keys, r_ref_unref, 1 },
+  { rthread_test_new_ticket_keys, r_ref_unref, RUINT_MAX },
+};
+
+/* What has a mutex isn't created without it. */
+RTEST_LOOP (rthread, new_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (rthread_test_new_cases))
+{
+  ruint n = 0, failed;
+  rpointer obj;
+
+  r_test_oom_install ();
+  r_test_oom_max = rthread_test_new_cases[__i].oommax;
+  do {
+    r_test_oom_arm (n);
+    obj = rthread_test_new_cases[__i].create ();
+    failed = r_test_oom_disarm ();
+    r_assert (n > 0 || obj == NULL);
+    r_assert (failed > 0 || obj != NULL);
+    if (obj != NULL)
+      rthread_test_new_cases[__i].destroy (obj);
+    n++;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_assert_cmpuint (n, >, 2);
+}
+RTEST_END;
 
 RTEST_STRESS (rthread, rwmutex_try, RTEST_FAST)
 {

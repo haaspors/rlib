@@ -183,9 +183,19 @@ R_API void     r_tss_set            (RTss * tss, rpointer data);
 
 /** @name Non-recursive mutex
  *  @{ */
-/** @brief Initialise a fresh @ref RMutex. */
-R_API void      r_mutex_init        (RMutex * mutex);
-/** @brief Release OS resources held by @p mutex; must be unlocked first. */
+/**
+ * @brief Initialise a fresh @ref RMutex.
+ * @return @c FALSE when out of memory or other resources; @p mutex can then
+ *         only be cleared.
+ */
+R_API rboolean  r_mutex_init        (RMutex * mutex);
+/**
+ * @brief Release OS resources held by @p mutex; must be unlocked first.
+ *
+ * Does nothing for one that is zeroed, that failed to initialise or that was
+ * cleared before. The same goes for the other kinds of mutex and for
+ * @ref r_cond_clear.
+ */
 R_API void      r_mutex_clear       (RMutex * mutex);
 /** @brief Acquire @p mutex, blocking until available. */
 R_API void      r_mutex_lock        (RMutex * mutex);
@@ -201,8 +211,8 @@ R_API void      r_mutex_unlock      (RMutex * mutex);
  * lock the same mutex repeatedly; each @c _lock must be paired with
  * a matching @c _unlock.
  *  @{ */
-/** @brief Initialise a fresh @ref RRMutex. */
-R_API void      r_rmutex_init       (RRMutex * mutex);
+/** @brief Initialise a fresh @ref RRMutex; fails as @ref r_mutex_init does. */
+R_API rboolean  r_rmutex_init       (RRMutex * mutex);
 /** @brief Release OS resources held by @p mutex. */
 R_API void      r_rmutex_clear      (RRMutex * mutex);
 /** @brief Acquire @p mutex (recursively for the owning thread). */
@@ -218,8 +228,8 @@ R_API void      r_rmutex_unlock     (RRMutex * mutex);
  * Many concurrent readers OR a single writer; writers exclude both
  * readers and other writers.
  *  @{ */
-/** @brief Initialise a fresh @ref RRWMutex. */
-R_API void      r_rwmutex_init      (RRWMutex * mutex);
+/** @brief Initialise a fresh @ref RRWMutex; fails as @ref r_mutex_init does. */
+R_API rboolean  r_rwmutex_init      (RRWMutex * mutex);
 /** @brief Release OS resources held by @p mutex. */
 R_API void      r_rwmutex_clear     (RRWMutex * mutex);
 /** @brief Acquire a shared read lock; blocks until no writer holds the lock. */
@@ -238,8 +248,8 @@ R_API void      r_rwmutex_wrunlock  (RRWMutex * mutex);
 
 /** @name Condition variable
  *  @{ */
-/** @brief Initialise a fresh @ref RCond. */
-R_API void      r_cond_init         (RCond * cond);
+/** @brief Initialise a fresh @ref RCond; fails as @ref r_mutex_init does. */
+R_API rboolean  r_cond_init         (RCond * cond);
 /** @brief Release OS resources held by @p cond. */
 R_API void      r_cond_clear        (RCond * cond);
 /**

@@ -214,7 +214,10 @@ r_tss_ensure_allocated (RTss * tss)
     if (!r_atomic_uint_cmp_xchg_strong (&tss->impl.u32, &old, tls)) {
       TlsFree (tls);
     } else if (tss->notify != NULL) {
-      RSList * dtor = r_slist_alloc_copy (tss);
+      RSList * dtor;
+
+      if (R_UNLIKELY ((dtor = r_slist_alloc_copy (tss)) == NULL))
+        abort ();
       dtor->next = r_atomic_ptr_exchange (&g__r_tss_win32_dtors, dtor);
     }
   }
@@ -269,29 +272,49 @@ r_tss_set (RTss * tss, rpointer data)
 /******************************************************************************/
 /*  RMutex - Mutual exclusion primitive                                       */
 /******************************************************************************/
-void
+#if !defined (R_OS_WIN32) && defined (HAVE_PTHREAD_H)
+static rboolean
+r_mutex_init_with_attr (rpointer * mutex, const pthread_mutexattr_t * attr)
+{
+  if (R_UNLIKELY ((*mutex = r_mem_new (pthread_mutex_t)) == NULL))
+    return FALSE;
+  if (R_UNLIKELY (pthread_mutex_init ((pthread_mutex_t *)*mutex, attr) != 0)) {
+    r_free (*mutex);
+    *mutex = NULL;
+    return FALSE;
+  }
+  return TRUE;
+}
+#endif
+
+rboolean
 r_mutex_init (RMutex * mutex)
 {
 #if defined (R_OS_WIN32)
-  LPCRITICAL_SECTION cs = *mutex = r_mem_new (CRITICAL_SECTION);
-  InitializeCriticalSection (cs);
+  if (R_UNLIKELY ((*mutex = r_mem_new (CRITICAL_SECTION)) == NULL))
+    return FALSE;
+  InitializeCriticalSection ((LPCRITICAL_SECTION)*mutex);
+  return TRUE;
 #elif defined (HAVE_PTHREAD_H)
-  pthread_mutex_t * ptm = *mutex = r_mem_new (pthread_mutex_t);
-  pthread_mutex_init (ptm, NULL);
+  return r_mutex_init_with_attr (mutex, NULL);
 #else
-  (void) mutex;
+  *mutex = NULL;
+  return TRUE;
 #endif
 }
 
 void
 r_mutex_clear (RMutex * mutex)
 {
+  if (*mutex != NULL) {
 #if defined (R_OS_WIN32)
-  DeleteCriticalSection ((LPCRITICAL_SECTION)*mutex);
+    DeleteCriticalSection ((LPCRITICAL_SECTION)*mutex);
 #elif defined (HAVE_PTHREAD_H)
-  pthread_mutex_destroy ((pthread_mutex_t *)*mutex);
+    pthread_mutex_destroy ((pthread_mutex_t *)*mutex);
 #endif
-  r_free (*mutex);
+    r_free (*mutex);
+    *mutex = NULL;
+  }
 }
 
 void
@@ -334,34 +357,30 @@ r_mutex_unlock (RMutex * mutex)
 #endif
 }
 
-void
+rboolean
 r_rmutex_init (RRMutex * mutex)
 {
-#if defined (R_OS_WIN32)
-  LPCRITICAL_SECTION cs = *mutex = r_mem_new (CRITICAL_SECTION);
-  InitializeCriticalSection (cs);
-#elif defined (HAVE_PTHREAD_H)
+#if !defined (R_OS_WIN32) && defined (HAVE_PTHREAD_H)
   pthread_mutexattr_t attr;
-  pthread_mutex_t * ptm = *mutex = r_mem_new (pthread_mutex_t);
+  rboolean ret;
 
-  pthread_mutexattr_init (&attr);
-  pthread_mutexattr_settype (&attr, PTHREAD_MUTEX_RECURSIVE);
-  pthread_mutex_init (ptm, &attr);
+  *mutex = NULL;
+  if (R_UNLIKELY (pthread_mutexattr_init (&attr) != 0))
+    return FALSE;
+  ret = pthread_mutexattr_settype (&attr, PTHREAD_MUTEX_RECURSIVE) == 0 &&
+    r_mutex_init_with_attr (mutex, &attr);
   pthread_mutexattr_destroy (&attr);
+  return ret;
 #else
-  (void) mutex;
+  /* A critical section is recursive. */
+  return r_mutex_init (mutex);
 #endif
 }
 
 void
 r_rmutex_clear (RRMutex * mutex)
 {
-#if defined (R_OS_WIN32)
-  DeleteCriticalSection ((LPCRITICAL_SECTION)*mutex);
-#elif defined (HAVE_PTHREAD_H)
-  pthread_mutex_destroy ((pthread_mutex_t *)*mutex);
-#endif
-  r_free (*mutex);
+  r_mutex_clear (mutex);
 }
 
 void
@@ -401,29 +420,39 @@ r_rmutex_unlock (RRMutex * mutex)
 #endif
 }
 
-void
+rboolean
 r_rwmutex_init (RRWMutex * mutex)
 {
 #if defined (R_OS_WIN32)
-  *mutex = r_mem_new (SRWLOCK);
+  if (R_UNLIKELY ((*mutex = r_mem_new (SRWLOCK)) == NULL))
+    return FALSE;
   InitializeSRWLock ((PSRWLOCK)*mutex);
 #elif defined (HAVE_PTHREAD_H)
-  *mutex = r_mem_new (pthread_rwlock_t);
-  pthread_rwlock_init ((pthread_rwlock_t *)*mutex, NULL);
+  if (R_UNLIKELY ((*mutex = r_mem_new (pthread_rwlock_t)) == NULL))
+    return FALSE;
+  if (R_UNLIKELY (pthread_rwlock_init ((pthread_rwlock_t *)*mutex, NULL) != 0)) {
+    r_free (*mutex);
+    *mutex = NULL;
+    return FALSE;
+  }
 #else
   *mutex = NULL;
 #endif
+  return TRUE;
 }
 
 void
 r_rwmutex_clear (RRWMutex * mutex)
 {
+  if (*mutex != NULL) {
 #if defined (R_OS_WIN32)
-  /* SRWLOCK has no teardown API */
+    /* SRWLOCK has no teardown API */
 #elif defined (HAVE_PTHREAD_H)
-  pthread_rwlock_destroy ((pthread_rwlock_t *)*mutex);
+    pthread_rwlock_destroy ((pthread_rwlock_t *)*mutex);
 #endif
-  r_free (*mutex);
+    r_free (*mutex);
+    *mutex = NULL;
+  }
 }
 
 void
@@ -508,35 +537,39 @@ r_rwmutex_wrunlock (RRWMutex * mutex)
 /******************************************************************************/
 /*  RCond - Condition variable primitive                                      */
 /******************************************************************************/
-void
+rboolean
 r_cond_init (RCond * cond)
 {
 #if defined (R_OS_WIN32)
-  PCONDITION_VARIABLE pc = *cond = r_mem_new (CONDITION_VARIABLE);
-  InitializeConditionVariable (pc);
+  if (R_UNLIKELY ((*cond = r_mem_new (CONDITION_VARIABLE)) == NULL))
+    return FALSE;
+  InitializeConditionVariable ((PCONDITION_VARIABLE)*cond);
 #elif defined (HAVE_PTHREAD_H)
-  pthread_condattr_t attr;
-  pthread_cond_t * pc;
-
-  pthread_condattr_init (&attr);
-  pc = *cond = r_mem_new (pthread_cond_t);
-
-  pthread_cond_init (pc, &attr);
-  pthread_condattr_destroy (&attr);
+  if (R_UNLIKELY ((*cond = r_mem_new (pthread_cond_t)) == NULL))
+    return FALSE;
+  if (R_UNLIKELY (pthread_cond_init ((pthread_cond_t *)*cond, NULL) != 0)) {
+    r_free (*cond);
+    *cond = NULL;
+    return FALSE;
+  }
 #else
-  (void) cond;
+  *cond = NULL;
 #endif
+  return TRUE;
 }
 
 void
 r_cond_clear (RCond * cond)
 {
+  if (*cond != NULL) {
 #if defined (R_OS_WIN32)
-  /* CONDITION_VARIABLE has no teardown API */
+    /* CONDITION_VARIABLE has no teardown API */
 #elif defined (HAVE_PTHREAD_H)
-  pthread_cond_destroy ((pthread_cond_t *)*cond);
+    pthread_cond_destroy ((pthread_cond_t *)*cond);
 #endif
-  r_free (*cond);
+    r_free (*cond);
+    *cond = NULL;
+  }
 }
 
 void
@@ -731,7 +764,12 @@ r_thread_new_full (const rchar * name,
       ret = NULL;
     }
 #elif defined (HAVE_PTHREAD_H)
-    r_mutex_init (&ret->join_mutex);
+    if (R_UNLIKELY (!r_mutex_init (&ret->join_mutex))) {
+      ret->joined = TRUE;   /* there is nothing to detach */
+      r_thread_unref (ret);
+      r_thread_unref (ret);
+      return NULL;
+    }
     pthread_attr_init (&attr);
 #ifdef HAVE_PTHREAD_ATTR_SETAFFINITY_NP
     if (cpuset != NULL) {

@@ -189,7 +189,6 @@ r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
   loop->tq = tq != NULL ? r_task_queue_ref (tq) :
     r_task_queue_new (1, R_EV_LOOP_DEFAULT_TASK_THREADS);
   r_atomic_uint_store (&loop->tqitems, 0);
-  r_mutex_init (&loop->done_mutex);
 
 #ifdef USE_WAKEUP
   r_ev_wakeup_init (&loop->evio_wakeup, loop, NULL);
@@ -240,13 +239,14 @@ r_ev_loop_new_private (RClock * clock, RTaskQueue * tq)
   if ((clock = clock != NULL ? r_clock_ref (clock) : r_system_clock_new ()) == NULL)
     return NULL;
 
-  if ((loop = r_mem_new (REvLoop)) != NULL) {
-    r_ref_init (loop, r_ev_loop_free);
-    r_ev_loop_setup (loop, clock, tq);
-  } else {
+  if ((loop = r_mem_new (REvLoop)) == NULL || !r_mutex_init (&loop->done_mutex)) {
+    r_free (loop);
     r_clock_unref (clock);
+    return NULL;
   }
 
+  r_ref_init (loop, r_ev_loop_free);
+  r_ev_loop_setup (loop, clock, tq);
   return loop;
 }
 
