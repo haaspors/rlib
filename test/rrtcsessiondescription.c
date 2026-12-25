@@ -1567,3 +1567,45 @@ RTEST (rrtcsessiondescription, sdp_parse_same_mid_twice, RTEST_FAST)
   r_buffer_unref (buf);
 }
 RTEST_END;
+
+/* The numbers of the last line end with the text, not with what follows it. */
+RTEST (rrtcsessiondescription, sdp_parse_numbers, RTEST_FAST)
+{
+  static const rchar sdp[] =
+    "v=0\r\n"
+    "o=- 1 2 IN IP4 127.0.0.1\r\n"
+    "s=-\r\n"
+    "t=0 0\r\n"
+    "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n"
+    "c=IN IP4 0.0.0.0\r\n"
+    "a=mid:0\r\n"
+    "a=ice-ufrag:one\r\n"
+    "a=ice-pwd:FckU0ZVjV+e5dfAwXpFREIXq\r\n"
+    "a=rtpmap:96 VP8/90000\r\n"
+    "a=rtpmap:97 rtx/90000\r\n"
+    "a=fmtp:97 apt=96\r\n"
+    "a=ssrc:3000000001 cname:x\r\n"
+    "a=ssrc:4000000002 cname:x\r\n"
+    "a=ssrc-group:FID 3000000001 4000000002";
+  static const rchar after[] = "9 5\r\n";
+  RRtcSessionDescription * sd;
+  RRtcMediaLineInfo * mline;
+  RRtcRtpEncodingParameters * encoding;
+  RRtcError err;
+  RBuffer * buf;
+  rchar * data;
+
+  r_assert_cmpptr ((data = r_strprintf ("%s%s", sdp, after)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_wrapped (R_MEM_FLAG_NONE, data, r_strlen (data),
+          sizeof (sdp) - 1, 0, data, r_free)), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line (sd, "0", -1)), !=, NULL);
+  r_assert_cmpuint (r_rtc_rtp_parameters_encoding_count (mline->params), ==, 1);
+  r_assert_cmpptr ((encoding = r_rtc_rtp_parameters_get_encoding (mline->params, 0)), !=, NULL);
+  r_assert_cmpuint (encoding->ssrc, ==, 3000000001u);
+  r_assert_cmpuint (encoding->rtx.ssrc, ==, 4000000002u);
+  r_rtc_session_description_unref (sd);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+

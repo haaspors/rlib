@@ -394,11 +394,11 @@ r_rtc_session_description_apply_rid_restrictions (
       continue;
 
     if (r_str_chunk_cmp (&key, R_STR_WITH_SIZE_ARGS ("pt")) == 0)
-      enc->pt = (RRTPPayloadType)r_str_to_uint8 (val.str, NULL, 10, NULL);
+      enc->pt = (RRTPPayloadType)r_str_to_uint8_size (val.str, (rssize)val.size, NULL, 10, NULL);
     else if (r_str_chunk_cmp (&key, R_STR_WITH_SIZE_ARGS ("max-fps")) == 0)
-      enc->maxfr = r_str_to_uint (val.str, NULL, 10, NULL);
+      enc->maxfr = r_str_to_uint_size (val.str, (rssize)val.size, NULL, 10, NULL);
     else if (r_str_chunk_cmp (&key, R_STR_WITH_SIZE_ARGS ("max-br")) == 0)
-      enc->maxbr = r_str_to_uint64 (val.str, NULL, 10, NULL);
+      enc->maxbr = r_str_to_uint64_size (val.str, (rssize)val.size, NULL, 10, NULL);
   }
 }
 
@@ -486,9 +486,9 @@ r_rtc_session_description_create_sdp_rtp_params (const rchar * mid,
         rsize len = r_str_chunk_split (&rtpmap, "/", &name, &r[0], &r[1], NULL);
 
         if (len > 1)
-          rate = r_str_to_uint (r[0].str, NULL, 10, NULL);
+          rate = r_str_to_uint_size (r[0].str, (rssize)r[0].size, NULL, 10, NULL);
         if (len > 2)
-          ch = r_str_to_uint (r[1].str, NULL, 10, NULL);
+          ch = r_str_to_uint_size (r[1].str, (rssize)r[1].size, NULL, 10, NULL);
       }
 
       if ((codec = r_rtc_rtp_codec_parameters_new (name.str, name.size,
@@ -537,12 +537,12 @@ r_rtc_session_description_create_sdp_rtp_params (const rchar * mid,
       start = 0;
       while (r_sdp_media_buf_ssrc_group_attrib (media,
             R_STR_WITH_SIZE_ARGS ("FID"), &chunk, &start) == R_SDP_OK) {
-        const rchar * end;
+        const rchar * cend = chunk.str + chunk.size, * end;
         ruint32 ssrc[2];
 
-        if ((ssrc[0] = r_str_to_int32 (chunk.str, &end, 10, NULL)) > 0) {
-          while (end < chunk.str + chunk.size &&
-              (ssrc[1] = r_str_to_int32 (end+1, &end, 10, NULL)) > 0) {
+        if ((ssrc[0] = r_str_to_uint32_size (chunk.str, (rssize)chunk.size, &end, 10, NULL)) > 0) {
+          while (end < cend &&
+              (ssrc[1] = r_str_to_uint32_size (end + 1, (rssize)(cend - end - 1), &end, 10, NULL)) > 0) {
             *oom |= r_hash_table_insert (fidmap, RUINT_TO_POINTER (ssrc[1]),
                 RUINT_TO_POINTER (ssrc[0])) != R_HASH_TABLE_OK;
             *oom |= r_hash_table_insert (revmap, RUINT_TO_POINTER (ssrc[0]),
