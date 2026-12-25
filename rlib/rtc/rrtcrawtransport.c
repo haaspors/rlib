@@ -89,8 +89,11 @@ r_rtc_crypto_transport_new_raw (RRtcIceTransport * ice)
 
   if ((ret = r_mem_new0 (RRtcCryptoTransport)) != NULL) {
     r_ref_init (ret, r_rtc_raw_transport_free);
-    r_rtc_crypto_transport_init (ret, ice, r_rtc_raw_transport_start,
-        r_rtc_raw_transport_ice_packet, r_rtc_raw_transport_send);
+    if (R_UNLIKELY (!r_rtc_crypto_transport_init (ret, ice, r_rtc_raw_transport_start,
+            r_rtc_raw_transport_ice_packet, r_rtc_raw_transport_send))) {
+      r_free (ret);
+      return NULL;
+    }
   }
 
   return ret;

@@ -190,7 +190,8 @@ typedef struct  {
   RPrng * prng;
 } RRtcDtlsTransport;
 
-R_API_HIDDEN void r_rtc_crypto_transport_init (rpointer rtc, RRtcIceTransport * ice,
+/* FALSE when out of memory, and then @ice isn't touched. */
+R_API_HIDDEN rboolean r_rtc_crypto_transport_init (rpointer rtc, RRtcIceTransport * ice,
     RRtcStart start, RRtcBufferCb recv, RRtcBufferSend send);
 R_API_HIDDEN void r_rtc_crypto_transport_clear (RRtcCryptoTransport * crypto);
 R_API_HIDDEN RRtcCryptoTransport * r_rtc_crypto_transport_new_raw (
