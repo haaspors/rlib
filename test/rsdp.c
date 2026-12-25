@@ -1,5 +1,6 @@
 #include <rlib/rnet.h>
 #include <rlib/rrtc.h>
+#include "oomhook.h"
 
 static const rchar sdp_rfc_4566[] =
   "v=0\r\n"
@@ -1114,6 +1115,126 @@ RTEST (rsdp, bandwidth_modifier_parsing, RTEST_FAST)
   r_assert_cmpuint (r_sdp_buf_bandwidth_bps (&parsed, 7), ==, RUINT64_CONSTANT (0));      /* ZZ unknown */
 
   r_sdp_buffer_unmap (&parsed, buf);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+/* All the kinds of lines, and two of those there may be more of. */
+static const rchar sdp_every_line[] =
+  "v=0\r\n"
+  "o=jdoe 2890844526 2890842807 IN IP4 10.47.16.5\r\n"
+  "s=SDP Seminar\r\n"
+  "i=A Seminar on the session description protocol\r\n"
+  "u=http://www.example.com/seminars/sdp.pdf\r\n"
+  "e=j.doe@example.com (Jane Doe)\r\n"
+  "e=doe@example.com\r\n"
+  "p=+1 617 555-6011\r\n"
+  "p=+1 617 555-6012\r\n"
+  "c=IN IP4 192.0.2.1\r\n"
+  "b=CT:1\r\n"
+  "b=AS:2\r\n"
+  "t=2873397496 2873404696\r\n"
+  "r=604800 3600 0 90000\r\n"
+  "r=604800 3600 0 3600\r\n"
+  "t=2873404697 2873404698\r\n"
+  "z=2882844526 -3600\r\n"
+  "z=2898848070 0\r\n"
+  "k=clear:secret\r\n"
+  "a=recvonly\r\n"
+  "a=tool:rlib\r\n"
+  "m=audio 49170 RTP/AVP 0 8\r\n"
+  "i=sound\r\n"
+  "c=IN IP4 192.0.2.2\r\n"
+  "c=IN IP4 192.0.2.3\r\n"
+  "b=AS:3\r\n"
+  "b=TIAS:4\r\n"
+  "k=prompt\r\n"
+  "a=rtpmap:0 PCMU/8000\r\n"
+  "a=rtpmap:8 PCMA/8000\r\n"
+  "m=video 51372 RTP/AVP 99\r\n";
+
+RTEST (rsdp, map_out_of_memory, RTEST_FAST)
+{
+  RBuffer * buf;
+  RSdpBuf sdp;
+  RSdpMsg * msg;
+  RSdpResult ret;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (sdp_every_line))), !=, NULL);
+
+  r_test_oom_install ();
+  do {
+    r_test_oom_arm (n++);
+    ret = r_sdp_buffer_map (&sdp, buf);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ret, ==, failed == 0 ? R_SDP_OK : R_SDP_OOM);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_assert_cmpptr ((msg = r_sdp_msg_new_from_sdp_buffer (&sdp)), !=, NULL);
+  r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
+  r_buffer_unref (buf);
+
+  r_assert_cmpptr ((buf = r_sdp_msg_to_buffer (msg)), !=, NULL);
+  r_sdp_msg_unref (msg);
+  r_assert_cmpbufsstr (buf, 0, -1, ==, sdp_every_line);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+RTEST (rsdp, source_specific_out_of_memory, RTEST_FAST)
+{
+  /* More of both than the arrays have room for at first. */
+  static const rchar text[] =
+    "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 RTP/AVP 0\r\n"
+    "a=ssrc:1 a\r\na=ssrc:1 b\r\na=ssrc:1 c\r\na=ssrc:1 d\r\na=ssrc:1 e\r\n"
+    "a=ssrc:1 f\r\na=ssrc:1 g\r\na=ssrc:1 h\r\na=ssrc:1 i\r\n"
+    "a=ssrc:2 a\r\na=ssrc:3 a\r\na=ssrc:4 a\r\na=ssrc:5 a\r\n"
+    "a=ssrc:6 a\r\na=ssrc:7 a\r\na=ssrc:8 a\r\na=ssrc:9 a\r\n";
+  RBuffer * buf;
+  RSdpBuf sdp;
+  ruint32 * ssrcs;
+  RStrKV * kv;
+  rsize count;
+  ruint i, n, failed;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (text))), !=, NULL);
+  r_assert_cmpint (r_sdp_buffer_map (&sdp, buf), ==, R_SDP_OK);
+
+  r_test_oom_install ();
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    ssrcs = r_sdp_media_buf_source_specific_sources (sdp.media, &count);
+    failed = r_test_oom_disarm ();
+
+    r_assert_cmpint (ssrcs != NULL, ==, failed == 0);
+    r_assert_cmpuint (count, ==, failed == 0 ? 9 : 0);
+    for (i = 0; i < count; i++)
+      r_assert_cmpuint (ssrcs[i], ==, i + 1);
+    r_free (ssrcs);
+  } while (failed > 0);
+  r_assert_cmpuint (n, ==, 3);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    kv = r_sdp_media_buf_source_specific_all_media_attribs (sdp.media, 1, &count);
+    failed = r_test_oom_disarm ();
+
+    r_assert_cmpint (kv != NULL, ==, failed == 0);
+    r_assert_cmpuint (count, ==, failed == 0 ? 9 : 0);
+    for (i = 0; i < count; i++) {
+      r_assert_cmpuint (kv[i].key.size, ==, 1);
+      r_assert_cmpint (kv[i].key.str[0], ==, "abcdefghi"[i]);
+    }
+    r_free (kv);
+  } while (failed > 0);
+  r_assert_cmpuint (n, ==, 3);
+  r_test_oom_uninstall ();
+
+  r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
   r_buffer_unref (buf);
 }
 RTEST_END;

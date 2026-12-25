@@ -1600,13 +1600,16 @@ r_sdp_media_desc_parse (RSdpMediaBuf * media, rchar * str, rsize size)
   for (p = r_sdp_skip_ws (p + s, str + size);
       RPOINTER_TO_SIZE (p - str) < size;
       p = r_sdp_skip_ws (p + s, str + size)) {
+    RStrChunk * fmt;
+
     if ((s = r_str_idx_of_c (p, size - RPOINTER_TO_SIZE (p - str), ' ')) < 0)
       s = (rssize)size - RPOINTER_TO_SIZE (p - str);
 
-    media->fmtcount++;
-    media->fmt = r_realloc (media->fmt, media->fmtcount * sizeof (RStrChunk));
-    media->fmt[media->fmtcount - 1].str = p;
-    media->fmt[media->fmtcount - 1].size = (rsize)s;
+    if ((fmt = r_realloc (media->fmt, (media->fmtcount + 1) * sizeof (RStrChunk))) == NULL)
+      return R_SDP_OOM;
+    media->fmt = fmt;
+    media->fmt[media->fmtcount].str = p;
+    media->fmt[media->fmtcount++].size = (rsize)s;
   }
 
   return (media->fmtcount > 0) ? R_SDP_OK : R_SDP_BAD_DATA;
@@ -1631,9 +1634,12 @@ r_sdp_media_parse (RSdpMediaBuf * media, RStrChunk * chunk, RStrChunk * line)
   /* c= OPTIONAL */
   while (ret == R_SDP_OK &&
       r_sdp_message_line_parse_value (&tmp, line, 'c') == R_SDP_OK) {
-    media->ccount++;
-    media->conn = r_realloc (media->conn, media->ccount * sizeof (RSdpConnectionBuf));
-    if ((ret = r_sdp_connection_parse (&media->conn[media->ccount - 1], tmp.str, tmp.size)) != R_SDP_OK)
+    RSdpConnectionBuf * conn;
+
+    if ((conn = r_realloc (media->conn, (media->ccount + 1) * sizeof (RSdpConnectionBuf))) == NULL)
+      return R_SDP_OOM;
+    media->conn = conn;
+    if ((ret = r_sdp_connection_parse (&media->conn[media->ccount++], tmp.str, tmp.size)) != R_SDP_OK)
       goto done;
     if ((ret = r_sdp_parse_next_valid_line (chunk, line)) != R_SDP_OK)
       goto done;
@@ -1642,9 +1648,12 @@ r_sdp_media_parse (RSdpMediaBuf * media, RStrChunk * chunk, RStrChunk * line)
   /* b= OPTIONAL */
   while (ret == R_SDP_OK &&
       r_sdp_message_line_parse_value (&tmp, line, 'b') == R_SDP_OK) {
-    media->bcount++;
-    media->bw = r_realloc (media->bw, media->bcount * sizeof (RStrKV));
-    if ((ret = r_sdp_bandwidth_parse (&media->bw[media->bcount - 1], tmp.str, tmp.size)) != R_SDP_OK)
+    RStrKV * bw;
+
+    if ((bw = r_realloc (media->bw, (media->bcount + 1) * sizeof (RStrKV))) == NULL)
+      return R_SDP_OOM;
+    media->bw = bw;
+    if ((ret = r_sdp_bandwidth_parse (&media->bw[media->bcount++], tmp.str, tmp.size)) != R_SDP_OK)
       goto done;
     if ((ret = r_sdp_parse_next_valid_line (chunk, line)) != R_SDP_OK)
       goto done;
@@ -1662,9 +1671,12 @@ r_sdp_media_parse (RSdpMediaBuf * media, RStrChunk * chunk, RStrChunk * line)
   /* a= OPTIONAL */
   while (ret == R_SDP_OK &&
       r_sdp_message_line_parse_value (&tmp, line, 'a') == R_SDP_OK) {
-    media->acount++;
-    media->attrib = r_realloc (media->attrib, media->acount * sizeof (RStrKV));
-    if ((ret = r_sdp_attrib_parse (&media->attrib[media->acount - 1], tmp.str, tmp.size)) != R_SDP_OK)
+    RStrKV * attrib;
+
+    if ((attrib = r_realloc (media->attrib, (media->acount + 1) * sizeof (RStrKV))) == NULL)
+      return R_SDP_OOM;
+    media->attrib = attrib;
+    if ((ret = r_sdp_attrib_parse (&media->attrib[media->acount++], tmp.str, tmp.size)) != R_SDP_OK)
       goto done;
     if ((ret = r_sdp_parse_next_valid_line (chunk, line)) != R_SDP_OK)
       goto done;
@@ -1731,9 +1743,12 @@ r_sdp_buffer_map (RSdpBuf * sdp, RBuffer * buf)
   /* e= OPTIONAL */
   while (ret == R_SDP_OK &&
       r_sdp_message_line_parse_value (&tmp, &line, 'e') == R_SDP_OK) {
-    sdp->ecount++;
-    sdp->email = r_realloc (sdp->email, sdp->ecount * sizeof (RStrChunk));
-    sdp->email[sdp->ecount - 1] = tmp;
+    RStrChunk * email;
+
+    if ((email = r_realloc (sdp->email, (sdp->ecount + 1) * sizeof (RStrChunk))) == NULL)
+      goto oom;
+    sdp->email = email;
+    sdp->email[sdp->ecount++] = tmp;
     if ((ret = r_sdp_parse_next_valid_line (&chunk, &line)) > R_SDP_OK)
       goto error;
   }
@@ -1741,9 +1756,12 @@ r_sdp_buffer_map (RSdpBuf * sdp, RBuffer * buf)
   /* p= OPTIONAL */
   while (ret == R_SDP_OK &&
       r_sdp_message_line_parse_value (&tmp, &line, 'p') == R_SDP_OK) {
-    sdp->pcount++;
-    sdp->phone = r_realloc (sdp->phone, sdp->pcount * sizeof (RStrChunk));
-    sdp->phone[sdp->pcount - 1] = tmp;
+    RStrChunk * phone;
+
+    if ((phone = r_realloc (sdp->phone, (sdp->pcount + 1) * sizeof (RStrChunk))) == NULL)
+      goto oom;
+    sdp->phone = phone;
+    sdp->phone[sdp->pcount++] = tmp;
     if ((ret = r_sdp_parse_next_valid_line (&chunk, &line)) > R_SDP_OK)
       goto error;
   }
@@ -1760,9 +1778,12 @@ r_sdp_buffer_map (RSdpBuf * sdp, RBuffer * buf)
   /* b= OPTIONAL */
   while (ret == R_SDP_OK &&
       r_sdp_message_line_parse_value (&tmp, &line, 'b') == R_SDP_OK) {
-    sdp->bcount++;
-    sdp->bw = r_realloc (sdp->bw, sdp->bcount * sizeof (RStrKV));
-    if ((ret = r_sdp_bandwidth_parse (&sdp->bw[sdp->bcount - 1], tmp.str, tmp.size)) != R_SDP_OK)
+    RStrKV * bw;
+
+    if ((bw = r_realloc (sdp->bw, (sdp->bcount + 1) * sizeof (RStrKV))) == NULL)
+      goto oom;
+    sdp->bw = bw;
+    if ((ret = r_sdp_bandwidth_parse (&sdp->bw[sdp->bcount++], tmp.str, tmp.size)) != R_SDP_OK)
       goto error;
     if ((ret = r_sdp_parse_next_valid_line (&chunk, &line)) > R_SDP_OK)
       goto error;
@@ -1772,18 +1793,23 @@ r_sdp_buffer_map (RSdpBuf * sdp, RBuffer * buf)
   while (ret == R_SDP_OK &&
       r_sdp_message_line_parse_value (&tmp, &line, 't') == R_SDP_OK) {
     RSdpTimeBuf * time;
-    sdp->tcount++;
-    sdp->time = r_realloc (sdp->time, sdp->tcount * sizeof (RSdpTimeBuf));
-    time = &sdp->time[sdp->tcount - 1];
+
+    if ((time = r_realloc (sdp->time, (sdp->tcount + 1) * sizeof (RSdpTimeBuf))) == NULL)
+      goto oom;
+    sdp->time = time;
+    time = &sdp->time[sdp->tcount++];
     if ((ret = r_sdp_time_parse (time, tmp.str, tmp.size)) != R_SDP_OK)
       goto error;
     if ((ret = r_sdp_parse_next_valid_line (&chunk, &line)) > R_SDP_OK)
       goto error;
     while (ret == R_SDP_OK &&
         r_sdp_message_line_parse_value (&tmp, &line, 'r') == R_SDP_OK) {
-      time->rcount++;
-      time->repeat = r_realloc (time->repeat, time->rcount * sizeof (RStrChunk));
-      time->repeat[time->rcount - 1] = tmp;
+      RStrChunk * repeat;
+
+      if ((repeat = r_realloc (time->repeat, (time->rcount + 1) * sizeof (RStrChunk))) == NULL)
+        goto oom;
+      time->repeat = repeat;
+      time->repeat[time->rcount++] = tmp;
       if ((ret = r_sdp_parse_next_valid_line (&chunk, &line)) > R_SDP_OK)
         goto error;
     }
@@ -1794,8 +1820,11 @@ r_sdp_buffer_map (RSdpBuf * sdp, RBuffer * buf)
       r_sdp_message_line_parse_value (&tmp, &line, 'z') == R_SDP_OK) {
     do {
       RStrKV * z;
-      sdp->zone = r_realloc (sdp->zone, ++sdp->zcount * sizeof (RStrKV));
-      z = &sdp->zone[sdp->zcount - 1];
+
+      if ((z = r_realloc (sdp->zone, (sdp->zcount + 1) * sizeof (RStrKV))) == NULL)
+        goto oom;
+      sdp->zone = z;
+      z = &sdp->zone[sdp->zcount++];
       if (r_str_chunk_split (&tmp, " ", &z->key, &z->val, NULL) != 2) {
         ret = R_SDP_BAD_DATA;
         goto error;
@@ -1817,9 +1846,12 @@ r_sdp_buffer_map (RSdpBuf * sdp, RBuffer * buf)
   /* a= OPTIONAL */
   while (ret == R_SDP_OK &&
       r_sdp_message_line_parse_value (&tmp, &line, 'a') == R_SDP_OK) {
-    sdp->acount++;
-    sdp->attrib = r_realloc (sdp->attrib, sdp->acount * sizeof (RStrKV));
-    if ((ret = r_sdp_attrib_parse (&sdp->attrib[sdp->acount - 1], tmp.str, tmp.size)) != R_SDP_OK)
+    RStrKV * attrib;
+
+    if ((attrib = r_realloc (sdp->attrib, (sdp->acount + 1) * sizeof (RStrKV))) == NULL)
+      goto oom;
+    sdp->attrib = attrib;
+    if ((ret = r_sdp_attrib_parse (&sdp->attrib[sdp->acount++], tmp.str, tmp.size)) != R_SDP_OK)
       goto error;
     if ((ret = r_sdp_parse_next_valid_line (&chunk, &line)) > R_SDP_OK)
       goto error;
@@ -1829,9 +1861,11 @@ r_sdp_buffer_map (RSdpBuf * sdp, RBuffer * buf)
   while (ret == R_SDP_OK &&
       r_sdp_message_line_parse_value (&tmp, &line, 'm') == R_SDP_OK) {
     RSdpMediaBuf * media;
-    sdp->mcount++;
-    sdp->media = r_realloc (sdp->media, sdp->mcount * sizeof (RSdpMediaBuf));
-    media = &sdp->media[sdp->mcount - 1];
+
+    if ((media = r_realloc (sdp->media, (sdp->mcount + 1) * sizeof (RSdpMediaBuf))) == NULL)
+      goto oom;
+    sdp->media = media;
+    media = &sdp->media[sdp->mcount++];
     if ((ret = r_sdp_media_desc_parse (media, tmp.str, tmp.size)) != R_SDP_OK)
       goto error;
     if ((ret = r_sdp_media_parse (media, &chunk, &line)) > R_SDP_OK)
@@ -1842,6 +1876,10 @@ r_sdp_buffer_map (RSdpBuf * sdp, RBuffer * buf)
     return R_SDP_OK;
   else if (ret == R_SDP_OK)
     ret = R_SDP_MORE_DATA;
+  goto error;
+
+oom:
+  ret = R_SDP_OOM;
 error:
   r_sdp_buffer_unmap (sdp, buf);
   return ret;
@@ -2058,7 +2096,7 @@ ruint32 *
 r_sdp_media_buf_source_specific_sources (const RSdpMediaBuf * media, rsize * size)
 {
   const RStrChunk * res;
-  ruint32 * ret = NULL;
+  ruint32 * ret = NULL, * tmp;
   rsize i, alloc = 0, count = 0, next = 0;
   ruint32 ssrc;
   const rchar * end;
@@ -2073,7 +2111,13 @@ r_sdp_media_buf_source_specific_sources (const RSdpMediaBuf * media, rsize * siz
 
       if (count >= alloc) {
         alloc += 8;
-        ret = r_realloc (ret, sizeof (ruint32) * alloc);
+        if ((tmp = r_realloc (ret, sizeof (ruint32) * alloc)) == NULL) {
+          r_free (ret);
+          ret = NULL;
+          count = 0;
+          break;
+        }
+        ret = tmp;
       }
 
       ret[count++] = ssrc;
@@ -2093,7 +2137,7 @@ r_sdp_media_buf_source_specific_all_media_attribs (const RSdpMediaBuf * media,
     ruint32 ssrc, rsize * size)
 {
   const RStrChunk * res;
-  RStrKV * ret = NULL;
+  RStrKV * ret = NULL, * tmp;
   rsize alloc = 0, count = 0, next = 0;
   const rchar * end;
 
@@ -2107,7 +2151,13 @@ r_sdp_media_buf_source_specific_all_media_attribs (const RSdpMediaBuf * media,
       if (mattrib.size > 0) {
         if (count >= alloc) {
           alloc += 8;
-          ret = r_realloc (ret, sizeof (RStrKV) * alloc);
+          if ((tmp = r_realloc (ret, sizeof (RStrKV) * alloc)) == NULL) {
+            r_free (ret);
+            ret = NULL;
+            count = 0;
+            break;
+          }
+          ret = tmp;
         }
 
         if (r_str_kv_parse (&ret[count], mattrib.str, mattrib.size, ":", NULL) != R_STR_PARSE_OK) {
