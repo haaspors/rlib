@@ -3079,6 +3079,42 @@ r_tls_parser_parse_finished (const RTLSParser * parser,
   return R_TLS_ERROR_OK;
 }
 
+RTLSAlertType
+r_tls_alert_for_error (RTLSError err)
+{
+  switch (err) {
+    case R_TLS_ERROR_WRONG_TYPE:        /* message out of turn for its type */
+    case R_TLS_ERROR_WRONG_STATE:       /* message arrived in the wrong state */
+      return R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE;
+    case R_TLS_ERROR_INVALID_MAC:       /* record MAC / AEAD tag check failed */
+      return R_TLS_ALERT_TYPE_BAD_RECORD_MAC;
+    case R_TLS_ERROR_NO_CERTIFICATE:    /* required certificate missing */
+    case R_TLS_ERROR_HANDSHAKE_FAILURE:
+      return R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE;
+    case R_TLS_ERROR_CORRUPT_CERTIFICATE:
+      return R_TLS_ALERT_TYPE_BAD_CERTIFICATE;
+    case R_TLS_ERROR_INVALID_RECORD:    /* malformed / out-of-spec message */
+    case R_TLS_ERROR_CORRUPT_RECORD:
+      return R_TLS_ALERT_TYPE_DECODE_ERROR;
+    case R_TLS_ERROR_RECORD_OVERFLOW:   /* fragment longer than the limit */
+      return R_TLS_ALERT_TYPE_RECORD_OVERFLOW;
+    case R_TLS_ERROR_ILLEGAL_PARAMETER: /* field value out of range */
+      return R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER;
+    case R_TLS_ERROR_NO_APPLICATION_PROTOCOL: /* no ALPN protocol in common */
+      return R_TLS_ALERT_TYPE_NO_APPLICATION_PROTOCOL;
+    case R_TLS_ERROR_MISSING_EXTENSION:
+      return R_TLS_ALERT_TYPE_MISSING_EXTENSION;
+    case R_TLS_ERROR_INAPPROPRIATE_FALLBACK:  /* RFC 7507 fallback SCSV */
+      return R_TLS_ALERT_TYPE_INAPPROPRIATE_FALLBACK;
+    case R_TLS_ERROR_HS_VERIFICATION_FAILED:  /* could not verify Finished */
+      return R_TLS_ALERT_TYPE_DECRYPT_ERROR;
+    case R_TLS_ERROR_VERSION:
+      return R_TLS_ALERT_TYPE_PROTOCOL_VERSION;
+    default:
+      return R_TLS_ALERT_TYPE_INTERNAL_ERROR;
+  }
+}
+
 rboolean
 r_tls_alert_is_error (rboolean tls13, RTLSAlertLevel level, RTLSAlertType type)
 {

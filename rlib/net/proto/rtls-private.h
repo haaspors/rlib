@@ -157,6 +157,9 @@ R_API_HIDDEN rboolean r_dtls_rtx_repeat (RDtlsRtx * rtx, REvLoop * loop,
 /* Whether an alert ends the session with an error. Before 1.3 that is up to the sender;
  * there it is any but the two that announce a closure (RFC 8446 6). */
 R_API_HIDDEN rboolean r_tls_alert_is_error (rboolean tls13, RTLSAlertLevel level, RTLSAlertType type);
+/* The alert that tells the peer of a handshake error (RFC 5246 7.2.2). One that isn't of
+ * its making, as for lack of memory, is an internal_error. */
+R_API_HIDDEN RTLSAlertType r_tls_alert_for_error (RTLSError err);
 
 /* --- Records that are received in pieces ------------------------------------
  * TLS runs over a stream, so a record can end in what is received later. What there is
