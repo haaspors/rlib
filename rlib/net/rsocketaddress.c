@@ -120,7 +120,7 @@ r_socket_address_ipv6_new_from_bytes (const ruint8 ip[16], ruint16 port)
 
 /* Parse a strict dotted-quad "d.d.d.d" (decimal octets 0-255, no leading
  * zeros), as accepted by inet_pton(AF_INET); @p src is NUL-terminated. */
-static rboolean
+rboolean
 r_socket_address_parse_ipv4 (const rchar * src, ruint8 out[4])
 {
   ruint8 tmp[4];
@@ -162,7 +162,7 @@ r_socket_address_parse_ipv4 (const rchar * src, ruint8 out[4])
 /* Parse an RFC 4291 IPv6 text address — "::" zero-compression and an
  * optional trailing embedded IPv4 included — into 16 network-order
  * bytes. Mirrors the classic inet_pton6 state machine. */
-static rboolean
+rboolean
 r_socket_address_parse_ipv6 (const rchar * src, ruint8 out[16])
 {
   ruint8 tmp[16], * tp, * endp, * colonp;

@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "rcrypto-private.h"
+#include "../net/rnet-private.h"
 #include <rlib/crypto/rx509.h>
 
 #include <rlib/crypto/rrsa.h>
@@ -25,7 +26,6 @@
 #include <rlib/data/rlist.h>
 #include <rlib/data/rmpint.h>
 #include <rlib/data/rptrarray.h>
-#include <rlib/net/rsocketaddress.h>
 
 #include <rlib/rmem.h>
 #include <rlib/rstr.h>
@@ -1776,25 +1776,13 @@ r_crypto_x509_host_match_dns (const rchar * host, const rchar * pattern)
 }
 
 /* Render @host as raw IP octets if it is an IPv4/IPv6 literal; returns the
- * length (4 or 16) or 0 when @host is not an IP literal. */
+ * length (4 or 16) or 0 when @host is not an IP literal. That takes no memory, without
+ * which an address would be compared like a DNS name. */
 static rsize
 r_x509_host_ip_octets (const rchar * host, ruint8 out[16])
 {
-  RSocketAddress * a;
-
-  if ((a = r_socket_address_ipv4_new_from_string (host, 0)) != NULL) {
-    ruint32 v = r_socket_address_ipv4_get_ip (a);   /* host byte order */
-    out[0] = (ruint8)(v >> 24); out[1] = (ruint8)(v >> 16);
-    out[2] = (ruint8)(v >>  8); out[3] = (ruint8) v;
-    r_socket_address_unref (a);
-    return 4;
-  }
-  if ((a = r_socket_address_ipv6_new_from_string (host, 0)) != NULL) {
-    rboolean ok = r_socket_address_ipv6_get_ip_bytes (a, out);
-    r_socket_address_unref (a);
-    return ok ? 16 : 0;
-  }
-  return 0;
+  return r_socket_address_parse_ipv4 (host, out) ? 4 :
+    r_socket_address_parse_ipv6 (host, out) ? 16 : 0;
 }
 
 rboolean
