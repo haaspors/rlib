@@ -201,7 +201,13 @@ typedef enum {
   R_TLS_CLIENT_CERT_MODE_REQUIRE,    /**< Require one; an empty/absent certificate aborts the handshake. */
 } RTLSClientCertMode;
 
-/** @brief Set the server certificate and its private key. */
+/**
+ * @brief Set the server certificate and its private key.
+ *
+ * The certificate decides which suites the server takes in 1.2. One for an RSA key does
+ * for the ECDHE_RSA suites and for those with static RSA, but if it says that it is for
+ * RSASSA-PSS alone, only for ECDHE_RSA, as the key is for signing (RFC 4055, 1.2).
+ */
 R_API RTLSError r_tls_server_set_cert (RTLSServer * server,
     RCryptoCert * cert, RCryptoKey * privkey);
 /**
