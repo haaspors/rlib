@@ -234,6 +234,39 @@ jobs:
           name: testlog-linux-openssl-${{ matrix.compiler }}-${{ matrix.buildtype }}
           path: build/meson-logs/
 
+  linux-reduced:
+    name: Linux without ${{ matrix.without }}
+    # Each option for what rlib can be built without, turned off by itself. The
+    # suite is found through the module support, so without that it only builds.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        without: [threads, modules, signals, files, sockets]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*google*.list
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build
+      - name: Configure
+        # clang also warns about a static inline function that nothing uses.
+        env:
+          CC: clang
+        run: meson setup build -Denable_${{ matrix.without }}=false
+      - name: Build
+        run: meson compile -C build
+      - name: Test
+        if: matrix.without != 'modules'
+        run: meson test -C build --print-errorlogs
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: testlog-linux-without-${{ matrix.without }}
+          path: build/meson-logs/
+
   windows-mingw:
     name: Windows mingw cross / ${{ matrix.buildtype }}
     # Cross-compile the Windows build with mingw-w64 (GCC) to keep it coherent
