@@ -59,6 +59,8 @@ typedef void (*REvResolveFunc) (rpointer data, RResolvedAddr * addr, RResolveRes
  * @brief Begin resolving @p host / @p service on @p loop; @p flags
  * (@ref RResolveAddrFlags) and the optional @p hints constrain
  * resolution, and @p func is fired with the result.
+ * @return The request, or @c NULL if it couldn't be started. @p func and
+ *         @p datanotify aren't called then.
  */
 R_API REvResolve * r_ev_resolve_addr_new (const rchar * host, const rchar * service,
     RResolveAddrFlags flags, const RResolveHints * hints,

@@ -5,6 +5,7 @@
 
 #include "rtlstestcerts.h"
 #include "rsa1024cert.h"
+#include "oomhook.h"
 
 /* Servers here bind an ephemeral port (0) and read back the OS-assigned port
  * (see r_test_http_listen_ephemeral): a fixed port collides with a previous
@@ -1784,6 +1785,45 @@ THREADS_RTEST (rhttpclient, request_timeout_resolving, RTEST_FAST | RTEST_SYSTEM
   r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
   r_ev_loop_unref (loop);
   r_clock_unref (clock);
+}
+RTEST_END;
+
+/* Whether the request can't be started or fails at once, nothing keeps it. */
+RTEST (rhttpclient, request_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RHttpClient * client;
+  RHttpRequest * req;
+  ruint n = 0, failed, resolve_failed = 0;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "http://127.0.0.1:1/", NULL, NULL)), !=, NULL);
+
+  do {
+    RTestHttpOutcome o = { R_HTTP_CLIENT_OK, 0, 0 };
+    rboolean started;
+
+    r_test_oom_arm (n++);
+    started = r_http_client_request (client, req, r_test_http_outcome_cb, &o, r_test_http_outcome_notify);
+    failed = r_test_oom_disarm ();
+
+    if (started && o.delivered == 1 && o.result == R_HTTP_CLIENT_RESOLVE_FAILED)
+      resolve_failed++;
+    else if (started)
+      r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+    r_assert_cmpuint (o.delivered, ==, started ? 1 : 0);
+    r_assert_cmpuint (o.notified, ==, started ? 1 : 0);
+    r_assert_cmpuint (r_ref_refcount (req), ==, 1);
+    r_assert_cmpuint (r_ref_refcount (client), ==, 1);
+  } while (failed > 0);
+  r_assert_cmpuint (resolve_failed, >, 0);
+
+  r_http_request_unref (req);
+  r_http_client_unref (client);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
 }
 RTEST_END;
 

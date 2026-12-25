@@ -1081,6 +1081,7 @@ r_http_client_request (RHttpClient * client, RHttpRequest * req,
   if (R_UNLIKELY (resolve == NULL)) {
     client->resolving--;
     r_http_client_req_complete (ctx, R_HTTP_CLIENT_RESOLVE_FAILED, FALSE);
+    r_ref_unref (ctx);  /* the resolver's */
     return TRUE;
   }
   /* The queued task keeps the resolve alive until the callback fires; we
