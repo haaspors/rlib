@@ -11,6 +11,10 @@ on:
     - cron: '0 4 * * *'
   workflow_dispatch:
 
+env:
+  # On Windows meson test -v fails on output that isn't in the code page.
+  PYTHONUTF8: 1
+
 jobs:
   linux:
     name: Linux / ${{ matrix.compiler }} / ${{ matrix.buildtype }}
@@ -40,7 +44,7 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        run: meson test -C build --print-errorlogs
+        run: meson test -C build -v
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -75,7 +79,7 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        run: meson test -C build --print-errorlogs
+        run: meson test -C build -v
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -99,7 +103,7 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        run: meson test -C build --print-errorlogs
+        run: meson test -C build -v
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -127,7 +131,7 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        run: meson test -C build --print-errorlogs
+        run: meson test -C build -v
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -153,7 +157,7 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        run: meson test -C build --print-errorlogs
+        run: meson test -C build -v
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -181,7 +185,7 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        run: meson test -C build --print-errorlogs
+        run: meson test -C build -v
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -217,12 +221,12 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        run: meson test -C build --print-errorlogs
+        run: meson test -C build -v
       - name: Test (--heavy)
         # The scheduled Wycheproof corpora, against the OpenSSL backend too; see
         # the full-tests job for the flags.
         if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.compiler == 'gcc' && matrix.buildtype == 'debugoptimized'
-        run: meson test -C build --print-errorlogs --test-args=-H
+        run: meson test -C build -v --test-args=-H
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -255,7 +259,7 @@ jobs:
         run: meson compile -C build
       - name: Test
         if: matrix.without != 'modules'
-        run: meson test -C build --print-errorlogs
+        run: meson test -C build -v
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -448,7 +452,7 @@ jobs:
       - name: Build
         run: meson compile -C build
       - name: Test
-        run: meson test -C build --print-errorlogs
+        run: meson test -C build -v
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -549,7 +553,7 @@ jobs:
         # --test-args so the flag reaches the rlibtest binary; meson
         # otherwise treats any trailing positional argument as a
         # test-name pattern.
-        run: meson test -C build --print-errorlogs --test-args=-H
+        run: meson test -C build -v --test-args=-H
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
