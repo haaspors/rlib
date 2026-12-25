@@ -324,3 +324,41 @@ RTEST (rkvptrarray, foreach_const, RTEST_FAST)
 }
 RTEST_END;
 
+static rpointer
+r_test_kv_ptr_array_no_realloc (rpointer ptr, rsize size)
+{
+  (void) ptr;
+  (void) size;
+  return NULL;
+}
+
+RTEST (rkvptrarray, out_of_memory, RTEST_FAST)
+{
+  RKVPtrArray array = R_KV_PTR_ARRAY_INIT;
+  RMemVTable mem, hook;
+  RKVPtrArray * none;
+  rsize i, size, added;
+
+  r_mem_get_vtable (&mem);
+  hook = mem;
+  hook.realloc = r_test_kv_ptr_array_no_realloc;
+
+  r_assert_cmpuint (r_kv_ptr_array_add (&array, RSIZE_TO_POINTER (0), NULL, NULL, NULL), ==, 0);
+  size = r_kv_ptr_array_alloc_size (&array);
+  for (i = 1; i < size; i++)
+    r_assert_cmpuint (r_kv_ptr_array_add (&array, RSIZE_TO_POINTER (i), NULL, NULL, NULL), ==, i);
+
+  r_mem_set_vtable (&hook);
+  added = r_kv_ptr_array_add (&array, RSIZE_TO_POINTER (size), r_free, NULL, r_free);
+  none = r_kv_ptr_array_new_sized (2 * size, NULL);
+  r_mem_set_vtable (&mem);
+  r_assert_cmpuint (added, ==, R_KV_PTR_ARRAY_INVALID_IDX);
+  r_assert_cmpptr (none, ==, NULL);
+
+  r_assert_cmpuint (r_kv_ptr_array_size (&array), ==, size);
+  for (i = 0; i < size; i++)
+    r_assert_cmpptr (r_kv_ptr_array_get_key (&array, i), ==, RSIZE_TO_POINTER (i));
+  r_assert_cmpuint (r_kv_ptr_array_add (&array, RSIZE_TO_POINTER (size), NULL, NULL, NULL), ==, size);
+  r_kv_ptr_array_clear (&array);
+}
+RTEST_END;
