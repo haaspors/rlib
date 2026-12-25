@@ -3636,6 +3636,7 @@ r_tls_server_parse_finished (RTLSServer * server, const RTLSParser * parser)
 
 
 static void r_tls_server_send_out (RTLSServer * server);
+static void r_tls_server_resend_lost (RTLSServer * server);
 
 /* Build an alert record and queue it for sending; the caller flushes. */
 static RTLSError
@@ -4330,11 +4331,13 @@ r_tls_server_finish_key_update13 (RTLSServer * server)
   }
 }
 
-/* Drop what the peer has got from the flight. */
+/* Drop what the peer has got from the flight, and send again what it lacks. */
 static void
 r_tls_server_recv_ack13 (RTLSServer * server, const RTLSParser * parser)
 {
-  r_dtls_rtx_ack (&server->rtx, server->loop, parser->fragment.data, parser->fragment.size);
+  if (r_dtls_rtx_ack (&server->rtx, server->loop, r_dtls13_record_epoch (&server->rk_read, &server->rk_read_prev, parser),
+        parser->fragment.data, parser->fragment.size))
+    r_tls_server_resend_lost (server);
   r_tls_server_finish_key_update13 (server);
 }
 
@@ -4712,12 +4715,15 @@ r_tls_server_resend_record (RTLSServer * server, RDtlsFlightRec * fr)
 }
 
 static void
-r_tls_server_resend_flight (RTLSServer * server)
+r_tls_server_resend_lost (RTLSServer * server)
 {
   rsize i;
 
-  for (i = 0; i < r_ptr_array_size (&server->rtx.flight); i++)
-    r_tls_server_resend_record (server, r_ptr_array_get (&server->rtx.flight, i));
+  for (i = 0; i < r_ptr_array_size (&server->rtx.flight); i++) {
+    RDtlsFlightRec * fr = r_ptr_array_get (&server->rtx.flight, i);
+    if (fr->lost)
+      r_tls_server_resend_record (server, fr);
+  }
 }
 
 /* Send the flight again and wait twice as long for the answer (RFC 6347 4.2.4.1, RFC 9147
@@ -4735,7 +4741,7 @@ r_tls_server_retransmit (RTLSServer * server)
     return;
   }
 
-  r_tls_server_resend_flight (server);
+  r_tls_server_resend_lost (server);
   r_tls_server_send_out (server);
 }
 
@@ -4856,7 +4862,7 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
 
   if (!server->dtls13 && server->reasm != NULL &&
       r_dtls_rtx_repeat (&server->rtx, server->loop, server->reasm, parser)) {
-    r_tls_server_resend_flight (server);
+    r_tls_server_resend_lost (server);
     return R_TLS_ERROR_OK;
   }
   /* A client that starts over in 1.2 does so from message_seq 0. */
@@ -5237,8 +5243,7 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
 
     /* A DTLS 1.3 ACK acknowledges individual records of our flight: drop the
      * acknowledged ones and stop retransmitting once the flight is empty
-     * (RFC 9147 7.1). Records left unacknowledged are retransmitted by the
-     * still-armed timer. */
+     * (RFC 9147 7.2). */
     if (server->version == R_TLS_VERSION_DTLS_1_3 &&
         parser.content == R_TLS_CONTENT_TYPE_ACK) {
       r_tls_server_recv_ack13 (server, &parser);

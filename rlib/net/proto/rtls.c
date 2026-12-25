@@ -1461,6 +1461,7 @@ void
 r_dtls_rtx_init (RDtlsRtx * rtx)
 {
   r_ptr_array_init (&rtx->flight);
+  rtx->sent = R_CLOCK_TIME_NONE;
   rtx->timeout = R_DTLS_RTX_INITIAL;
   rtx->answers = -1;
 }
@@ -1472,6 +1473,26 @@ r_dtls_rtx_clear (RDtlsRtx * rtx, REvLoop * loop)
     r_ev_loop_cancel_timer (loop, rtx->timer);
   rtx->timer = NULL;
   r_ptr_array_clear (&rtx->flight);
+}
+
+static void
+r_dtls_rtx_disarm (RDtlsRtx * rtx, REvLoop * loop)
+{
+  if (rtx->timer != NULL) {
+    r_ev_loop_cancel_timer (loop, rtx->timer);
+    rtx->timer = NULL;
+  }
+}
+
+/* All of the flight is to be sent again. */
+static void
+r_dtls_rtx_lose (RDtlsRtx * rtx)
+{
+  rsize i;
+
+  rtx->wait = 0;
+  for (i = 0; i < r_ptr_array_size (&rtx->flight); i++)
+    ((RDtlsFlightRec *) r_ptr_array_get (&rtx->flight, i))->lost = TRUE;
 }
 
 static void
@@ -1493,6 +1514,7 @@ r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec, ruint64 epoch, ruint64 seq)
   fr->epoch = epoch;
   fr->seq[0] = seq;
   fr->nseq = 1;
+  fr->lost = FALSE;
   r_ptr_array_add (&rtx->flight, fr, r_dtls_flight_rec_free);
   rtx->fresh = TRUE;
 }
@@ -1511,9 +1533,11 @@ r_dtls_rtx_capture_record (RDtlsRtx * rtx, RBuffer * rec)
 void
 r_dtls_rtx_sent (RDtlsFlightRec * rec, ruint64 seq)
 {
+  /* The oldest is the one least likely to be acknowledged yet. */
   if (rec->nseq == R_N_ELEMENTS (rec->seq))
-    rec->nseq--;
+    r_memmove (rec->seq, rec->seq + 1, --rec->nseq * sizeof (rec->seq[0]));
   rec->seq[rec->nseq++] = seq;
+  rec->lost = FALSE;
 }
 
 RBuffer *
@@ -1534,38 +1558,77 @@ r_dtls_record_renumber (RBuffer * rec, ruint64 seq)
   return ret;
 }
 
-void
-r_dtls_rtx_ack (RDtlsRtx * rtx, REvLoop * loop, const ruint8 * ack, rsize acklen)
+rboolean
+r_dtls_rtx_ack (RDtlsRtx * rtx, REvLoop * loop, ruint64 epoch, const ruint8 * ack, rsize acklen)
 {
+  ruint64 last = 0, seq = 0;
   ruint16 bodylen;
-  rsize nnums, i;
+  rsize nnums, i, count = r_ptr_array_size (&rtx->flight);
+  rboolean lost = FALSE;
 
   if (acklen < sizeof (ruint16))
-    return;
+    return FALSE;
   bodylen = r_load_be16 (ack);
   if ((bodylen % 16) != 0 || sizeof (ruint16) + bodylen > acklen)
-    return;
+    return FALSE;
   nnums = bodylen / 16;
 
   for (i = 0; i < r_ptr_array_size (&rtx->flight); ) {
     RDtlsFlightRec * fr = r_ptr_array_get (&rtx->flight, i);
-    rboolean acked = FALSE;
+    /* It takes our hello to have the keys for the handshake, unlike those for early data. */
+    rboolean acked = fr->epoch == 0 && epoch >= R_DTLS13_EPOCH_HANDSHAKE;
     rsize j;
-    for (j = 0; j < nnums && !acked; j++) {
+    for (j = 0; j < nnums; j++) {
       const ruint8 * p = &ack[sizeof (ruint16) + j * 16];
+      ruint64 num = r_load_be64 (p + sizeof (ruint64));
       ruint k;
       if (r_load_be64 (p) != fr->epoch)
         continue;
-      for (k = 0; k < fr->nseq && !acked; k++)
-        acked = r_load_be64 (p + sizeof (ruint64)) == fr->seq[k];
+      for (k = 0; k < fr->nseq; k++) {
+        if (num != fr->seq[k])
+          continue;
+        acked = TRUE;
+        if (fr->epoch > last || (fr->epoch == last && num > seq)) {
+          last = fr->epoch;
+          seq = num;
+        }
+      }
     }
     if (acked)
       r_ptr_array_remove_idx (&rtx->flight, i);   /* runs the free notify */
     else
       i++;
   }
-  if (r_ptr_array_size (&rtx->flight) == 0)
+
+  if (r_ptr_array_size (&rtx->flight) == count)
+    return FALSE;
+  if (r_ptr_array_size (&rtx->flight) == 0) {
     r_dtls_rtx_cancel (rtx, loop);
+    return FALSE;
+  }
+
+  /* What went out ahead of a record that has arrived is lost, but what came after it can
+   * still be under way, unless we have given up on that. */
+  for (i = 0; i < r_ptr_array_size (&rtx->flight); i++) {
+    RDtlsFlightRec * fr = r_ptr_array_get (&rtx->flight, i);
+    if (rtx->tries > R_DTLS_RTX_TRIES || fr->epoch < last || (fr->epoch == last && fr->seq[fr->nseq - 1] < seq))
+      lost = fr->lost = TRUE;
+  }
+  if (rtx->sent != R_CLOCK_TIME_NONE) {
+    RClockTimeDiff wait = (RClockTimeDiff) (r_clock_get_time (r_ev_loop_get_clock (loop)) - rtx->sent);
+    rtx->wait = CLAMP (wait, (RClockTimeDiff) R_DTLS_RTX_INITIAL / 4, rtx->timeout);
+  }
+  r_dtls_rtx_disarm (rtx, loop);
+  rtx->tries = 0;
+  rtx->answers = -1;
+  return lost;
+}
+
+ruint64
+r_dtls13_record_epoch (const RTLS13RecordKeys * cur, const RTLS13RecordKeys * prev,
+    const RTLSParser * parser)
+{
+  return parser->epoch == (cur->epoch & 0x03) ? cur->epoch : prev->epoch;
 }
 
 static rboolean
@@ -1708,15 +1771,6 @@ r_dtls13_take_deferred (RQueue * deferred, ruint16 epoch, RQueue * ready)
   }
 }
 
-static void
-r_dtls_rtx_disarm (RDtlsRtx * rtx, REvLoop * loop)
-{
-  if (rtx->timer != NULL) {
-    r_ev_loop_cancel_timer (loop, rtx->timer);
-    rtx->timer = NULL;
-  }
-}
-
 void
 r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more, REvFunc fire, rpointer ep)
 {
@@ -1725,13 +1779,16 @@ r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more, REvFunc fire, rpo
   if (rtx->fresh) {
     r_dtls_rtx_disarm (rtx, loop);
     rtx->timeout = R_DTLS_RTX_INITIAL;
+    rtx->wait = 0;
     rtx->tries = 0;
     rtx->fresh = FALSE;
   }
   if (rtx->timer != NULL || rtx->tries > R_DTLS_RTX_TRIES ||
       (r_ptr_array_size (&rtx->flight) == 0 && !more))
     return;
-  r_ev_loop_add_callback_later (loop, &rtx->timer, rtx->timeout, fire, ep, NULL);
+  if (rtx->sent == R_CLOCK_TIME_NONE && r_ptr_array_size (&rtx->flight) > 0)
+    rtx->sent = r_clock_get_time (r_ev_loop_get_clock (loop));
+  r_ev_loop_add_callback_later (loop, &rtx->timer, rtx->wait > 0 ? rtx->wait : rtx->timeout, fire, ep, NULL);
 }
 
 void
@@ -1739,7 +1796,9 @@ r_dtls_rtx_cancel (RDtlsRtx * rtx, REvLoop * loop)
 {
   r_dtls_rtx_disarm (rtx, loop);
   r_ptr_array_clear (&rtx->flight);
+  rtx->sent = R_CLOCK_TIME_NONE;
   rtx->timeout = R_DTLS_RTX_INITIAL;
+  rtx->wait = 0;
   rtx->tries = 0;
   rtx->answers = -1;
   rtx->repeats = 0;
@@ -1779,6 +1838,7 @@ r_dtls_rtx_repeat (RDtlsRtx * rtx, REvLoop * loop, const RDtlsReassembler * r,
   if (parser->epoch == 0 && rtx->repeats++ >= R_DTLS_RTX_TRIES)
     return FALSE;
   r_dtls_rtx_disarm (rtx, loop);
+  r_dtls_rtx_lose (rtx);
   return TRUE;
 }
 
@@ -1788,6 +1848,7 @@ r_dtls_rtx_retry (RDtlsRtx * rtx)
   if (++rtx->tries > R_DTLS_RTX_TRIES)
     return FALSE;
   rtx->timeout = MIN (rtx->timeout * 2, (RClockTimeDiff) R_DTLS_RTX_MAX);
+  r_dtls_rtx_lose (rtx);
   return TRUE;
 }
 

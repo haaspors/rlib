@@ -790,12 +790,15 @@ r_tls_client_resend_record (RTLSClient * client, RDtlsFlightRec * fr)
 }
 
 static void
-r_tls_client_resend_flight (RTLSClient * client)
+r_tls_client_resend_lost (RTLSClient * client)
 {
   rsize i;
 
-  for (i = 0; i < r_ptr_array_size (&client->rtx.flight); i++)
-    r_tls_client_resend_record (client, r_ptr_array_get (&client->rtx.flight, i));
+  for (i = 0; i < r_ptr_array_size (&client->rtx.flight); i++) {
+    RDtlsFlightRec * fr = r_ptr_array_get (&client->rtx.flight, i);
+    if (fr->lost)
+      r_tls_client_resend_record (client, fr);
+  }
 }
 
 /* Send the flight again and wait twice as long for the answer (RFC 6347 4.2.4.1, RFC 9147
@@ -814,7 +817,7 @@ r_tls_client_retransmit (RTLSClient * client)
     return;
   }
 
-  r_tls_client_resend_flight (client);
+  r_tls_client_resend_lost (client);
   r_tls_client_send_out (client);
 }
 
@@ -3801,11 +3804,13 @@ r_tls_client_finish_key_update13 (RTLSClient * client)
   }
 }
 
-/* Drop what the peer has got from the flight. */
+/* Drop what the peer has got from the flight, and send again what it lacks. */
 static void
 r_tls_client_recv_ack13 (RTLSClient * client, const RTLSParser * parser)
 {
-  r_dtls_rtx_ack (&client->rtx, client->loop, parser->fragment.data, parser->fragment.size);
+  if (r_dtls_rtx_ack (&client->rtx, client->loop, r_dtls13_record_epoch (&client->rk_read, &client->rk_read_prev, parser),
+        parser->fragment.data, parser->fragment.size))
+    r_tls_client_resend_lost (client);
   r_tls_client_finish_key_update13 (client);
 }
 
@@ -4049,7 +4054,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
   }
 
   if (!client->dtls13 && r_dtls_rtx_repeat (&client->rtx, client->loop, client->reasm, parser)) {
-    r_tls_client_resend_flight (client);
+    r_tls_client_resend_lost (client);
     return R_TLS_ERROR_OK;
   }
 
@@ -4358,8 +4363,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
 
     /* A DTLS 1.3 ACK acknowledges individual records of our flight: drop the
      * acknowledged ones and stop retransmitting once the flight is empty
-     * (RFC 9147 7.1). Records left unacknowledged are retransmitted by the
-     * still-armed timer. */
+     * (RFC 9147 7.2). */
     if (client->version == R_TLS_VERSION_DTLS_1_3 &&
         parser.content == R_TLS_CONTENT_TYPE_ACK) {
       r_tls_client_recv_ack13 (client, &parser);
