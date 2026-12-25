@@ -12421,6 +12421,24 @@ RTEST_F (rtlsclient, dtls13_unacknowledged_key_update, RTEST_FAST)
 }
 RTEST_END;
 
+/* An end that has had a fatal alert has nothing more to say. */
+RTEST_LOOP_F (rtlsclient, dtls13_no_ack_after_error, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const ruint8 bad[] = { 2 }, ku[] = { R_TLS_KEY_UPDATE_NOT_REQUESTED };
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+  RTestTls13Peer peer;
+
+  r_test_tls13_peer_open (fixture, &peer, R_TLS_VERSION_DTLS_1_3, server);
+  r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, bad, sizeof (bad));
+  r_assert (server ? fixture->srv_error : fixture->cli_error);
+  r_queue_clear (out, r_buffer_unref);
+  r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_KEY_UPDATE, ku, sizeof (ku));
+  r_assert (r_queue_is_empty (out));
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 /* A record that overtakes the KeyUpdate ahead of it waits for that. The header has only the
  * lowest two bits of the epoch, and with the third KeyUpdate they are those of the handshake
  * again, which the server has keys for longer than for others. */
