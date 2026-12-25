@@ -1,5 +1,6 @@
 #include <rlib/rev.h>
 #include <rlib/ros.h>
+#include "oomhook.h"
 #include "needs.h"
 #ifdef R_OS_UNIX
 #include <unistd.h>
@@ -664,6 +665,32 @@ THREADS_RTEST (revloop, add_task_no_such_group, RTEST_FAST)
 
   r_ev_loop_unref (loop);
   r_task_queue_unref (tq);
+}
+RTEST_END;
+
+/* What isn't added stays with the caller. */
+RTEST (revloop, add_out_of_memory, RTEST_FAST)
+{
+  REvLoop * loop;
+  rboolean ret[4];
+  ruint notified = 0;
+  rsize i;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_test_oom_arm (0);
+  ret[0] = r_ev_loop_add_callback (loop, FALSE, increment_rsize, &notified, r_test_loop_count_notify);
+  ret[1] = r_ev_loop_add_callback (loop, TRUE, increment_rsize, &notified, r_test_loop_count_notify);
+  ret[2] = r_ev_loop_add_prepare (loop, update_clock_qmsec_func, &notified, r_test_loop_count_notify);
+  ret[3] = r_ev_loop_add_idle (loop, update_clock_qmsec_func, &notified, r_test_loop_count_notify);
+  r_test_oom_disarm ();
+
+  for (i = 0; i < R_N_ELEMENTS (ret); i++)
+    r_assert (!ret[i]);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (notified, ==, 0);
 }
 RTEST_END;
 

@@ -114,7 +114,11 @@ R_API rsize r_ev_loop_get_idle_count (const REvLoop * loop);
 /** @brief Number of task groups in the loop's task queue. */
 R_API ruint r_ev_loop_task_group_count (REvLoop * loop);
 
-/** @brief Run @p prepare_cb before each poll; returns whether to stay registered. */
+/**
+ * @brief Run @p prepare_cb before each poll; returns whether to stay registered.
+ * @return @c FALSE if there is no memory, and @p datanotify isn't called then.
+ *         That goes for the other functions that add a callback, too.
+ */
 R_API rboolean r_ev_loop_add_prepare (REvLoop * loop, REvFuncReturn prepare_cb,
     rpointer data, RDestroyNotify datanotify);
 /**

@@ -943,26 +943,32 @@ rboolean
 r_ev_loop_add_prepare (REvLoop * loop, REvFuncReturn prepare_cb,
     rpointer data, RDestroyNotify datanotify)
 {
+  RCBRList * old;
+
   if (R_UNLIKELY (loop == NULL)) return FALSE;
   if (R_UNLIKELY (prepare_cb == NULL)) return FALSE;
 
+  old = loop->prepare;
   loop->prepare = r_cbrlist_prepend_full (loop->prepare, (RFuncReturn)prepare_cb,
       data, datanotify, loop, NULL);
 
-  return TRUE;
+  return loop->prepare != old;
 }
 
 rboolean
 r_ev_loop_add_idle (REvLoop * loop, REvFuncReturn idle_cb,
     rpointer data, RDestroyNotify datanotify)
 {
+  RCBRList * old;
+
   if (R_UNLIKELY (loop == NULL)) return FALSE;
   if (R_UNLIKELY (idle_cb == NULL)) return FALSE;
 
+  old = loop->idle;
   loop->idle = r_cbrlist_prepend_full (loop->idle, (RFuncReturn)idle_cb,
       data, datanotify, loop, NULL);
 
-  return TRUE;
+  return loop->idle != old;
 }
 
 rboolean
@@ -972,9 +978,8 @@ r_ev_loop_add_callback (REvLoop * loop, rboolean pri,
   if (R_UNLIKELY (loop == NULL)) return FALSE;
   if (R_UNLIKELY (cb == NULL)) return FALSE;
 
-  r_cbqueue_push (pri ? &loop->bcbs : &loop->acbs,
-      (RFunc)cb, data, datanotify, loop, NULL);
-  return TRUE;
+  return r_cbqueue_push (pri ? &loop->bcbs : &loop->acbs,
+      (RFunc)cb, data, datanotify, loop, NULL) != NULL;
 }
 
 void
