@@ -120,12 +120,14 @@ FUNCSPECS RTYPE * RTYPE_LOW##_alloc_copy (RDATA data)                         \
 }                                                                             \
 FUNCSPECS RTYPE * RTYPE_LOW##_prepend_link (RTYPE * lst, RTYPE * entry)       \
 {                                                                             \
+  if (R_UNLIKELY (entry == NULL)) return lst;                                 \
   if ((entry->next = RTYPE_LOW##_first (lst)) != NULL)                        \
     entry->next->prev = entry;                                                \
   return entry;                                                               \
 }                                                                             \
 FUNCSPECS RTYPE * RTYPE_LOW##_append_link (RTYPE * lst, RTYPE * entry)        \
 {                                                                             \
+  if (R_UNLIKELY (entry == NULL)) return lst;                                 \
   if (lst != NULL) {                                                          \
     RTYPE * last = RTYPE_LOW##_last (lst);                                    \
     last->next = entry;                                                       \
@@ -146,6 +148,7 @@ FUNCSPECS RTYPE * RTYPE_LOW##_insert_after (RTYPE * head, RTYPE * entry, RDATA d
 {                                                                             \
   RTYPE * lst = RTYPE_LOW##_alloc_copy (data);                                \
   if (R_UNLIKELY (head == NULL)) return lst;                                  \
+  if (R_UNLIKELY (lst == NULL)) return head;                                  \
   if (entry == NULL) entry = head;                                            \
   lst->next = entry->next;                                                    \
   lst->prev = entry;                                                          \
@@ -156,6 +159,7 @@ FUNCSPECS RTYPE * RTYPE_LOW##_insert_after (RTYPE * head, RTYPE * entry, RDATA d
 FUNCSPECS RTYPE * RTYPE_LOW##_insert_before (RTYPE * head, RTYPE * entry, RDATA data) \
 {                                                                             \
   RTYPE * lst = RTYPE_LOW##_alloc_copy (data);                                \
+  if (R_UNLIKELY (lst == NULL)) return head;                                  \
   if (head != NULL && entry != NULL && entry != head) {                       \
     lst->prev = entry->prev;                                                  \
     lst->next = entry;                                                        \
@@ -281,11 +285,14 @@ FUNCSPECS RTYPE * RTYPE_LOW##_nth (RTYPE * lst, rsize n)                      \
 }                                                                             \
 FUNCSPECS RTYPE * RTYPE_LOW##_copy (RTYPE * lst)                              \
 {                                                                             \
-  RTYPE * ret, * last;                                                        \
-  if (R_UNLIKELY (lst == NULL)) return NULL;                                  \
-  ret = last = RTYPE_LOW##_alloc_copy (lst->data);                            \
-  for (lst = lst->next; lst != NULL; lst = lst->next, last = last->next)      \
-    last->next = RTYPE_LOW##_alloc_copy (lst->data);                          \
+  RTYPE * ret = NULL, ** last = &ret;                                         \
+  for (; lst != NULL; lst = lst->next, last = &(*last)->next) {               \
+    if (R_UNLIKELY ((*last = RTYPE_LOW##_alloc_copy (lst->data)) == NULL)) {  \
+      for (; (lst = ret) != NULL; r_free (lst))                               \
+        ret = lst->next;                                                      \
+      break;                                                                  \
+    }                                                                         \
+  }                                                                           \
   return ret;                                                                 \
 }                                                                             \
 FUNCSPECS RTYPE * RTYPE_LOW##_merge (RTYPE * a, RTYPE * b)                    \
@@ -330,11 +337,13 @@ FUNCSPECS RTYPE * RTYPE_LOW##_alloc_copy (RDATA data)                         \
 }                                                                             \
 FUNCSPECS RTYPE * RTYPE_LOW##_prepend_link (RTYPE * lst, RTYPE * entry)       \
 {                                                                             \
+  if (R_UNLIKELY (entry == NULL)) return lst;                                 \
   entry->next = lst;                                                          \
   return entry;                                                               \
 }                                                                             \
 FUNCSPECS RTYPE * RTYPE_LOW##_append_link (RTYPE * lst, RTYPE * entry)        \
 {                                                                             \
+  if (R_UNLIKELY (entry == NULL)) return lst;                                 \
   if (lst != NULL) {                                                          \
     RTYPE * last = RTYPE_LOW##_last (lst);                                    \
     last->next = entry;                                                       \
@@ -354,6 +363,7 @@ FUNCSPECS RTYPE * RTYPE_LOW##_insert_after (RTYPE * head, RTYPE * entry, RDATA d
 {                                                                             \
   RTYPE * lst = RTYPE_LOW##_alloc_copy (data);                                \
   if (R_UNLIKELY (head == NULL)) return lst;                                  \
+  if (R_UNLIKELY (lst == NULL)) return head;                                  \
   if (entry == NULL) entry = head;                                            \
   lst->next = entry->next;                                                    \
   entry->next = lst;                                                          \

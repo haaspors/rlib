@@ -78,6 +78,7 @@ r_cblist_prepend_full (RCBList * entry, RFunc cb, rpointer data, RDestroyNotify 
     rpointer user, RDestroyNotify usernotify)
 {
   RCBList * ret = r_cblist_alloc_full (cb, data, datanotify, user, usernotify);
+  if (R_UNLIKELY (ret == NULL)) return entry;
   if ((ret->next = entry) != NULL)
     ret->next->prev = ret;
   return ret;
@@ -89,6 +90,7 @@ r_cblist_append_full (RCBList * entry, RFunc cb, rpointer data, RDestroyNotify d
 {
   RCBList * lst = r_cblist_alloc_full (cb, data, datanotify, user, usernotify);
 
+  if (R_UNLIKELY (lst == NULL)) return entry;
   if (entry != NULL) {
     RCBList * last = entry;
     while (last->next != NULL)
@@ -164,6 +166,7 @@ r_cbrlist_prepend_full (RCBRList * head, RFuncReturn cb,
     rpointer data, RDestroyNotify datanotify, rpointer user, RDestroyNotify usernotify)
 {
   RCBRList * ret = r_cbrlist_alloc_full (cb, data, datanotify, user, usernotify);
+  if (R_UNLIKELY (ret == NULL)) return head;
   if ((ret->next = head) != NULL)
     ret->next->prev = ret;
   return ret;
@@ -175,6 +178,7 @@ r_cbrlist_append_full (RCBRList * entry, RFuncReturn cb,
 {
   RCBRList * n = r_cbrlist_alloc_full (cb, data, datanotify, user, usernotify);
 
+  if (R_UNLIKELY (n == NULL)) return entry;
   if (entry != NULL) {
     RCBRList * last = entry;
     while (last->next != NULL)
