@@ -90,9 +90,12 @@ typedef struct RCryptoCert RCryptoCert;
  * parsed fields.
  *
  * Use when memory is tight and the caller is done re-exporting the
- * certificate. Subsequent calls to @ref r_crypto_cert_get_data_buffer
- * / @ref r_crypto_cert_dup_data re-encode the certificate from its
- * parsed fields instead of returning the cached bytes.
+ * certificate. What needs the bytes after this has to encode the
+ * parsed fields again. Not everything in a certificate is one of
+ * those, so for most of them @ref r_crypto_cert_export,
+ * @ref r_crypto_cert_get_data_buffer, @ref r_crypto_cert_dup_data and
+ * the fingerprints fail then: they never give another certificate
+ * than the one that was parsed.
  */
 R_API void r_crypto_cert_clear_data (RCryptoCert * cert);
 
@@ -140,16 +143,25 @@ R_API RCryptoKey * r_crypto_cert_get_public_key (const RCryptoCert * cert);
 
 /**
  * @ingroup r_crypto_cert
- * @brief Re-emit @p cert into an ASN.1 BER/DER encoder.
+ * @brief Emit @p cert into an ASN.1 BER/DER encoder, exactly as it was
+ * parsed.
+ *
+ * @param cert  The certificate.
+ * @param enc   The encoder, which nothing is added to if this fails.
+ * @return @c R_CRYPTO_OK, or an error if the bytes are gone and can't
+ *         be made again (see @ref r_crypto_cert_clear_data).
  */
 R_API RCryptoResult r_crypto_cert_export (const RCryptoCert * cert, RAsn1BinEncoder * enc);
 
 /**
  * @ingroup r_crypto_cert
- * @brief Return the cached raw certificate bytes as an @c RBuffer.
+ * @brief Return the raw certificate bytes as an @c RBuffer.
  *
- * The @c RBuffer is borrowed; do not free it. Returns @c NULL if
- * @ref r_crypto_cert_clear_data has been called.
+ * They are those of the certificate itself, and mustn't be changed.
+ *
+ * @return A reference that the caller releases with @c r_buffer_unref,
+ *         or @c NULL if the bytes are gone and can't be made again (see
+ *         @ref r_crypto_cert_clear_data).
  */
 R_API RBuffer * r_crypto_cert_get_data_buffer (const RCryptoCert * cert);
 /**
@@ -159,6 +171,9 @@ R_API RBuffer * r_crypto_cert_get_data_buffer (const RCryptoCert * cert);
  *
  * @param cert  The certificate.
  * @param size  Out: length of the returned blob.
+ * @return The bytes, which the caller frees with @c r_free, or @c NULL
+ *         if they are gone and can't be made again (see
+ *         @ref r_crypto_cert_clear_data).
  */
 R_API ruint8 * r_crypto_cert_dup_data (const RCryptoCert * cert, rsize * size);
 /**

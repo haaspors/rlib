@@ -73,12 +73,16 @@ typedef struct {
   rsize saltlen;
 } RRsaPssParams;
 
+#define R_CRYPTO_CERT_HASH_SIZE   32
+
 struct RCryptoCert {
   RRef ref;
   RCryptoCertType type;
   const rchar * strtype;
 
-  RBuffer * certdata;
+  RBuffer * certdata;     /* the certificate and no more, or NULL if it was dropped */
+  ruint8 datahash[R_CRYPTO_CERT_HASH_SIZE]; /* SHA-256 of what was dropped */
+  rboolean hashed;
 
   ruint64 valid_from;     /* unix timestamp */
   ruint64 valid_to;       /* unix timestamp */
@@ -96,6 +100,9 @@ struct RCryptoCert {
 
   RCryptoCertExportAsn1 export;
 };
+
+/* Whether both are of the same bytes. */
+R_API_HIDDEN rboolean r_crypto_cert_is_same (const RCryptoCert * a, const RCryptoCert * b);
 
 /* A digest that goes on from where md is. */
 R_API_HIDDEN RMsgDigest * r_msg_digest_dup (const RMsgDigest * md);

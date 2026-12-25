@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "../rlib-private.h"
+#include "rcrypto-private.h"
 #include <rlib/crypto/rtruststore.h>
 
 #include <rlib/crypto/rkey.h>
@@ -85,24 +86,6 @@ r_trust_issued_by (const RCryptoCert * cert, const RCryptoCert * issuer)
   return r_strcmp (r_crypto_x509_cert_subject (issuer),
           r_crypto_x509_cert_issuer (cert)) == 0 &&
       r_crypto_x509_cert_verify_signature (cert, issuer) == R_CRYPTO_OK;
-}
-
-/* TRUE if @issuer is @cert itself, which then issues nothing else in the path. */
-static rboolean
-r_trust_is_self (const RCryptoCert * cert, const RCryptoCert * issuer)
-{
-  ruint8 * a, * b;
-  rsize asize, bsize;
-  rboolean ret;
-
-  if (cert == issuer)
-    return TRUE;
-  a = r_crypto_cert_dup_data (cert, &asize);
-  b = r_crypto_cert_dup_data (issuer, &bsize);
-  ret = a != NULL && b != NULL && asize == bsize && r_memcmp (a, b, asize) == 0;
-  r_free (a);
-  r_free (b);
-  return ret;
 }
 
 static rboolean
@@ -208,7 +191,8 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
       /* The anchor is trusted by inclusion, so a missing CA flag / keyUsage
        * on it is not fatal -- only the length of its key, its validity and
        * pathLen bound the path, and how it signed. */
-      if (r_trust_is_self (cur, a))
+      /* One that is cur itself issues nothing else in the path. */
+      if (r_crypto_cert_is_same (cur, a))
         res = r_trust_check_ca (a, now, reached[i].ncabelow);
       else
         res = r_trust_check_issuer (store, cur, a, now, reached[i].ncabelow);

@@ -210,27 +210,6 @@ RTEST (rcryptocert, valid_x509v3, RTEST_FAST)
 
   r_assert_cmpuint (r_crypto_x509_cert_verify_signature (cert, cert), ==, R_CRYPTO_VERIFY_FAILED);
 
-  /* Round-trip via the encoder: re-export the cert, then parse the
-   * exported bytes back. Verifies the certificatePolicies extension
-   * write path emits a structure the reader can parse. */
-  {
-    RAsn1BinEncoder * enc;
-    ruint8 * round = NULL;
-    rsize roundsize = 0;
-    RCryptoCert * cert2;
-
-    r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
-    r_assert_cmpint (r_crypto_cert_export (cert, enc), ==, R_CRYPTO_OK);
-    r_assert_cmpptr ((round = r_asn1_bin_encoder_get_data (enc, &roundsize)),
-        !=, NULL);
-    r_asn1_bin_encoder_unref (enc);
-
-    r_assert_cmpptr ((cert2 = r_crypto_x509_cert_new_take (round, roundsize)),
-        !=, NULL);
-    r_assert (r_crypto_x509_cert_has_policy (cert2, "2.16.840.1.101.3.2.1.48.1"));
-    r_crypto_cert_unref (cert2);
-  }
-
   r_crypto_cert_unref (cert);
 }
 RTEST_END;
@@ -592,34 +571,6 @@ RTEST (rcryptocert, x509_subject_alt_name, RTEST_FAST)
   r_assert (r_crypto_x509_cert_has_policy (cert, "1.2.3.4"));
   r_assert (r_crypto_x509_cert_has_policy (cert, "1.2.3.5"));
 
-  /* Round-trip: re-export, re-parse, re-assert the modeled fields. */
-  {
-    RAsn1BinEncoder * enc;
-    ruint8 * round = NULL;
-    rsize roundsize = 0;
-    RCryptoCert * c2;
-
-    r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
-    r_assert_cmpint (r_crypto_cert_export (cert, enc), ==, R_CRYPTO_OK);
-    r_assert_cmpptr ((round = r_asn1_bin_encoder_get_data (enc, &roundsize)), !=, NULL);
-    r_asn1_bin_encoder_unref (enc);
-
-    r_assert_cmpptr ((c2 = r_crypto_x509_cert_new_take (round, roundsize)), !=, NULL);
-    r_assert_cmpuint (r_crypto_x509_cert_subject_alt_name_count (c2), ==, 7);
-    r_assert_cmpstr (r_x509_general_name_as_string (
-          r_crypto_x509_cert_subject_alt_name (c2, 2)), ==, "foo@example.com");
-    r_assert_cmpstr (r_x509_general_name_as_string (
-          r_crypto_x509_cert_subject_alt_name (c2, 3)), ==, "https://example.com/p");
-    r_assert_cmpuint (r_x509_general_name_type (
-          r_crypto_x509_cert_subject_alt_name (c2, 6)), ==, R_X509_GENERAL_NAME_REGISTERED_ID);
-    r_assert_cmphex (r_crypto_x509_cert_ext_key_usage (c2), ==,
-        R_X509_EXT_KEY_USAGE_SERVER_AUTH | R_X509_EXT_KEY_USAGE_CLIENT_AUTH |
-        R_X509_EXT_KEY_USAGE_CODE_SIGNING);
-    r_assert (r_crypto_x509_cert_has_policy (c2, "1.2.3.4"));
-    r_assert (r_crypto_x509_cert_has_policy (c2, "1.2.3.5"));
-    r_crypto_cert_unref (c2);
-  }
-
   r_crypto_cert_unref (cert);
 }
 RTEST_END;
@@ -735,35 +686,6 @@ RTEST (rcryptocert, x509_name_constraints_policy_mappings, RTEST_FAST)
   r_assert_cmpptr ((gn = r_crypto_x509_cert_authority_cert_issuer (cert, 0)), !=, NULL);
   r_assert_cmpuint (r_x509_general_name_type (gn), ==, R_X509_GENERAL_NAME_DIRECTORY);
   r_assert_cmpstr (r_x509_general_name_as_dn (gn), ==, r_crypto_x509_cert_issuer (cert));
-
-  /* Round-trip. */
-  {
-    RAsn1BinEncoder * enc;
-    ruint8 * round = NULL;
-    rsize roundsize = 0;
-    RCryptoCert * c2;
-
-    r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
-    r_assert_cmpint (r_crypto_cert_export (cert, enc), ==, R_CRYPTO_OK);
-    r_assert_cmpptr ((round = r_asn1_bin_encoder_get_data (enc, &roundsize)), !=, NULL);
-    r_asn1_bin_encoder_unref (enc);
-
-    r_assert_cmpptr ((c2 = r_crypto_x509_cert_new_take (round, roundsize)), !=, NULL);
-    r_assert_cmpuint (r_crypto_x509_cert_name_constraint_permitted_count (c2), ==, 2);
-    r_assert_cmpstr (r_x509_general_name_as_string (
-          r_crypto_x509_cert_name_constraint_permitted (c2, 0)), ==, ".example.com");
-    r_assert_cmpuint (r_crypto_x509_cert_name_constraint_excluded_count (c2), ==, 1);
-    r_assert_cmpstr (r_x509_general_name_as_string (
-          r_crypto_x509_cert_name_constraint_excluded (c2, 0)), ==, ".evil.example");
-    r_assert_cmpuint (r_crypto_x509_cert_policy_mapping_count (c2), ==, 2);
-    r_assert (r_crypto_x509_cert_policy_mapping (c2, 1, &iss, &subj));
-    r_assert_cmpstr (iss, ==, "1.2.3.6");
-    r_assert_cmpstr (subj, ==, "1.2.3.7");
-    r_assert_cmpuint (r_crypto_x509_cert_authority_cert_issuer_count (c2), ==, 1);
-    r_assert_cmpptr ((gn = r_crypto_x509_cert_authority_cert_issuer (c2, 0)), !=, NULL);
-    r_assert_cmpstr (r_x509_general_name_as_dn (gn), ==, r_crypto_x509_cert_issuer (c2));
-    r_crypto_cert_unref (c2);
-  }
 
   r_crypto_cert_unref (cert);
 }
@@ -1486,7 +1408,8 @@ r_test_cert_hex_element (ruint8 id, const rchar * content)
 /* A certificate for a 1024-bit RSA key, with more after the RSAPublicKey, after the BIT STRING
  * which that is in and after the SubjectPublicKeyInfo. Its signature isn't one. */
 static RCryptoCert *
-r_test_cert_new_with (const rchar * afterkey, const rchar * afterbits, const rchar * afterspki)
+r_test_cert_new_version_with (const rchar * version, const rchar * afterkey,
+    const rchar * afterbits, const rchar * afterspki)
 {
   static const ruint8 params[] = { 0x05, 0x00 }, sig[128] = { 0x01 };
   RCryptoCert * cert;
@@ -1507,10 +1430,10 @@ r_test_cert_new_with (const rchar * afterkey, const rchar * afterbits, const rch
   tmp = r_strprintf ("300d06092a864886f70d0101010500%s%s", bits, afterbits);
   spki = r_test_cert_hex_element (0x30, tmp);
   r_free (tmp);
-  /* v3, 1, sha256WithRSAEncryption, CN=a, 2025-01-01 to 2035-01-01, CN=b */
-  tmp = r_strprintf ("a003020102" "020101" "300d06092a864886f70d01010b0500" "300c310a300806035504030c0161"
+  /* 1, sha256WithRSAEncryption, CN=a, 2025-01-01 to 2035-01-01, CN=b */
+  tmp = r_strprintf ("%s" "020101" "300d06092a864886f70d01010b0500" "300c310a300806035504030c0161"
       "301e170d3235303130313030303030305a170d3335303130313030303030305a"
-      "300c310a300806035504030c0162" "%s%s", spki, afterspki);
+      "300c310a300806035504030c0162" "%s%s", version, spki, afterspki);
   tbs = r_test_cert_hex_element (0x30, tmp);
   r_free (tmp);
 
@@ -1522,6 +1445,71 @@ r_test_cert_new_with (const rchar * afterkey, const rchar * afterbits, const rch
   r_free (spki);
   r_free (tbs);
   return cert;
+}
+
+static RCryptoCert *
+r_test_cert_new_with (const rchar * afterkey, const rchar * afterbits, const rchar * afterspki)
+{
+  return r_test_cert_new_version_with ("a003020102", afterkey, afterbits, afterspki);
+}
+
+static void
+r_test_cert_assert_data (const RCryptoCert * cert, const ruint8 * der, rsize size)
+{
+  RAsn1BinEncoder * enc;
+  RMsgDigest * md;
+  ruint8 * again, hash[2][32];
+  rsize againsize;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_crypto_cert_export (cert, enc), ==, R_CRYPTO_OK);
+  r_assert_cmpptr ((again = r_asn1_bin_encoder_get_data (enc, &againsize)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  r_assert_cmpmemsize (again, againsize, ==, der, size);
+  r_free (again);
+
+  r_assert_cmpptr ((again = r_crypto_cert_dup_data (cert, &againsize)), !=, NULL);
+  r_assert_cmpmemsize (again, againsize, ==, der, size);
+  r_free (again);
+
+  r_assert_cmpptr ((md = r_msg_digest_new_sha256 ()), !=, NULL);
+  r_assert (r_msg_digest_update (md, der, size));
+  r_assert (r_msg_digest_get_data (md, hash[0], sizeof (hash[0]), NULL));
+  r_msg_digest_free (md);
+  r_assert_cmpint (r_crypto_cert_fingerprint (cert, hash[1], sizeof (hash[1]),
+        R_MSG_DIGEST_TYPE_SHA256, NULL), ==, R_CRYPTO_OK);
+  r_assert_cmpmem (hash[0], ==, hash[1], sizeof (hash[0]));
+}
+
+/* What is exported is what was parsed, and after the data was dropped it is that or nothing. */
+static void
+r_test_cert_assert_export (RCryptoCert * cert, rboolean again)
+{
+  RAsn1BinEncoder * enc;
+  ruint8 * der, hash[32];
+  rsize size, none = 0;
+
+  r_assert_cmpptr ((der = r_crypto_cert_dup_data (cert, &size)), !=, NULL);
+  r_test_cert_assert_data (cert, der, size);
+  r_crypto_cert_clear_data (cert);
+  r_crypto_cert_clear_data (cert);
+
+  if (again) {
+    r_test_cert_assert_data (cert, der, size);
+  } else {
+    r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+    r_assert_cmpint (r_crypto_cert_export (cert, enc), ==, R_CRYPTO_ERROR);
+    r_free (r_asn1_bin_encoder_get_data (enc, &none));
+    r_assert_cmpuint (none, ==, 0);
+    r_asn1_bin_encoder_unref (enc);
+    r_assert_cmpptr (r_crypto_cert_get_data_buffer (cert), ==, NULL);
+    r_assert_cmpptr (r_crypto_cert_dup_data (cert, &none), ==, NULL);
+    r_assert_cmpint (r_crypto_cert_fingerprint (cert, hash, sizeof (hash),
+          R_MSG_DIGEST_TYPE_SHA256, NULL), ==, R_CRYPTO_ERROR);
+    r_assert_cmpptr (r_crypto_cert_fingerprint_str (cert, R_MSG_DIGEST_TYPE_SHA256, NULL, 0), ==, NULL);
+    r_assert_cmpptr (r_pem_write_cert_dup (cert, 64, NULL), ==, NULL);
+  }
+  r_free (der);
 }
 
 /* [3] { SEQUENCE { basicConstraints, critical, cA TRUE } } */
@@ -1586,20 +1574,88 @@ RTEST_LOOP (rcryptocert, x509_unique_ids, RTEST_FAST, 0, R_N_ELEMENTS (r_test_ce
 
   r_assert_cmpint (cert != NULL, ==, r_test_cert_unique_ids[__i].loads);
   if (cert != NULL) {
-    RAsn1BinEncoder * enc;
-    ruint8 * der;
-    rsize size;
-
     r_assert_cmpint (r_crypto_x509_cert_is_ca (cert), ==, r_test_cert_unique_ids[__i].ca);
     r_test_cert_assert_unique_ids (cert, r_test_cert_unique_ids[__i].issuer, r_test_cert_unique_ids[__i].subject);
-
-    r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
-    r_assert_cmpint (r_crypto_cert_export (cert, enc), ==, R_CRYPTO_OK);
-    r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
-    r_asn1_bin_encoder_unref (enc);
     r_crypto_cert_unref (cert);
-    r_assert_cmpptr ((cert = r_crypto_x509_cert_new_take (der, size)), !=, NULL);
-    r_test_cert_assert_unique_ids (cert, r_test_cert_unique_ids[__i].issuer, r_test_cert_unique_ids[__i].subject);
+  }
+}
+RTEST_END;
+
+/* What follows the public key, and whether what is parsed of it is all there is. */
+static const struct { const rchar * hex; rboolean again; } r_test_cert_encoded[] = {
+  /* unique identifiers, basicConstraints cA */
+  { "810300aabb820200cca310300e300c0603551d13040530030101ff", TRUE },
+  /* cA, pathLen 0 */
+  { "a3133011300f0603551d13040830060101ff020100", TRUE },
+  /* pathLen 3 and no cA */
+  { "a310300e300c0603551d1304053003020103", TRUE },
+  /* keyUsage in one byte, and in two */
+  { "a3123010300e0603551d0f0101ff040403020204", TRUE },
+  { "a3133011300f0603551d0f0101ff04050303070680", TRUE },
+  /* subjectKeyIdentifier, authorityKeyIdentifier of all fields */
+  { "a3333031300b0603551d0e04040402aabb30220603551d23041b30198002ccdda110a40e300c310a300806035504030c0161820105", TRUE },
+  /* all key purposes that are known */
+  { "a34f304d304b0603551d25044430420604551d250006082b0601050507030106082b0601050507030206082b0601050507030306082b06"
+    "01050507030406082b0601050507030806082b06010505070309", TRUE },
+  /* certificatePolicies */
+  { "a31d301b30190603551d2004123010300506032a0304300706058837818000", TRUE },
+  /* subjectAltName */
+  { "a32c302a30280603551d110421301f8203612e628704c0000201a40e300c310a300806035504030c016188022a03", TRUE },
+  /* nameConstraints */
+  { "a32d302b30290603551d1e0101ff041f301da01330058203612e62300a87080a000000ff000000a106300481022e63", TRUE },
+  /* subjectAltName and nameConstraints of an empty name */
+  { "a30f300d300b0603551d11040430028200", TRUE },
+  { "a316301430120603551d1e0101ff04083006a10430028200", TRUE },
+  /* policyMappings */
+  { "a325302330210603551d21041a3018300a06032a030406032a0305300a06032a030606032a0307", TRUE },
+  /* all of them */
+  { "a382011e3082011a300b0603551d0e04040402aabb300d0603551d23040630048002ccdd300c0603551d13040530030101ff300e060355"
+    "1d0f0101ff040403020204304b0603551d25044430420604551d250006082b0601050507030106082b0601050507030206082b06010505"
+    "07030306082b0601050507030406082b0601050507030806082b0601050507030930190603551d2004123010300506032a030430070605"
+    "883781800030280603551d110421301f8203612e628704c0000201a40e300c310a300806035504030c016188022a0330290603551d1e01"
+    "01ff041f301da01330058203612e62300a87080a000000ff000000a106300481022e6330210603551d21041a3018300a06032a03040603"
+    "2a0305300a06032a030606032a0307", TRUE },
+  /* in another order */
+  { "a320301e300e0603551d0f0101ff040403020204300c0603551d13040530030101ff", FALSE },
+  /* critical, where it need not be */
+  { "a3133011300f0603551d130101ff040530030101ff", FALSE },
+  /* not critical, where it should be */
+  { "a30f300d300b0603551d0f040403020204", FALSE },
+  /* an unknown one, and that critical */
+  { "a31a3018300c0603551d13040530030101ff300806022a0304020500", FALSE },
+  { "a31d301b300c0603551d13040530030101ff300b06022a030101ff04020500", FALSE },
+  /* a key purpose that is unknown */
+  { "a31b301930170603551d250410300e06082b0601050507030106022a03", FALSE },
+};
+
+/* Without its data it's the same certificate or none. */
+RTEST_LOOP (rcryptocert, x509_export_cleared, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_encoded))
+{
+  RCryptoCert * cert;
+
+  r_assert_cmpptr ((cert = r_test_cert_new_with ("", "", r_test_cert_encoded[__i].hex)), !=, NULL);
+  r_test_cert_assert_export (cert, r_test_cert_encoded[__i].again);
+  r_crypto_cert_unref (cert);
+}
+RTEST_END;
+
+RTEST (rcryptocert, x509_export_version, RTEST_FAST)
+{
+  static const struct { const rchar * version, * afterspki; rboolean again; } cases[] = {
+    { "", "", TRUE },
+    { "a003020101", "", TRUE },
+    { "a003020101", "810300aabb820200cc", TRUE },
+    { "a003020102", "820204a0", FALSE },
+    /* v1 is the default, so it isn't written */
+    { "a003020100", "", FALSE },
+    { "a003020102", "", FALSE },
+  };
+  RCryptoCert * cert;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    r_assert_cmpptr ((cert = r_test_cert_new_version_with (cases[i].version, "", "", cases[i].afterspki)), !=, NULL);
+    r_test_cert_assert_export (cert, cases[i].again);
     r_crypto_cert_unref (cert);
   }
 }
@@ -1845,5 +1901,81 @@ RTEST (rcryptocert, x509_rsassa_pss_issuer_key, RTEST_FAST)
   r_crypto_cert_unref (cert);
   r_crypto_cert_unref (ec);
   r_crypto_cert_unref (rsa);
+}
+RTEST_END;
+
+/* With each type of key, and signature. Most have a critical basicConstraints, and that isn't kept. */
+RTEST (rcryptocert, x509_export, RTEST_FAST)
+{
+  static const struct { const rchar * pem; rboolean again; } cases[] = {
+    { rtest_root_pem, FALSE }, { rtest_leaf_pem, FALSE }, { pem_p256_root, FALSE }, { rtest_ed448_root_pem, FALSE },
+    { pem_pss_any, TRUE }, { pem_pss_sha256, TRUE }, { pem_pss_default, TRUE }, { pem_pss_mixed, TRUE },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RCryptoCert * cert;
+    ruint8 * der, * more;
+    rsize size;
+
+    r_assert_cmpptr ((cert = cert_of (cases[i].pem)), !=, NULL);
+    r_assert_cmpptr ((der = r_crypto_cert_dup_data (cert, &size)), !=, NULL);
+    r_test_cert_assert_export (cert, cases[i].again);
+    r_crypto_cert_unref (cert);
+
+    /* No more than that, if there is more in the data. */
+    r_assert_cmpptr ((more = r_malloc0 (size + 8)), !=, NULL);
+    r_memcpy (more, der, size);
+    r_assert_cmpptr ((cert = r_crypto_x509_cert_new_take (more, size + 8)), !=, NULL);
+    r_test_cert_assert_data (cert, der, size);
+    r_test_cert_assert_export (cert, cases[i].again);
+    r_crypto_cert_unref (cert);
+    r_free (der);
+  }
+}
+RTEST_END;
+
+/* The key in the certificate is one of RSA, whatever it is signed with. */
+static const struct { const rchar * oid, * params; rboolean again; } r_test_cert_signed_with[] = {
+  { R_RSA_OID_MD5_WITH_RSA, "0500", TRUE },
+  { R_RSA_OID_SHA1_WITH_RSA, "0500", TRUE },
+  { R_RSA_OID_SHA224_WITH_RSA, "0500", TRUE },
+  { R_RSA_OID_SHA256_WITH_RSA, "0500", TRUE },
+  { R_RSA_OID_SHA384_WITH_RSA, "0500", TRUE },
+  { R_RSA_OID_SHA512_WITH_RSA, "0500", TRUE },
+  { R_X9CM_OID_DSA_WITH_SHA1, "", TRUE },
+  { R_ECDSA_OID_SHA1, "", TRUE },
+  { R_ECDSA_OID_SHA224, "", TRUE },
+  { R_ECDSA_OID_SHA256, "", TRUE },
+  { R_ECDSA_OID_SHA384, "", TRUE },
+  { R_ECDSA_OID_SHA512, "", TRUE },
+  { R_RFC8410_OID_ED25519, "", TRUE },
+  { R_RFC8410_OID_ED448, "", TRUE },
+  { R_RSA_OID_RSASSA_PSS, "3005a203020120", TRUE },
+  /* Other ways to write what is one of the above */
+  { R_RSA_OID_SHA256_WITH_RSA, "", FALSE },
+  { R_ECDSA_OID_SHA256, "0500", FALSE },
+  { R_OIW_SECSIG_OID_SHA1_RSA, "0500", FALSE },
+};
+
+RTEST_LOOP (rcryptocert, x509_export_signed_with, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_signed_with))
+{
+  static const ruint8 sig[128] = { 0x01 };
+  RCryptoCert * cert;
+  ruint8 * tbs, * params = NULL;
+  rsize tbssize, paramsize = 0;
+
+  if (*r_test_cert_signed_with[__i].params != 0)
+    r_assert_cmpptr ((params = r_str_hex_mem (r_test_cert_signed_with[__i].params, &paramsize)), !=, NULL);
+  r_assert_cmpptr ((cert = r_test_cert_new_with ("", "", "a310300e300c0603551d13040530030101ff")), !=, NULL);
+  tbs = r_test_cert_dup_tbs (cert, r_test_cert_signed_with[__i].oid, params, paramsize, &tbssize);
+  r_crypto_cert_unref (cert);
+
+  r_assert_cmpptr ((cert = r_test_cert_new_signed (tbs, tbssize, r_test_cert_signed_with[__i].oid,
+          params, paramsize, sig, sizeof (sig))), !=, NULL);
+  r_test_cert_assert_export (cert, r_test_cert_signed_with[__i].again);
+  r_crypto_cert_unref (cert);
+  r_free (params);
+  r_free (tbs);
 }
 RTEST_END;

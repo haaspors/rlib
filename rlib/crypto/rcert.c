@@ -30,11 +30,57 @@ r_crypto_cert_destroy (RCryptoCert * cert)
   r_free (cert->sign);
 }
 
+static rboolean
+r_crypto_cert_hash_buffer (RBuffer * buf, ruint8 * hash)
+{
+  rboolean ret = FALSE;
+  RMsgDigest * md;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+
+  if ((md = r_msg_digest_new_sha256 ()) != NULL) {
+    if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
+      ret = r_msg_digest_update (md, info.data, info.size) &&
+          r_msg_digest_get_data (md, hash, R_CRYPTO_CERT_HASH_SIZE, NULL);
+      r_buffer_unmap (buf, &info);
+    }
+    r_msg_digest_free (md);
+  }
+
+  return ret;
+}
+
 void
 r_crypto_cert_clear_data (RCryptoCert * cert)
 {
-  r_buffer_unref (cert->certdata);
+  if (cert->certdata != NULL) {
+    cert->hashed = r_crypto_cert_hash_buffer (cert->certdata, cert->datahash);
+    r_buffer_unref (cert->certdata);
+  }
   cert->certdata = NULL;
+}
+
+rboolean
+r_crypto_cert_is_same (const RCryptoCert * a, const RCryptoCert * b)
+{
+  ruint8 hash[2][R_CRYPTO_CERT_HASH_SIZE];
+  const RCryptoCert * certs[2] = { a, b };
+  ruint i;
+
+  if (a == b)
+    return TRUE;
+
+  for (i = 0; i < R_N_ELEMENTS (certs); i++) {
+    if (certs[i]->certdata != NULL) {
+      if (!r_crypto_cert_hash_buffer (certs[i]->certdata, hash[i]))
+        return FALSE;
+    } else if (certs[i]->hashed) {
+      r_memcpy (hash[i], certs[i]->datahash, sizeof (hash[i]));
+    } else {
+      return FALSE;
+    }
+  }
+
+  return r_memcmp (hash[0], hash[1], sizeof (hash[0])) == 0;
 }
 
 RCryptoCertType
@@ -84,7 +130,30 @@ r_crypto_cert_get_public_key (const RCryptoCert * cert)
 RCryptoResult
 r_crypto_cert_export (const RCryptoCert * cert, RAsn1BinEncoder * enc)
 {
-  return cert->export (cert, enc);
+  RCryptoResult ret = R_CRYPTO_ERROR;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RBuffer * buf;
+
+  if (R_UNLIKELY (cert == NULL)) return R_CRYPTO_INVAL;
+  if (R_UNLIKELY (enc == NULL)) return R_CRYPTO_INVAL;
+
+  if ((buf = r_crypto_cert_get_data_buffer (cert)) == NULL)
+    return R_CRYPTO_ERROR;
+
+  if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
+    if ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, info.data, info.size)) != NULL) {
+      if (r_asn1_bin_decoder_next (dec, &tlv) == R_ASN1_DECODER_OK &&
+          r_asn1_bin_encoder_add_raw (enc, *tlv.start, tlv.value, tlv.len) == R_ASN1_ENCODER_OK)
+        ret = R_CRYPTO_OK;
+      r_asn1_bin_decoder_unref (dec);
+    }
+    r_buffer_unmap (buf, &info);
+  }
+  r_buffer_unref (buf);
+
+  return ret;
 }
 
 RBuffer *
@@ -92,17 +161,25 @@ r_crypto_cert_get_data_buffer (const RCryptoCert * cert)
 {
   RAsn1BinEncoder * enc;
   RBuffer * ret = NULL;
+  ruint8 hash[R_CRYPTO_CERT_HASH_SIZE];
 
   if (R_UNLIKELY (cert == NULL)) return NULL;
 
-  if (cert->certdata != NULL) {
-    ret = r_buffer_ref (cert->certdata);
-  } else if ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)) != NULL) {
-    if (r_crypto_cert_export (cert, enc) == R_CRYPTO_OK)
-      r_asn1_bin_encoder_get_buffer (enc, &ret);
+  if (cert->certdata != NULL)
+    return r_buffer_ref (cert->certdata);
+  if (!cert->hashed || (enc = r_asn1_bin_encoder_new (R_ASN1_DER)) == NULL)
+    return NULL;
 
-    r_asn1_bin_encoder_unref (enc);
+  /* Not everything in a certificate is kept, and one that lacks a part is another certificate, so
+   * what is made has to be the bytes that were dropped. */
+  if (cert->export (cert, enc) == R_CRYPTO_OK &&
+      r_asn1_bin_encoder_get_buffer (enc, &ret) == R_ASN1_ENCODER_OK) {
+    if (!r_crypto_cert_hash_buffer (ret, hash) || r_memcmp (hash, cert->datahash, sizeof (hash)) != 0) {
+      r_buffer_unref (ret);
+      ret = NULL;
+    }
   }
+  r_asn1_bin_encoder_unref (enc);
 
   return ret;
 }
