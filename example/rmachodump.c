@@ -32,6 +32,8 @@ dump_lc (const RMachoLoadCmd * cmd)
   r_print ("\tLoadCMD: %s (LC size: %u)\n", r_macho_lc_str (cmd->cmd), cmd->cmdsize);
   switch (cmd->cmd) {
     case R_MACHO_LC_SEGMENT:
+      if (cmd->cmdsize < sizeof (RMachoSegment32Cmd))
+        break;
       {
         const RMachoSegment32Cmd * seg = (const RMachoSegment32Cmd *)cmd;
         const RMachoSection32 * sec = (const RMachoSection32 * )(seg + 1);
@@ -47,11 +49,15 @@ dump_lc (const RMachoLoadCmd * cmd)
         r_print ("\t\tInit prot: 0x%.8x\n", seg->initprot);
         r_print ("\t\tFlags:     0x%.8x\n", seg->flags);
 
-        for (i = 0; i < seg->nsects; i++)
+        /* As many as are in the command */
+        for (i = 0; i < seg->nsects &&
+            sizeof (*seg) + ((rsize)i + 1) * sizeof (*sec) <= cmd->cmdsize; i++)
           dump_section32 (sec + i);
       }
       break;
     case R_MACHO_LC_SEGMENT_64:
+      if (cmd->cmdsize < sizeof (RMachoSegment64Cmd))
+        break;
       {
         const RMachoSegment64Cmd * seg = (const RMachoSegment64Cmd *)cmd;
         const RMachoSection64 * sec = (const RMachoSection64 * )(seg + 1);
@@ -67,7 +73,9 @@ dump_lc (const RMachoLoadCmd * cmd)
         r_print ("\t\tInit prot: 0x%.8x\n", seg->initprot);
         r_print ("\t\tFlags:     0x%.8x\n", seg->flags);
 
-        for (i = 0; i < seg->nsects; i++)
+        /* As many as are in the command */
+        for (i = 0; i < seg->nsects &&
+            sizeof (*seg) + ((rsize)i + 1) * sizeof (*sec) <= cmd->cmdsize; i++)
           dump_section64 (sec + i);
       }
       break;
@@ -80,7 +88,7 @@ dump_lc (const RMachoLoadCmd * cmd)
 static rboolean
 dump_lcs (RMachoParser * parser, ruint cmds)
 {
-  ruint16 i;
+  ruint i;
 
   r_print ("\nLoad Commands\n");
 
