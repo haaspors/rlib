@@ -66,6 +66,12 @@ struct RCryptoKey {
   rpointer state;
 };
 
+typedef struct {
+  RMsgDigestType mdtype;
+  RMsgDigestType mgf1;
+  rsize saltlen;
+} RRsaPssParams;
+
 struct RCryptoCert {
   RRef ref;
   RCryptoCertType type;
@@ -78,6 +84,8 @@ struct RCryptoCert {
   RCryptoKey * pk;
 
   RMsgDigestType signalgo;
+  rboolean signpss;       /* signed with RSASSA-PSS and these parameters */
+  RRsaPssParams pss;
   ruint8 signhash[64];
   ruint8 * tbs;           /* raw TBSCertificate; kept only for PureEdDSA (no pre-hash) */
   rsize tbssize;
@@ -100,12 +108,6 @@ R_API_HIDDEN RMsgDigest * r_msg_digest_dup (const RMsgDigest * md);
 R_API_HIDDEN rboolean r_hmac_tls_cbc (RHmac * hmac, const ruint8 * header,
     const ruint8 * data, rsize size, rsize total, ruint8 * out);
 
-typedef struct {
-  RMsgDigestType mdtype;
-  RMsgDigestType mgf1;
-  rsize saltlen;
-} RRsaPssParams;
-
 R_API_HIDDEN void r_crypto_key_destroy (RCryptoKey * key);
 /* A DSA private key from its domain parameters and x alone; y is computed.
  * Returns NULL unless x is in [1, q-1]. */
@@ -118,6 +120,18 @@ R_API_HIDDEN RCryptoKey * r_dh_priv_key_new_from_x (const rmpint * p,
 /* An X9.42 public key. Returns NULL unless q is in [2, p-1]. */
 R_API_HIDDEN RCryptoKey * r_dh_pub_key_new_with_q (const rmpint * p,
     const rmpint * g, const rmpint * q, const rmpint * y);
+/* The parameters after id-RSASSA-PSS (RFC 4055 section 3.1). dec is at the OID, and goes to
+ * what follows the AlgorithmIdentifier. mdtype is NONE if there are none. */
+R_API_HIDDEN rboolean r_rsa_pss_params_read (RAsn1BinDecoder * dec,
+    RAsn1BinTLV * tlv, RRsaPssParams * pss);
+/* The whole AlgorithmIdentifier. */
+R_API_HIDDEN rboolean r_rsa_pss_params_write (RAsn1BinEncoder * enc,
+    const RRsaPssParams * pss);
+/* Make an RSA key one of id-RSASSA-PSS, which does nothing else. With an mdtype it takes
+ * these parameters only, and a salt that is at least as long. */
+R_API_HIDDEN void r_rsa_key_set_pss (RCryptoKey * key, const RRsaPssParams * pss);
+/* NULL for a key that isn't one of id-RSASSA-PSS. */
+R_API_HIDDEN const RRsaPssParams * r_rsa_key_get_pss (const RCryptoKey * key);
 R_API_HIDDEN void r_crypto_cert_destroy (RCryptoCert * cert);
 
 /* Whether the crypto backend can do this. OpenSSL's configuration may leave

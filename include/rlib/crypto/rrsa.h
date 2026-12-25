@@ -58,6 +58,13 @@
  * every operation gives @c R_CRYPTO_NOT_AVAILABLE. That is one with a modulus over
  * 16384 bits, or over 3072 bits with a public exponent of more than 64 bits.
  *
+ * A key read from ASN.1 or PEM may be for RSASSA-PSS alone (@c id-RSASSA-PSS,
+ * RFC 4055 section 1.2). Its padding is @c R_RSA_PADDING_PKCS1_V21 and can't be
+ * changed, and as a public key it is written as such a key again. It works with the
+ * @c r_rsa_pss_* functions, @ref r_crypto_key_sign and @ref r_crypto_key_verify, and
+ * everything else gives @c R_CRYPTO_WRONG_TYPE. So do those when the key comes with
+ * parameters, and the digest or the MGF1 digest is another one or the salt is shorter.
+ *
  * @{
  */
 
@@ -195,6 +202,9 @@ R_API RCryptoKey * r_rsa_priv_key_new_gen (rsize bits, ruint64 e,
 /**
  * @brief Set the @ref RRsaPadding selector that the polymorphic
  * dispatch (@c r_crypto_key_encrypt / @c _sign) uses for this key.
+ *
+ * @return @c FALSE for a key that isn't an RSA one, and for any other padding
+ * than @c R_RSA_PADDING_PKCS1_V21 with a key for RSASSA-PSS alone.
  */
 R_API rboolean r_rsa_pub_key_set_padding (RCryptoKey * key, RRsaPadding padding);
 
@@ -594,6 +604,9 @@ R_API RCryptoResult r_rsa_pss_verify_hash (const RCryptoKey * key,
  *
  * @retval R_CRYPTO_BUFFER_TOO_SMALL @p sig is shorter than the modulus, or the
  * key is too short for the digest and the salt.
+ * @retval R_CRYPTO_INVAL @p hashsize isn't that of @p mdtype.
+ * @retval R_CRYPTO_WRONG_TYPE @p key isn't a private RSA key, or is for RSASSA-PSS
+ * with other parameters.
  * @retval R_CRYPTO_NOT_AVAILABLE The crypto backend doesn't support the key or
  * a digest.
  */
@@ -615,6 +628,9 @@ R_API RCryptoResult r_rsa_pss_sign_hash_full (const RCryptoKey * key, RPrng * pr
  * @param hashsize Length of @p hash.
  * @param sig The signature to verify.
  * @param sigsize Length of @p sig.
+ *
+ * @return @c R_CRYPTO_OK iff the signature is valid, and @c R_CRYPTO_VERIFY_FAILED if
+ * it isn't. Otherwise as for @ref r_rsa_pss_sign_hash_full.
  */
 R_API RCryptoResult r_rsa_pss_verify_hash_full (const RCryptoKey * key,
     RMsgDigestType mdtype, RMsgDigestType mgf1, rsize saltlen,

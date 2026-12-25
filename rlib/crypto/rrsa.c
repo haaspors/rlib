@@ -35,6 +35,8 @@
 typedef struct {
   RCryptoKey key;
   RRsaPadding padding;
+  rboolean pss_only;      /* id-RSASSA-PSS (RFC 4055 section 1.2) */
+  RRsaPssParams pss;      /* mdtype is NONE if it takes any */
 
   rmpint n;
   rmpint e;
@@ -122,7 +124,10 @@ r_rsa_pub_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
   ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
   if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
 
-    if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
+    if (((const RRsaPubKey *)key)->pss_only) {
+      if (!r_rsa_pss_params_write (enc, &((const RRsaPubKey *)key)->pss))
+        return ret;
+    } else if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
       r_asn1_bin_encoder_add_oid_rawsz (enc, R_RSA_OID_RSA_ENCRYPTION);
       r_asn1_bin_encoder_add_null (enc);
       r_asn1_bin_encoder_end_constructed (enc);
@@ -530,6 +535,8 @@ r_rsa_pub_key_set_padding (RCryptoKey * key, RRsaPadding padding)
 {
   if (R_UNLIKELY (key == NULL)) return FALSE;
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return FALSE;
+  if (R_UNLIKELY (((RRsaPubKey*)key)->pss_only && padding != R_RSA_PADDING_PKCS1_V21))
+    return FALSE;
 
   ((RRsaPubKey*)key)->padding = padding;
   return TRUE;
@@ -630,6 +637,13 @@ r_rsa_priv_key_get_qp (const RCryptoKey * key, rmpint * qp)
   return TRUE;
 }
 
+/* Whether the key is an RSA one that isn't for RSASSA-PSS alone. */
+static rboolean
+r_rsa_key_is_unrestricted (const RCryptoKey * key)
+{
+  return key->algo->algo == R_CRYPTO_ALGO_RSA && !((const RRsaPubKey *)key)->pss_only;
+}
+
 /* RFC 8017 k: the length of n in octets, which every block has. */
 static rsize
 r_rsa_modulus_size (const RRsaPubKey * key)
@@ -706,7 +720,7 @@ r_rsa_raw_encrypt (const RCryptoKey * key, RPrng * prng,
   (void) prng;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
 
   if (R_UNLIKELY (data == NULL || out == NULL || outsize == NULL))
     return R_CRYPTO_INVAL;
@@ -741,7 +755,7 @@ r_rsa_raw_decrypt (const RCryptoKey * key,
   RCryptoResult ret;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return R_CRYPTO_WRONG_TYPE;
 
   if (R_UNLIKELY (data == NULL || out == NULL || outsize == NULL))
@@ -783,7 +797,7 @@ r_rsa_oaep_encrypt_full (const RCryptoKey * key, RPrng * prng,
   rsize k, hlen;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY &&
         key->type != R_CRYPTO_PUBLIC_KEY)) return R_CRYPTO_WRONG_TYPE;
 
@@ -820,7 +834,7 @@ r_rsa_oaep_decrypt_full (const RCryptoKey * key,
   rsize hlen;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return R_CRYPTO_WRONG_TYPE;
 
   if (R_UNLIKELY (data == NULL || out == NULL || outsize == NULL))
@@ -848,7 +862,7 @@ r_rsa_pkcs1v1_5_encrypt (const RCryptoKey * key, RPrng * prng,
   rsize k;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
   /* Encryption is a public-key operation, so a private key works too. */
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY &&
         key->type != R_CRYPTO_PUBLIC_KEY)) return R_CRYPTO_WRONG_TYPE;
@@ -878,7 +892,7 @@ r_rsa_pkcs1v1_5_decrypt (const RCryptoKey * key,
   RCryptoResult ret;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return R_CRYPTO_WRONG_TYPE;
 
   if (R_UNLIKELY (data == NULL || out == NULL || outsize == NULL))
@@ -958,7 +972,7 @@ r_rsa_pkcs1v1_5_decrypt_implicit (const RCryptoKey * key,
   ruint32 zero_pos;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (data == NULL || out == NULL)) return R_CRYPTO_INVAL;
 
@@ -1170,7 +1184,7 @@ r_rsa_pkcs1v1_5_sign_msg_hash (const RCryptoKey * key, RPrng * prng,
   (void) prng;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (hash == NULL || hashsize == 0 || sig == NULL || sigsize == NULL))
     return R_CRYPTO_INVAL;
@@ -1203,7 +1217,7 @@ r_rsa_pkcs1v1_5_sign_hash (const RCryptoKey * key, RPrng * prng,
   rsize k;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (hash == NULL || hashsize == 0 || sig == NULL || sigsize == NULL))
     return R_CRYPTO_INVAL;
@@ -1226,7 +1240,7 @@ r_rsa_pkcs1v1_5_verify_msg (const RCryptoKey * key,
   rsize tsize;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
 
   if (key->backend == NULL)
     return R_CRYPTO_NOT_AVAILABLE;
@@ -1285,7 +1299,7 @@ r_rsa_pkcs1v1_5_verify_msg_with_hash (const RCryptoKey * key,
   rsize tsize;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
   if (R_UNLIKELY (hashsize == 0 || hashsize != r_msg_digest_type_size (mdtype)))
     return R_CRYPTO_INVAL;
 
@@ -1334,7 +1348,7 @@ r_rsa_pkcs1v1_5_verify_hash (const RCryptoKey * key,
   rsize tsize;
 
   if (R_UNLIKELY (key == NULL)) return R_CRYPTO_INVAL;
-  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_RSA)) return R_CRYPTO_WRONG_TYPE;
+  if (R_UNLIKELY (!r_rsa_key_is_unrestricted (key))) return R_CRYPTO_WRONG_TYPE;
 
   if (key->backend == NULL)
     return R_CRYPTO_NOT_AVAILABLE;
@@ -1358,6 +1372,15 @@ r_rsa_pss_encoded_size (const RRsaPubKey * pub, rsize hlen, rsize saltlen)
   rsize emlen = (r_mpint_bits_used (&pub->n) + 6) / 8;
 
   return emlen >= hlen + 2 && saltlen <= emlen - hlen - 2 ? emlen : 0;
+}
+
+/* RFC 4055 section 3.3: everything is as the key says, but the salt may be longer. */
+static rboolean
+r_rsa_key_takes_pss (const RRsaPubKey * pub, const RRsaPssParams * pss)
+{
+  return !pub->pss_only || pub->pss.mdtype == R_MSG_DIGEST_TYPE_NONE ||
+      (pub->pss.mdtype == pss->mdtype && pub->pss.mgf1 == pss->mgf1 &&
+       pub->pss.saltlen <= pss->saltlen);
 }
 
 RCryptoResult
@@ -1397,6 +1420,9 @@ r_rsa_pss_sign_hash_full (const RCryptoKey * key, RPrng * prng,
   if (R_UNLIKELY (hlen == 0 || hashsize != hlen || r_msg_digest_type_size (mgf1) == 0))
     return R_CRYPTO_INVAL;
 
+  if (!r_rsa_key_takes_pss ((const RRsaPubKey *)key, &pss))
+    return R_CRYPTO_WRONG_TYPE;
+
   k = r_rsa_modulus_size ((const RRsaPubKey *)key);
   if (R_UNLIKELY (*sigsize < k))
     return R_CRYPTO_BUFFER_TOO_SMALL;
@@ -1428,6 +1454,8 @@ r_rsa_pss_verify_hash_full (const RCryptoKey * key,
   if (R_UNLIKELY (hlen == 0 || hashsize != hlen || r_msg_digest_type_size (mgf1) == 0))
     return R_CRYPTO_INVAL;
 
+  if (!r_rsa_key_takes_pss ((const RRsaPubKey *)key, &pss))
+    return R_CRYPTO_WRONG_TYPE;
   if (key->backend == NULL)
     return R_CRYPTO_NOT_AVAILABLE;
 
@@ -1439,4 +1467,183 @@ r_rsa_pss_verify_hash_full (const RCryptoKey * key,
   if ((ret = r_rsa_check_representative ((const RRsaPubKey *) key, sig, k)) == R_CRYPTO_OK)
     ret = R_RSA_KEY_OPS (key)->pss_verify (key->state, &pss, hash, hlen, sig, k);
   return r_rsa_verify_result (ret);
+}
+
+void
+r_rsa_key_set_pss (RCryptoKey * key, const RRsaPssParams * pss)
+{
+  RRsaPubKey * pub = (RRsaPubKey *)key;
+
+  pub->padding = R_RSA_PADDING_PKCS1_V21;
+  pub->pss_only = TRUE;
+  pub->pss = *pss;
+}
+
+const RRsaPssParams *
+r_rsa_key_get_pss (const RCryptoKey * key)
+{
+  return key->algo->algo == R_CRYPTO_ALGO_RSA && ((const RRsaPubKey *)key)->pss_only ?
+    &((const RRsaPubKey *)key)->pss : NULL;
+}
+
+#define R_RSA_PSS_DEFAULT_SALT_SIZE   20
+
+/* Does nothing follow in the element that the decoder is in? */
+static rboolean
+r_rsa_pss_is_end (RAsn1DecoderStatus status, const RAsn1BinTLV * tlv)
+{
+  return status == R_ASN1_DECODER_EOC || status == R_ASN1_DECODER_EOS ||
+      (status == R_ASN1_DECODER_OK && R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_EOC));
+}
+
+/* An AlgorithmIdentifier of one of the digests in RFC 4055 section 2.1, whose parameters
+ * are NULL or left out. */
+static rboolean
+r_rsa_pss_read_digest (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, RMsgDigestType * mdtype)
+{
+  static const RMsgDigestType types[] = {
+    R_MSG_DIGEST_TYPE_SHA1, R_MSG_DIGEST_TYPE_SHA224, R_MSG_DIGEST_TYPE_SHA256,
+    R_MSG_DIGEST_TYPE_SHA384, R_MSG_DIGEST_TYPE_SHA512,
+  };
+  RAsn1DecoderStatus status;
+  ruint8 oid[16];
+  rsize i;
+
+  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
+      r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
+      !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+    return FALSE;
+  for (i = 0; i < R_N_ELEMENTS (types); i++) {
+    if (tlv->len == r_rsa_oid_from_msg_digest (types[i], oid) &&
+        r_memcmp (tlv->value, oid, tlv->len) == 0)
+      break;
+  }
+  if (i == R_N_ELEMENTS (types))
+    return FALSE;
+  *mdtype = types[i];
+
+  /* The parameters are NULL or absent. */
+  if ((status = r_asn1_bin_decoder_next (dec, tlv)) == R_ASN1_DECODER_OK &&
+      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_NULL))
+    status = r_asn1_bin_decoder_next (dec, tlv);
+  return r_rsa_pss_is_end (status, tlv) && r_rsa_pss_is_end (r_asn1_bin_decoder_out (dec, tlv), tlv);
+}
+
+/* RSASSA-PSS-params ::= SEQUENCE  {
+ *   hashAlgorithm      [0] HashAlgorithm DEFAULT sha1Identifier,
+ *   maskGenAlgorithm   [1] MaskGenAlgorithm DEFAULT mgf1SHA1Identifier,
+ *   saltLength         [2] INTEGER DEFAULT 20,
+ *   trailerField       [3] INTEGER DEFAULT 1  } */
+rboolean
+r_rsa_pss_params_read (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, RRsaPssParams * pss)
+{
+  RAsn1DecoderStatus status;
+  rint32 v;
+  ruint field;
+
+  pss->mdtype = R_MSG_DIGEST_TYPE_NONE;
+  pss->mgf1 = R_MSG_DIGEST_TYPE_NONE;
+  pss->saltlen = 0;
+
+  status = r_asn1_bin_decoder_next (dec, tlv);
+  if (status == R_ASN1_DECODER_EOC || R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_EOC))
+    return r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK;
+  if (status != R_ASN1_DECODER_OK || !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
+    return FALSE;
+
+  pss->mdtype = R_MSG_DIGEST_TYPE_SHA1;
+  pss->mgf1 = R_MSG_DIGEST_TYPE_SHA1;
+  pss->saltlen = R_RSA_PSS_DEFAULT_SALT_SIZE;
+
+  if ((status = r_asn1_bin_decoder_into (dec, tlv)) == R_ASN1_DECODER_EOC)
+    return r_rsa_pss_is_end (r_asn1_bin_decoder_next (dec, tlv), tlv) &&
+        r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK;
+  for (field = 0; field < 4 && status == R_ASN1_DECODER_OK; field++) {
+    if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | field))
+      continue;
+    if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+      return FALSE;
+    switch (field) {
+      case 0:
+        if (!r_rsa_pss_read_digest (dec, tlv, &pss->mdtype))
+          return FALSE;
+        break;
+      case 1:
+        if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
+            r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
+            !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
+            !r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_MGF1_WITH_RSA) ||
+            r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
+            !r_rsa_pss_read_digest (dec, tlv, &pss->mgf1) ||
+            !r_rsa_pss_is_end (r_asn1_bin_decoder_out (dec, tlv), tlv))
+          return FALSE;
+        break;
+      case 2:
+        if (r_asn1_bin_tlv_parse_integer_i32 (tlv, &v) != R_ASN1_DECODER_OK || v < 0 ||
+            !r_rsa_pss_is_end (r_asn1_bin_decoder_next (dec, tlv), tlv))
+          return FALSE;
+        pss->saltlen = (rsize)v;
+        break;
+      default:
+        if (r_asn1_bin_tlv_parse_integer_i32 (tlv, &v) != R_ASN1_DECODER_OK || v != 1 ||
+            !r_rsa_pss_is_end (r_asn1_bin_decoder_next (dec, tlv), tlv))
+          return FALSE;
+        break;
+    }
+    status = r_asn1_bin_decoder_out (dec, tlv);
+  }
+  /* Something that isn't one of these, or not where it belongs. */
+  return r_rsa_pss_is_end (status, tlv) && r_rsa_pss_is_end (r_asn1_bin_decoder_out (dec, tlv), tlv) &&
+      r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK;
+}
+
+static rboolean
+r_rsa_pss_write_digest (RAsn1BinEncoder * enc, RMsgDigestType mdtype)
+{
+  ruint8 oid[16];
+  rsize oidsize = r_rsa_oid_from_msg_digest (mdtype, oid);
+
+  return r_asn1_bin_encoder_begin_constructed (enc,
+        R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE, 0) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_OBJECT_IDENTIFIER, oid, oidsize) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_null (enc) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK;
+}
+
+/* What has its default value is left out. */
+rboolean
+r_rsa_pss_params_write (RAsn1BinEncoder * enc, const RRsaPssParams * pss)
+{
+  const ruint8 seq = R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE;
+  const ruint8 field = R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED;
+
+  if (r_asn1_bin_encoder_begin_constructed (enc, seq, 0) != R_ASN1_ENCODER_OK ||
+      r_asn1_bin_encoder_add_oid_rawsz (enc, R_RSA_OID_RSASSA_PSS) != R_ASN1_ENCODER_OK)
+    return FALSE;
+  if (pss->mdtype == R_MSG_DIGEST_TYPE_NONE)
+    return r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK;
+
+  if (r_asn1_bin_encoder_begin_constructed (enc, seq, 0) != R_ASN1_ENCODER_OK)
+    return FALSE;
+  if (pss->mdtype != R_MSG_DIGEST_TYPE_SHA1 &&
+      (r_asn1_bin_encoder_begin_constructed (enc, field | 0, 0) != R_ASN1_ENCODER_OK ||
+       !r_rsa_pss_write_digest (enc, pss->mdtype) ||
+       r_asn1_bin_encoder_end_constructed (enc) != R_ASN1_ENCODER_OK))
+    return FALSE;
+  if (pss->mgf1 != R_MSG_DIGEST_TYPE_SHA1 &&
+      (r_asn1_bin_encoder_begin_constructed (enc, field | 1, 0) != R_ASN1_ENCODER_OK ||
+       r_asn1_bin_encoder_begin_constructed (enc, seq, 0) != R_ASN1_ENCODER_OK ||
+       r_asn1_bin_encoder_add_oid_rawsz (enc, R_RSA_OID_MGF1_WITH_RSA) != R_ASN1_ENCODER_OK ||
+       !r_rsa_pss_write_digest (enc, pss->mgf1) ||
+       r_asn1_bin_encoder_end_constructed (enc) != R_ASN1_ENCODER_OK ||
+       r_asn1_bin_encoder_end_constructed (enc) != R_ASN1_ENCODER_OK))
+    return FALSE;
+  if (pss->saltlen != R_RSA_PSS_DEFAULT_SALT_SIZE &&
+      (r_asn1_bin_encoder_begin_constructed (enc, field | 2, 0) != R_ASN1_ENCODER_OK ||
+       r_asn1_bin_encoder_add_integer_u32 (enc, (ruint32)pss->saltlen) != R_ASN1_ENCODER_OK ||
+       r_asn1_bin_encoder_end_constructed (enc) != R_ASN1_ENCODER_OK))
+    return FALSE;
+
+  return r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK;
 }

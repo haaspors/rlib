@@ -2210,6 +2210,61 @@ RTEST_LOOP (rrsa, wycheproof_pss_verify, RTEST_FAST,
 }
 RTEST_END;
 
+/* The keys as SubjectPublicKeyInfo with id-RSASSA-PSS and their parameters. */
+static RCryptoKey *
+r_test_rsa_pss_key_new (const WycheproofRsaPssKey * k)
+{
+  RCryptoKey * ret;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, k->spki, k->spki_len)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  ret = r_crypto_key_from_asn1_public_key (dec, &tlv);
+  r_asn1_bin_decoder_unref (dec);
+  return ret;
+}
+
+RTEST_LOOP (rrsa, wycheproof_pss_key, RTEST_FAST, 0, R_N_ELEMENTS (wp_rsa_pss_keys))
+{
+  const WycheproofRsaPssKey * k = &wp_rsa_pss_keys[__i];
+  static const ruint8 hash[64], sig[256] = { 0x01 };
+  const rsize hlen = r_msg_digest_type_size (k->mdtype);
+  RCryptoKey * key;
+  RAsn1BinEncoder * enc;
+  ruint8 * der;
+  rsize i, size;
+
+  r_assert_cmpptr ((key = r_test_rsa_pss_key_new (k)), !=, NULL);
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_crypto_key_to_asn1 (key, enc), ==, R_CRYPTO_OK);
+  r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  r_assert_cmpmemsize (der, size, ==, k->spki, k->spki_len);
+  r_free (der);
+
+  /* A longer salt is all right, anything else has to be as the key says. */
+  r_assert_cmpint (r_rsa_pss_verify_hash_full (key, k->mdtype, k->mgf1, k->saltlen + 1,
+        hash, hlen, sig, sizeof (sig)), ==, R_CRYPTO_VERIFY_FAILED);
+  if (k->saltlen > 0)
+    r_assert_cmpint (r_rsa_pss_verify_hash_full (key, k->mdtype, k->mgf1, k->saltlen - 1,
+          hash, hlen, sig, sizeof (sig)), ==, R_CRYPTO_WRONG_TYPE);
+  for (i = R_MSG_DIGEST_TYPE_SHA1; i <= R_MSG_DIGEST_TYPE_SHA512; i++) {
+    const RMsgDigestType md = (RMsgDigestType)i;
+
+    if (md != k->mdtype)
+      r_assert_cmpint (r_rsa_pss_verify_hash_full (key, md, k->mgf1, k->saltlen,
+            hash, r_msg_digest_type_size (md), sig, sizeof (sig)), ==, R_CRYPTO_WRONG_TYPE);
+    if (md != k->mgf1)
+      r_assert_cmpint (r_rsa_pss_verify_hash_full (key, k->mdtype, md, k->saltlen,
+            hash, hlen, sig, sizeof (sig)), ==, R_CRYPTO_WRONG_TYPE);
+  }
+
+  r_crypto_key_unref (key);
+}
+RTEST_END;
+
 RTEST (rrsa, pss_chosen_parameters, RTEST_FAST)
 {
   static const struct { RMsgDigestType mdtype, mgf1; rsize saltlen; } cases[] = {

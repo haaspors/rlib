@@ -374,6 +374,30 @@ r_dsa_pub_key_new_from_spki (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   return ret;
 }
 
+/* RSAPublicKey { n, e } from PKCS#1 */
+static RCryptoKey *
+r_rsa_pub_key_new_from_bit_string (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
+{
+  RCryptoKey * ret = NULL;
+  rmpint n, e;
+
+  r_mpint_init (&n);
+  r_mpint_init (&e);
+  if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
+    if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
+      if (r_asn1_bin_tlv_parse_integer_mpint (tlv, &n) == R_ASN1_DECODER_OK &&
+          r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
+          r_asn1_bin_tlv_parse_integer_mpint (tlv, &e) == R_ASN1_DECODER_OK)
+        ret = r_rsa_pub_key_new (&n, &e);
+      r_asn1_bin_decoder_out (dec, tlv);
+    }
+    r_asn1_bin_decoder_out (dec, tlv);
+  }
+  r_mpint_clear (&n);
+  r_mpint_clear (&e);
+  return ret;
+}
+
 RCryptoKey *
 r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 {
@@ -389,23 +413,14 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
 
       if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_RSA_ENCRYPTION)) {
-        rmpint n, e;
-        r_mpint_init (&n);
-        r_mpint_init (&e);
-        r_asn1_bin_decoder_out (dec, tlv);
-        if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-          if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-            if (r_asn1_bin_tlv_parse_integer_mpint (tlv, &n) == R_ASN1_DECODER_OK &&
-                r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
-                r_asn1_bin_tlv_parse_integer_mpint (tlv, &e) == R_ASN1_DECODER_OK) {
-              ret = r_rsa_pub_key_new (&n, &e);
-            }
-            r_asn1_bin_decoder_out (dec, tlv);
-          }
-          r_asn1_bin_decoder_out (dec, tlv);
-        }
-        r_mpint_clear (&e);
-        r_mpint_clear (&n);
+        if (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK)
+          ret = r_rsa_pub_key_new_from_bit_string (dec, tlv);
+      } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_RSASSA_PSS)) {
+        RRsaPssParams pss;
+
+        if (r_rsa_pss_params_read (dec, tlv, &pss) &&
+            (ret = r_rsa_pub_key_new_from_bit_string (dec, tlv)) != NULL)
+          r_rsa_key_set_pss (ret, &pss);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_DH_KEY_AGREEMENT)) {
         ret = r_dh_pub_key_new_from_spki (dec, tlv, FALSE);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_X9_42_OID_DH_PUBLIC_NUMBER)) {
@@ -581,6 +596,15 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
         if (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
             r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
           ret = r_rsa_priv_key_new_from_asn1 (dec, tlv);
+          r_asn1_bin_decoder_out (dec, tlv);
+        }
+      } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_RSASSA_PSS)) {
+        RRsaPssParams pss;
+
+        if (r_rsa_pss_params_read (dec, tlv, &pss) &&
+            r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
+          if ((ret = r_rsa_priv_key_new_from_asn1 (dec, tlv)) != NULL)
+            r_rsa_key_set_pss (ret, &pss);
           r_asn1_bin_decoder_out (dec, tlv);
         }
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_DH_KEY_AGREEMENT)) {

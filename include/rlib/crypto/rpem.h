@@ -229,8 +229,15 @@ R_API rchar * r_pem_write_public_key_dup (const RCryptoKey * key,
 R_API rboolean r_pem_write_public_key (const RCryptoKey * key,
     rpointer data, rsize size, rsize linesize, rsize * out);
 /**
- * @brief Emit @p key as a private-key PEM block (PKCS#8 PrivateKeyInfo)
- * into a freshly allocated string.
+ * @brief Emit @p key as a private-key PEM block into a freshly allocated string.
+ *
+ * | Key                          | Label |
+ * | ---------------------------- | ----- |
+ * | RSA                          | <tt>RSA PRIVATE KEY</tt> |
+ * | RSA for RSASSA-PSS alone, DH | <tt>PRIVATE KEY</tt> (PKCS#8) |
+ * | DSA                          | <tt>DSA PRIVATE KEY</tt> |
+ *
+ * @return @c NULL for any other key.
  */
 R_API rchar * r_pem_write_private_key_dup (const RCryptoKey * key,
     rsize linesize, rsize * out);
