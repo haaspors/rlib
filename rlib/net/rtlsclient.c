@@ -826,6 +826,15 @@ r_tls_client_resend_lost (RTLSClient * client)
   }
 }
 
+/* A session goes on without what is given up on after the handshake, but it can't get new keys.
+ * So send that again when the server is heard from after all, or when it is in the way. */
+static void
+r_tls_client_revive_flight (RTLSClient * client)
+{
+  if (r_dtls_rtx_revive (&client->rtx))
+    r_tls_client_resend_lost (client);
+}
+
 /* Send the flight again and wait twice as long for the answer (RFC 6347 4.2.4.1, RFC 9147
  * 5.8.2). Give up after R_DTLS_RTX_TRIES times. */
 static void
@@ -3821,6 +3830,8 @@ r_tls_client_send_key_update13 (RTLSClient * client, rboolean request_peer_updat
   rsize hdrlen;
   RTLSError ret;
 
+  if (client->ku_pending)
+    r_tls_client_revive_flight (client);
   if (client->ku_pending || client->rk_write.epoch >= R_DTLS13_EPOCH_MAX || client->self_closed)
     return R_TLS_ERROR_NOT_NEEDED;
 
@@ -4265,7 +4276,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
   RTLSParser parser = R_TLS_PARSER_INIT;
   RTLSClientState oldstate;
   RTLSError err;
-  rboolean dtls, held;
+  rboolean dtls, held, heard = FALSE;
 
   /* What comes after a close_notify is ignored (RFC 8446 6.1). */
   if (client->peer_closed)
@@ -4350,6 +4361,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
         if (!r_dtls13_replay_check (rk, parser.seqno))
           continue;
         rk->seq = MAX (rk->seq, parser.seqno + 1);     /* RFC 9147 4.2.2 */
+        heard = TRUE;
       } else if (client->rk_read.cipher != NULL || parser.epoch != 0 ||
           parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC) {
         /* All that follows the ServerHello is protected, so this can come from anyone. */
@@ -4527,8 +4539,11 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
     }
   }
   client->more = client->inbuf != NULL;
-  if (client->tls13 && client->state == R_TLS_CLIENT_APPDATA)
+  if (client->tls13 && client->state == R_TLS_CLIENT_APPDATA) {
+    if (heard)
+      r_tls_client_revive_flight (client);
     r_tls_client_renew_keys13 (client, 1);
+  }
   r_tls_client_send_out (client);
   r_tls_client_replay_deferred (client, oldstate);
 
@@ -4631,17 +4646,18 @@ r_tls_client_send_appdata (RTLSClient * client, RBuffer * buffer)
 rboolean
 r_tls_client_key_update (RTLSClient * client, rboolean request_peer_update)
 {
+  rboolean ret;
+
   if (R_UNLIKELY (client == NULL)) return FALSE;
   /* KeyUpdate is a TLS 1.3 post-handshake message; the record keys must be
    * installed, i.e. the session established. */
   if (R_UNLIKELY (!client->tls13 || client->state != R_TLS_CLIENT_APPDATA))
     return FALSE;
 
-  if (r_tls_client_send_key_update13 (client, request_peer_update) != R_TLS_ERROR_OK)
-    return FALSE;
-
+  ret = r_tls_client_send_key_update13 (client, request_peer_update) == R_TLS_ERROR_OK;
+  /* An earlier one can go out once more instead. */
   r_tls_client_send_out (client);
-  return TRUE;
+  return ret;
 }
 
 rboolean

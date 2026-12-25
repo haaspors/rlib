@@ -3676,6 +3676,7 @@ r_tls_server_parse_finished (RTLSServer * server, const RTLSParser * parser)
 
 static void r_tls_server_send_out (RTLSServer * server);
 static void r_tls_server_resend_lost (RTLSServer * server);
+static void r_tls_server_revive_flight (RTLSServer * server);
 static void r_tls_server_send_ack13 (RTLSServer * server);
 
 /* Build an alert record and queue it for sending; the caller flushes. */
@@ -4324,6 +4325,8 @@ r_tls_server_send_key_update13 (RTLSServer * server, rboolean request_peer_updat
   rsize hdrlen;
   RTLSError ret;
 
+  if (server->ku_pending)
+    r_tls_server_revive_flight (server);
   if (server->ku_pending || server->rk_write.epoch >= R_DTLS13_EPOCH_MAX || server->self_closed)
     return R_TLS_ERROR_NOT_NEEDED;
 
@@ -4795,6 +4798,15 @@ r_tls_server_resend_lost (RTLSServer * server)
   }
 }
 
+/* A session goes on without what is given up on after the handshake, but it can't get new keys.
+ * So send that again when the client is heard from after all, or when it is in the way. */
+static void
+r_tls_server_revive_flight (RTLSServer * server)
+{
+  if (r_dtls_rtx_revive (&server->rtx))
+    r_tls_server_resend_lost (server);
+}
+
 /* Send the flight again and wait twice as long for the answer (RFC 6347 4.2.4.1, RFC 9147
  * 5.8.2). Give up after R_DTLS_RTX_TRIES times. */
 static void
@@ -5074,7 +5086,7 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
   RTLSParser parser = R_TLS_PARSER_INIT;
   RTLSServerState oldstate;
   RTLSError err;
-  rboolean dtls, held;
+  rboolean dtls, held, heard = FALSE;
 
   /* What comes after a close_notify is ignored (RFC 8446 6.1). */
   if (server->peer_closed)
@@ -5174,6 +5186,7 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
         if (rk == &server->rk_read)
           server->early13_skip = FALSE;
         rk->seq = MAX (rk->seq, parser.seqno + 1);     /* RFC 9147 4.2.2 */
+        heard = TRUE;
       } else if (!r_tls_server_takes_plaintext13 (server, &parser) || parser.epoch != 0 ||
           parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC) {
         R_LOG_TRACE ("Unprotected DTLS 1.3 record, type %u (dropped)", (ruint) parser.content);
@@ -5389,8 +5402,11 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
       server->inbuf = NULL;
     }
   }
-  if (server->tls13 && server->state == R_TLS_SERVER_APPDATA)
+  if (server->tls13 && server->state == R_TLS_SERVER_APPDATA) {
+    if (heard)
+      r_tls_server_revive_flight (server);
     r_tls_server_renew_keys13 (server, 1);
+  }
   r_tls_server_send_out (server);
   r_tls_server_replay_deferred (server, oldstate);
 
@@ -5478,17 +5494,18 @@ r_tls_server_send_appdata (RTLSServer * server, RBuffer * buffer)
 rboolean
 r_tls_server_key_update (RTLSServer * server, rboolean request_peer_update)
 {
+  rboolean ret;
+
   if (R_UNLIKELY (server == NULL)) return FALSE;
   /* KeyUpdate is a TLS 1.3 post-handshake message; the record keys must be
    * installed, i.e. the session established. */
   if (R_UNLIKELY (!server->tls13 || server->state != R_TLS_SERVER_APPDATA))
     return FALSE;
 
-  if (r_tls_server_send_key_update13 (server, request_peer_update) != R_TLS_ERROR_OK)
-    return FALSE;
-
+  ret = r_tls_server_send_key_update13 (server, request_peer_update) == R_TLS_ERROR_OK;
+  /* An earlier one can go out once more instead. */
   r_tls_server_send_out (server);
-  return TRUE;
+  return ret;
 }
 
 rboolean

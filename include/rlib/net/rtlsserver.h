@@ -549,9 +549,10 @@ R_API rboolean r_tls_server_send_appdata (RTLSServer * server, RBuffer * buffer)
  * its own @c KeyUpdate, advancing our receiving key too; the reply is processed
  * on the next @ref r_tls_server_incoming_data.
  *
- * Over DTLS the @c KeyUpdate is sent again until the peer has acknowledged it, and
- * only then is the new key used. There can be only one at a time (RFC 9147,
- * section 8).
+ * Over DTLS the @c KeyUpdate is sent again, up to eight times, until the peer has
+ * acknowledged it, and only then is the new key used. There can be only one at a time
+ * (RFC 9147, section 8). One that has been given up on goes out again with the next call,
+ * which returns @c FALSE all the same, or once the peer is heard from.
  *
  * The session also does this on its own before a key has been used too much, see
  * @ref r_tls_server_set_key_limits.

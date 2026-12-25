@@ -112,8 +112,12 @@ R_API_HIDDEN rboolean r_dtls_rtx_has (RDtlsRtx * rtx, RTLSHandshakeType type);
 /* Drop the messages of @type, sent under 1.3 keys, as the peer has answered them. */
 R_API_HIDDEN void r_dtls_rtx_answered (RDtlsRtx * rtx, REvLoop * loop, RTLSHandshakeType type);
 /* The timer fired: double the backoff (capped) for when the flight is out again. FALSE
- * if that has been tried often enough, which leaves the flight to a late ACK. */
+ * if that has been tried often enough, which leaves the flight to a late ACK or
+ * r_dtls_rtx_revive. */
 R_API_HIDDEN rboolean r_dtls_rtx_retry (RDtlsRtx * rtx);
+/* There is reason to try once more. TRUE if the flight had been given up on, and is to be sent
+ * again now. */
+R_API_HIDDEN rboolean r_dtls_rtx_revive (RDtlsRtx * rtx);
 /* The DTLSPlaintext @rec with another sequence number. */
 R_API_HIDDEN RBuffer * r_dtls_record_renumber (RBuffer * rec, ruint64 seq);
 
