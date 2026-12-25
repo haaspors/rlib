@@ -696,8 +696,19 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
       if (!R_EV_IO_IS_CLOSED (dispatch[j].evio))
         r_ev_io_invoke_iocb (dispatch[j].evio, dispatch[j].rev);
     }
-    for (j = 0; j < ndispatch; j++)
-      r_ev_io_unref (dispatch[j].evio);
+    for (j = 0; j < ndispatch; j++) {
+      evio = dispatch[j].evio;
+      /* A hangup with nothing to read or write is reported for good. Leave the
+       * handle out until its watchers change, e.g. as it gets connected. */
+      if (dispatch[j].rev == R_EV_IO_HANGUP && R_EV_IO_IS_ADDED (evio) &&
+          !R_EV_IO_IS_CHANGING (evio) &&
+          r_poll_set_get_user (&loop->pollset, evio->handle) == evio) {
+        r_poll_set_remove (&loop->pollset, evio->handle);
+        evio->flags &= ~R_EV_IO_ADDED;
+        evio->events = 0;
+      }
+      r_ev_io_unref (evio);
+    }
 
     for (j = 0; j < ndead; j++) {
       /* A callback during dispatch may have closed this handle and the OS

@@ -1168,6 +1168,33 @@ RTEST (revtcp, idle_after_blocked_send, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* So it must with a socket that receives before it is connected, which some systems
+ * keep reporting as hung up. */
+RTEST (revtcp, idle_without_connection, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  REvTCP * evtcp;
+  rsize bytes = 0;
+  ruint i;
+  rboolean fired = FALSE;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((evtcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_ev_tcp_set_error_handler (evtcp, error_noop, NULL, NULL);
+  r_assert (r_ev_tcp_recv_start (evtcp, NULL, data_counted, &bytes, NULL));
+  r_assert (r_ev_loop_add_callback_later (loop, NULL, 50 * R_MSECOND, timer_fired, &fired, NULL));
+  for (i = 0; !fired && i < 20; i++)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert (fired);
+  r_assert_cmpuint (bytes, ==, 0);
+
+  r_assert (r_ev_tcp_abort (evtcp, NULL, NULL, NULL));
+  r_ev_tcp_unref (evtcp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 static void
 abort_on_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
