@@ -44,14 +44,14 @@ endif
 # ARCH
 if host_machine.cpu() == 'x86_64' or host_machine.cpu() == 'amd64' or host_machine.cpu() == 'x64'
   rconf.set('R_ARCH_X86_64', 1)
-elif host_machine.cpu() == 'x86'
+elif host_machine.cpu_family() == 'x86'     # the cpu can be i686, among others
   rconf.set('R_ARCH_X86', 1)
 elif host_machine.cpu() == 'ia'
   rconf.set('R_ARCH_IA64', 1)
-elif host_machine.cpu() == 'arm'
-  rconf.set('R_ARCH_ARM', 1)
 elif host_machine.cpu() == 'thumb'
   rconf.set('R_ARCH_THUMB', 1)
+elif host_machine.cpu_family() == 'arm'     # armv7l, among others
+  rconf.set('R_ARCH_ARM', 1)
 elif host_machine.cpu() == 'aarch64'
   rconf.set('R_ARCH_AARCH64', 1)
 elif host_machine.cpu() == 'sparc'
