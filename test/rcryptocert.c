@@ -1592,6 +1592,89 @@ RTEST_LOOP (rcryptocert, x509_unique_ids, RTEST_FAST, 0, R_N_ELEMENTS (r_test_ce
 }
 RTEST_END;
 
+/* What follows the public key, and what a certificate with that is good for if it loads. A CA
+ * comes first in most, for something to be missed when the rest is skipped. */
+static const struct {
+  const rchar * hex;
+  rboolean loads, ca;
+  rint32 pathlen;
+  RX509KeyUsage usage;
+  rsize excluded;                     /* nameConstraints */
+} r_test_cert_extensions[] = {
+  /* CA, keyUsage keyCertSign */
+  { "a3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020204", TRUE, TRUE, -1, R_X509_KEY_USAGE_KEY_CERT_SIGN, 0 },
+  /* basicConstraints {} */
+  { "a30d300b30090603551d1304023000", TRUE, FALSE, -1, R_X509_KEY_USAGE_NONE, 0 },
+  /* cA FALSE, which DER leaves out */
+  { "a310300e300c0603551d1304053003010100", TRUE, FALSE, -1, R_X509_KEY_USAGE_NONE, 0 },
+  /* pathLen 0 */
+  { "a316301430120603551d130101ff040830060101ff020100", TRUE, TRUE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* pathLen -1 */
+  { "a316301430120603551d130101ff040830060101ff0201ff", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* pathLen 2^32 */
+  { "a31a301830160603551d130101ff040c300a0101ff02050100000000", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* cA of no bytes */
+  { "a3123010300e0603551d130101ff040430020100", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* basicConstraints that is a BOOLEAN */
+  { "a311300f300d0603551d130101ff04030101ff", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* nothing in extnValue */
+  { "a31f301d300f0603551d130101ff040530030101ff300a0603551d0f0101ff0400", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* an empty extension in between */
+  { "a3253023300f0603551d130101ff040530030101ff3000300e0603551d0f0101ff040403020204", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* no extnValue */
+  { "a31d301b300f0603551d130101ff040530030101ff30080603551d0f0101ff", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* critical of no bytes */
+  { "a3223020300f0603551d130101ff040530030101ff300d0603551d0f0100040403020204", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* keyUsage that is an INTEGER */
+  { "a3223020300f0603551d130101ff040530030101ff300d0603551d0f0101ff0403020104", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* keyUsage without a bit */
+  { "a3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020700", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* twice */
+  { "a3333031300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020204300e0603551d0f0101ff040403020204", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* one that is unknown, with anything in it */
+  { "a31c301a300806022a03040230ff300e0603551d0f0101ff040403020204", TRUE, FALSE, -1, R_X509_KEY_USAGE_KEY_CERT_SIGN, 0 },
+  /* nameConstraints: excluded */
+  { "a32a3028300f0603551d130101ff040530030101ff30150603551d1e0101ff040b3009a10730058203612e62", TRUE, TRUE, -1, R_X509_KEY_USAGE_NONE, 1 },
+  /* nameConstraints: permitted {}, excluded */
+  { "a32c302a300f0603551d130101ff040530030101ff30170603551d1e0101ff040d300ba000a10730058203612e62", TRUE, TRUE, -1, R_X509_KEY_USAGE_NONE, 1 },
+  /* nameConstraints: {} */
+  { "a321301f300f0603551d130101ff040530030101ff300c0603551d1e0101ff04023000", TRUE, TRUE, -1, R_X509_KEY_USAGE_NONE, 0 },
+  /* nameConstraints: a subtree without a name */
+  { "a32c302a300f0603551d130101ff040530030101ff30170603551d1e0101ff040d300ba109300030058203612e62", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* nameConstraints: a name that is no subtree */
+  { "a3283026300f0603551d130101ff040530030101ff30130603551d1e0101ff04093007a1058203612e62", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* policyConstraints of 5 bytes */
+  { "a3283026300f0603551d130101ff040530030101ff30130603551d240101ff0409300780050000000000", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* Extensions {} */
+  { "a3023000", TRUE, FALSE, -1, R_X509_KEY_USAGE_NONE, 0 },
+  /* no Extensions */
+  { "a300", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* Extensions that are a SET */
+  { "a3133111300f0603551d130101ff040530030101ff", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* a primitive [3] */
+  { "83133011300f0603551d130101ff040530030101ff", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* something in front, and after */
+  { "8400a3133011300f0603551d130101ff040530030101ff", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a3133011300f0603551d130101ff040530030101ff8400", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+};
+
+RTEST_LOOP (rcryptocert, x509_extensions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_extensions))
+{
+  RCryptoCert * cert = r_test_cert_new_with ("", "", r_test_cert_extensions[__i].hex);
+
+  r_assert_cmpint (cert != NULL, ==, r_test_cert_extensions[__i].loads);
+  if (cert != NULL) {
+    r_assert_cmpint (r_crypto_x509_cert_is_ca (cert), ==, r_test_cert_extensions[__i].ca);
+    r_assert_cmpint (r_crypto_x509_cert_path_len (cert), ==, r_test_cert_extensions[__i].pathlen);
+    r_assert_cmphex (r_crypto_x509_cert_key_usage (cert), ==, r_test_cert_extensions[__i].usage);
+    r_assert_cmpuint (r_crypto_x509_cert_name_constraint_permitted_count (cert), ==, 0);
+    r_assert_cmpuint (r_crypto_x509_cert_name_constraint_excluded_count (cert), ==,
+        r_test_cert_extensions[__i].excluded);
+    r_crypto_cert_unref (cert);
+  }
+}
+RTEST_END;
+
 /* RSASSA-PSS needs an RSA key, and the padding set on a key doesn't matter. */
 RTEST (rcryptocert, x509_rsassa_pss_issuer_key, RTEST_FAST)
 {
