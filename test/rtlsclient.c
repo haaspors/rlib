@@ -11551,6 +11551,114 @@ RTEST_LOOP_F (rtlsclient, tls13_early_data_version, RTEST_FAST, 0, R_N_ELEMENTS 
 }
 RTEST_END;
 
+/* A pre_shared_key has to be the last extension of a ClientHello (RFC 8446 4.2.11). */
+RTEST_LOOP_F (rtlsclient, tls13_client_hello_psk_not_last, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions))
+{
+  static const ruint8 more[] = { 0xfa, 0xfa, 0x00, 0x00 };
+  RTLSVersion version = r_test_tls13_versions[__i];
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+  RBuffer * ch;
+
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  session = r_test_tls13_session (fixture, version, keys);
+  r_assert_cmpint (r_tls_client_set_session (fixture->client, session), ==, R_TLS_ERROR_OK);
+  ch = r_test_tls_client_hello (fixture, version);
+  ch = r_test_tls_client_hello_append (ch, version, R_TEST_TLS_EXTENSIONS, more, sizeof (more));
+  r_test_tls_server_refuses (fixture, ch, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER);
+
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
+static const struct {
+  RTLSCipherSuite suite;      /* of the session, while the ServerHello has TLS_AES_128_GCM_SHA256 */
+  rboolean share;
+  ruint8 psk[7];
+  rsize size;
+  RTLSAlertType alert;
+} r_test_tls13_bad_psk_answers[] = {
+  /* There is only one, so no second. */
+  { R_TLS_CS_AES_128_GCM_SHA256, TRUE, { 0x00, 0x29, 0x00, 0x02, 0x00, 0x01 }, 6, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  /* That is for suites with SHA-384. */
+  { R_TLS_CS_AES_256_GCM_SHA384, TRUE, { 0x00, 0x29, 0x00, 0x02, 0x00, 0x00 }, 6, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  /* The client wants (EC)DHE with it. */
+  { R_TLS_CS_AES_128_GCM_SHA256, FALSE, { 0x00, 0x29, 0x00, 0x02, 0x00, 0x00 }, 6, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { R_TLS_CS_AES_128_GCM_SHA256, TRUE, { 0x00, 0x29, 0x00, 0x01, 0x00 }, 5, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { R_TLS_CS_AES_128_GCM_SHA256, TRUE, { 0x00, 0x29, 0x00, 0x03, 0x00, 0x00, 0x00 }, 7, R_TLS_ALERT_TYPE_DECODE_ERROR },
+};
+
+/* The ServerHello has to take the ticket as it was offered (RFC 8446 4.2.11). */
+RTEST_LOOP_F (rtlsclient, tls13_client_bad_psk_answer, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_bad_psk_answers))
+{
+  static const ruint8 random[R_TLS_HELLO_RANDOM_BYTES] = { 0x17 };
+  rsize left = __i, size = 0;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  ruint8 ext[8 + sizeof (r_test_p256_pub) + 7] = { 0x00, 0x33, 0x00, 0x45, 0x00, 0x17, 0x00, 0x41 };
+  RTLSSessionTicketKeys * keys;
+  RTLSClientSession * session;
+  RTestTls13Peer peer;
+  RBuffer * ch;
+
+  fixture->force_suite = r_test_tls13_bad_psk_answers[left].suite;
+  r_assert_cmpptr ((keys = r_tls_session_ticket_keys_new ()), !=, NULL);
+  session = r_test_tls13_session (fixture, version, keys);
+  r_assert_cmpint (r_tls_client_set_session (fixture->client, session), ==, R_TLS_ERROR_OK);
+  ch = r_test_tls13_peer_start (fixture, &peer, version);
+
+  if (r_test_tls13_bad_psk_answers[left].share) {
+    r_memcpy (ext + 8, r_test_p256_pub, sizeof (r_test_p256_pub));
+    size = 8 + sizeof (r_test_p256_pub);
+  }
+  r_memcpy (ext + size, r_test_tls13_bad_psk_answers[left].psk, r_test_tls13_bad_psk_answers[left].size);
+  size += r_test_tls13_bad_psk_answers[left].size;
+  r_test_tls13_peer_send_hello (fixture, &peer, random, ext, size);
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, r_test_tls13_bad_psk_answers[left].alert);
+
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+  r_tls_client_session_unref (session);
+  r_tls_session_ticket_keys_unref (keys);
+}
+RTEST_END;
+
+static const struct {
+  rboolean retry;
+  ruint8 ext[10];
+  rsize size;
+  RTLSAlertType alert;
+} r_test_tls13_bad_shares[] = {
+  { FALSE, { 0x00, 0x33, 0x00, 0x00 }, 4, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { FALSE, { 0x00, 0x33, 0x00, 0x05, 0x00, 0x17, 0x00, 0x02, 0x04 }, 9, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { FALSE, { 0x00, 0x33, 0x00, 0x06, 0x00, 0x17, 0x00, 0x01, 0x04, 0x00 }, 10, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { FALSE, { 0x00, 0x33, 0x00, 0x05, 0x00, 0x18, 0x00, 0x01, 0x04 }, 9, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
+  { TRUE, { 0x00, 0x33, 0x00, 0x01, 0x00 }, 5, R_TLS_ALERT_TYPE_DECODE_ERROR },
+  { TRUE, { 0x00, 0x33, 0x00, 0x03, 0x00, 0x18, 0x00 }, 7, R_TLS_ALERT_TYPE_DECODE_ERROR },
+};
+
+/* A ServerHello has one share, for the group of ours, and a HelloRetryRequest just a group
+ * (RFC 8446 4.2.8). */
+RTEST_LOOP_F (rtlsclient, tls13_client_bad_key_share, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls13_bad_shares))
+{
+  static const ruint8 random[R_TLS_HELLO_RANDOM_BYTES] = { 0x17 };
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  RTestTls13Peer peer;
+  RBuffer * ch = r_test_tls13_peer_start (fixture, &peer, version);
+
+  if (r_test_tls13_bad_shares[left].retry)
+    r_test_tls13_peer_send_hrr (fixture, &peer, ch, r_test_tls13_bad_shares[left].ext, r_test_tls13_bad_shares[left].size);
+  else
+    r_test_tls13_peer_send_hello (fixture, &peer, random, r_test_tls13_bad_shares[left].ext, r_test_tls13_bad_shares[left].size);
+  r_assert (fixture->cli_error);
+  r_assert_cmpint (fixture->cli_alert, ==, r_test_tls13_bad_shares[left].alert);
+  r_buffer_unref (ch);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 /* The length of a connection ID is more than there is. */
 RTEST_LOOP_F (rtlsclient, dtls13_malformed_connection_id, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
 {

@@ -1950,14 +1950,23 @@ r_tls_server_check_hello13 (const RTLSServer * server)
 {
   RTLSHelloExt ext = R_TLS_HELLO_EXT_INIT;
   rboolean groups = r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SUPPORTED_GROUPS, &ext);
-  rboolean complete;
+  rboolean complete, psk = FALSE;
+  RTLSError r;
 
   if (server->hello.complen != 1 || server->hello.compression[0] != R_TLS_COMPRESSION_NULL ||
       server->hello.cookielen > 0)
     return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  /* The binders of pre_shared_key are for all that is ahead of it, so it is the last. */
+  for (r = r_tls_hello_msg_extension_first (&server->hello, &ext); r == R_TLS_ERROR_OK;
+      r = r_tls_hello_msg_extension_next (&server->hello, &ext)) {
+    if (psk)
+      return R_TLS_ERROR_ILLEGAL_PARAMETER;
+    psk = ext.type == R_TLS_EXT_TYPE_PRE_SHARED_KEY;
+  }
+
   if (r_tls_server_find_ext (server, R_TLS_EXT_TYPE_KEY_SHARE, &ext) != groups)
     return R_TLS_ERROR_MISSING_EXTENSION;
-  if (r_tls_server_find_ext (server, R_TLS_EXT_TYPE_PRE_SHARED_KEY, &ext))
+  if (psk)
     complete = r_tls_server_find_ext (server, R_TLS_EXT_TYPE_PSK_KEY_EXCHANGE_MODES, &ext);
   else
     complete = groups && r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS, &ext);

@@ -2091,8 +2091,10 @@ r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hell
   /* The server accepts resumption by echoing pre_shared_key with the identity
    * it selected; it must be one we offered (we offer a single identity, 0). */
   if (have_psk) {
-    if (psk.len != sizeof (ruint16) || r_load_be16 (psk.data) != 0)
-      return R_TLS_ERROR_HANDSHAKE_FAILURE;
+    if (psk.len != sizeof (ruint16))
+      return R_TLS_ERROR_CORRUPT_RECORD;
+    if (r_load_be16 (psk.data) != 0)
+      return R_TLS_ERROR_ILLEGAL_PARAMETER;
     client->resumed13 = TRUE;
   }
 
@@ -2115,14 +2117,18 @@ r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hell
   client->cs13_suite = cs;
   client->cs13_cipher = client->csinfo->cipher;
   client->cs13_hash = client->csinfo->prf;
+  /* The ticket is for suites with its hash, and always with (EC)DHE (RFC 8446 4.2.11). */
+  if (client->resumed13 && (client->cs13_hash != client->resume->hash || !have_ks))
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
 
   /* The server key_share must be on the group we offered. */
   if (!have_ks)
     return R_TLS_ERROR_MISSING_EXTENSION;
-  if (r_tls_hello_ext_key_share_server (&ks, &entry) != R_TLS_ERROR_OK)
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  if (r_tls_hello_ext_key_share_server (&ks, &entry) != R_TLS_ERROR_OK ||
+      entry.len != ks.len - 2 * sizeof (ruint16))
+    return R_TLS_ERROR_CORRUPT_RECORD;
   if (entry.group != client->ks_group)
-    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
   if ((client->ecdhe_server_pub =
           r_tls_ke_pub_read (entry.group, entry.key, entry.len)) == NULL)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
@@ -2231,6 +2237,8 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
    * already sent a share for, otherwise the server should not have retried
    * (RFC 8446 4.2.8). */
   if (have_ks) {
+    if (ks.len != sizeof (ruint16))
+      return R_TLS_ERROR_CORRUPT_RECORD;
     selected = r_tls_hello_ext_key_share_group (&ks);
     if (!r_tls_client_offers_group (client, selected) || selected == client->ks_group)
       return R_TLS_ERROR_ILLEGAL_PARAMETER;
