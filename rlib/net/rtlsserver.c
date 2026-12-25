@@ -91,7 +91,7 @@ struct RTLSServer {
 
   RTLSVersion version;
   RTLSVersion recordver;        /* version of the last record seen, for pre-nego alerts */
-  RTLSVersion min_version;      /* lowest TLS version the server will negotiate */
+  RTLSVersion min_version;      /* lowest version the server will negotiate, that of TLS for DTLS too */
   RTLSVersion max_version;      /* highest; < 1.3 means the server is not 1.3-capable */
   RTLSCompressionMethod comp;
   const RTLSCipherSuiteInfo * csinfo;
@@ -404,12 +404,13 @@ RTLSError
 r_tls_server_set_version_range (RTLSServer * server,
     RTLSVersion min, RTLSVersion max)
 {
+  RTLSError err;
+
   if (R_UNLIKELY (server == NULL)) return R_TLS_ERROR_INVAL;
   /* The range gates version negotiation in the ServerHello; fix it first. */
   if (R_UNLIKELY (server->state > R_TLS_SERVER_HELLO)) return R_TLS_ERROR_WRONG_STATE;
-  if (R_UNLIKELY (min < R_TLS_VERSION_TLS_1_2 || max > R_TLS_VERSION_TLS_1_3 ||
-        min > max))
-    return R_TLS_ERROR_VERSION;
+  if (R_UNLIKELY ((err = r_tls_version_range_check (&min, &max)) != R_TLS_ERROR_OK))
+    return err;
 
   server->min_version = min;
   server->max_version = max;
@@ -3183,8 +3184,7 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
 
   /* Falling through here means <=1.2 was negotiated; reject it if a higher
    * minimum was required. */
-  if (!r_tls_version_is_dtls (server->version) &&
-      server->version < server->min_version)
+  if (r_tls_stream_version (server->version) < server->min_version)
     return R_TLS_ERROR_VERSION;
 
   /* RFC 7507: TLS_FALLBACK_SCSV marks a ClientHello as a deliberate downgrade

@@ -1459,6 +1459,19 @@ r_dtls_reassembler_goto (RDtlsReassembler * r, ruint16 msgseq)
   }
 }
 
+RTLSError
+r_tls_version_range_check (RTLSVersion * min, RTLSVersion * max)
+{
+  RTLSVersion lo = r_tls_stream_version (*min), hi = r_tls_stream_version (*max);
+
+  if (r_tls_version_is_dtls (*min) != r_tls_version_is_dtls (*max) ||
+      lo < R_TLS_VERSION_TLS_1_2 || hi > R_TLS_VERSION_TLS_1_3 || lo > hi)
+    return R_TLS_ERROR_VERSION;
+  *min = lo;
+  *max = hi;
+  return R_TLS_ERROR_OK;
+}
+
 void
 r_dtls13_write_hs_hdr (ruint8 * p, ruint8 type, ruint32 len, ruint16 msgseq,
     ruint32 foff, ruint32 flen)

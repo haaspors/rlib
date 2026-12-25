@@ -209,6 +209,24 @@ r_tls_record_version (RTLSVersion version)
   return version == R_TLS_VERSION_DTLS_1_3 ? R_TLS_VERSION_DTLS_1_2 : version;
 }
 
+/* The TLS version with the number of a DTLS one, as those of DTLS go down. */
+static inline RTLSVersion
+r_tls_stream_version (RTLSVersion version)
+{
+  switch (version) {
+    case R_TLS_VERSION_DTLS_1_2:
+      return R_TLS_VERSION_TLS_1_2;
+    case R_TLS_VERSION_DTLS_1_3:
+      return R_TLS_VERSION_TLS_1_3;
+    default:
+      return version;
+  }
+}
+
+/* Check a range of versions, and turn one for DTLS into that for TLS, which is how they
+ * are kept: a server doesn't know the transport until it has a ClientHello. */
+R_API_HIDDEN RTLSError r_tls_version_range_check (RTLSVersion * min, RTLSVersion * max);
+
 /* The ChangeCipherSpec that is sent for the sake of middleboxes, and has no meaning in 1.3. */
 static inline rboolean
 r_tls13_is_compat_change_cipher (const RTLSParser * parser)

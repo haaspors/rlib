@@ -8738,7 +8738,7 @@ RTEST_END;
 
 /* A server that requires 1.3 rejects a 1.2-only client with a fatal
  * protocol_version alert. */
-RTEST_F (rtlsclient, tls_server_requires_tls13, RTEST_FAST)
+RTEST_LOOP_F (rtlsclient, tls_server_requires_tls13, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions))
 {
   RBuffer * ch, * alert;
   RTLSParser parser = R_TLS_PARSER_INIT;
@@ -8746,12 +8746,12 @@ RTEST_F (rtlsclient, tls_server_requires_tls13, RTEST_FAST)
   RTLSAlertType atype;
 
   r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
-        R_TLS_VERSION_TLS_1_3, R_TLS_VERSION_TLS_1_3), ==, R_TLS_ERROR_OK);
+        r_test_tls13_versions[__i], r_test_tls13_versions[__i]), ==, R_TLS_ERROR_OK);
 
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_OK);
+        r_tls_version_is_dtls (r_test_tls13_versions[__i]) ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_OK);
 
   r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
   r_tls_server_incoming_data (fixture->server, ch);
