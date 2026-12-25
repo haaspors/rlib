@@ -3,7 +3,7 @@
 static void
 dump_section32 (const RMachoSection32 * s)
 {
-  r_print ("\t\tSection:   '%s' (Seg: '%s' - 32bit)\n", s->sectname, s->segname);
+  r_print ("\t\tSection:   '%.16s' (Seg: '%.16s' - 32bit)\n", s->sectname, s->segname);
   r_print ("\t\t\tAddr:     0x%.8x\n", s->addr);
   r_print ("\t\t\tSize:     0x%.8x\n", s->size);
   r_print ("\t\t\tOffs:     0x%.8x\n", s->offset);
@@ -16,7 +16,7 @@ dump_section32 (const RMachoSection32 * s)
 static void
 dump_section64 (const RMachoSection64 * s)
 {
-  r_print ("\t\tSection:   '%s' (Seg: '%s' - 64bit)\n", s->sectname, s->segname);
+  r_print ("\t\tSection:   '%.16s' (Seg: '%.16s' - 64bit)\n", s->sectname, s->segname);
   r_print ("\t\t\tAddr:     0x%.12"RINT64_MODIFIER"x\n", s->addr);
   r_print ("\t\t\tSize:     0x%.12"RINT64_MODIFIER"x\n", s->size);
   r_print ("\t\t\tOffs:     0x%.8x\n", s->offset);
@@ -37,7 +37,7 @@ dump_lc (const RMachoLoadCmd * cmd)
         const RMachoSection32 * sec = (const RMachoSection32 * )(seg + 1);
         ruint32 i;
 
-        r_print ("\t\tName:      %s\n", seg->segname);
+        r_print ("\t\tName:      %.16s\n", seg->segname);
         r_print ("\t\tSections:  %u\n", seg->nsects);
         r_print ("\t\tVM addr:   0x%.8x\n", seg->vmaddr);
         r_print ("\t\tVM size:   0x%.8x\n", seg->vmsize);
@@ -57,7 +57,7 @@ dump_lc (const RMachoLoadCmd * cmd)
         const RMachoSection64 * sec = (const RMachoSection64 * )(seg + 1);
         ruint32 i;
 
-        r_print ("\t\tName:      %s\n", seg->segname);
+        r_print ("\t\tName:      %.16s\n", seg->segname);
         r_print ("\t\tSections:  %u\n", seg->nsects);
         r_print ("\t\tVM addr:   0x%.12"RINT64_MODIFIER"x\n", seg->vmaddr);
         r_print ("\t\tVM size:   0x%.12"RINT64_MODIFIER"x\n", seg->vmsize);
