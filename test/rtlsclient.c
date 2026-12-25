@@ -12439,6 +12439,36 @@ RTEST_LOOP_F (rtlsclient, dtls13_no_ack_after_error, RTEST_FAST, 0, R_N_ELEMENTS
 }
 RTEST_END;
 
+static const ruint64 r_test_dtls13_losses[] = { 0x7fff, 0x8000, 0x8001, 0x10000, 0x18000, 0x50000, 0x7fffff };
+
+/* If more than half of what 16 bits can tell apart are lost in a row, some of those after that
+ * can't be read, but not all of them for good. */
+RTEST_LOOP_F (rtlsclient, dtls13_long_loss, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_dtls13_losses))
+{
+  static const ruint8 data[] = { 'x' };
+  rsize left = __i;
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  ruint64 lost = r_test_dtls13_losses[left], more = (lost + 0x8000) / 0x10000;
+  RQueue * app = server ? &fixture->srv_app : &fixture->cli_app;
+  RTestTls13Peer peer;
+  rsize i, j;
+
+  r_test_tls13_peer_open (fixture, &peer, R_TLS_VERSION_DTLS_1_3, server);
+  r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA, data, sizeof (data));
+  r_test_tls_assert_appdata (app, data, sizeof (data));
+  for (i = 0; i < 3; i++) {
+    peer.wk.seq += lost;
+    for (j = 0; j <= more && r_queue_is_empty (app); j++)
+      r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA, data, sizeof (data));
+    r_test_tls_assert_appdata (app, data, sizeof (data));
+    r_test_tls13_peer_send_content (fixture, &peer, R_TLS_CONTENT_TYPE_APPLICATION_DATA, data, sizeof (data));
+    r_test_tls_assert_appdata (app, data, sizeof (data));
+  }
+  r_assert (!fixture->srv_error && !fixture->cli_error);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
 /* A record that overtakes the KeyUpdate ahead of it waits for that. The header has only the
  * lowest two bits of the epoch, and with the third KeyUpdate they are those of the handshake
  * again, which the server has keys for longer than for others. */

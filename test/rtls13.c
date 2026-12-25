@@ -308,15 +308,22 @@ RTEST (rtls13, dtls13_replay_window, R_TEST_TYPE_FAST)
 }
 RTEST_END;
 
-static const struct { ruint64 expected, seq; } r_test_dtls13_seqs[] = {
-  { 0, 0 }, { 0, 0x7fff }, { 5, 3 }, { 0x7fff, 0 }, { 0xffff, 0x10000 }, { 0x10000, 0xffff },
-  { 0x10000, 0x10000 }, { 0x18000, 0x10001 }, { 0x18000, 0x1ffff }, { 0x2fff0, 0x30010 },
-  { 0x30010, 0x2fff0 }, { RUINT64_CONSTANT (0x100000000), 0xffffffff },
-  { 0xffffffff, RUINT64_CONSTANT (0x100000005) },
+static const struct { ruint64 expected, seq, missed; RTLSError err; } r_test_dtls13_seqs[] = {
+  { 0, 0, 0, R_TLS_ERROR_OK }, { 0, 0x7fff, 0, R_TLS_ERROR_OK }, { 5, 3, 0, R_TLS_ERROR_OK },
+  { 0x7fff, 0, 0, R_TLS_ERROR_OK }, { 0xffff, 0x10000, 0, R_TLS_ERROR_OK }, { 0x10000, 0xffff, 0, R_TLS_ERROR_OK },
+  { 0x10000, 0x10000, 0, R_TLS_ERROR_OK }, { 0x18000, 0x10001, 0, R_TLS_ERROR_OK }, { 0x18000, 0x1ffff, 0, R_TLS_ERROR_OK },
+  { 0x2fff0, 0x30010, 0, R_TLS_ERROR_OK }, { 0x30010, 0x2fff0, 0, R_TLS_ERROR_OK },
+  { RUINT64_CONSTANT (0x100000000), 0xffffffff, 0, R_TLS_ERROR_OK },
+  { 0xffffffff, RUINT64_CONSTANT (0x100000005), 0, R_TLS_ERROR_OK },
+  /* More were lost than that can tell. */
+  { 0, 0x8001, 0, R_TLS_ERROR_OK }, { 0, 0x10000, 0, R_TLS_ERROR_OK }, { 5, 0x17fff, 0, R_TLS_ERROR_OK },
+  { 0, 0x20000, 0, R_TLS_ERROR_INVALID_MAC }, { 0, 0x20000, 1, R_TLS_ERROR_OK }, { 0, 0x20000, 2, R_TLS_ERROR_INVALID_MAC },
+  { 0, 0x10000, 1, R_TLS_ERROR_INVALID_MAC }, { 0, 0x10000, R_TLS13_KEY_RECORDS_MAX / 0x10000 + 1, R_TLS_ERROR_OK },
+  { 0, R_TLS13_KEY_RECORDS_MAX, R_TLS13_KEY_RECORDS_MAX / 0x10000 - 1, R_TLS_ERROR_OK },
 };
 
 /* A record has the low 16 bits of its number, and the rest is that of the closest one to
- * what is expected next (RFC 9147 4.2.2). */
+ * what is expected next (RFC 9147 4.2.2). If it isn't, there are others to try. */
 RTEST_LOOP (rtls13, dtls13_reconstruct_seqno, R_TEST_TYPE_FAST, 0, R_N_ELEMENTS (r_test_dtls13_seqs))
 {
   static const ruint8 secret[32] = { 3 }, content[] = { 'd', 'a', 't', 'a' };
@@ -333,8 +340,10 @@ RTEST_LOOP (rtls13, dtls13_reconstruct_seqno, R_TEST_TYPE_FAST, 0, R_N_ELEMENTS 
         R_TLS_CONTENT_TYPE_APPLICATION_DATA, content, sizeof (content)), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_parser_init (&parser, rec, reclen), ==, R_TLS_ERROR_OK);
   keys.seq = r_test_dtls13_seqs[__i].expected;
-  r_assert_cmpint (r_dtls_parser_unprotect13 (&parser, &keys), ==, R_TLS_ERROR_OK);
-  r_assert_cmphex (parser.seqno, ==, r_test_dtls13_seqs[__i].seq);
+  keys.missed = r_test_dtls13_seqs[__i].missed;
+  r_assert_cmpint (r_dtls_parser_unprotect13 (&parser, &keys), ==, r_test_dtls13_seqs[__i].err);
+  if (r_test_dtls13_seqs[__i].err == R_TLS_ERROR_OK)
+    r_assert_cmphex (parser.seqno, ==, r_test_dtls13_seqs[__i].seq);
   r_tls_parser_clear (&parser);
   r_crypto_cipher_unref (keys.cipher);
 }

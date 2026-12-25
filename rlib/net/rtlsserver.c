@@ -4393,6 +4393,7 @@ r_tls_server_renew_keys13 (RTLSServer * server, rsize n)
 static void
 r_tls_server_count_failure13 (RTLSServer * server, RTLS13RecordKeys * rk)
 {
+  rk->missed++;
   if (++rk->failed <= server->key_failures)
     return;
   if (rk == &server->rk_read) {
@@ -5186,6 +5187,7 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
         if (rk == &server->rk_read)
           server->early13_skip = FALSE;
         rk->seq = MAX (rk->seq, parser.seqno + 1);     /* RFC 9147 4.2.2 */
+        rk->missed = 0;
         heard = TRUE;
       } else if (!r_tls_server_takes_plaintext13 (server, &parser) || parser.epoch != 0 ||
           parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC) {

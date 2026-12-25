@@ -604,6 +604,7 @@ r_dtls13_traffic_keys (RMsgDigestType hash, const ruint8 * secret,
   out->replay_max = 0;
   out->replay_bitmap = 0;
   out->failed = 0;
+  out->missed = 0;
   if (R_UNLIKELY (!r_dtls13_sn_key (hash, secret, info->keybits / 8,
           out->sn_key))) {
     r_crypto_cipher_unref (out->cipher);

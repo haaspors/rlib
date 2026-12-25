@@ -1181,6 +1181,9 @@ r_dtls_write_protected_record13 (rpointer data, rsize size, rsize * out,
   return R_TLS_ERROR_OK;
 }
 
+/* As many as it takes for all the records that a key is good for, if there are 16 bits. */
+#define R_DTLS13_SEQ_ROUNDS     (R_TLS13_KEY_RECORDS_MAX / 0x10000 + 1)
+
 RTLSError
 r_dtls_parser_unprotect13 (RTLSParser * parser, const RTLS13RecordKeys * keys)
 {
@@ -1193,6 +1196,7 @@ r_dtls_parser_unprotect13 (RTLSParser * parser, const RTLS13RecordKeys * keys)
   rsize plainlen = 0, seqoff, i;
   ruint8 seqlen;
   RTLSContentType inner = R_TLS_CONTENT_TYPE_APPLICATION_DATA;
+  rboolean ok;
 
   if (R_UNLIKELY (parser == NULL || keys == NULL || keys->cipher == NULL ||
         keys->sn_keylen == 0))
@@ -1231,9 +1235,18 @@ r_dtls_parser_unprotect13 (RTLSParser * parser, const RTLS13RecordKeys * keys)
     r_buffer_unref (buf);
     return R_TLS_ERROR_OOM;
   }
-  if (!r_dtls13_record_unprotect (keys->cipher, keys->iv, keys->ivlen, seq,
+  ok = r_dtls13_record_unprotect (keys->cipher, keys->iv, keys->ivlen, seq,
+      aad, parser->offset, parser->fragment.data, parser->fragment.size,
+      info.data, info.size, &plainlen, &inner);
+  if (!ok && inner != 0) {
+    /* So many can be lost in a row that the low bits have come round. Each that fails after
+     * another is tried one round further on. */
+    seq += (1 + keys->missed % R_DTLS13_SEQ_ROUNDS) << (8 * seqlen);
+    ok = r_dtls13_record_unprotect (keys->cipher, keys->iv, keys->ivlen, seq,
         aad, parser->offset, parser->fragment.data, parser->fragment.size,
-        info.data, info.size, &plainlen, &inner)) {
+        info.data, info.size, &plainlen, &inner);
+  }
+  if (!ok) {
     r_buffer_unmap (buf, &info);
     r_buffer_unref (buf);
     return inner == 0 ? R_TLS_ERROR_WRONG_TYPE : R_TLS_ERROR_INVALID_MAC;
