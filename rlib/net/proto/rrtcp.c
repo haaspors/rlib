@@ -818,11 +818,10 @@ r_rtcp_packet_xr_block_get_type (const RRTCPXRBlock * block)
   return (RRTCPXRBlockType)((const ruint8 *)block)[0];
 }
 
-ruint16
+ruint
 r_rtcp_packet_xr_block_get_length (const RRTCPXRBlock * block)
 {
-  const ruint8 * b = (const ruint8 *)block;
-  return (ruint16)(RUINT16_FROM_BE (*(const ruint16 *)&b[2]) * sizeof (ruint32));
+  return (ruint)r_load_be16 ((const ruint8 *)block + 2) * sizeof (ruint32);
 }
 
 ruint
