@@ -33,6 +33,9 @@
 #include <rlib/rstr.h>
 
 #define R_TLS_CLIENT_MAX_GROUPS 10
+/* How many answers to a post-handshake CertificateRequest the server can leave
+ * unacknowledged before we take no more of its messages (DTLS 1.3). */
+#define R_TLS_CLIENT_ANSWERS_MAX        4
 
 /* The parts of a ClientHello. ALPN and the ticket, which the server chooses the
  * length of, are not in the first; all of them together fit in one record. */
@@ -173,6 +176,7 @@ struct RTLSClient {
   RTLS13RecordKeys rk_write_prev;       /* previous write epoch, to send a flight again */
   rboolean ku_pending;                  /* DTLS, our KeyUpdate isn't acknowledged yet */
   rboolean ku_due;                      /* the peer has asked for one in the meantime */
+  ruint answers;                        /* to CertificateRequests, since the flight had none */
   const RCryptoCipherInfo * cs13_cipher;/* AEAD for the 1.3 suite */
   RTLSCipherSuite cs13_suite;           /* 0x1301 / 0x1302 */
   RMsgDigestType cs13_hash;             /* SHA-256 / SHA-384 */
@@ -3820,6 +3824,10 @@ r_tls_client_recv_ack13 (RTLSClient * client, const RTLSParser * parser)
   if (r_dtls_rtx_ack (&client->rtx, client->loop, r_dtls13_record_epoch (&client->rk_read, &client->rk_read_prev, parser),
         parser->fragment.data, parser->fragment.size))
     r_tls_client_resend_lost (client);
+  if (!r_dtls_rtx_has (&client->rtx, R_TLS_HANDSHAKE_TYPE_CERTIFICATE) &&
+      !r_dtls_rtx_has (&client->rtx, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_VERIFY) &&
+      !r_dtls_rtx_has (&client->rtx, R_TLS_HANDSHAKE_TYPE_FINISHED))
+    client->answers = 0;
   r_tls_client_finish_key_update13 (client);
 }
 
@@ -3916,6 +3924,7 @@ r_tls_client_recv_certificate_request13 (RTLSClient * client, const RTLSParser *
       err = r_tls_client_send_hs13 (client, R_TLS_HANDSHAKE_TYPE_FINISHED, finbody, finlen);
   }
   client->rx_acks.count = 0;    /* this acknowledges the request (RFC 9147 7.1) */
+  client->answers++;
 
 beach:
   r_msg_digest_free (client->hshash);
@@ -4071,6 +4080,11 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
     r_tls_client_resend_lost (client);
     return R_TLS_ERROR_OK;
   }
+
+  /* Every answer stays in the flight until it is acknowledged, so a server that only goes
+   * on asking would make it grow. Without an ACK for this, it comes again. */
+  if (client->answers >= R_TLS_CLIENT_ANSWERS_MAX)
+    return R_TLS_ERROR_OK;
 
   prefix = r_dtls_reassembler_prefix (client->reasm);
   if ((err = r_dtls_reassembler_add (client->reasm, parser)) != R_TLS_ERROR_OK)
