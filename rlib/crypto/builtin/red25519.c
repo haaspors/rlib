@@ -263,6 +263,8 @@ r_ed25519_builtin_verify (rconstpointer state, const ruint8 * msg, rsize msgsize
   r_mpint_init_binary (&L, ed25519_L_be, sizeof (ed25519_L_be));
   r_ed25519_le_to_mpint (&S_mp, sb + 32, 32);
   r_mpint_init (&k_mp);
+  if (r_mpint_isoom (&S_mp) || r_mpint_isoom (&L))
+    goto cleanup;
   if (r_mpint_ucmp (&S_mp, &L) >= 0) {
     ret = R_CRYPTO_INVAL;
     goto cleanup;
