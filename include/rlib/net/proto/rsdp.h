@@ -302,11 +302,11 @@ typedef struct {
 /** @brief Duplicate the session id as a string. */
 #define r_sdp_originator_buf_session_id(orig)       r_str_chunk_dup (&(orig)->sess_id)
 /** @brief Parse the session id as a @c ruint64. */
-#define r_sdp_originator_buf_session_id_u64(orig)   r_str_to_uint64 ((orig)->sess_id.str, NULL, 10, NULL)
+#define r_sdp_originator_buf_session_id_u64(orig)   r_str_to_uint64_size ((orig)->sess_id.str, (rssize) (orig)->sess_id.size, NULL, 10, NULL)
 /** @brief Duplicate the session version as a string. */
 #define r_sdp_originator_buf_session_version(orig)  r_str_chunk_dup (&(orig)->sess_version)
 /** @brief Parse the session version as a @c ruint64. */
-#define r_sdp_originator_buf_session_version_u64(orig) r_str_to_uint64 ((orig)->sess_version.str, NULL, 10, NULL)
+#define r_sdp_originator_buf_session_version_u64(orig) r_str_to_uint64_size ((orig)->sess_version.str, (rssize) (orig)->sess_version.size, NULL, 10, NULL)
 /** @brief Duplicate the network type as a string. */
 #define r_sdp_originator_buf_nettype(orig)          r_str_chunk_dup (&(orig)->nettype)
 /** @brief Duplicate the address type as a string. */
@@ -428,7 +428,7 @@ typedef struct {
 /** @brief Duplicate media format @p idx as a string. */
 #define r_sdp_media_buf_fmt(media, idx)             r_str_chunk_dup (&(media)->fmt[idx])
 /** @brief Parse media format @p idx as an unsigned integer. */
-#define r_sdp_media_buf_fmt_uint(media, idx)        r_str_to_uint ((media)->fmt[idx].str, NULL, 0, NULL)
+#define r_sdp_media_buf_fmt_uint(media, idx)        r_str_to_uint_size ((media)->fmt[idx].str, (rssize) (media)->fmt[idx].size, NULL, 0, NULL)
 /** @brief Index of media format @p fmt, or a negative value if absent. */
 R_API rssize r_sdp_media_buf_find_fmt (const RSdpMediaBuf * media, const rchar * fmt, rssize size);
 /** @brief Duplicate the media information as a string. */
@@ -455,7 +455,7 @@ R_API rssize r_sdp_media_buf_find_fmt (const RSdpMediaBuf * media, const rchar *
 #define r_sdp_media_buf_bandwidth_modifier(media, idx) \
   r_sdp_bandwidth_modifier_from_str ((media)->bw[idx].key.str, (rssize) (media)->bw[idx].key.size)
 /** @brief Raw integer value of bandwidth line @p idx. */
-#define r_sdp_media_buf_bandwidth_raw(media, idx)  r_str_to_uint ((media)->bw[idx].val.str, NULL, 10, NULL)
+#define r_sdp_media_buf_bandwidth_raw(media, idx)  r_str_to_uint_size ((media)->bw[idx].val.str, (rssize) (media)->bw[idx].val.size, NULL, 10, NULL)
 /** @brief Bandwidth of line @p idx in bits per second. */
 #define r_sdp_media_buf_bandwidth_bps(media, idx) \
   r_sdp_bandwidth_to_bps (r_sdp_media_buf_bandwidth_modifier (media, idx), \
@@ -653,7 +653,7 @@ R_API RSdpResult r_sdp_buffer_unmap (RSdpBuf * sdp, RBuffer * buf);
 #define r_sdp_buf_bandwidth_modifier(buf, idx) \
   r_sdp_bandwidth_modifier_from_str ((buf)->bw[idx].key.str, (rssize) (buf)->bw[idx].key.size)
 /** @brief Raw integer value of session bandwidth line @p idx. */
-#define r_sdp_buf_bandwidth_raw(buf, idx)           r_str_to_uint ((buf)->bw[idx].val.str, NULL, 10, NULL)
+#define r_sdp_buf_bandwidth_raw(buf, idx)           r_str_to_uint_size ((buf)->bw[idx].val.str, (rssize) (buf)->bw[idx].val.size, NULL, 10, NULL)
 /** @brief Session bandwidth of line @p idx in bits per second. */
 #define r_sdp_buf_bandwidth_bps(buf, idx) \
   r_sdp_bandwidth_to_bps (r_sdp_buf_bandwidth_modifier (buf, idx), \
@@ -671,11 +671,11 @@ R_API RSdpResult r_sdp_buffer_unmap (RSdpBuf * sdp, RBuffer * buf);
 /** @brief Duplicate the adjustment time of time-zone entry @p idx as a string. */
 #define r_sdp_buf_zone_time_str(buf, idx)           r_str_kv_dup_key (&(buf)->zone[idx])
 /** @brief Parse the adjustment time of time-zone entry @p idx as an unsigned integer. */
-#define r_sdp_buf_zone_time_uint(buf, idx)          r_str_to_uint ((buf)->zone[idx].key.str, NULL, 10, NULL)
+#define r_sdp_buf_zone_time_uint(buf, idx)          r_str_to_uint_size ((buf)->zone[idx].key.str, (rssize) (buf)->zone[idx].key.size, NULL, 10, NULL)
 /** @brief Duplicate the offset of time-zone entry @p idx as a string. */
 #define r_sdp_buf_zone_offset_str(buf, idx)         r_str_kv_dup_value (&(buf)->zone[idx])
 /** @brief Parse the offset of time-zone entry @p idx as an unsigned integer. */
-#define r_sdp_buf_zone_offset_uint(buf, idx)        r_str_to_uint ((buf)->zone[idx].val.str, NULL, 10, NULL)
+#define r_sdp_buf_zone_offset_uint(buf, idx)        r_str_to_uint_size ((buf)->zone[idx].val.str, (rssize) (buf)->zone[idx].val.size, NULL, 10, NULL)
 
 /** @brief Duplicate the session key method. */
 #define r_sdp_buf_key_method(buf)                   r_str_kv_dup_key (&(buf)->key)

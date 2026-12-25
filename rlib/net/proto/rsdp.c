@@ -295,8 +295,8 @@ r_sdp_msg_new_from_sdp_buffer (const RSdpBuf * buf)
   }
   for (i = 0; i < buf->tcount; i++) {
     oom |= r_sdp_msg_add_time (ret,
-        r_str_to_uint (buf->time[i].start.str, NULL, 10, NULL),
-        r_str_to_uint (buf->time[i].stop.str, NULL, 10, NULL)) == R_SDP_OOM;
+        r_str_to_uint_size (buf->time[i].start.str, (rssize) buf->time[i].start.size, NULL, 10, NULL),
+        r_str_to_uint_size (buf->time[i].stop.str, (rssize) buf->time[i].stop.size, NULL, 10, NULL)) == R_SDP_OOM;
     for (j = 0; j < buf->time[i].rcount; j++) {
       oom |= r_sdp_msg_add_time_repeat (ret, i, buf->time[i].repeat[j].str,
           (rssize) buf->time[i].repeat[j].size) == R_SDP_OOM;
@@ -304,7 +304,7 @@ r_sdp_msg_new_from_sdp_buffer (const RSdpBuf * buf)
   }
   for (i = 0; i < buf->zcount; i++) {
     oom |= r_sdp_msg_add_time_zone (ret, r_sdp_buf_zone_time_uint (buf, i),
-        (rint64) r_str_to_int64 (buf->zone[i].val.str, NULL, 10, NULL)) == R_SDP_OOM;
+        r_str_to_int64_size (buf->zone[i].val.str, (rssize) buf->zone[i].val.size, NULL, 10, NULL)) == R_SDP_OOM;
   }
   oom |= r_sdp_msg_set_key (ret, buf->key.key.str, buf->key.key.size,
       buf->key.val.str, buf->key.val.size) == R_SDP_OOM;
@@ -1515,6 +1515,8 @@ r_sdp_parse_next_valid_line (const RStrChunk * chunk, RStrChunk * line)
       return R_SDP_OK;
   }
 
+  /* Past the end of the text, or the last line skipped. */
+  r_memclear (line, sizeof (RStrChunk));
   return res == R_STR_PARSE_RANGE ? R_SDP_EOB : R_SDP_BAD_DATA;
 }
 
@@ -2214,7 +2216,7 @@ r_sdp_media_buf_source_specific_sources (const RSdpMediaBuf * media, rsize * siz
 
   while ((res = r_sdp_attrib_find (media->attrib, media->acount,
           R_STR_WITH_SIZE_ARGS ("ssrc"), &next)) != NULL) {
-    if ((ssrc = r_str_to_uint32 (res->str, &end, 10, NULL)) > 0 &&
+    if ((ssrc = r_str_to_uint32_size (res->str, (rssize) res->size, &end, 10, NULL)) > 0 &&
         RPOINTER_TO_SIZE (end - res->str) <= res->size) {
       for (i = 0; i < count; i++) {
         if (ssrc == ret[i]) goto next;
@@ -2254,9 +2256,9 @@ r_sdp_media_buf_source_specific_all_media_attribs (const RSdpMediaBuf * media,
 
   while ((res = r_sdp_attrib_find (media->attrib, media->acount,
           R_STR_WITH_SIZE_ARGS ("ssrc"), &next)) != NULL) {
-    if (r_str_to_uint32 (res->str, &end, 10, NULL) == ssrc &&
+    if (r_str_to_uint32_size (res->str, (rssize) res->size, &end, 10, NULL) == ssrc &&
         RPOINTER_TO_SIZE (end - res->str) < res->size && *end == ' ') {
-      RStrChunk mattrib = { (rchar *)end + 1, res->size - RPOINTER_TO_SIZE (end - res->str) };
+      RStrChunk mattrib = { (rchar *)end + 1, res->size - RPOINTER_TO_SIZE (end - res->str) - 1 };
       r_str_chunk_wstrip (&mattrib);
 
       if (mattrib.size > 0) {
@@ -2302,9 +2304,9 @@ r_sdp_media_buf_source_specific_media_attrib (const RSdpMediaBuf * media,
 
   while ((res = r_sdp_attrib_find (media->attrib, media->acount,
           R_STR_WITH_SIZE_ARGS ("ssrc"), &next)) != NULL) {
-    if (r_str_to_uint32 (res->str, &end, 10, NULL) == ssrc &&
+    if (r_str_to_uint32_size (res->str, (rssize) res->size, &end, 10, NULL) == ssrc &&
         RPOINTER_TO_SIZE (end - res->str) < res->size && *end == ' ') {
-      RStrChunk mattrib = { (rchar *)end + 1, res->size - RPOINTER_TO_SIZE (end - res->str) };
+      RStrChunk mattrib = { (rchar *)end + 1, res->size - RPOINTER_TO_SIZE (end - res->str) - 1 };
       RStrKV kv = R_STR_KV_INIT;
 
       r_str_chunk_wstrip (&mattrib);
