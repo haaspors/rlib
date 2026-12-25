@@ -204,6 +204,7 @@ struct RTLSClient {
   ruint64 hello_seqno;                  /* first record of the ClientHello with that cookie */
   ruint64 hello_request;                /* record number of the HelloVerifyRequest */
   ruint hello_requests;                 /* how many of those we answered */
+  rboolean served;                      /* the server has more than ACKs for us, so it has our Finished (DTLS 1.3) */
   RTLSClientSession * resume;           /* session to offer for resumption, or NULL */
   rboolean psk13_offered;               /* the last ClientHello had a pre_shared_key for it */
   RTLSClientSession * new_session;      /* session from a received NewSessionTicket */
@@ -846,9 +847,8 @@ static void
 r_tls_client_retransmit (RTLSClient * client)
 {
   if (!r_dtls_rtx_retry (&client->rtx)) {
-    /* The server does talk to us, so the session works for all that we know. */
     if (client->state == R_TLS_CLIENT_APPDATA &&
-        (client->rk_read.seq > 0 || client->rk_read.epoch > R_DTLS13_EPOCH_APPLICATION))
+        (client->served || !r_dtls_rtx_has_before (&client->rtx, R_DTLS13_EPOCH_APPLICATION)))
       return;
     client->timed_out = TRUE;
     r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
@@ -4380,6 +4380,9 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
           continue;
         rk->seq = MAX (rk->seq, parser.seqno + 1);     /* RFC 9147 4.2.2 */
         heard = TRUE;
+        if (rk->epoch >= R_DTLS13_EPOCH_APPLICATION &&
+            (parser.content == R_TLS_CONTENT_TYPE_APPLICATION_DATA || parser.content == R_TLS_CONTENT_TYPE_HANDSHAKE))
+          client->served = TRUE;
       } else if (client->rk_read.cipher != NULL || parser.epoch != 0 ||
           parser.content == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC) {
         /* All that follows the ServerHello is protected, so this can come from anyone. */

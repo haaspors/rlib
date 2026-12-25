@@ -1759,6 +1759,18 @@ r_dtls_rtx_has (RDtlsRtx * rtx, RTLSHandshakeType type)
   return FALSE;
 }
 
+rboolean
+r_dtls_rtx_has_before (RDtlsRtx * rtx, ruint64 epoch)
+{
+  rsize i;
+
+  for (i = 0; i < r_ptr_array_size (&rtx->flight); i++) {
+    if (((RDtlsFlightRec *) r_ptr_array_get (&rtx->flight, i))->epoch < epoch)
+      return TRUE;
+  }
+  return FALSE;
+}
+
 void
 r_dtls_rtx_answered (RDtlsRtx * rtx, REvLoop * loop, RTLSHandshakeType type)
 {
