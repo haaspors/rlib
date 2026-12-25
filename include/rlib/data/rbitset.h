@@ -151,7 +151,7 @@ R_API ruint64 r_bitset_get_u64_at (const RBitset * bitset, rsize bit);
  */
 R_API rchar * r_bitset_to_human_readable (const RBitset * bitset);
 
-/** @brief @c TRUE iff @p bit is set. */
+/** @brief @c TRUE iff @p bit is set, @c FALSE for one past the end. */
 R_API rboolean r_bitset_is_bit_set (const RBitset * bitset, rsize bit);
 /** @brief Number of set bits. */
 R_API rsize r_bitset_popcount (const RBitset * bitset);
