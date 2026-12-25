@@ -65,6 +65,14 @@ r_dsa_key_costs_too_much (const RDsaPubKey * pub)
     r_mpint_bits_used (&pub->q) > R_DSA_MAX_Q_BITS;
 }
 
+/* FALSE if there wasn't memory for them all */
+static rboolean
+r_dsa_pub_key_has_values (const RDsaPubKey * pub)
+{
+  return !r_mpint_isoom (&pub->p) && !r_mpint_isoom (&pub->q) &&
+    !r_mpint_isoom (&pub->g) && !r_mpint_isoom (&pub->y);
+}
+
 /* Attach the backend once the key's fields are final; priv is NULL for a
  * public key. Returns FALSE for a key rlib itself rejects; a public key
  * without domain parameters is kept, without a backend. */
@@ -76,7 +84,7 @@ r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
     priv != NULL ? &priv->x : NULL };
 
   if (r_mpint_iszero (&pub->p) || r_mpint_iszero (&pub->q) ||
-      r_mpint_iszero (&pub->g))
+      r_mpint_iszero (&pub->g) || !r_dsa_pub_key_has_values (pub))
     return FALSE;
   if (priv != NULL && (!r_mpint_isodd (&pub->q) ||
         r_mpint_cmp_i32 (&priv->x, 1) < 0 || r_mpint_cmp (&priv->x, &pub->q) >= 0))
@@ -320,6 +328,10 @@ r_dsa_pub_key_new_full (const rmpint * p, const rmpint * q,
       else            r_mpint_init (&ret->g);
       r_mpint_init_copy (&ret->y, y);
       r_dsa_pub_key_init (&ret->key, r_mpint_bits_used (&ret->y));
+      if (!r_dsa_pub_key_has_values (ret)) {
+        r_crypto_key_unref ((RCryptoKey *)ret);
+        return NULL;
+      }
       r_dsa_key_setup (ret, NULL);
     }
   } else {
@@ -344,6 +356,10 @@ r_dsa_pub_key_new_binary (rconstpointer p, rsize psize,
       r_mpint_init_binary (&ret->g, g, gsize);
       r_mpint_init_binary (&ret->y, y, ysize);
       r_dsa_pub_key_init (&ret->key, r_mpint_bits_used (&ret->y));
+      if (!r_dsa_pub_key_has_values (ret)) {
+        r_crypto_key_unref ((RCryptoKey *)ret);
+        return NULL;
+      }
       r_dsa_key_setup (ret, NULL);
     }
   } else {
@@ -530,7 +546,7 @@ r_dsa_pub_key_get_p (const RCryptoKey * key, rmpint * p)
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_DSA)) return FALSE;
 
   r_mpint_set (p, &((RDsaPubKey*)key)->p);
-  return TRUE;
+  return !r_mpint_isoom (p);
 }
 
 rboolean
@@ -540,7 +556,7 @@ r_dsa_pub_key_get_q (const RCryptoKey * key, rmpint * q)
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_DSA)) return FALSE;
 
   r_mpint_set (q, &((RDsaPubKey*)key)->q);
-  return TRUE;
+  return !r_mpint_isoom (q);
 }
 
 rboolean
@@ -550,7 +566,7 @@ r_dsa_pub_key_get_g (const RCryptoKey * key, rmpint * g)
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_DSA)) return FALSE;
 
   r_mpint_set (g, &((RDsaPubKey*)key)->g);
-  return TRUE;
+  return !r_mpint_isoom (g);
 }
 
 rboolean
@@ -560,7 +576,7 @@ r_dsa_pub_key_get_y (const RCryptoKey * key, rmpint * y)
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_DSA)) return FALSE;
 
   r_mpint_set (y, &((RDsaPubKey*)key)->y);
-  return TRUE;
+  return !r_mpint_isoom (y);
 }
 
 rboolean
@@ -571,7 +587,7 @@ r_dsa_priv_key_get_x (const RCryptoKey * key, rmpint * x)
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return FALSE;
 
   r_mpint_set (x, &((RDsaPrivKey*)key)->x);
-  return TRUE;
+  return !r_mpint_isoom (x);
 }
 
 /* Drive RMsgDigest from mdtype over (msg, msgsize), writing the digest

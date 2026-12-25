@@ -1,5 +1,6 @@
 #include "config.h"
 #include <rlib/rcrypto.h>
+#include "oomhook.h"
 
 #include "wycheproof_dsa.h"
 
@@ -1191,3 +1192,180 @@ RTEST (rdsa, gen_rejects_unsupported_sizes, RTEST_FAST)
   r_assert_cmpptr (r_dsa_priv_key_new_gen (4096, 256, NULL), ==, NULL);
 }
 RTEST_END;
+
+/* A key has all of its values or there is no key. */
+RTEST_LOOP (rdsa, key_new_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  rmpint p, q, g, y, x, got;
+  RCryptoKey * priv, * pub, * noparams;
+  ruint n = 0, failed;
+  rboolean ret;
+
+  init_dsa_mpints (&p, &q, &g, &y, &x);
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  do {
+    r_test_oom_arm (n);
+    priv = r_dsa_priv_key_new (&p, &q, &g, &y, &x);
+    pub = r_dsa_pub_key_new_full (&p, &q, &g, &y);
+    noparams = r_dsa_pub_key_new_full (NULL, NULL, NULL, &y);
+    failed = r_test_oom_disarm ();
+
+    if (failed == 0) {
+      r_assert_cmpptr (priv, !=, NULL);
+      r_assert_cmpptr (pub, !=, NULL);
+      r_assert_cmpptr (noparams, !=, NULL);
+    }
+    if (priv != NULL) {
+      r_mpint_init (&got);
+      r_assert (r_dsa_priv_key_get_x (priv, &got));
+      r_assert_cmpint (r_mpint_cmp (&got, &x), ==, 0);
+      r_mpint_clear (&got);
+
+      r_test_oom_arm (0);
+      r_mpint_init (&got);
+      ret = r_dsa_priv_key_get_x (priv, &got);
+      r_test_oom_disarm ();
+      r_assert (!ret || r_mpint_cmp (&got, &x) == 0);
+      r_mpint_clear (&got);
+      r_crypto_key_unref (priv);
+    }
+    if (pub != NULL) {
+      r_mpint_init (&got);
+      r_assert (r_dsa_pub_key_get_p (pub, &got));
+      r_assert_cmpint (r_mpint_cmp (&got, &p), ==, 0);
+      r_assert (r_dsa_pub_key_get_q (pub, &got));
+      r_assert_cmpint (r_mpint_cmp (&got, &q), ==, 0);
+      r_assert (r_dsa_pub_key_get_g (pub, &got));
+      r_assert_cmpint (r_mpint_cmp (&got, &g), ==, 0);
+      r_assert (r_dsa_pub_key_get_y (pub, &got));
+      r_assert_cmpint (r_mpint_cmp (&got, &y), ==, 0);
+      r_mpint_clear (&got);
+      r_crypto_key_unref (pub);
+    }
+    if (noparams != NULL)
+      r_crypto_key_unref (noparams);
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  clear_dsa_mpints (&p, &q, &g, &y, &x);
+}
+RTEST_END;
+
+/* A value that isn't whole isn't given out. */
+RTEST_LOOP (rdsa, getters_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  static rboolean (* const getters[]) (const RCryptoKey *, rmpint *) = {
+    r_dsa_pub_key_get_p, r_dsa_pub_key_get_q, r_dsa_pub_key_get_g, r_dsa_pub_key_get_y,
+    r_dsa_priv_key_get_x,
+  };
+  rmpint p, q, g, y, x, got;
+  const rmpint * expected[] = { &p, &q, &g, &y, &x };
+  RCryptoKey * key;
+  rboolean ret;
+  ruint n;
+  rsize i;
+
+  init_dsa_mpints (&p, &q, &g, &y, &x);
+  r_assert_cmpptr ((key = r_dsa_priv_key_new (&p, &q, &g, &y, &x)), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  for (i = 0; i < R_N_ELEMENTS (getters); i++) {
+    n = 0;
+    do {
+      r_test_oom_arm (n++);
+      r_mpint_init (&got);
+      ret = getters[i] (key, &got);
+      r_test_oom_disarm ();
+      r_assert (!ret || r_mpint_cmp (&got, expected[i]) == 0);
+      r_mpint_clear (&got);
+    } while (r_test_oom_failed > 0);
+    r_assert (ret);
+  }
+  r_test_oom_uninstall ();
+
+  r_crypto_key_unref (key);
+  clear_dsa_mpints (&p, &q, &g, &y, &x);
+}
+RTEST_END;
+
+RTEST_LOOP (rdsa, sign_verify_out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  rmpint p, q, g, y, x;
+  RCryptoKey * key;
+  RPrng * prng;
+  RCryptoResult ret;
+  ruint8 sig[64];
+  rsize size;
+  ruint n, failed;
+
+  init_dsa_mpints (&p, &q, &g, &y, &x);
+  r_assert_cmpptr ((key = r_dsa_priv_key_new (&p, &q, &g, &y, &x)), !=, NULL);
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  n = 0;
+  do {
+    size = sizeof (sig);
+    r_test_oom_arm (n);
+    ret = r_crypto_key_sign (key, prng, R_MSG_DIGEST_TYPE_SHA1,
+        dsa_hash_a, sizeof (dsa_hash_a), sig, &size);
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    if (ret == R_CRYPTO_OK)
+      r_assert_cmpint (r_crypto_key_verify (key, R_MSG_DIGEST_TYPE_SHA1,
+            dsa_hash_a, sizeof (dsa_hash_a), sig, size), ==, R_CRYPTO_OK);
+    n += 1 + n / 16;
+  } while (failed > 0);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n);
+    ret = r_crypto_key_verify (key, R_MSG_DIGEST_TYPE_SHA1,
+        dsa_hash_b, sizeof (dsa_hash_b), sig, size);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ret, !=, R_CRYPTO_OK);
+
+    r_test_oom_arm (n);
+    ret = r_crypto_key_verify (key, R_MSG_DIGEST_TYPE_SHA1,
+        dsa_hash_a, sizeof (dsa_hash_a), sig, size);
+    failed += r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_prng_unref (prng);
+  r_crypto_key_unref (key);
+  clear_dsa_mpints (&p, &q, &g, &y, &x);
+}
+RTEST_END;
+
+#ifndef R_CRYPTO_BACKEND_OPENSSL
+static const ruint r_test_dsa_gen_allocs[] = { 0, 1, 2, 5, 10, 20, 50, 100 };
+
+/* Doesn't look for primes for ever. */
+RTEST_LOOP (rdsa, gen_out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_dsa_gen_allocs))
+{
+  RCryptoKey * key;
+  RPrng * prng;
+  ruint failed;
+
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_test_oom_install ();
+  r_test_oom_arm (r_test_dsa_gen_allocs[__i]);
+  key = r_dsa_priv_key_new_gen (1024, 160, prng);
+  failed = r_test_oom_disarm ();
+  if (failed == 0)
+    r_assert_cmpptr (key, !=, NULL);
+  if (key != NULL)
+    r_crypto_key_unref (key);
+  r_test_oom_uninstall ();
+  r_prng_unref (prng);
+}
+RTEST_END;
+#endif
