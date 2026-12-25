@@ -465,7 +465,7 @@ r_macho_parser_next_loadcmd (const RMachoParser * parser, const RMachoLoadCmd * 
 }
 
 RMachoLoadCmd *
-r_macho_parser_get_loadcmd (RMachoParser * parser, ruint16 idx)
+r_macho_parser_get_loadcmd (RMachoParser * parser, ruint32 idx)
 {
   RMachoLoadCmd * lc;
 
@@ -539,23 +539,23 @@ r_macho_parser_find_segment64 (RMachoParser * parser, const rchar * name, rssize
 }
 
 RMachoSection32 *
-r_macho_parser_get_section32 (RMachoParser * parser, RMachoSegment32Cmd * cmd, ruint16 idx)
+r_macho_parser_get_section32 (RMachoParser * parser, RMachoSegment32Cmd * cmd, ruint32 idx)
 {
   if (R_UNLIKELY (parser == NULL || cmd == NULL))
     return NULL;
-  if (R_UNLIKELY (cmd->lc.cmdsize < sizeof (*cmd) + ((rsize)idx + 1) * sizeof (RMachoSection32) ||
-        idx >= cmd->nsects))
+  if (R_UNLIKELY (cmd->lc.cmdsize < sizeof (*cmd) || idx >= cmd->nsects ||
+        idx >= (cmd->lc.cmdsize - sizeof (*cmd)) / sizeof (RMachoSection32)))
     return NULL;
   return ((RMachoSection32 * )(cmd + 1)) + idx;
 }
 
 RMachoSection64 *
-r_macho_parser_get_section64 (RMachoParser * parser, RMachoSegment64Cmd * cmd, ruint16 idx)
+r_macho_parser_get_section64 (RMachoParser * parser, RMachoSegment64Cmd * cmd, ruint32 idx)
 {
   if (R_UNLIKELY (parser == NULL || cmd == NULL))
     return NULL;
-  if (R_UNLIKELY (cmd->lc.cmdsize < sizeof (*cmd) + ((rsize)idx + 1) * sizeof (RMachoSection64) ||
-        idx >= cmd->nsects))
+  if (R_UNLIKELY (cmd->lc.cmdsize < sizeof (*cmd) || idx >= cmd->nsects ||
+        idx >= (cmd->lc.cmdsize - sizeof (*cmd)) / sizeof (RMachoSection64)))
     return NULL;
   return ((RMachoSection64 * )(cmd + 1)) + idx;
 }
@@ -574,8 +574,7 @@ r_macho_parser_find_section32 (RMachoParser * parser, const rchar * name, rssize
     RMachoSection32 * sec;
     ruint32 i;
 
-    for (i = 0; i <= RUINT16_MAX &&
-        (sec = r_macho_parser_get_section32 (parser, (RMachoSegment32Cmd *)lc, (ruint16)i)) != NULL; i++) {
+    for (i = 0; (sec = r_macho_parser_get_section32 (parser, (RMachoSegment32Cmd *)lc, i)) != NULL; i++) {
       if (r_macho_name_equals (sec->sectname, name, size))
         return sec;
     }
@@ -598,8 +597,7 @@ r_macho_parser_find_section64 (RMachoParser * parser, const rchar * name, rssize
     RMachoSection64 * sec;
     ruint32 i;
 
-    for (i = 0; i <= RUINT16_MAX &&
-        (sec = r_macho_parser_get_section64 (parser, (RMachoSegment64Cmd *)lc, (ruint16)i)) != NULL; i++) {
+    for (i = 0; (sec = r_macho_parser_get_section64 (parser, (RMachoSegment64Cmd *)lc, i)) != NULL; i++) {
       if (r_macho_name_equals (sec->sectname, name, size))
         return sec;
     }

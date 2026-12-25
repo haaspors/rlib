@@ -459,6 +459,44 @@ RTEST_LOOP (rmacho, calc_size_symbols, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho
 }
 RTEST_END;
 
+/* More load commands than 16 bits can count, of which the last one is another. */
+RTEST_LOOP (rmacho, many_loadcmds, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kinds))
+{
+  static const ruint32 count = RUINT16_MAX + 2;
+  const rsize hdrsize = r_test_macho_kinds[__i].is64 ? sizeof (RMacho64Hdr) : sizeof (RMacho32Hdr);
+  const rsize size = hdrsize + count * sizeof (RMachoLoadCmd);
+  RTestMacho macho;
+  RMachoParser * parser;
+  RMachoLoadCmd * lc;
+  ruint8 * mem;
+  ruint32 i;
+
+  r_test_macho_init_object (&macho, r_test_macho_kinds[__i].is64, r_test_macho_kinds[__i].be);
+  macho.size = offsetof (RMacho32Hdr, ncmds);
+  r_test_macho_put32 (&macho, count);
+  r_test_macho_put32 (&macho, count * sizeof (RMachoLoadCmd));
+  r_assert_cmpptr ((mem = r_malloc (size)), !=, NULL);
+  r_memcpy (mem, macho.mem, hdrsize);
+
+  macho.size = 0;
+  r_test_macho_put32 (&macho, R_MACHO_LC_PREPAGE);
+  r_test_macho_put32 (&macho, sizeof (RMachoLoadCmd));
+  r_test_macho_put32 (&macho, R_MACHO_LC_IDENT);
+  for (i = 0; i < count; i++)
+    r_memcpy (&mem[hdrsize + i * sizeof (RMachoLoadCmd)], macho.mem, sizeof (RMachoLoadCmd));
+  r_memcpy (&mem[size - sizeof (RMachoLoadCmd)], &macho.mem[sizeof (RMachoLoadCmd)], sizeof (ruint32));
+
+  r_assert_cmpptr ((parser = r_macho_parser_new_from_mem (mem, size)), !=, NULL);
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 0)), !=, NULL);
+  r_assert_cmphex (lc->cmd, ==, R_MACHO_LC_PREPAGE);
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, count - 1)), !=, NULL);
+  r_assert_cmphex (lc->cmd, ==, R_MACHO_LC_IDENT);
+  r_assert_cmpptr (r_macho_parser_get_loadcmd (parser, count), ==, NULL);
+  r_macho_parser_unref (parser);
+  r_free (mem);
+}
+RTEST_END;
+
 /* The header says how many load commands there are, whatever comes after them. */
 RTEST_LOOP (rmacho, no_loadcmds, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kinds))
 {
