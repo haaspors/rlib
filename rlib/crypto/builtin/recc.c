@@ -130,6 +130,8 @@ r_ecc_builtin_sign (rconstpointer state, RPrng * prng,
   r_mpint_init (&s);
   r_dsa_hash_to_mpint (&e, &pk->curve->n, hash, hashsize);
   r_ecurve_point_init (&kG);
+  if (r_mpint_isoom (&e))
+    goto cleanup;
 
   /* e is loop-invariant (no dependency on k) so the FE / Mont lift is
    * a once-off above the retry. */
@@ -324,6 +326,8 @@ r_ecc_builtin_generate (REcurveID id, const REcurve * curve, RPrng * prng,
 
   while ((ok = r_prng_fill (prng, dbuf, dbytes))) {
     r_mpint_set_binary (d, dbuf, dbytes);
+    if (!(ok = !r_mpint_isoom (d)))
+      break;
     if (r_mpint_cmp_i32 (d, 1) >= 0 && r_mpint_cmp (d, &curve->n) < 0)
       break;
   }

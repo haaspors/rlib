@@ -159,7 +159,8 @@ R_API RCryptoKey * r_ecdh_priv_key_new_gen (REcurveID curve,
  * @brief Retrieve the affine public point @c Q for an ECDSA or ECDH key.
  *
  * @return @c FALSE if @p key doesn't carry a parsed point (e.g. an
- * ECDSA key built from an encoding the math layer can't yet decode).
+ * ECDSA key built from an encoding the math layer can't yet decode), or if
+ * there is no memory for the copy.
  */
 R_API rboolean r_ecc_key_get_q (const RCryptoKey * key, REcurveAffinePoint * q);
 

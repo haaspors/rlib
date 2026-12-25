@@ -1,4 +1,5 @@
 #include <rlib/rcrypto.h>
+#include "oomhook.h"
 
 #include <rlib/crypto/recc.h>
 #include <rlib/crypto/recurve.h>
@@ -411,6 +412,100 @@ RTEST (recdsa, sign_rejects_pub_key, RTEST_FAST)
 
   r_crypto_key_unref (priv);
   r_crypto_key_unref (pub);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+RTEST_LOOP (recdsa, sign_verify_out_of_memory, RTEST_SLOW, 0,
+    R_N_ELEMENTS (test_curves) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  const REcdsaTestCurve * tc = &test_curves[idx];
+  RCryptoKey * priv, * pub;
+  RPrng * prng;
+  RCryptoResult ret;
+  ruint8 sig[256];
+  rsize size;
+  ruint n, failed;
+
+  r_assert (make_ecdsa_keypair_from_d_hex (tc->curve, tc->d_hex, &priv, &pub));
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
+  n = 0;
+  do {
+    size = sizeof (sig);
+    r_test_oom_arm (n);
+    ret = r_crypto_key_sign (priv, prng, R_MSG_DIGEST_TYPE_SHA256,
+        hash_a, sizeof (hash_a), sig, &size);
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    if (ret == R_CRYPTO_OK)
+      r_assert_cmpint (r_crypto_key_verify (pub, R_MSG_DIGEST_TYPE_SHA256,
+            hash_a, sizeof (hash_a), sig, size), ==, R_CRYPTO_OK);
+    n += 1 + n / 8;
+  } while (failed > 0);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n);
+    ret = r_crypto_key_verify (pub, R_MSG_DIGEST_TYPE_SHA256,
+        hash_b, sizeof (hash_b), sig, size);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ret, !=, R_CRYPTO_OK);
+
+    r_test_oom_arm (n);
+    ret = r_crypto_key_verify (pub, R_MSG_DIGEST_TYPE_SHA256,
+        hash_a, sizeof (hash_a), sig, size);
+    failed += r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    n += 1 + n / 8;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_crypto_key_unref (priv);
+  r_crypto_key_unref (pub);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+/* No memory for the scalar is no key, on a curve without math as well. */
+RTEST (recdsa, priv_key_new_out_of_memory, RTEST_SLOW)
+{
+  static const ruint8 scalar[32] = { 0x12, 0x34, 0x56 };
+  RCryptoKey * key;
+  RPrng * prng;
+  RCryptoResult ret;
+  ruint8 sig[256];
+  rsize size;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_test_oom_install ();
+  do {
+    r_test_oom_arm (n);
+    key = r_ecdsa_priv_key_new (R_ECURVE_ID_SECP256R1, NULL, 0, scalar, sizeof (scalar));
+    failed = r_test_oom_disarm ();
+
+    if (failed == 0)
+      r_assert_cmpptr (key, !=, NULL);
+    if (key != NULL) {
+      size = sizeof (sig);
+      ret = r_crypto_key_sign (key, prng, R_MSG_DIGEST_TYPE_SHA256,
+          hash_a, sizeof (hash_a), sig, &size);
+      if (failed == 0)
+        r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+      if (ret == R_CRYPTO_OK)
+        r_assert_cmpint (r_crypto_key_verify (key, R_MSG_DIGEST_TYPE_SHA256,
+              hash_a, sizeof (hash_a), sig, size), ==, R_CRYPTO_OK);
+      r_crypto_key_unref (key);
+    }
+    n += 1 + n / 8;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
   r_prng_unref (prng);
 }
 RTEST_END;
