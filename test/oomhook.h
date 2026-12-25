@@ -7,7 +7,7 @@
 #include <rlib/rlib.h>
 
 static RMemVTable r_test_oom_mem;
-static raptr r_test_oom_thread;     /* the only one to use the counts */
+static RTss r_test_oom_armed = R_TSS_INIT (NULL);   /* by the only thread to use the counts */
 static ruint r_test_oom_left;
 static ruint r_test_oom_failed;
 static ruint r_test_oom_max;        /* that fail, before there is memory again */
@@ -15,7 +15,7 @@ static ruint r_test_oom_max;        /* that fail, before there is memory again *
 static rboolean
 r_test_oom_fails (void)
 {
-  if (r_atomic_ptr_load (&r_test_oom_thread) != r_thread_current ())
+  if (r_tss_get (&r_test_oom_armed) == NULL)
     return FALSE;
   if (r_test_oom_left > 0) {
     r_test_oom_left--;
@@ -51,7 +51,7 @@ r_test_oom_install (void)
 {
   RMemVTable hook;
 
-  r_atomic_ptr_store (&r_test_oom_thread, NULL);
+  r_tss_set (&r_test_oom_armed, NULL);
   r_test_oom_max = RUINT_MAX;
   r_mem_get_vtable (&hook);
   /* It is still there if the test before this one failed in a single process. */
@@ -76,14 +76,14 @@ r_test_oom_arm (ruint left)
 {
   r_test_oom_left = left;
   r_test_oom_failed = 0;
-  r_atomic_ptr_store (&r_test_oom_thread, r_thread_current ());
+  r_tss_set (&r_test_oom_armed, RUINT_TO_POINTER (1));
 }
 
 /* Returns how many allocations have failed. */
 static ruint
 r_test_oom_disarm (void)
 {
-  r_atomic_ptr_store (&r_test_oom_thread, NULL);
+  r_tss_set (&r_test_oom_armed, NULL);
   return r_test_oom_failed;
 }
 
