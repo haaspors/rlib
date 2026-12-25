@@ -224,7 +224,7 @@ r_rtc_session_lookup_rtp_transceiver (RRtcSession * s,
 
   for (i = 0, c = r_ptr_array_size (s->transceivers); i < c; i++) {
     RRtcRtpTransceiver * t = r_ptr_array_get (s->transceivers, i);
-    if (r_strncasecmp (r_rtc_rtp_transceiver_get_mid (t), mid, size) == 0)
+    if (r_strcasecmp_size (r_rtc_rtp_transceiver_get_mid (t), -1, mid, size) == 0)
       return r_rtc_rtp_transceiver_ref (t);
   }
 

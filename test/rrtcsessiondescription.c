@@ -1301,6 +1301,9 @@ RTEST (rrtcsessiondescription, sdp_parse_without_mid, RTEST_FAST)
       r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line_by_idx (sd, j)), !=, NULL);
       r_assert_cmpuint (r_strlen (mline->mid), >, 0);
       r_assert_cmpptr (r_rtc_session_description_get_media_line (sd, mline->mid, -1), ==, mline);
+      /* The start of one isn't the name. */
+      r_assert_cmpptr (r_rtc_session_description_get_media_line (sd, mline->mid,
+              (rssize) r_strlen (mline->mid) - 1), ==, NULL);
       r_assert_cmpstr (mline->trans, ==, mline->mid);
     }
 
