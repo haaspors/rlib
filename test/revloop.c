@@ -895,27 +895,30 @@ THREADS_RTEST (revloop, task_done_out_of_memory, RTEST_FAST)
 }
 RTEST_END;
 
-/* The clock stays with the caller. */
+/* A loop has all it needs, or there is none. The clock and the queue stay with the caller. */
 THREADS_RTEST (revloop, new_out_of_memory, RTEST_FAST)
 {
   REvLoop * loop;
   RTaskQueue * tq;
   RClock * clock;
-  ruint n;
+  ruint n = 0, failed;
 
   r_test_oom_install ();
+  r_test_oom_max = 1;
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
 
-  /* The loop, and its mutex. */
-  for (n = 0; n < 2; n++) {
-    r_test_oom_arm (n);
+  do {
+    r_test_oom_arm (n++);
     loop = r_ev_loop_new_full (clock, tq);
-    r_test_oom_disarm ();
-    r_assert_cmpptr (loop, ==, NULL);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (loop != NULL, ==, failed == 0);
+    if (loop != NULL)
+      r_ev_loop_unref (loop);
     r_assert_cmpuint (r_ref_refcount (clock), ==, 1);
     r_assert_cmpuint (r_ref_refcount (tq), ==, 1);
-  }
+  } while (failed > 0);
+  r_assert_cmpuint (n, >, 2);
 
   r_task_queue_unref (tq);
   r_clock_unref (clock);

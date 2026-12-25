@@ -170,10 +170,13 @@ r_ev_loop_free (REvLoop * loop)
   r_free (loop);
 }
 
-/* Takes the reference to @clock. */
-static void
+/* Takes the reference to @clock. FALSE if the loop couldn't be woken up or wait for I/O, but
+ * it can be freed. */
+static rboolean
 r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
 {
+  rboolean ret = TRUE;
+
   loop->iterations = loop->idle_count = 0;
   loop->stop_request = FALSE;
   r_cbqueue_init (&loop->dcbs);
@@ -198,6 +201,7 @@ r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
   if (R_UNLIKELY (r_ev_io_start (&loop->evio_wakeup.evio, R_EV_IO_READABLE,
         r_ev_loop_wakeup_cb, loop, NULL) == NULL)) {
     R_LOG_ERROR ("Failed to add wakeup for loop %p", loop);
+    ret = FALSE;
   }
 #endif
 
@@ -209,9 +213,15 @@ r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
       R_LOG_ERROR ("Failed to initialize EVFILT_USER for loop %p", loop);
       abort ();
     }
+  } else {
+    R_LOG_ERROR ("Failed to create kqueue for loop %p", loop);
+    ret = FALSE;
   }
 #elif defined (USE_EPOLL)
- loop->handle = epoll_create1 (0);
+  if (R_UNLIKELY ((loop->handle = epoll_create1 (0)) == R_IO_HANDLE_INVALID)) {
+    R_LOG_ERROR ("Failed to create epoll for loop %p", loop);
+    ret = FALSE;
+  }
 #elif defined (USE_IOCP)
   loop->iocp_inflight = 0;
   loop->iocp_done = loop->iocp_done_last = NULL;
@@ -221,12 +231,13 @@ r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
     R_LOG_ERROR ("Failed to create IOCP port for loop %p (%lu)",
         loop, (unsigned long) GetLastError ());
     loop->handle = R_IO_HANDLE_INVALID;
+    ret = FALSE;
   }
-#elif defined (USE_RPOLL)
-  loop->handle = R_IO_HANDLE_INVALID;
 #else
   loop->handle = R_IO_HANDLE_INVALID;
 #endif
+
+  return ret;
 }
 
 REvLoop *
@@ -253,7 +264,10 @@ r_ev_loop_new_private (RClock * clock, RTaskQueue * tq)
 #endif
 
   r_ref_init (loop, r_ev_loop_free);
-  r_ev_loop_setup (loop, clock, tq);
+  if (R_UNLIKELY (!r_ev_loop_setup (loop, clock, tq))) {
+    r_ev_loop_unref (loop);
+    return NULL;
+  }
   return loop;
 }
 
