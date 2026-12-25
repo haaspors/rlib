@@ -370,3 +370,71 @@ RTEST (rtaskqueue, add_out_of_memory, RTEST_FAST)
   r_test_oom_uninstall ();
 }
 RTEST_END;
+
+static void
+r_test_tq_wait_for (rauint * v)
+{
+  while (r_atomic_uint_load (v) == 0)
+    r_thread_yield ();
+}
+
+static void
+r_test_tq_wait_task (rpointer data, RTaskQueue * tq, RTask * task)
+{
+  (void) tq;
+  (void) task;
+  r_test_tq_wait_for (data);
+}
+
+static const rboolean r_test_tq_dep_cancelled[] = { FALSE, TRUE };
+
+/* A group gets to know when what it waits for in another one has finished. */
+RTEST_LOOP (rtaskqueue, dep_in_other_group, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tq_dep_cancelled))
+{
+  RTaskQueue * tq;
+  RTask * first, * dep, * task;
+  rauint go, counter;
+
+  r_atomic_uint_store (&go, 0);
+  r_atomic_uint_store (&counter, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (2, 1)), !=, NULL);
+  r_assert_cmpptr ((first = r_task_queue_add_full (tq, 0, r_test_tq_wait_task, (rpointer) &go, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((dep = r_task_queue_add_full (tq, 0, simple_adder, (rpointer)&counter, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_add_full (tq, 1, simple_adder, (rpointer)&counter, NULL, dep, NULL)), !=, NULL);
+  r_thread_usleep (10 * 1000);
+  r_assert_cmpuint (r_atomic_uint_load (&counter), ==, 0);
+
+  if (r_test_tq_dep_cancelled[__i])
+    r_assert (r_task_cancel (dep, FALSE));
+  else
+    r_atomic_uint_store (&go, 1);
+  r_assert (r_task_wait (task));
+  r_assert_cmpuint (r_atomic_uint_load (&counter), ==, r_test_tq_dep_cancelled[__i] ? 1 : 2);
+  r_atomic_uint_store (&go, 1);
+
+  r_task_unref (task);
+  r_task_unref (dep);
+  r_task_unref (first);
+  r_task_queue_unref (tq);
+}
+RTEST_END;
+
+/* Nobody would tell the queue that a task in another one has finished. */
+RTEST (rtaskqueue, dep_in_other_queue, RTEST_FAST)
+{
+  RTaskQueue * tq, * other;
+  RTask * dep;
+  rauint counter;
+
+  r_atomic_uint_store (&counter, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_assert_cmpptr ((other = r_task_queue_new (1, 1)), !=, NULL);
+  r_assert_cmpptr ((dep = r_task_queue_add (other, simple_adder, (rpointer)&counter, NULL)), !=, NULL);
+  r_assert_cmpptr (r_task_queue_add_full (tq, 0, simple_adder, (rpointer)&counter, NULL, dep, NULL), ==, NULL);
+  r_assert (r_task_wait (dep));
+
+  r_task_unref (dep);
+  r_task_queue_unref (other);
+  r_task_queue_unref (tq);
+}
+RTEST_END;

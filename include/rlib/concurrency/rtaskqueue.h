@@ -87,8 +87,8 @@ typedef void (*RTaskFunc) (rpointer data, RTaskQueue * queue, RTask * task);
  * dependency has finished (cancelled deps also satisfy the wait).
  *
  * @return @c TRUE if all deps were attached, @c FALSE if one of them
- *         hasn't been dispatched yet or there is no memory. Those before
- *         it stay attached.
+ *         hasn't been dispatched yet or belongs to another queue, or if
+ *         there is no memory. Those before it stay attached.
  */
 R_API rboolean r_task_add_dep (RTask * task, RTask * dep, ...) R_ATTR_NULL_TERMINATED;
 /** @brief @c va_list variant of @ref r_task_add_dep. */

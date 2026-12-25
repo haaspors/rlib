@@ -54,6 +54,7 @@ struct RTask {
   RDestroyNotify datanotify;
 
   RSList * dep;
+  rboolean awaited;     /* others depend on it; see wait_mutex */
 };
 
 typedef struct {
@@ -87,6 +88,19 @@ r_task_queue_init (void)
 
 static rpointer r_task_queue_loop (rpointer data, rpointer spec);
 
+/* Any group may have a task at its head that depends on one that has finished. */
+static void
+r_task_queue_wake_groups (RTaskQueue * queue)
+{
+  ruint i;
+
+  for (i = 0; i < queue->ctxcount; i++) {
+    r_mutex_lock (&queue->ctx[i].mutex);
+    r_cond_broadcast (&queue->ctx[i].cond);
+    r_mutex_unlock (&queue->ctx[i].mutex);
+  }
+}
+
 rboolean
 r_task_add_dep (RTask * task, RTask * dep, ...)
 {
@@ -106,12 +120,17 @@ r_task_add_dep_v (RTask * task, RTask * dep, va_list args)
   for (; dep != NULL; dep = va_arg (args, RTask *)) {
     RSList * link;
 
+    if (R_UNLIKELY (dep->queue != task->queue))
+      return FALSE;
     if (R_UNLIKELY (r_atomic_uint_load (&dep->state) < R_TASK_QUEUED))
       return FALSE;
     if (R_UNLIKELY ((link = r_slist_alloc_copy (dep)) == NULL))
       return FALSE;
     r_task_ref (dep);
     task->dep = r_slist_prepend_link (task->dep, link);
+    r_mutex_lock (&dep->queue->wait_mutex);
+    dep->awaited = TRUE;
+    r_mutex_unlock (&dep->queue->wait_mutex);
   }
 
   return TRUE;
@@ -121,7 +140,7 @@ rboolean
 r_task_cancel (RTask * task, rboolean wait_if_running)
 {
   RTQCtx * ctx;
-  rboolean ret;
+  rboolean ret, awaited = FALSE;
 
   if (R_UNLIKELY (task == NULL || task->queue == NULL)) return FALSE;
 
@@ -138,11 +157,14 @@ r_task_cancel (RTask * task, rboolean wait_if_running)
     if (r_atomic_uint_load (&task->state) < R_TASK_DONE) {
       r_mutex_lock (&task->queue->wait_mutex);
       r_atomic_uint_store (&task->state, R_TASK_CANCELED);
+      awaited = task->awaited;
       r_cond_broadcast (&task->queue->wait_cond);
       r_mutex_unlock (&task->queue->wait_mutex);
     }
   }
   r_mutex_unlock (&(ctx)->mutex);
+  if (awaited)
+    r_task_queue_wake_groups (task->queue);
 
   return ret;
 }
@@ -528,6 +550,8 @@ r_task_queue_loop (rpointer common, rpointer spec)
   while (ctx->running) {
     if (R_LIKELY ((task = r_task_queue_ctx_pop_locked (ctx)) != NULL)) {
       RSList * dep = task->dep;
+      rboolean awaited = FALSE;
+
       task->dep = NULL;
       if (r_atomic_uint_load (&task->state) == R_TASK_QUEUED) {
         r_atomic_uint_store (&task->state, R_TASK_RUNNING);
@@ -540,6 +564,7 @@ r_task_queue_loop (rpointer common, rpointer spec)
         r_mutex_lock (&(ctx)->mutex);
         r_mutex_lock (&queue->wait_mutex);
         r_atomic_uint_store (&task->state, R_TASK_DONE);
+        awaited = task->awaited;
         r_cond_broadcast (&queue->wait_cond);
         r_mutex_unlock (&queue->wait_mutex);
       } else {
@@ -554,6 +579,11 @@ r_task_queue_loop (rpointer common, rpointer spec)
         }
       }
       r_task_unref (task);
+      if (awaited) {
+        r_mutex_unlock (&(ctx)->mutex);
+        r_task_queue_wake_groups (queue);
+        r_mutex_lock (&(ctx)->mutex);
+      }
     } else {
       R_LOG_TRACE ("TQ: %p [%p] - wait", queue, ctx);
       r_cond_wait (&(ctx)->cond, &(ctx)->mutex);
