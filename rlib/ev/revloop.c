@@ -224,7 +224,6 @@ r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
   }
 #elif defined (USE_RPOLL)
   loop->handle = R_IO_HANDLE_INVALID;
-  r_poll_set_init (&loop->pollset, 0);
 #else
   loop->handle = R_IO_HANDLE_INVALID;
 #endif
@@ -244,6 +243,14 @@ r_ev_loop_new_private (RClock * clock, RTaskQueue * tq)
     r_clock_unref (clock);
     return NULL;
   }
+#ifdef USE_RPOLL
+  if (R_UNLIKELY (!r_poll_set_init (&loop->pollset, 0))) {
+    r_mutex_clear (&loop->done_mutex);
+    r_free (loop);
+    r_clock_unref (clock);
+    return NULL;
+  }
+#endif
 
   r_ref_init (loop, r_ev_loop_free);
   r_ev_loop_setup (loop, clock, tq);
@@ -605,12 +612,15 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
 {
   REvIO * evio;
   RClockTime timeout;
+  rboolean retry = FALSE;
+  rsize changes;
   int ret;
   ruint i;
 
-  while ((evio = r_queue_peek (&loop->chg)) != NULL) {
+  for (changes = r_queue_size (&loop->chg); changes > 0; changes--) {
     REvIOEvents pending;
 
+    evio = r_queue_peek (&loop->chg);
     r_ev_io_change_done (evio);
     if (R_UNLIKELY (evio->handle == R_IO_HANDLE_INVALID))
       continue;
@@ -648,6 +658,9 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
         } else {
           R_LOG_ERROR ("Couldn't add %"R_IO_HANDLE_FMT" evio "R_EV_IO_FORMAT" to pollset",
               evio->handle, R_EV_IO_ARGS (evio));
+          evio->events = 0;
+          r_ev_io_change (evio);
+          retry = TRUE;
         }
       } else if (!r_poll_set_modify (&loop->pollset, evio->handle, events)) {
         R_LOG_ERROR ("Couldn't update events on evio "R_EV_IO_FORMAT,
@@ -674,6 +687,9 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
     timeout = deadline - loop->ts;
   else
     timeout = R_CLOCK_TIME_INFINITE;
+  /* Nobody would wake the loop up once there is memory to poll it. */
+  if (R_UNLIKELY (retry) && timeout > 10 * R_MSECOND)
+    timeout = 10 * R_MSECOND;
 
   ret = r_poll (loop->pollset.handles, loop->pollset.count, timeout);
   if (ret >= 0) {

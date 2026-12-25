@@ -850,6 +850,57 @@ RTEST (revudp, send_blocked_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
   r_test_oom_uninstall ();
 }
 RTEST_END;
+
+/* A loop that has no memory to poll a socket tries again until it has. */
+RTEST (revudp, poll_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  REvUDP * evudp[32];
+  REvUDPTestRecvCtx ctx;
+  RSocketAddress * addr;
+  RSocket * sendsock;
+  rsize sent, i;
+
+  r_memclear (&ctx, sizeof (REvUDPTestRecvCtx));
+  r_assert_cmpptr ((sendsock = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (evudp); i++) {
+    r_assert_cmpptr ((evudp[i] = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+    r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+    r_assert (r_ev_udp_bind (evudp[i], addr, FALSE));
+    r_socket_address_unref (addr);
+    r_assert (r_ev_udp_recv_start (evudp[i], NULL, buffer_recv, &ctx, NULL));
+  }
+
+  r_test_oom_arm (0);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_test_oom_disarm ();
+  r_test_oom_uninstall ();
+
+  for (i = 0; i < R_N_ELEMENTS (evudp); i++) {
+    r_assert_cmpptr ((addr = r_ev_udp_get_local_address (evudp[i])), !=, NULL);
+    r_assert_cmpint (r_socket_send_to (sendsock, addr, (const ruint8 *) "foo", 3, &sent), ==, R_SOCKET_OK);
+    r_socket_address_unref (addr);
+  }
+  while (r_atomic_uint_load (&ctx.recvd) < R_N_ELEMENTS (evudp))
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+
+  for (i = 0; i < R_N_ELEMENTS (evudp); i++) {
+    r_assert (r_ev_udp_recv_stop (evudp[i]));
+    r_ev_udp_unref (evudp[i]);
+  }
+  r_list_destroy_full (ctx.buffers, r_buffer_unref);
+  r_list_destroy_full (ctx.addrs, r_socket_address_unref);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
+  r_socket_close (sendsock);
+  r_socket_unref (sendsock);
+}
+RTEST_END;
 #endif
 
 static RMemVTable r_test_udp_mem;
