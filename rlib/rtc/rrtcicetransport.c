@@ -178,6 +178,8 @@ r_rtc_ice_tcp_conn_free (rpointer data)
 }
 
 static void r_rtc_ice_schedule_redial (RRtcIceTransport * ice);
+static rboolean r_rtc_ice_nominate_next (RRtcIceTransport * ice);
+static void r_rtc_ice_maybe_failed (RRtcIceTransport * ice);
 
 /* Tear down a live TCP connection, invalidating the borrowed references to
  * it that the selected path and any check pairs hold, before freeing it.
@@ -185,6 +187,7 @@ static void r_rtc_ice_schedule_redial (RRtcIceTransport * ice);
 static void
 r_rtc_ice_drop_conn (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
 {
+  rboolean nominating = FALSE, failed = FALSE;
   rsize i;
 
   if (ice->selected_conn == conn) {
@@ -197,6 +200,7 @@ r_rtc_ice_drop_conn (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
     RRtcIceCheckPair * pair = r_ptr_array_get (ice->checks, i - 1);
     if (pair->conn != conn)
       continue;
+    nominating |= pair->nominating;
     if (conn->remotecand == NULL) {
       /* The peer most likely dials from another port next time. In any case that
        * makes a new pair. */
@@ -210,9 +214,12 @@ r_rtc_ice_drop_conn (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
     }
     pair->conn = NULL;
     pair->state = R_RTC_ICE_CHECK_FAILED;
+    failed = TRUE;
   }
   r_ptr_array_remove_first_fast (ice->tcpconns, conn);
   r_rtc_ice_schedule_redial (ice);
+  if (!(nominating && r_rtc_ice_nominate_next (ice)) && failed)
+    r_rtc_ice_maybe_failed (ice);
 }
 
 static void
@@ -637,7 +644,8 @@ r_rtc_ice_best_succeeded (RRtcIceTransport * ice)
 }
 
 /* Move to FAILED once nothing can still make a pair usable: no pair is
- * waiting / in progress / succeeded, and no gathering is outstanding. */
+ * waiting / in progress / succeeded, no gathering is outstanding, and no
+ * connection is on its way. */
 static void
 r_rtc_ice_maybe_failed (RRtcIceTransport * ice)
 {
@@ -654,9 +662,23 @@ r_rtc_ice_maybe_failed (RRtcIceTransport * ice)
     if (pair->state != R_RTC_ICE_CHECK_FAILED)
       return;
   }
+  for (i = 0, c = r_ptr_array_size (ice->tcpconns); i < c; i++) {
+    RRtcIceTcpConn * conn = r_ptr_array_get (ice->tcpconns, i);
+    if (!conn->up)
+      return;
+  }
 
   R_LOG_INFO ("RtcIceTransport %p all checks failed", ice);
   ice->state = R_RTC_ICE_STATE_FAILED;
+}
+
+/* Something new to try may still make a pair usable. */
+static void
+r_rtc_ice_checking (RRtcIceTransport * ice)
+{
+  if (ice->state == R_RTC_ICE_STATE_NEW ||
+      (ice->state == R_RTC_ICE_STATE_FAILED && !ice->nominated))
+    ice->state = R_RTC_ICE_STATE_CHECKING;
 }
 
 static rboolean r_rtc_ice_addr_same_ip (const RSocketAddress * a,
@@ -718,6 +740,32 @@ r_rtc_ice_transmit_check (RRtcIceTransport * ice, RRtcIceCheckPair * pair,
   }
 }
 
+/* A failed nominating check must not strand a valid pair: nominate the
+ * next-best succeeded one instead of giving up (RFC 8445 8.1.1). */
+static rboolean
+r_rtc_ice_nominate_next (RRtcIceTransport * ice)
+{
+  RRtcIceCheckPair * next;
+
+  if (ice->nominated || ice->role != R_RTC_ICE_ROLE_CONTROLLING ||
+      (next = r_rtc_ice_best_succeeded (ice)) == NULL)
+    return FALSE;
+
+  next->nominating = TRUE;
+  r_rtc_ice_transmit_check (ice, next, TRUE);
+  return TRUE;
+}
+
+static void
+r_rtc_ice_check_failed (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
+{
+  pair->state = R_RTC_ICE_CHECK_FAILED;
+  if (r_rtc_ice_is_reconnect (ice, pair))
+    r_rtc_ice_drop_conn (ice, pair->conn);
+  else if (!(pair->nominating && r_rtc_ice_nominate_next (ice)))
+    r_rtc_ice_maybe_failed (ice);
+}
+
 static void
 r_rtc_ice_check_timeout (rpointer data, REvLoop * loop)
 {
@@ -730,32 +778,11 @@ r_rtc_ice_check_timeout (rpointer data, REvLoop * loop)
     return;
 
   if (pair->nsent >= R_RTC_ICE_CHECK_MAX_SENDS) {
-    RRtcIceTransport * ice = pair->ice;
-
-    R_LOG_INFO ("RtcIceTransport %p check pair timed out", ice);
-    pair->state = R_RTC_ICE_CHECK_FAILED;
-
-    if (ice->nominated) {
-      r_rtc_ice_drop_conn (ice, pair->conn);
-      return;
-    }
-
-    /* A failed nominating check must not strand a valid pair: nominate the
-     * next-best succeeded one instead of giving up (RFC 8445 8.1.1). */
-    if (pair->nominating && ice->role == R_RTC_ICE_ROLE_CONTROLLING &&
-        !ice->nominated) {
-      RRtcIceCheckPair * next = r_rtc_ice_best_succeeded (ice);
-      if (next != NULL) {
-        next->nominating = TRUE;
-        r_rtc_ice_transmit_check (ice, next, TRUE);
-        return;
-      }
-    }
-    r_rtc_ice_maybe_failed (ice);
-    return;
+    R_LOG_INFO ("RtcIceTransport %p check pair timed out", pair->ice);
+    r_rtc_ice_check_failed (pair->ice, pair);
+  } else {
+    r_rtc_ice_transmit_check (pair->ice, pair, FALSE);
   }
-
-  r_rtc_ice_transmit_check (pair->ice, pair, FALSE);
 }
 
 /* The highest-priority pair still waiting for its first check, or NULL. */
@@ -788,6 +815,7 @@ r_rtc_ice_schedule_checks (RRtcIceTransport * ice)
   if (r_rtc_ice_next_waiting (ice) == NULL)
     return;
 
+  r_rtc_ice_checking (ice);
   r_ev_loop_add_callback_later (ice->loop, &ice->ta_timer,
       R_RTC_ICE_TA, r_rtc_ice_ta_tick, ice, NULL);
 }
@@ -805,6 +833,8 @@ r_rtc_ice_ta_tick (rpointer data, REvLoop * loop)
 
   if ((pair = r_rtc_ice_next_waiting (ice)) != NULL)
     r_rtc_ice_transmit_check (ice, pair, TRUE);
+  else
+    r_rtc_ice_maybe_failed (ice);
 
   r_rtc_ice_schedule_checks (ice);   /* more waiting -> keep pacing */
 }
@@ -1968,8 +1998,10 @@ r_rtc_ice_handle_binding_request (RRtcIceTransport * ice, rconstpointer msg,
    * pair unless a check is already in flight or the pair is already valid, so
    * a frozen or previously failed pair is revived when the peer probes it. */
   if (ice->rpwd != NULL && pair->state != R_RTC_ICE_CHECK_IN_PROGRESS &&
-      pair->state != R_RTC_ICE_CHECK_SUCCEEDED)
+      pair->state != R_RTC_ICE_CHECK_SUCCEEDED) {
+    r_rtc_ice_checking (ice);
     r_rtc_ice_transmit_check (ice, pair, TRUE);
+  }
 
   if (use_candidate) {
     pair->peer_use_candidate = TRUE;
@@ -2027,9 +2059,7 @@ r_rtc_ice_handle_binding_response (RRtcIceTransport * ice, rconstpointer msg,
         pair->nominating = FALSE;
         r_rtc_ice_transmit_check (ice, pair, TRUE);
       } else {
-        pair->state = R_RTC_ICE_CHECK_FAILED;
-        if (r_rtc_ice_is_reconnect (ice, pair))
-          r_rtc_ice_drop_conn (ice, pair->conn);
+        r_rtc_ice_check_failed (ice, pair);
       }
       return;
     }
@@ -2462,6 +2492,7 @@ r_rtc_ice_tcp_connected (rpointer data, REvTCP * evtcp, int status)
     R_LOG_INFO ("RtcIceTransport %p TCP connect failed (%d)", ice, status);
     r_ptr_array_remove_first_fast (ice->tcpconns, conn);
     r_rtc_ice_schedule_redial (ice);
+    r_rtc_ice_maybe_failed (ice);
     return;
   }
 
@@ -2501,10 +2532,10 @@ r_rtc_ice_tcp_connect (RRtcIceTransport * ice, RRtcIceCandidate * local,
   st = r_ev_tcp_connect (tcp, remote->addr, r_rtc_ice_tcp_connected, conn, NULL);
   if (st != R_SOCKET_OK && st != R_SOCKET_WOULD_BLOCK)
     r_ptr_array_remove_first_fast (ice->tcpconns, conn);
-  else if (ice->state == R_RTC_ICE_STATE_NEW)
+  else
     /* Dialing has begun: an active-only agent must leave NEW even though no
      * connection has completed yet. */
-    ice->state = R_RTC_ICE_STATE_CHECKING;
+    r_rtc_ice_checking (ice);
 }
 
 static rboolean

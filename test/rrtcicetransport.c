@@ -4037,6 +4037,136 @@ RTEST_LOOP (rrtcicetransport, tcp_send_fails, RTEST_FAST | RTEST_SYSTEM, 0, R_N_
 RTEST_END;
 #endif
 
+/* The transport has dialed, and the peer doesn't respond to its check. */
+static void
+test_ice_tcp_start_check (TestIceTcpCtx * ctx)
+{
+  test_ice_tcp_setup (ctx, "active", "127.0.0.1", TRUE);
+  test_ice_tcp_add_remote (ctx, test_ice_tcp_candidate ("2", ctx->addr, "passive"));
+  test_ice_tcp_run_until (ctx, ctx->tcp != NULL);
+  test_ice_tcp_run_until (ctx, r_clock_timeout_count (ctx->clock) > 0);
+}
+
+/* Any new candidate gives a transport that has failed another chance. */
+static void
+test_ice_tcp_start_over (TestIceTcpCtx * ctx)
+{
+  test_ice_tcp_run_until (ctx, test_ice_tcp_is (ctx, R_RTC_ICE_STATE_FAILED));
+  r_assert_cmpuint (r_clock_timeout_count (ctx->clock), ==, 0);
+  if (ctx->tcp != NULL)
+    test_ice_tcp_hangup (ctx);
+
+  ctx->error = 0;
+  ctx->answer = TRUE;
+  test_ice_tcp_add_remote (ctx, test_ice_host_candidate ("3", ctx->addr));
+  r_assert (test_ice_tcp_is (ctx, R_RTC_ICE_STATE_CHECKING));
+  test_ice_tcp_run_until (ctx, ctx->tcp != NULL);
+  test_ice_tcp_run_until (ctx, r_clock_timeout_count (ctx->clock) > 0);
+  test_ice_tcp_skip (ctx);
+  test_ice_tcp_run_until (ctx, ctx->checks > 0);
+  test_ice_tcp_send_check (ctx);
+  test_ice_tcp_run_until (ctx, test_ice_tcp_is (ctx, R_RTC_ICE_STATE_CONNECTED));
+  test_ice_tcp_exchange (ctx);
+}
+
+static const rboolean test_ice_tcp_check_sent[] = { FALSE, TRUE };
+
+/* There is nothing else to try when the peer closes the only connection. */
+RTEST_LOOP (rrtcicetransport, tcp_peer_closes_unchecked, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_check_sent))
+{
+  TestIceTcpCtx ctx;
+
+  test_ice_tcp_start_check (&ctx);
+  if (test_ice_tcp_check_sent[__i]) {
+    test_ice_tcp_skip (&ctx);
+    test_ice_tcp_run_until (&ctx, ctx.checks > 0);
+  }
+  r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CHECKING));
+  test_ice_tcp_hangup (&ctx);
+  if (!test_ice_tcp_check_sent[__i])    /* the pacing of the checks goes on */
+    test_ice_tcp_skip (&ctx);
+  test_ice_tcp_start_over (&ctx);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+RTEST (rrtcicetransport, tcp_peer_refuses_check, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+
+  test_ice_tcp_start_check (&ctx);
+  ctx.error = 400;
+  test_ice_tcp_skip (&ctx);
+  test_ice_tcp_run_until (&ctx, ctx.checks > 0);
+  test_ice_tcp_start_over (&ctx);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+#ifndef R_OS_WIN32    /* takes seconds to find out that nobody listens */
+RTEST (rrtcicetransport, tcp_peer_refuses_connection, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+
+  test_ice_tcp_setup (&ctx, "active", "127.0.0.1", TRUE);
+  test_ice_tcp_stop_listening (&ctx);
+  test_ice_tcp_settle (&ctx);
+  test_ice_tcp_add_remote (&ctx, test_ice_tcp_candidate ("2", ctx.addr, "passive"));
+  r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CHECKING));
+  test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_FAILED));
+  test_ice_tcp_listen (&ctx);
+  test_ice_tcp_start_over (&ctx);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+#endif
+
+#ifdef R_OS_LINUX
+RTEST (rrtcicetransport, tcp_check_send_fails, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+
+  test_ice_tcp_start_check (&ctx);
+  test_ice_tcp_shutdown_write (&ctx);
+  test_ice_tcp_skip (&ctx);
+  test_ice_tcp_start_over (&ctx);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+/* A listener that has no room for more connections leaves the next one pending. */
+RTEST (rrtcicetransport, tcp_connection_pending, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+  RSocket * full, * first;
+  RSocketAddress * addr;
+
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((full = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (full, addr, FALSE), ==, R_SOCKET_OK);
+  r_assert_cmpint (r_socket_listen_full (full, 0), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_socket_get_local_address (full)), !=, NULL);
+  r_assert_cmpptr ((first = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert_cmpint (r_socket_connect (first, addr), >=, R_SOCKET_OK);
+
+  test_ice_tcp_start_check (&ctx);
+  test_ice_tcp_add_remote (&ctx, test_ice_tcp_candidate ("4", addr, "passive"));
+  test_ice_tcp_skip (&ctx);
+  test_ice_tcp_run_until (&ctx, ctx.checks > 0);
+  test_ice_tcp_hangup (&ctx);
+  r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CHECKING));
+
+  r_socket_unref (first);
+  r_socket_unref (full);
+  r_socket_address_unref (addr);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+#endif
+
 /* The peer turns the check down. */
 RTEST (rrtcicetransport, tcp_redial_error, RTEST_FAST | RTEST_SYSTEM)
 {
