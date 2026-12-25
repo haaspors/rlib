@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "needs.h"
 
 RTEST (rsocket, new_close, RTEST_FAST | RTEST_SYSTEM)
 {
@@ -263,7 +264,7 @@ rsocket_test_accept (rpointer data)
   return r_socket_accept (s, NULL);
 }
 
-RTEST (rsocket, listen_connect_accept, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rsocket, listen_connect_accept, RTEST_FAST | RTEST_SYSTEM)
 {
   RSocket * consock, * lissock, * asock;
   RSocketAddress * addr;

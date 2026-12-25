@@ -1,6 +1,7 @@
 #include <rlib/rnet.h>
 #include <rlib/rev.h>
 #include <rlib/rcrypto.h>
+#include "needs.h"
 
 #include "rtlstestcerts.h"
 #include "rsa1024cert.h"
@@ -355,7 +356,7 @@ r_test_persist_client (rpointer data)
 
 /* An HTTP/1.1 request without a Connection header is persistent by default, so
  * a second request is served on the same connection. */
-RTEST (rhttpserver, keepalive_default_http11, RTEST_FAST | RTEST_SYSTEM)
+THREADS_RTEST (rhttpserver, keepalive_default_http11, RTEST_FAST | RTEST_SYSTEM)
 {
   REvLoop * loop;
   RClock * clock;

@@ -1,4 +1,5 @@
 #include <rlib/rcrypto.h>
+#include "needs.h"
 
 #include "wipewitness.h"
 
@@ -1112,7 +1113,7 @@ shared_cipher_thread (rpointer data)
   return NULL;
 }
 
-RTEST (raes, shared_between_threads, RTEST_FAST)
+THREADS_RTEST (raes, shared_between_threads, RTEST_FAST)
 {
   ruint8 key[16] = { 0x42 };
   RThread * threads[4];

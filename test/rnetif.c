@@ -1,6 +1,7 @@
 #include <rlib/rlib.h>
+#include "needs.h"
 
-RTEST (rnetif, query_interfaces, RTEST_FAST | RTEST_SYSTEM)
+SOCKETS_RTEST (rnetif, query_interfaces, RTEST_FAST | RTEST_SYSTEM)
 {
   RPtrArray * ifaces;
   rsize i, c;

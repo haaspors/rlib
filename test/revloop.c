@@ -1,10 +1,11 @@
 #include <rlib/rev.h>
 #include <rlib/ros.h>
+#include "needs.h"
 #ifdef R_OS_UNIX
 #include <unistd.h>
 #endif
 
-RTEST (revloop, default, RTEST_FAST)
+THREADS_RTEST (revloop, default, RTEST_FAST)
 {
   REvLoop * loop;
 
@@ -491,7 +492,7 @@ r_test_loop_timers_thread (rpointer data)
   return NULL;
 }
 
-RTEST (revloop, timers_in_threads, RTEST_FAST)
+THREADS_RTEST (revloop, timers_in_threads, RTEST_FAST)
 {
   RTestLoopTimers t[R_TEST_LOOP_THREADS];
   RThread * threads[R_TEST_LOOP_THREADS];
@@ -584,7 +585,7 @@ r_test_loop_slow_task (rpointer data, RTaskQueue * queue, RTask * task)
 
 /* Some systems count the time to wait in ms and with 32 bits, where this timer is due
  * at once. */
-RTEST (revloop, far_timer, RTEST_FAST)
+THREADS_RTEST (revloop, far_timer, RTEST_FAST)
 {
   REvLoop * loop;
   RClock * clock;
@@ -609,7 +610,7 @@ RTEST (revloop, far_timer, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST (revloop, add_task, RTEST_FAST)
+THREADS_RTEST (revloop, add_task, RTEST_FAST)
 {
   REvLoop * loop;
   RClock * clock;
@@ -640,7 +641,7 @@ RTEST (revloop, add_task, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST (revloop, add_task_with_taskgroup, RTEST_FAST)
+THREADS_RTEST (revloop, add_task_with_taskgroup, RTEST_FAST)
 {
   REvLoop * loop;
   RClock * clock;

@@ -1,9 +1,10 @@
 #include <rlib/rlib.h>
 #include <rlib/ros.h>
+#include "needs.h"
 
 #define TESTPREFIX    "riotest"
 
-RTEST (rio, open, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rio, open, RTEST_FAST | RTEST_SYSTEM)
 {
   RIOHandle handle;
 
@@ -18,7 +19,7 @@ RTEST (rio, open, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-RTEST (rio, open_tmp, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rio, open_tmp, RTEST_FAST | RTEST_SYSTEM)
 {
   rchar * tmp, * base;
   RIOHandle handle;
@@ -36,7 +37,7 @@ RTEST (rio, open_tmp, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-RTEST (rio, write_seek_read, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rio, write_seek_read, RTEST_FAST | RTEST_SYSTEM)
 {
   static const rchar testdata[] = "foobarbadger";
   rchar buffer[256];

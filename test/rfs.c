@@ -1,5 +1,6 @@
 #include <rlib/rlib.h>
 #include <rlib/ros.h>
+#include "needs.h"
 
 RTEST (rfs, basename, RTEST_FAST)
 {
@@ -121,7 +122,7 @@ RTEST (rfs, test, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-RTEST (rfs, mkdir, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rfs, mkdir, RTEST_FAST | RTEST_SYSTEM)
 {
   rchar * tmpdir, * subdir;
   r_assert_cmpptr ((tmpdir = r_fs_path_new_tmpfile ()), !=, NULL);
@@ -146,7 +147,7 @@ RTEST (rfs, mkdir, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-RTEST (rfs, is_symlink, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rfs, is_symlink, RTEST_FAST | RTEST_SYSTEM)
 {
   rchar * link;
   r_assert_cmpptr ((link = r_fs_path_new_tmpfile ()), !=, NULL);
@@ -167,7 +168,7 @@ RTEST (rfs, is_symlink, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-RTEST (rfs, dir_enumerate, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rfs, dir_enumerate, RTEST_FAST | RTEST_SYSTEM)
 {
   static const rchar * const expect[] = { "alpha", "beta", "gamma" };
   rboolean seen[R_N_ELEMENTS (expect)] = { FALSE };

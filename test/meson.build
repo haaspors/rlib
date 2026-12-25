@@ -45,8 +45,6 @@ rlibtest_sources = [
   'rendianness.c',
   'renv.c',
   'revloop.c',
-  'revtcp.c',
-  'revudp.c',
   'revwakeup.c',
   'rfile.c',
   'rfileio.c',
@@ -54,8 +52,6 @@ rlibtest_sources = [
   'rhashset.c',
   'rhashtable.c',
   'rhttp.c',
-  'rhttpclient.c',
-  'rhttpserver.c',
   'rhzrptr.c',
   'rjson.c',
   'rjson_parser.c',
@@ -84,11 +80,9 @@ rlibtest_sources = [
   'rqueuering.c',
   'rrand.c',
   'rref.c',
-  'rresolve.c',
   'rrsa.c',
   'rrtc.c',
   'rrtcicecandidate.c',
-  'rrtcicetransport.c',
   'rrtcrtpparameters.c',
   'rrtcrtptransceiver.c',
   'rrtcsessiondescription.c',
@@ -96,13 +90,11 @@ rlibtest_sources = [
   'rsdp.c',
   'rslist.c',
   'rsocketaddress.c',
-  'rsocket.c',
   'rsrtp.c',
   'rstr.c',
   'rstring.c',
   'rstun.c',
   'rsys.c',
-  'rtaskqueue.c',
   'rtest.c',
   'rthread.c',
   'rthreadpool.c',
@@ -118,6 +110,22 @@ rlibtest_sources = [
   'ruri.c',
 ]
 
+# Where only some of the tests in a file need these, see needs.h.
+if rlib_have_threads
+  rlibtest_sources += [ 'rtaskqueue.c' ]
+endif
+if rlib_have_sockets
+  rlibtest_sources += [
+    'revtcp.c',
+    'revudp.c',
+    'rhttpclient.c',
+    'rhttpserver.c',
+    'rresolve.c',
+    'rrtcicetransport.c',
+    'rsocket.c',
+  ]
+endif
+
 rlibtest = executable('rlibtest',
   sources : rlibtest_sources,
   include_directories : inc,
@@ -126,8 +134,9 @@ rlibtest = executable('rlibtest',
   # On Android the .rtest-section walker can't run (bionic has no dlinfo before
   # API 30), so the runner falls back to dlsym'ing the _r_test_sym* pointers --
   # which only reach .dynsym if the executable is linked --export-dynamic. The
-  # other platforms locate the section directly and don't need it.
-  export_dynamic : host_machine.system() == 'android',
+  # other platforms locate the section directly and don't need it, unless rlib is
+  # built without support for files, which it is read from.
+  export_dynamic : host_machine.system() == 'android' or not rlib_have_files,
   install : false)
 
 # The whole suite is one test to meson, and takes longer than its default of 30 seconds.

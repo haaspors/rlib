@@ -1,4 +1,5 @@
 #include <rlib/rcrypto.h>
+#include "needs.h"
 
 #include "rtlstestcerts.h"
 #include "rsa1024cert.h"
@@ -622,7 +623,7 @@ RTEST_END;
 #if defined (R_OS_UNIX) && !defined (R_OS_DARWIN) && !defined (R_OS_ANDROID)
 /* r_trust_store_new_system honours $SSL_CERT_FILE and yields a store anchored to
  * the named bundle; a missing or certificate-less bundle yields NULL. */
-RTEST (rtruststore, system_env_file, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rtruststore, system_env_file, RTEST_FAST | RTEST_SYSTEM)
 {
   RTrustStore * store;
   rchar * bundle;
@@ -653,7 +654,7 @@ RTEST_END;
 
 /* r_trust_store_new_system honours $SSL_CERT_DIR, loading every certificate file
  * in the directory; an empty directory yields NULL. */
-RTEST (rtruststore, system_env_dir, RTEST_FAST | RTEST_SYSTEM)
+FILES_RTEST (rtruststore, system_env_dir, RTEST_FAST | RTEST_SYSTEM)
 {
   RTrustStore * store;
   rchar * dir, * empty, * pem;
