@@ -1087,7 +1087,7 @@ r_ev_tcp_connect (REvTCP * evtcp, const RSocketAddress * address,
       R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT,
           evtcp->evio.loop, R_EV_IO_ARGS (evtcp));
       evtcp->connected = NULL;
-      ret = R_SOCKET_OOM;
+      ret = r_ev_io_start_error (&evtcp->evio);
     }
   }
 
@@ -1189,7 +1189,7 @@ r_ev_tcp_listen (REvTCP * evtcp, ruint8 backlog,
       R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT,
           evtcp->evio.loop, R_EV_IO_ARGS (evtcp));
       evtcp->connection = NULL;
-      ret = R_SOCKET_OOM;
+      ret = r_ev_io_start_error (&evtcp->evio);
     }
   }
 

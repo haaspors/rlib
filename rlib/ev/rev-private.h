@@ -189,6 +189,8 @@ R_API_HIDDEN void r_ev_io_set_user (REvIO * evio, rpointer user, RDestroyNotify 
 R_API_HIDDEN rpointer r_ev_io_get_user (REvIO * evio) R_ATTR_WARN_UNUSED_RESULT;
 R_API_HIDDEN rpointer r_ev_io_start (REvIO * evio, REvIOEvents events, REvIOCB io_cb,
     rpointer data, RDestroyNotify datanotify) R_ATTR_WARN_UNUSED_RESULT;
+/* Why r_ev_io_start failed with arguments that are right. */
+R_API_HIDDEN RSocketStatus r_ev_io_start_error (const REvIO * evio);
 R_API_HIDDEN rboolean r_ev_io_stop (REvIO * evio, rpointer ctx);
 /* Does nothing when it returns FALSE, for lack of memory. */
 R_API_HIDDEN rboolean r_ev_io_close (REvIO * evio, REvIOFunc close_cb,
