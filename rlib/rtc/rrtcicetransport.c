@@ -1818,6 +1818,8 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
         r_rtc_ice_candidate_unref (cand);
       }
       r_ptr_array_remove_first_fast (ice->turn, req);
+    } else if (!err && relayed != NULL) {
+      R_LOG_WARNING ("RtcIceTransport %p TURN response ignored", ice);
     } else {
       R_LOG_WARNING ("RtcIceTransport %p TURN allocate failed (code %u)", ice, code);
       r_ptr_array_remove_first_fast (ice->turn, req);
