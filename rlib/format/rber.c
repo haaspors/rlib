@@ -78,6 +78,9 @@ r_asn1_ber_tlv_init (RAsn1BinTLV * tlv, const ruint8 * start, rsize size)
      * encoding has len == 0 and passes trivially. */
     if (1 + lensize > size || len > size - 1 - lensize)
       return R_ASN1_DECODER_OVERFLOW;
+    /* X.690 8.1.3.2: only a constructed element ends with an EOC */
+    if (start[1] == R_ASN1_BIN_LENGTH_INDEFINITE && !(*start & R_ASN1_ID_CONSTRUCTED))
+      return R_ASN1_DECODER_PARSE_ERROR;
     tlv->start = start;
     tlv->len = len;
     tlv->value = start + 1 + lensize;
@@ -85,11 +88,36 @@ r_asn1_ber_tlv_init (RAsn1BinTLV * tlv, const ruint8 * start, rsize size)
   return ret;
 }
 
+/* Find the end of an element. One of indefinite length ends with the EOC that belongs to
+ * it. The input decides how deep these are nested, so they are counted, not recursed into. */
+static RAsn1DecoderStatus
+r_asn1_ber_tlv_end (const RAsn1BinDecoder * dec, const RAsn1BinTLV * tlv, const ruint8 ** end)
+{
+  RAsn1DecoderStatus ret;
+  RAsn1BinTLV cur = *tlv;
+  rsize depth = 0;
+
+  do {
+    if (R_ASN1_BIN_TLV_IS_ID (&cur, R_ASN1_ID_EOC)) {
+      if (depth > 0)
+        depth--;
+    } else if (cur.len == 0 && R_ASN1_BER_TLV_IS_INDEFINITE (&cur)) {
+      depth++;
+    }
+
+    *end = R_ASN1_BIN_TLV_NEXT (&cur);
+  } while (depth > 0 && (ret = r_asn1_ber_tlv_init (&cur, *end,
+          (rsize)(dec->data + dec->size - *end))) == R_ASN1_DECODER_OK);
+
+  return depth > 0 ? ret : R_ASN1_DECODER_OK;
+}
+
 RAsn1DecoderStatus
 r_asn1_ber_decoder_next (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 {
   RAsn1DecoderStatus ret;
   RSList * lst;
+  const ruint8 * end;
 
   if (R_UNLIKELY (dec == NULL || tlv == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
@@ -97,37 +125,23 @@ r_asn1_ber_decoder_next (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   lst = dec->stack;
   if (tlv->value == NULL) {
     ret = r_asn1_ber_tlv_init (tlv, dec->data, dec->size);
-  } else if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_EOC)) {
-    if (lst != NULL) {
-      ret = R_ASN1_DECODER_EOC;
-    } else if (R_ASN1_BIN_TLV_NEXT (tlv) > dec->data + dec->size) {
-      ret = R_ASN1_DECODER_OVERFLOW;
-    } else if (R_ASN1_BIN_TLV_NEXT (tlv) == dec->data + dec->size) {
-      r_memset (tlv, 0, sizeof (RAsn1BinTLV));
-      ret = R_ASN1_DECODER_EOS;
-    } else {
-      ret = r_asn1_ber_tlv_init (tlv, R_ASN1_BIN_TLV_NEXT (tlv),
-          dec->data + dec->size - R_ASN1_BIN_TLV_NEXT (tlv));
-    }
+  } else if (lst != NULL && R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_EOC)) {
+    ret = R_ASN1_DECODER_EOC;
+  } else if ((ret = r_asn1_ber_tlv_end (dec, tlv, &end)) != R_ASN1_DECODER_OK) {
+    return ret;
   } else if (lst != NULL && ((RAsn1BinTLV *)lst->data)->len > 0 &&
-      R_ASN1_BIN_TLV_NEXT (tlv) >= R_ASN1_BIN_TLV_NEXT ((RAsn1BinTLV *)lst->data)) {
-    if (R_ASN1_BIN_TLV_NEXT (tlv) == R_ASN1_BIN_TLV_NEXT ((RAsn1BinTLV *)lst->data))
+      end >= R_ASN1_BIN_TLV_NEXT ((RAsn1BinTLV *)lst->data)) {
+    if (end == R_ASN1_BIN_TLV_NEXT ((RAsn1BinTLV *)lst->data))
       ret = R_ASN1_DECODER_EOC;
     else
       ret = R_ASN1_DECODER_OVERFLOW;
-  } else if (tlv->len == 0 && R_ASN1_BER_TLV_IS_INDEFINITE (tlv)) {
-    if ((ret = r_asn1_ber_decoder_into (dec, tlv)) == R_ASN1_DECODER_OK)
-      ret = r_asn1_ber_decoder_out (dec, tlv);
+  } else if (end > dec->data + dec->size) {
+    ret = R_ASN1_DECODER_OVERFLOW;
+  } else if (end == dec->data + dec->size) {
+    r_memset (tlv, 0, sizeof (RAsn1BinTLV));
+    ret = R_ASN1_DECODER_EOS;
   } else {
-    if (R_ASN1_BIN_TLV_NEXT (tlv) > dec->data + dec->size) {
-      ret = R_ASN1_DECODER_OVERFLOW;
-    } else if (R_ASN1_BIN_TLV_NEXT (tlv) == dec->data + dec->size) {
-      r_memset (tlv, 0, sizeof (RAsn1BinTLV));
-      ret = R_ASN1_DECODER_EOS;
-    } else {
-      ret = r_asn1_ber_tlv_init (tlv, R_ASN1_BIN_TLV_NEXT (tlv),
-          dec->data + dec->size - R_ASN1_BIN_TLV_NEXT (tlv));
-    }
+    ret = r_asn1_ber_tlv_init (tlv, end, (rsize)(dec->data + dec->size - end));
   }
 
   if (ret == R_ASN1_DECODER_OK) {
@@ -188,6 +202,7 @@ r_asn1_ber_decoder_out (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   RSList * lst;
   RAsn1BinTLV * up;
   RAsn1DecoderStatus ret;
+  const ruint8 * end;
 
   if (R_UNLIKELY (dec == NULL || tlv == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
@@ -196,37 +211,28 @@ r_asn1_ber_decoder_out (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 
   up = lst->data;
   if (up->len > 0) {
-    dec->stack = dec->stack->next;
-    if (R_ASN1_BIN_TLV_NEXT (up) < dec->data + dec->size) {
-      if (dec->stack == NULL || ((RAsn1BinTLV *)dec->stack->data)->len == 0 ||
-          R_ASN1_BIN_TLV_NEXT (up) < R_ASN1_BIN_TLV_NEXT ((RAsn1BinTLV *)dec->stack->data)) {
-        ret = r_asn1_ber_tlv_init (tlv, R_ASN1_BIN_TLV_NEXT (up),
-            dec->data + dec->size - R_ASN1_BIN_TLV_NEXT (up));
-      } else {
-        ret = R_ASN1_DECODER_EOC;
-      }
-    } else {
-      r_memset (tlv, 0, sizeof (RAsn1BinTLV));
-      ret = R_ASN1_DECODER_EOS;
-    }
-
-    r_slist_free1_full (lst, r_free);
+    end = R_ASN1_BIN_TLV_NEXT (up);
   } else {
     do {
       ret = r_asn1_ber_decoder_next (dec, tlv);
     } while (ret == R_ASN1_DECODER_OK);
 
-    if (ret == R_ASN1_DECODER_EOC) {
-      dec->stack = dec->stack->next;
-      r_slist_free1_full (lst, r_free);
-      if (R_ASN1_BIN_TLV_NEXT (tlv) == dec->data + dec->size) {
-        r_memset (tlv, 0, sizeof (RAsn1BinTLV));
-        ret = R_ASN1_DECODER_EOS;
-      } else {
-        ret = r_asn1_ber_tlv_init (tlv, R_ASN1_BIN_TLV_NEXT (tlv),
-            dec->data + dec->size - R_ASN1_BIN_TLV_NEXT (tlv));
-      }
-    }
+    if (ret != R_ASN1_DECODER_EOC)
+      return ret;
+    end = R_ASN1_BIN_TLV_NEXT (tlv);
+  }
+
+  dec->stack = dec->stack->next;
+  r_slist_free1_full (lst, r_free);
+
+  if (end >= dec->data + dec->size) {
+    r_memset (tlv, 0, sizeof (RAsn1BinTLV));
+    ret = R_ASN1_DECODER_EOS;
+  } else if (dec->stack != NULL && ((RAsn1BinTLV *)dec->stack->data)->len > 0 &&
+      end >= R_ASN1_BIN_TLV_NEXT ((RAsn1BinTLV *)dec->stack->data)) {
+    ret = R_ASN1_DECODER_EOC;
+  } else {
+    ret = r_asn1_ber_tlv_init (tlv, end, (rsize)(dec->data + dec->size - end));
   }
 
   return ret;

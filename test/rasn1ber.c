@@ -419,3 +419,118 @@ RTEST (rasn1ber, out_of_element_past_the_end, RTEST_FAST)
   r_free (heap);
 }
 RTEST_END;
+
+/* The input decides how deep elements of indefinite length are nested. */
+RTEST (rasn1ber, indefinite_length_nested_deep, RTEST_FAST)
+{
+  const rsize depth = 1000 * 1000;
+  ruint8 * data;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  rint32 v = 0;
+  rsize i;
+
+  /* depth SEQUENCEs in each other, then an INTEGER */
+  r_assert_cmpptr ((data = r_malloc0 (depth * 4 + 3)), !=, NULL);
+  for (i = 0; i < depth; i++) {
+    data[i * 2] = 0x30;
+    data[i * 2 + 1] = 0x80;
+  }
+  data[depth * 4] = 0x02;
+  data[depth * 4 + 1] = 0x01;
+  data[depth * 4 + 2] = 0x2a;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_BER, data, depth * 4 + 3)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_integer_i32 (&tlv, &v), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (v, ==, 42);
+  r_asn1_bin_decoder_unref (dec);
+
+  tlv = (RAsn1BinTLV)R_ASN1_BIN_TLV_INIT;
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_BER, data, depth * 4 + 3)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert (R_ASN1_BIN_TLV_ID_IS_TAG (&tlv, R_ASN1_ID_INTEGER));
+  r_asn1_bin_decoder_unref (dec);
+
+  /* One EOC short */
+  tlv = (RAsn1BinTLV)R_ASN1_BIN_TLV_INIT;
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_BER, data, depth * 4 - 2)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OVERFLOW);
+  r_asn1_bin_decoder_unref (dec);
+
+  r_free (data);
+}
+RTEST_END;
+
+/* Only what is constructed can have an indefinite length (X.690 8.1.3.2). */
+RTEST (rasn1ber, indefinite_length_primitive, RTEST_FAST)
+{
+  static const struct {
+    rsize size;
+    ruint8 data[12];
+  } cases[] = {
+    { 7, { 0x02, 0x80, 0x01, 0x01, 0xff, 0x00, 0x00 } },                         /* INTEGER */
+    { 7, { 0x04, 0x80, 0x04, 0x01, 0xff, 0x00, 0x00 } },                         /* OCTET STRING */
+    { 8, { 0x03, 0x80, 0x00, 0x01, 0x01, 0xff, 0x00, 0x00 } },                   /* BIT STRING */
+    { 7, { 0x80, 0x80, 0x01, 0x01, 0xff, 0x00, 0x00 } },                         /* [0] */
+    { 9, { 0x30, 0x80, 0x02, 0x80, 0x00, 0x00, 0x00, 0x00, 0x05 } },             /* in a SEQUENCE */
+  };
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    r_memset (&tlv, 0, sizeof (tlv));
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_BER, cases[i].data, cases[i].size)), !=, NULL);
+    if (cases[i].data[0] == 0x30) {
+      r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+      r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_PARSE_ERROR);
+    }
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_PARSE_ERROR);
+    r_asn1_bin_decoder_unref (dec);
+  }
+}
+RTEST_END;
+
+/* An element of indefinite length that is the last one of a definite length. */
+RTEST (rasn1ber, indefinite_length_in_definite, RTEST_FAST)
+{
+  static const ruint8 encoded[] = {
+    0x30, 0x0a,
+      0x30, 0x80, 0x01, 0x01, 0xff, 0x00, 0x00, /* SEQUENCE with a BOOL */
+      0x02, 0x01, 0x07,
+    0x30, 0x07,
+      0x30, 0x80, 0x01, 0x01, 0xff, 0x00, 0x00,
+    0x02, 0x01, 0x2a };
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT, last;
+  rint32 v = 0;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_BER, encoded, sizeof (encoded))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_integer_i32 (&tlv, &v), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (v, ==, 7);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_EOC);
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_OK);
+
+  /* Stepping over the last one, and out of it, both stop at the end of what contains it */
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  last = tlv;
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_EOC);
+  tlv = last;
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert (R_ASN1_BIN_TLV_ID_IS_TAG (&tlv, R_ASN1_ID_BOOLEAN));
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_EOC);
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_integer_i32 (&tlv, &v), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (v, ==, 42);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_EOS);
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;
