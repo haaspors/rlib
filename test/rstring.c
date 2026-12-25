@@ -187,6 +187,9 @@ RTEST (rstring, insert_len, RTEST_FAST)
   r_assert_cmpuint (r_string_insert_len (str, 3, "bar 42", 4), ==, 4);
   r_assert_cmpuint (r_string_cmp_cstr (str, "foobar foobar"), ==, 0);
   r_assert_cmpuint (r_string_length (str), ==, 13);
+  r_assert_cmpuint (r_string_insert_len (str, 13, "=42", 2), ==, 2);
+  r_assert_cmpuint (r_string_cmp_cstr (str, "foobar foobar=4"), ==, 0);
+  r_assert_cmpuint (r_string_length (str), ==, 15);
   r_string_free (str);
 }
 RTEST_END;
@@ -216,6 +219,9 @@ RTEST (rstring, overwrite_len, RTEST_FAST)
   r_assert_cmpuint (r_string_overwrite_len (str, 0, "bardkjf", 3), ==, 3);
   r_assert_cmpuint (r_string_cmp_cstr (str, "barfoo"), ==, 0);
   r_assert_cmpuint (r_string_length (str), ==, 6);
+  r_assert_cmpuint (r_string_overwrite_len (str, 6, "=42", 2), ==, 2);
+  r_assert_cmpuint (r_string_cmp_cstr (str, "barfoo=4"), ==, 0);
+  r_assert_cmpuint (r_string_length (str), ==, 8);
   r_string_free (str);
 }
 RTEST_END;
