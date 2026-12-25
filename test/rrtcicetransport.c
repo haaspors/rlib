@@ -2382,6 +2382,8 @@ typedef struct {
   TestIceIdCtx ctx;
   ruint stale;              /* requests to answer with a 438, once each */
   rboolean unbound;         /* refuses to bind a channel */
+  rboolean twice;           /* adds a second, wrong attribute of each kind */
+  ruint wrong;              /* requests using a wrong attribute */
   ruint nonces;
   ruint requests;
   ruint permissions;
@@ -2410,6 +2412,8 @@ test_turn_id_reply (TestTurnIdState * st, RSocketAddress * addr, const ruint8 * 
     r_stun_msg_add_string (&msg, R_STUN_ATTR_TYPE_REALM, "rlib", -1);
     r_snprintf (nonce, sizeof (nonce), "nonce%u", ++st->nonces);
     r_stun_msg_add_string (&msg, R_STUN_ATTR_TYPE_NONCE, nonce, -1);
+    if (st->twice)
+      r_stun_msg_add_string (&msg, R_STUN_ATTR_TYPE_NONCE, "wrong", -1);
   } else {
     test_turn_longterm_key (key);
     r_stun_msg_begin (&msg, out, sizeof (out), R_STUN_CLASS_SUCCESS_RESPONSE,
@@ -2426,6 +2430,25 @@ test_turn_id_payload (TestTurnIdState * st, const ruint8 * data, rsize size)
     test_id_check (&st->ctx.ids, data);
   else
     st->media++;
+}
+
+/* The response to an Allocate request, with everything in it twice. */
+static void
+test_turn_id_allocated (TestTurnIdState * st, RSocketAddress * addr, const ruint8 * req)
+{
+  RStunMsgCtx msg;
+  ruint8 out[256], key[16];
+  RSocketAddress * wrong;
+
+  r_assert_cmpptr ((wrong = r_socket_address_ipv4_new_from_string ("203.0.113.66", 6666)), !=, NULL);
+  test_turn_longterm_key (key);
+  r_stun_msg_begin (&msg, out, sizeof (out), R_STUN_CLASS_SUCCESS_RESPONSE,
+      R_STUN_METHOD_ALLOCATE, r_stun_msg_transaction_id (req));
+  r_stun_msg_add_xor_address (&msg, R_STUN_ATTR_TYPE_XOR_RELAYED_ADDRESS, st->chan.relayed);
+  r_stun_msg_add_xor_address (&msg, R_STUN_ATTR_TYPE_XOR_RELAYED_ADDRESS, wrong);
+  r_stun_msg_add_message_integrity_short_cred (&msg, key, sizeof (key));
+  test_ice_send (st->ctx.udp, addr, out, r_stun_msg_end (&msg, TRUE));
+  r_socket_address_unref (wrong);
 }
 
 /* Checks the transaction id of everything it gets, also inside of what it is
@@ -2455,10 +2478,20 @@ test_turn_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
         test_turn_id_payload (st, tlv.value, tlv.len);
       else if (tlv.type == R_STUN_ATTR_TYPE_LIFETIME)
         lifetime = r_load_be32 (tlv.value);
+      else if (tlv.type == R_STUN_ATTR_TYPE_NONCE && tlv.len == 5 &&
+          r_memcmp (tlv.value, "wrong", 5) == 0)
+        st->wrong++;
     } while (r_stun_attr_tlv_next (info.data, &tlv));
 
     if (r_stun_msg_is_indication (info.data)) {
       st->indications++;
+    } else if (r_stun_msg_method_is_allocate (info.data) && st->twice) {
+      st->requests++;
+      if (test_turn_has_integrity (info.data))
+        test_turn_id_allocated (st, addr, info.data);
+      else
+        test_turn_id_reply (st, addr, info.data, 1);
+      relay = FALSE;
     } else {
       st->requests++;
       if (r_stun_msg_method_is_create_permission (info.data)) {
@@ -2907,6 +2940,31 @@ RTEST_LOOP (rrtcicetransport, relayed_send_too_large, RTEST_FAST | RTEST_SYSTEM,
   test_ice_id_run (ctx);
   r_assert_cmpuint (st.media, ==, 1);
   r_assert_cmpuint (st.indications - indications, ==, test_ice_relay_unbound[__i] ? 1 : 0);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
+/* The first attribute of a kind counts, and the others are ignored (RFC 8489 14). */
+RTEST (rrtcicetransport, turn_attributes_twice, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestTurnIdState st = { .twice = TRUE };
+  TestIceIdCtx * ctx = &st.ctx;
+  ruint i;
+
+  test_turn_id_setup (&st);
+  test_ice_relay_connect (&st);
+  r_assert_cmpuint (ctx->obs.count, ==, 1);
+  r_assert (r_socket_address_is_equal (ctx->obs.addr, st.chan.relayed));
+  st.stale = TEST_STALE_ALL;
+  for (i = 0; i < 12 && st.stale != 0; i++) {
+    test_turn_id_send_media (&st);
+    test_ice_id_step (ctx);
+  }
+  r_assert_cmpuint (st.stale, ==, 0);
+  test_ice_id_step (ctx);
+  r_assert_cmpuint (st.nonces, >, 3);
+  r_assert_cmpuint (st.wrong, ==, 0);
 
   test_turn_id_teardown (&st);
 }
