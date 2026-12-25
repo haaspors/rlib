@@ -345,7 +345,8 @@ R_API RTLSError r_tls_server_set_session_ticket_keys (RTLSServer * server,
  * change -- not an EndOfEarlyData -- ends the early-data flow).
  *
  * A ClientHello that was seen before gets its early data refused, as does one
- * whose ticket age is off by more than ten seconds (RFC 8446 8.2 and 8.3). The
+ * whose ticket age is off by more than ten seconds (RFC 8446 8.2 and 8.3), or that
+ * gets another application protocol than its session had (RFC 8446 4.2.10). The
  * @ref RTLSSessionTicketKeys remember what was taken for as long as its age fits,
  * mostly ten seconds and at most twenty. They have room for 256, and refuse the
  * early data of others until some are forgotten. A client whose early data is
