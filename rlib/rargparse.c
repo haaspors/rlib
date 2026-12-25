@@ -98,14 +98,15 @@ r_arg_parse_ctx_free (RArgParseCtx * ctx)
   /* Per-option STRING_ARRAY storage owns an RPtrArray, which the
    * dictionary itself doesn't release on unref. Walk all option
    * entries and unref any RPtrArray we stored. */
-  if (ctx->parser != NULL) {
+  if (ctx->parser != NULL && ctx->options != NULL) {
     RSList * it;
     r_arg_parse_ctx_release_string_arrays_in_group (ctx, ctx->parser->main);
     for (it = ctx->parser->groups; it != NULL; it = it->next)
       r_arg_parse_ctx_release_string_arrays_in_group (ctx, it->data);
   }
 
-  r_dictionary_unref (ctx->options);
+  if (ctx->options != NULL)
+    r_dictionary_unref (ctx->options);
   r_free (ctx->appname);
 
   r_arg_parser_unref (ctx->parser);
@@ -125,6 +126,10 @@ r_arg_parse_ctx_new (RArgParser * parser, RArgParseFlags flags,
     ret->flags = flags;
     ret->appname = r_strdup (appname);
     ret->options = r_dictionary_new ();
+    if (R_UNLIKELY (ret->options == NULL || (appname != NULL && ret->appname == NULL))) {
+      r_arg_parse_ctx_unref (ret);
+      return NULL;
+    }
   }
 
   return ret;
@@ -186,6 +191,13 @@ r_arg_option_group_new_internal (const rchar * name, const rchar * desc,
     ret->name = r_strdup (name);
     ret->desc = r_strdup (desc);
     ret->summary = r_strdup (summary);
+
+    if (R_UNLIKELY ((name != NULL && ret->name == NULL) ||
+          (desc != NULL && ret->desc == NULL) ||
+          (summary != NULL && ret->summary == NULL))) {
+      r_arg_option_group_unref (ret);
+      return NULL;
+    }
 
     ret->user = user;
     ret->notify = notify;
@@ -380,13 +392,17 @@ r_arg_parser_free (RArgParser * parser)
     r_free (parser->epilog);
     r_free (parser->errmsg);
 
-    r_arg_option_group_unref (parser->main);
+    if (parser->main != NULL)
+      r_arg_option_group_unref (parser->main);
     r_slist_destroy_full (parser->groups, r_arg_option_group_unref);
 
     r_kv_ptr_array_clear (&parser->commands);
-    r_dictionary_unref (parser->choices);
-    r_dictionary_unref (parser->callbacks);
-    r_ptr_array_unref (parser->mutex);
+    if (parser->choices != NULL)
+      r_dictionary_unref (parser->choices);
+    if (parser->callbacks != NULL)
+      r_dictionary_unref (parser->callbacks);
+    if (parser->mutex != NULL)
+      r_ptr_array_unref (parser->mutex);
     r_free (parser);
   }
 }
@@ -414,15 +430,21 @@ r_arg_parser_new (const rchar * app, const rchar * version)
     ret->options = r_strdup ("[options]");
     ret->version = r_strdup (version);
     ret->main = r_arg_option_group_new_internal (NULL, "Options", NULL, NULL, NULL);
-    r_arg_option_group_add_entries (ret->main,
-        r_arg_version_args, R_N_ELEMENTS (r_arg_version_args));
-    r_arg_option_group_add_entries (ret->main,
-        r_arg_help_args, R_N_ELEMENTS (r_arg_help_args));
-
     r_kv_ptr_array_init (&ret->commands, r_str_equal);
     ret->choices = r_dictionary_new ();
     ret->callbacks = r_dictionary_new_full (r_free);
     ret->mutex = r_ptr_array_new ();
+
+    if (R_UNLIKELY ((app != NULL && ret->appname == NULL) || ret->options == NULL ||
+          (version != NULL && ret->version == NULL) || ret->main == NULL ||
+          ret->choices == NULL || ret->callbacks == NULL || ret->mutex == NULL ||
+          !r_arg_option_group_add_entries (ret->main,
+            r_arg_version_args, R_N_ELEMENTS (r_arg_version_args)) ||
+          !r_arg_option_group_add_entries (ret->main,
+            r_arg_help_args, R_N_ELEMENTS (r_arg_help_args)))) {
+      r_arg_parser_unref (ret);
+      return NULL;
+    }
   }
 
   return ret;
@@ -972,7 +994,7 @@ r_arg_parser_set_option_choices (RArgParser * parser, const rchar * longarg,
           entry->defval, entry->longarg);
     /* Both key and value are borrowed; the caller must keep them alive
      * for the parser's lifetime (as with the rest of RArgOptionEntry). */
-    r_dictionary_insert (parser->choices, (rpointer) entry->longarg,
+    return r_dictionary_insert (parser->choices, (rpointer) entry->longarg,
         (rpointer) choices);
   } else {
     r_dictionary_remove (parser->choices, entry->longarg);
@@ -999,10 +1021,17 @@ r_arg_parser_set_option_callback (RArgParser * parser, const rchar * longarg,
   }
 
   if (func != NULL) {
-    RArgCallbackReg * reg = r_mem_new (RArgCallbackReg);
+    RArgCallbackReg * reg;
+
+    if (R_UNLIKELY ((reg = r_mem_new (RArgCallbackReg)) == NULL))
+      return FALSE;
     reg->func = func;
     reg->user = user;
-    r_dictionary_insert (parser->callbacks, (rpointer) entry->longarg, reg);
+    if (R_UNLIKELY (!r_dictionary_insert (parser->callbacks,
+            (rpointer) entry->longarg, reg))) {
+      r_free (reg);
+      return FALSE;
+    }
   } else {
     r_dictionary_remove (parser->callbacks, entry->longarg);
   }
@@ -1033,11 +1062,45 @@ r_arg_parser_add_mutex_group (RArgParser * parser, const rchar * const * longarg
     return FALSE;
   }
 
-  grp = r_mem_new (RArgMutexGroup);
+  if (R_UNLIKELY ((grp = r_mem_new (RArgMutexGroup)) == NULL))
+    return FALSE;
   grp->longargs = longargs;
   grp->required = required;
-  r_ptr_array_add (parser->mutex, grp, r_free);
+  if (R_UNLIKELY (r_ptr_array_add (parser->mutex, grp, r_free) == R_PTR_ARRAY_INVALID_IDX)) {
+    r_free (grp);
+    return FALSE;
+  }
   return TRUE;
+}
+
+static RArgParseResult
+r_arg_parse_ctx_set_option (RArgParseCtx * ctx, const RArgOptionEntry * entry, rpointer value)
+{
+  if (R_LIKELY (r_dictionary_insert (ctx->options, entry->longarg, value)))
+    return R_ARG_PARSE_OK;
+
+  r_arg_parser_set_error (ctx->parser, "out of memory");
+  return R_ARG_PARSE_OOM;
+}
+
+/* The array belongs to @ctx once it is among the options. */
+static RArgParseResult
+r_arg_parse_ctx_append_option (RArgParseCtx * ctx, const RArgOptionEntry * entry, const rchar * str)
+{
+  RPtrArray * arr;
+
+  if ((arr = r_dictionary_lookup (ctx->options, entry->longarg)) == NULL &&
+      (arr = r_ptr_array_new ()) != NULL &&
+      !r_dictionary_insert (ctx->options, entry->longarg, arr)) {
+    r_ptr_array_unref (arr);
+    arr = NULL;
+  }
+  if (R_LIKELY (arr != NULL &&
+        r_ptr_array_add (arr, (rpointer) str, NULL) != R_PTR_ARRAY_INVALID_IDX))
+    return R_ARG_PARSE_OK;
+
+  r_arg_parser_set_error (ctx->parser, "out of memory");
+  return R_ARG_PARSE_OOM;
 }
 
 static RArgParseResult
@@ -1050,8 +1113,7 @@ r_arg_parser_parse_option_ctx (RArgParser * parser, RArgParseCtx * ctx,
   if (entry->type == R_ARG_OPTION_TYPE_COUNTER) {
     /* Argument-less tally: bump the stored occurrence count. */
     rsize n = RPOINTER_TO_SIZE (r_dictionary_lookup (ctx->options, entry->longarg));
-    r_dictionary_insert (ctx->options, entry->longarg, RSIZE_TO_POINTER (n + 1));
-    return R_ARG_PARSE_OK;
+    return r_arg_parse_ctx_set_option (ctx, entry, RSIZE_TO_POINTER (n + 1));
   }
 
   if (entry->type == R_ARG_OPTION_TYPE_NONE) {
@@ -1106,22 +1168,15 @@ r_arg_parser_parse_option_ctx (RArgParser * parser, RArgParseCtx * ctx,
       return v;
   }
 
-  if (entry->type == R_ARG_OPTION_TYPE_STRING_ARRAY) {
-    RPtrArray * arr = r_dictionary_lookup (ctx->options, entry->longarg);
-    if (arr == NULL) {
-      arr = r_ptr_array_new ();
-      r_dictionary_insert (ctx->options, entry->longarg, arr);
-    }
-    r_ptr_array_add (arr, (rpointer) str, NULL);
-  } else {
-    r_dictionary_insert (ctx->options, entry->longarg, (rpointer)str);
-  }
-
-  if (ret != R_ARG_PARSE_OK)
+  if (ret != R_ARG_PARSE_OK) {
     r_arg_parser_set_error (parser, "invalid value '%s' for option '--%s'",
         str, entry->longarg);
+    return ret;
+  }
 
-  return ret;
+  return entry->type == R_ARG_OPTION_TYPE_STRING_ARRAY ?
+      r_arg_parse_ctx_append_option (ctx, entry, str) :
+      r_arg_parse_ctx_set_option (ctx, entry, (rpointer) str);
 }
 
 static RArgParseResult
@@ -1207,8 +1262,11 @@ r_arg_parser_check_mutex_groups (RArgParser * parser, RArgParseCtx * ctx)
     }
 
     if (first == NULL && grp->required) {
-      RString * s = r_string_new_sized (64);
+      RString * s;
       rchar * list;
+
+      if (R_UNLIKELY ((s = r_string_new_sized (64)) == NULL))
+        return R_ARG_PARSE_OOM;
       for (i = 0; grp->longargs[i] != NULL; i++) {
         if (i > 0)
           r_string_append (s, ", ");
@@ -1278,6 +1336,12 @@ r_arg_parser_scan_options_permuted (RArgParser * parser, RArgParseCtx * ctx,
 
   ops = r_mem_new_n (const rchar *, n);
   rest = r_mem_new_n (const rchar *, n);
+  if (R_UNLIKELY (ops == NULL || rest == NULL)) {
+    r_free (ops);
+    r_free (rest);
+    r_arg_parser_set_error (parser, "out of memory");
+    return R_ARG_PARSE_OOM;
+  }
 
   while (rd < n && ret == R_ARG_PARSE_OK) {
     const rchar * tok = av[rd];
@@ -1412,7 +1476,8 @@ r_arg_parser_parse_positionals (RArgParser * parser, RArgParseCtx * ctx,
         return v;
     }
 
-    r_dictionary_insert (ctx->options, entry->longarg, (rpointer) str);
+    if (R_UNLIKELY (r_arg_parse_ctx_set_option (ctx, entry, (rpointer) str) != R_ARG_PARSE_OK))
+      return R_ARG_PARSE_OOM;
     (*argv)++;
     (*argc)--;
   }
@@ -1429,10 +1494,17 @@ r_arg_parser_add_command_internal (RArgParser * parser,
 
   if ((appname = r_strjoin (" ", parser->appname, cmd, NULL)) != NULL &&
       (ret = r_arg_parser_new (appname, NULL)) != NULL) {
+    rchar * key = r_strdup (cmd);
+
     ret->summary = r_strdup (desc);
     ret->main->entries[0].flags |= R_ARG_OPTION_FLAG_HIDDEN; /* hide --version */
-    r_kv_ptr_array_add (&parser->commands, r_strdup (cmd), r_free,
-          ret, r_arg_parser_unref);
+    if (R_UNLIKELY (key == NULL || (desc != NULL && ret->summary == NULL) ||
+          r_kv_ptr_array_add (&parser->commands, key, r_free,
+            ret, r_arg_parser_unref) == R_KV_PTR_ARRAY_INVALID_IDX)) {
+      r_free (key);
+      r_arg_parser_unref (ret);
+      ret = NULL;
+    }
   } else {
     ret = NULL;
   }
@@ -1448,8 +1520,9 @@ r_arg_parser_add_command (RArgParser * parser, const rchar * cmd, const rchar * 
 
   if (R_UNLIKELY (cmd == NULL || *cmd == 0)) return NULL;
 
-  if (r_kv_ptr_array_size (&parser->commands) == 0)
-    r_arg_parser_add_command_internal (parser, r_arg_help_args[0].longarg, r_arg_help_args[0].desc);
+  if (r_kv_ptr_array_size (&parser->commands) == 0 &&
+      r_arg_parser_add_command_internal (parser, r_arg_help_args[0].longarg, r_arg_help_args[0].desc) == NULL)
+    return NULL;
 
   ret = r_arg_parser_add_command_internal (parser, cmd, desc);
   return ret != NULL ? r_arg_parser_ref (ret) : NULL;
@@ -1467,7 +1540,10 @@ r_arg_parser_parse_command (RArgParser * parser, RArgParseFlags flags,
     ret = R_ARG_PARSE_OK;
   } else if ((idx = r_kv_ptr_array_find (&parser->commands, cmd)) != R_KV_PTR_ARRAY_INVALID_IDX) {
     RArgParser * cmdparser = r_kv_ptr_array_get_val (&parser->commands, idx);
-    ctx->command = r_strdup (cmd);
+    if (R_UNLIKELY ((ctx->command = r_strdup (cmd)) == NULL)) {
+      r_arg_parser_set_error (parser, "out of memory");
+      return R_ARG_PARSE_OOM;
+    }
     (*argv)++;
     (*argc)--;
     ret = R_ARG_PARSE_OK;
@@ -1786,10 +1862,14 @@ r_arg_parse_ctx_get_option_string_array (RArgParseCtx * ctx, const rchar * longa
     return NULL;
 
   n = r_ptr_array_size (arr);
-  ret = r_mem_new_n (rchar *, n + 1);
-  for (i = 0; i < n; i++)
-    ret[i] = r_strdup (r_ptr_array_get_const (arr, i));
-  ret[n] = NULL;
+  if (R_UNLIKELY ((ret = r_mem_new0_n (rchar *, n + 1)) == NULL))
+    return NULL;
+  for (i = 0; i < n; i++) {
+    if (R_UNLIKELY ((ret[i] = r_strdup (r_ptr_array_get_const (arr, i))) == NULL)) {
+      r_strv_free (ret);
+      return NULL;
+    }
+  }
   return ret;
 }
 

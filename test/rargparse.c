@@ -1,5 +1,6 @@
 #include <rlib/rlib.h>
 #include <rlib/ros.h>
+#include "oomhook.h"
 
 static rchar rargparse_help_tmpl[] =
   "Usage:\n"
@@ -2145,3 +2146,100 @@ RTEST (rargparse, parse_string_array, RTEST_FAST)
 }
 RTEST_END;
 
+static rboolean
+r_test_arg_callback (const rchar * longarg, const rchar * value, rpointer user)
+{
+  (void) longarg;
+  (void) value;
+  (*(ruint *) user)++;
+  return TRUE;
+}
+
+static const rchar * const r_test_arg_colors[] = { "red", "green", NULL };
+static const rchar * const r_test_arg_excluding[] = { "color", "level", NULL };
+
+/* NULL if there is no memory for any part of it. */
+static RArgParser *
+r_test_arg_parser_new (ruint * called)
+{
+  RArgParser * ret, * cmd = NULL;
+
+  if ((ret = r_arg_parser_new ("app", "1.0")) == NULL)
+    return NULL;
+  if (r_arg_parser_add_option_entry (ret, "filter", 'f', R_ARG_OPTION_TYPE_STRING_ARRAY,
+        R_ARG_OPTION_FLAG_NONE, "filters", NULL) &&
+      r_arg_parser_add_option_entry (ret, "verbose", 'v', R_ARG_OPTION_TYPE_COUNTER,
+        R_ARG_OPTION_FLAG_NONE, "more output", NULL) &&
+      r_arg_parser_add_option_entry (ret, "color", 'c', R_ARG_OPTION_TYPE_STRING,
+        R_ARG_OPTION_FLAG_NONE, "a color", NULL) &&
+      r_arg_parser_add_option_entry (ret, "level", 'l', R_ARG_OPTION_TYPE_INT,
+        R_ARG_OPTION_FLAG_NONE, "a level", NULL) &&
+      r_arg_parser_set_option_choices (ret, "color", r_test_arg_colors) &&
+      r_arg_parser_set_option_callback (ret, "color", r_test_arg_callback, called) &&
+      r_arg_parser_add_mutex_group (ret, r_test_arg_excluding, FALSE) &&
+      (cmd = r_arg_parser_add_command (ret, "run", "runs it")) != NULL) {
+    r_arg_parser_unref (cmd);
+    return ret;
+  }
+
+  r_arg_parser_unref (ret);
+  return NULL;
+}
+
+static const ruint r_test_arg_oom_max[] = { 1, RUINT_MAX };
+
+/* A parser that has forgotten about an option or what goes for it is none, and so are
+ * options that were given but are missing. */
+RTEST_LOOP (rargparse, out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_arg_oom_max))
+{
+  static const rchar * const args[] = { "app", "-f", "a", "-vv", "--filter=b", "-c", "red", "run", NULL };
+  const rchar * argv[R_N_ELEMENTS (args)], ** argvp;
+  RArgParser * parser;
+  RArgParseCtx * ctx;
+  RArgParseResult res;
+  rchar ** filters;
+  ruint n = 0, failed, called = 0;
+  int argc;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_arg_oom_max[__i];
+  do {
+    r_test_oom_arm (n++);
+    parser = r_test_arg_parser_new (&called);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (parser == NULL, ==, failed > 0);
+  } while (failed > 0);
+
+  n = 0;
+  do {
+    r_memcpy (argv, args, sizeof (argv));
+    argvp = argv;
+    argc = R_N_ELEMENTS (args) - 1;
+    r_test_oom_arm (n++);
+    ctx = r_arg_parser_parse (parser, R_ARG_PARSE_FLAG_DONT_EXIT | R_ARG_PARSE_FLAG_DONT_PRINT_STDOUT,
+        &argc, &argvp, &res);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ctx == NULL, ==, failed > 0);
+    r_assert_cmpint (res, ==, failed > 0 ? R_ARG_PARSE_OOM : R_ARG_PARSE_OK);
+  } while (failed > 0);
+  r_assert_cmpuint (called, >, 0);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    filters = r_arg_parse_ctx_get_option_string_array (ctx, "filter");
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (filters == NULL, ==, failed > 0);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_assert_cmpuint (r_strv_len (filters), ==, 2);
+  r_assert_cmpstr (filters[0], ==, "a");
+  r_assert_cmpstr (filters[1], ==, "b");
+  r_assert_cmpuint (r_arg_parse_ctx_get_option_count (ctx, "verbose"), ==, 2);
+  r_assert_cmpstr (r_arg_parse_ctx_get_command (ctx), ==, "run");
+  r_strv_free (filters);
+  r_arg_parse_ctx_unref (ctx);
+  r_arg_parser_unref (parser);
+}
+RTEST_END;
