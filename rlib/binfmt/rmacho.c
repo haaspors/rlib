@@ -103,6 +103,21 @@ r_macho_lc_str (ruint32 cmd)
     "Code Signature",
     "Segment Split Info",
     "ReExport DyLib",
+    "Lazy Load DyLib",
+    "Encryption Info",
+    "DyLD Info",
+    "Load Upward DyLib",
+    "Version Min MacOSX",
+    "Version Min iPhoneOS",
+    "Function Starts",
+    "DyLD Environment",
+    "Main",
+    "Data In Code",
+    "Source Version",
+    "DyLib Code Sign DRs",
+    "Encryption Info 64bit",
+    "Linker Option",
+    "Linker Optimization Hint",
   };
 
   cmd = cmd & ~R_MACHO_LC_REQ_DYLD;

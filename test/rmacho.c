@@ -188,6 +188,21 @@ RTEST_LOOP (rmacho, short_loadcmd, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kin
 }
 RTEST_END;
 
+RTEST (rmacho, lc_str, RTEST_FAST)
+{
+  ruint32 cmd;
+
+  for (cmd = R_MACHO_LC_SEGMENT; cmd <= R_MACHO_LC_LINKER_OPTIMIZATION_HINT; cmd++) {
+    r_assert_cmpstr (r_macho_lc_str (cmd), !=, "Unknown");
+    r_assert_cmpstr (r_macho_lc_str (cmd | R_MACHO_LC_REQ_DYLD), ==, r_macho_lc_str (cmd));
+  }
+  r_assert_cmpstr (r_macho_lc_str (R_MACHO_LC_DYLD_INFO_ONLY), ==, "DyLD Info");
+  r_assert_cmpstr (r_macho_lc_str (R_MACHO_LC_MAIN), ==, "Main");
+  r_assert_cmpstr (r_macho_lc_str (R_MACHO_LC_LINKER_OPTIMIZATION_HINT), ==, "Linker Optimization Hint");
+  r_assert_cmpstr (r_macho_lc_str (cmd), ==, "Unknown");
+}
+RTEST_END;
+
 RTEST (rmacho, from_mem, RTEST_FAST)
 {
   RMachoParser * parser;
