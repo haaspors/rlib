@@ -68,6 +68,7 @@ struct RAsn1BinEncoder
   RSList * stack;
   rsize offset;
   RMemMapInfo info;
+  rboolean oom;     /* parts of the encoding are missing */
 };
 
 R_END_DECLS

@@ -399,9 +399,20 @@ R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_distinguished_name (RAsn1BinEnco
  *
  * The encoder wipes its own copy of the bytes. If they are secret, such as
  * those of a private key, the caller has to wipe this one.
+ *
+ * An encoder that there wasn't memory for something in never gives out its
+ * bytes, as those of a part would be missing. So it's enough to check this,
+ * rather than each part that is appended.
+ *
+ * @return The bytes, or @c NULL if there is no memory, or wasn't for a part
+ *         of them, or if a constructed element hasn't been ended.
  */
 R_API ruint8 * r_asn1_bin_encoder_get_data (RAsn1BinEncoder * enc, rsize * size) R_ATTR_MALLOC;
-/** @brief Same as @ref r_asn1_bin_encoder_get_data but returns an @ref RBuffer. */
+/**
+ * @brief Same as @ref r_asn1_bin_encoder_get_data but returns an @ref RBuffer.
+ *
+ * @return @c R_ASN1_ENCODER_OOM where that one gives @c NULL for lack of memory.
+ */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_get_buffer (RAsn1BinEncoder * enc, RBuffer ** buf);
 /** @} */
 
