@@ -1568,21 +1568,30 @@ r_dtls_flight_rec_free (rpointer p)
   r_free (fr);
 }
 
-void
+rboolean
 r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec, ruint64 epoch, ruint64 seq)
 {
   RDtlsFlightRec * fr;
 
   if (!rtx->capturing || (fr = r_mem_new (RDtlsFlightRec)) == NULL)
-    return;
+    return FALSE;
   fr->rec = r_buffer_ref (rec);
   fr->epoch = epoch;
   fr->seq[0] = seq;
   fr->nseq = 1;
   fr->lost = FALSE;
-  if (r_ptr_array_add (&rtx->flight, fr, r_dtls_flight_rec_free) == R_PTR_ARRAY_INVALID_IDX)
+  if (r_ptr_array_add (&rtx->flight, fr, r_dtls_flight_rec_free) == R_PTR_ARRAY_INVALID_IDX) {
     r_dtls_flight_rec_free (fr);
+    return FALSE;
+  }
   rtx->fresh = TRUE;
+  return TRUE;
+}
+
+void
+r_dtls_rtx_uncapture (RDtlsRtx * rtx)
+{
+  r_ptr_array_remove_idx (&rtx->flight, r_ptr_array_size (&rtx->flight) - 1);
 }
 
 void

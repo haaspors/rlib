@@ -10,6 +10,7 @@ static RMemVTable r_test_oom_mem;
 static raptr r_test_oom_thread;     /* the only one to use the counts */
 static ruint r_test_oom_left;
 static ruint r_test_oom_failed;
+static ruint r_test_oom_max;        /* that fail, before there is memory again */
 
 static rboolean
 r_test_oom_fails (void)
@@ -20,6 +21,8 @@ r_test_oom_fails (void)
     r_test_oom_left--;
     return FALSE;
   }
+  if (r_test_oom_failed >= r_test_oom_max)
+    return FALSE;
   r_test_oom_failed++;
   return TRUE;
 }
@@ -49,8 +52,11 @@ r_test_oom_install (void)
   RMemVTable hook;
 
   r_atomic_ptr_store (&r_test_oom_thread, NULL);
-  r_mem_get_vtable (&r_test_oom_mem);
-  hook = r_test_oom_mem;
+  r_test_oom_max = RUINT_MAX;
+  r_mem_get_vtable (&hook);
+  /* It is still there if the test before this one failed in a single process. */
+  if (hook.malloc != r_test_oom_malloc)
+    r_test_oom_mem = hook;
   hook.malloc = r_test_oom_malloc;
   hook.calloc = r_test_oom_calloc;
   hook.realloc = r_test_oom_realloc;

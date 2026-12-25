@@ -3,6 +3,7 @@
 #include <rlib/rcrypto.h>
 
 #include "failprng.h"
+#include "oomhook.h"
 #ifdef R_CRYPTO_BACKEND_OPENSSL
 #include "osslprovider.h"
 #endif
@@ -280,6 +281,7 @@ r_tlsclient_test_srv_out (rpointer ctx, RBuffer * buf, rpointer session)
 {
   RTEST_FIXTURE_STRUCT (rtlsclient) * fixture = ctx;
   (void) session;
+  r_test_oom_disarm ();     /* it is only for the session */
   return r_queue_push (&fixture->srv_out, r_buffer_ref (buf)) != NULL;
 }
 
@@ -288,6 +290,7 @@ r_tlsclient_test_cli_out (rpointer ctx, RBuffer * buf, rpointer session)
 {
   RTEST_FIXTURE_STRUCT (rtlsclient) * fixture = ctx;
   (void) session;
+  r_test_oom_disarm ();     /* it is only for the session */
   return r_queue_push (&fixture->cli_out, r_buffer_ref (buf)) != NULL;
 }
 
@@ -7952,6 +7955,73 @@ RTEST_LOOP_F (rtlsclient, tls13_key_limit_large_data, RTEST_FAST, 0, R_N_ELEMENT
     r_test_tls_assert_appdata (app, data, few);
   }
   r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* As many allocations as can fail when data goes out along with a KeyUpdate. */
+#define R_TEST_TLS13_RENEW_ALLOCS 24
+
+static const struct { RTLSVersion version; ruint fail; rboolean lost; } r_test_tls13_renewals[] = {
+  { R_TLS_VERSION_TLS_1_3, RUINT_MAX, FALSE },
+  { R_TLS_VERSION_TLS_1_3, 1, FALSE },
+  { R_TLS_VERSION_DTLS_1_3, RUINT_MAX, FALSE },
+  { R_TLS_VERSION_DTLS_1_3, 1, FALSE },
+  { R_TLS_VERSION_DTLS_1_3, 1, TRUE },
+};
+
+/* The peer goes over to new keys with the KeyUpdate, so an end that can't get them itself has no
+ * session anymore, and says so. In DTLS one that isn't sent, or is lost, is made up for. */
+RTEST_LOOP_F (rtlsclient, tls13_renew_keys_oom, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_renewals) * R_N_ELEMENTS (r_test_tls_ends) * R_TEST_TLS13_RENEW_ALLOCS)
+{
+  static const ruint8 data[] = { 'x' };
+  rsize left = __i, i;
+  rsize which = r_test_pick_index (&left, R_N_ELEMENTS (r_test_tls13_renewals));
+  RTLSVersion version = r_test_tls13_renewals[which].version;
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  rboolean * error = server ? &fixture->srv_error : &fixture->cli_error;
+  RQueue * app = server ? &fixture->cli_app : &fixture->srv_app;
+  RBuffer * buf;
+  rboolean sent;
+  ruint failed;
+
+  r_test_tls_set_key_limits (fixture, server, R_TLS13_KEY_LIMIT_LOWEST, R_TLS13_KEY_FAILURES_MAX);
+  r_test_tls_connect (fixture, version);
+  /* One of the server's was the ACK for the client's Finished. */
+  for (i = version == R_TLS_VERSION_DTLS_1_3 && server; i < R_TLS13_KEY_LIMIT_LOWEST / 2; i++) {
+    r_assert (r_test_tls_send_end (fixture, server, data, sizeof (data)));
+    r_test_tls_loopback_pump (fixture);
+    r_test_tls_assert_appdata (app, data, sizeof (data));
+  }
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+  r_test_oom_install ();
+  r_test_oom_max = r_test_tls13_renewals[which].fail;
+  r_test_oom_arm ((ruint) left);
+  sent = server ? r_tls_server_send_appdata (fixture->server, buf) : r_tls_client_send_appdata (fixture->client, buf);
+  failed = r_test_oom_disarm ();
+  r_test_oom_uninstall ();
+  r_buffer_unref (buf);
+
+  if (left + 1 == R_TEST_TLS13_RENEW_ALLOCS)
+    r_assert_cmpuint (failed, ==, 0);
+  r_assert (!(*error && sent));
+  if (*error)
+    r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_INTERNAL_ERROR);
+  if (r_test_tls13_renewals[which].lost) {
+    r_queue_clear (server ? &fixture->srv_out : &fixture->cli_out, r_buffer_unref);
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+    r_test_tls_loopback_pump (fixture);
+  } else {
+    r_test_tls_loopback_pump (fixture);
+    r_assert_cmpuint (r_queue_size (app), ==, sent);
+  }
+  r_queue_clear (app, r_buffer_unref);
+  for (i = 0; i < R_TLS13_KEY_LIMIT_LOWEST; i++) {
+    r_assert_cmpint (r_test_tls_send_end (fixture, server, data, sizeof (data)), ==, !*error);
+    r_test_tls_loopback_pump (fixture);
+    r_assert_cmpuint (r_queue_size (app), ==, !*error);
+    r_queue_clear (app, r_buffer_unref);
+  }
 }
 RTEST_END;
 
