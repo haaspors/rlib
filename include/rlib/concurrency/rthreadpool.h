@@ -97,6 +97,8 @@ R_API rboolean  r_thread_pool_start_thread_on_cpuset (RThreadPool * pool,
 /**
  * @brief Spawn one worker per CPU set in @p cpuset, each pinned to
  * its respective CPU.
+ * @return @c TRUE if each CPU got its worker. After @c FALSE those that did
+ *         start still run; see @ref r_thread_pool_running_threads.
  */
 R_API rboolean  r_thread_pool_start_thread_on_each_cpu (RThreadPool * pool,
     const RBitset * cpuset, rpointer data);
