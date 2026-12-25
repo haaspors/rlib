@@ -86,7 +86,7 @@ R_API RDirTreeNode * r_dir_tree_get (RDirTree * tree, const rchar * path, rssize
 R_API RDirTreeNode * r_dir_tree_get_or_any_parent (RDirTree * tree, const rchar * path, rssize size);
 /**
  * @brief Materialise the node at @p path, creating ancestors as
- * needed; returns the leaf.
+ * needed; returns the leaf, or @c NULL if there is no memory for it.
  */
 R_API RDirTreeNode * r_dir_tree_create (RDirTree * tree, const rchar * path, rssize size);
 /** @brief Convenience: @ref r_dir_tree_set_full with no visit function. */
@@ -104,7 +104,8 @@ R_API RDirTreeNode * r_dir_tree_create (RDirTree * tree, const rchar * path, rss
  * @param notify  Destroy notifier for @p data, or @c NULL.
  * @param func    Visit function attached to the node; consulted by
  *                callers walking the tree, may be @c NULL.
- * @return The (possibly newly created) leaf node.
+ * @return The (possibly newly created) leaf node, or @c NULL if there is no
+ *         memory for it.
  */
 R_API RDirTreeNode * r_dir_tree_set_full (RDirTree * tree, const rchar * path, rssize size,
     rpointer data, RDestroyNotify notify, RFunc func) R_ATTR_WARN_UNUSED_RESULT;

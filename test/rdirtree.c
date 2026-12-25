@@ -153,3 +153,46 @@ RTEST_LOOP (rdirtree, names, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dir_tree_paths)
   r_dir_tree_unref (tree);
 }
 RTEST_END;
+
+static rpointer
+r_test_dir_tree_no_realloc (rpointer ptr, rsize size)
+{
+  (void) ptr;
+  (void) size;
+  return NULL;
+}
+
+RTEST (rdirtree, out_of_memory, RTEST_FAST)
+{
+  static const rchar * const names[] = { "a", "b", "c", "d", "e", "f", "g", "h" };
+  RMemVTable mem, hook;
+  RDirTree * tree;
+  RDirTreeNode * first, * ninth;
+  rsize i;
+
+  r_mem_get_vtable (&mem);
+  hook = mem;
+  hook.realloc = r_test_dir_tree_no_realloc;
+
+  r_assert_cmpptr ((tree = r_dir_tree_new ()), !=, NULL);
+  r_mem_set_vtable (&hook);
+  first = r_dir_tree_create (tree, "a", -1);
+  r_mem_set_vtable (&mem);
+  r_assert_cmpptr (first, ==, NULL);
+  r_assert_cmpuint (r_dir_tree_node_count (tree), ==, 1);
+
+  for (i = 0; i < R_N_ELEMENTS (names); i++)
+    r_assert_cmpptr (r_dir_tree_create (tree, names[i], -1), !=, NULL);
+
+  r_mem_set_vtable (&hook);
+  ninth = r_dir_tree_create (tree, "i", -1);
+  r_mem_set_vtable (&mem);
+  r_assert_cmpptr (ninth, ==, NULL);
+  r_assert_cmpuint (r_dir_tree_node_count (tree), ==, 1 + R_N_ELEMENTS (names));
+  for (i = 0; i < R_N_ELEMENTS (names); i++)
+    r_assert_cmpptr (r_dir_tree_get (tree, names[i], -1), !=, NULL);
+  r_assert_cmpptr (r_dir_tree_create (tree, "i", -1), !=, NULL);
+
+  r_dir_tree_unref (tree);
+}
+RTEST_END;
