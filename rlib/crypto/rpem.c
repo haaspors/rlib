@@ -17,6 +17,7 @@
  */
 
 #include "config.h"
+#include "rcrypto-private.h"
 #include <rlib/crypto/rpem.h>
 
 #include <rlib/crypto/raes.h>
@@ -63,7 +64,7 @@ static const rchar *
 r_pem_priv_key_label (const RCryptoKey * key)
 {
   switch (r_crypto_key_get_algo (key)) {
-    case R_CRYPTO_ALGO_RSA: return R_PEM_RSAPRIVKEY;
+    case R_CRYPTO_ALGO_RSA: return r_rsa_key_get_pss (key) != NULL ? R_PEM_PRIVKEY : R_PEM_RSAPRIVKEY;
     case R_CRYPTO_ALGO_DSA: return R_PEM_DSAPRIVKEY;
     case R_CRYPTO_ALGO_DH:  return R_PEM_PRIVKEY;
     default:                return NULL;
@@ -122,9 +123,33 @@ r_pem_encode_dh_priv_pkcs8 (const RCryptoKey * key, rsize * outsize)
   return ret;
 }
 
+/* PKCS#8 for a key of id-RSASSA-PSS, whose RSAPrivateKey doesn't say so. */
+static ruint8 *
+r_pem_encode_rsa_pss_priv_pkcs8 (const RCryptoKey * key, rsize * outsize)
+{
+  const ruint8 seq = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
+  RAsn1BinEncoder * enc;
+  ruint8 * ret = NULL;
+
+  if ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)) == NULL)
+    return NULL;
+
+  if (r_asn1_bin_encoder_begin_constructed (enc, seq, 0) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_integer_i32 (enc, 0) == R_ASN1_ENCODER_OK &&
+      r_rsa_pss_params_write (enc, r_rsa_key_get_pss (key)) &&
+      r_asn1_bin_encoder_begin_octet_string (enc, 0) == R_ASN1_ENCODER_OK &&
+      r_crypto_key_to_asn1 (key, enc) == R_CRYPTO_OK &&
+      r_asn1_bin_encoder_end_octet_string (enc) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_end_constructed (enc) == R_ASN1_ENCODER_OK)
+    ret = r_asn1_bin_encoder_get_data (enc, outsize);
+
+  r_asn1_bin_encoder_unref (enc);
+  return ret;
+}
+
 /* Marshal the private key to its over-the-wire DER form, applying the
  * PKCS#8 wrap only where the algo doesn't have a self-contained raw
- * private-key block (DH). */
+ * private-key block (DH and RSASSA-PSS). */
 static ruint8 *
 r_pem_encode_priv_key (const RCryptoKey * key, rsize * outsize)
 {
@@ -133,6 +158,8 @@ r_pem_encode_priv_key (const RCryptoKey * key, rsize * outsize)
 
   if (r_crypto_key_get_algo (key) == R_CRYPTO_ALGO_DH)
     return r_pem_encode_dh_priv_pkcs8 (key, outsize);
+  if (r_rsa_key_get_pss (key) != NULL)
+    return r_pem_encode_rsa_pss_priv_pkcs8 (key, outsize);
 
   if ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)) == NULL)
     return NULL;

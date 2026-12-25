@@ -20,6 +20,7 @@
 #include "rcrypto-private.h"
 #include <rlib/crypto/rx509.h>
 
+#include <rlib/crypto/rrsa.h>
 #include <rlib/format/roid.h>
 #include <rlib/data/rlist.h>
 #include <rlib/data/rmpint.h>
@@ -703,7 +704,14 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec)
      * verification instead of the signhash the hashed schemes precompute. */
     is_eddsa = r_asn1_oid_bin_equals (tlv.value, tlv.len, R_RFC8410_OID_ED25519) ||
         r_asn1_oid_bin_equals (tlv.value, tlv.len, R_RFC8410_OID_ED448);
-    if (r_asn1_bin_tlv_parse_oid_to_msg_digest_type (&tlv, &cert->cert.signalgo) != R_ASN1_DECODER_OK ||
+    if (r_asn1_oid_bin_equals (tlv.value, tlv.len, R_RSA_OID_RSASSA_PSS)) {
+      /* A signature can't do without the parameters (RFC 4055 section 3.1). */
+      if (!r_rsa_pss_params_read (dec, &tlv, &cert->cert.pss) ||
+          cert->cert.pss.mdtype == R_MSG_DIGEST_TYPE_NONE)
+        goto beach;
+      cert->cert.signpss = TRUE;
+      cert->cert.signalgo = cert->cert.pss.mdtype;
+    } else if (r_asn1_bin_tlv_parse_oid_to_msg_digest_type (&tlv, &cert->cert.signalgo) != R_ASN1_DECODER_OK ||
         r_asn1_bin_decoder_out (dec, &tlv) != R_ASN1_DECODER_OK) {
       goto beach;
     }
@@ -1261,14 +1269,30 @@ r_crypto_cert_get_asn1_oid_signalgo (RCryptoAlgorithm cryptoalgo, RMsgDigestType
   return NULL;
 }
 
+static rboolean
+r_crypto_x509_cert_write_signalgo (const RCryptoCert * cert, RAsn1BinEncoder * enc)
+{
+  const ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
+  rboolean ret;
+
+  if (cert->signpss)
+    return r_rsa_pss_params_write (enc, &cert->pss);
+
+  if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) != R_ASN1_ENCODER_OK)
+    return FALSE;
+  ret = r_asn1_bin_encoder_add_oid_rawsz (enc, r_crypto_cert_get_asn1_oid_signalgo (
+        r_crypto_key_get_algo (cert->pk), cert->signalgo)) == R_ASN1_ENCODER_OK &&
+      r_asn1_bin_encoder_add_null (enc) == R_ASN1_ENCODER_OK;
+  r_asn1_bin_encoder_end_constructed (enc);
+  return ret;
+}
+
 static RCryptoResult
 r_crypto_x509_cert_export (const RCryptoCert * ccert, RAsn1BinEncoder * enc)
 {
   RCryptoResult ret = R_CRYPTO_ERROR;
   const RCryptoX509Cert * cert = (const RCryptoX509Cert *)ccert;
   const ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
-  const rchar * algo = r_crypto_cert_get_asn1_oid_signalgo (
-      r_crypto_key_get_algo (ccert->pk), ccert->signalgo);
 
   if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
     /* TBSCertificate */
@@ -1298,14 +1322,8 @@ r_crypto_x509_cert_export (const RCryptoCert * ccert, RAsn1BinEncoder * enc)
       }
 
       /* signature algo */
-      if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
-        if (r_asn1_bin_encoder_add_oid_rawsz (enc, algo) == R_ASN1_ENCODER_OK &&
-            r_asn1_bin_encoder_add_null (enc) == R_ASN1_ENCODER_OK)
-          ret = R_CRYPTO_OK;
-        r_asn1_bin_encoder_end_constructed (enc);
-      }
-      if (ret != R_CRYPTO_OK) goto beach;
-      else ret = R_CRYPTO_ERROR;
+      if (!r_crypto_x509_cert_write_signalgo (ccert, enc))
+        goto beach;
 
       /* issuer - distinguished name */
       if (r_asn1_bin_encoder_add_distinguished_name (enc, cert->issuer) != R_ASN1_ENCODER_OK)
@@ -1387,15 +1405,9 @@ beach:
       r_asn1_bin_encoder_end_constructed (enc);
     }
 
-    if (ret == R_CRYPTO_OK) {
-      /* signatureAlgorithm */
-      if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
-        if (r_asn1_bin_encoder_add_oid_rawsz (enc, algo) != R_ASN1_ENCODER_OK ||
-            r_asn1_bin_encoder_add_null (enc) != R_ASN1_ENCODER_OK)
-          ret = R_CRYPTO_ERROR;
-        r_asn1_bin_encoder_end_constructed (enc);
-      }
-    }
+    /* signatureAlgorithm */
+    if (ret == R_CRYPTO_OK && !r_crypto_x509_cert_write_signalgo (ccert, enc))
+      ret = R_CRYPTO_ERROR;
 
     if (ret == R_CRYPTO_OK) {
       /* signature */
@@ -1832,6 +1844,15 @@ r_crypto_x509_cert_verify_signature (const RCryptoCert * cert, const RCryptoCert
     return r_crypto_key_verify (parent->pk, R_MSG_DIGEST_TYPE_NONE,
         cert->tbs, cert->tbssize, cert->sign, cert->signbits / 8);
   }
+
+  if (cert->signpss)
+    return r_rsa_pss_verify_hash_full (parent->pk, cert->pss.mdtype, cert->pss.mgf1,
+        cert->pss.saltlen, cert->signhash, r_msg_digest_type_size (cert->signalgo),
+        cert->sign, cert->signbits / 8);
+  /* The padding goes by the certificate, whatever is set on the key. */
+  if (r_crypto_key_get_algo (parent->pk) == R_CRYPTO_ALGO_RSA)
+    return r_rsa_pkcs1v1_5_verify_msg_with_hash (parent->pk, cert->signalgo, cert->signhash,
+        r_msg_digest_type_size (cert->signalgo), cert->sign, cert->signbits / 8);
 
   return r_crypto_key_verify (parent->pk, cert->signalgo, cert->signhash,
       r_msg_digest_type_size (cert->signalgo), cert->sign, cert->signbits / 8);

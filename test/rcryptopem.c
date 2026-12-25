@@ -1313,6 +1313,132 @@ RTEST (rcryptopem, dh_x942_private_key, RTEST_FAST)
 }
 RTEST_END;
 
+/* Keys for RSASSA-PSS alone (RFC 4055 section 1.2):
+ *   openssl genpkey -algorithm RSA-PSS -pkeyopt rsa_keygen_bits:1024
+ *   the same with -pkeyopt rsa_pss_keygen_md:sha256 -pkeyopt rsa_pss_keygen_mgf1_md:sha256
+ *     -pkeyopt rsa_pss_keygen_saltlen:32 */
+static const rchar pem_rsa_pss_any[] =
+  "-----BEGIN PRIVATE KEY-----\n"
+  "MIICcwIBADALBgkqhkiG9w0BAQoEggJfMIICWwIBAAKBgQC5P7cu3/I0//r9QiAH\n"
+  "LRJQS5CBelF4nad5KNMazC/DVBXck7utpZPCiNveBeJVPDDYC2O1++coBgsNkt80\n"
+  "8bbrNSltj4RCw3IIaZwxiiFQrdYyKb+Umq28Z4gz9XLGgB4TVq1T2uXtzHa55FC6\n"
+  "pw91ymt0vLCsXe0JwFOIDQe1WQIDAQABAoGADQt+k89zV+Yav5DTfo3e90aK84Mw\n"
+  "j4TSkUadrwpn5qJaM8E3ex/oys8mZHkXmhb1/ZC3wc3uVjQuvRL1ot3OmpzfVyL9\n"
+  "GtS6GjgCQaJb6trQkz7bKyc/7DeYQL4iph/Jj1Hka5LKDRL2a8/6Fwm5SoIUtLSm\n"
+  "H/YkCOzCxuMPw3ECQQDiS1jJp2CGl5KgxbzDzM/F8J/o4/+gLFW7U1yZ7eHsoXeL\n"
+  "Ez91fJ2QRB59I5OQCWUSqlYvW7Oa/BP3Bc4W6yulAkEA0ZEH8Nb1VEQUl7giFp82\n"
+  "JTlilF/hZQ/FHJCu14f8IJFZUM2H/Jdq6oQ3wSf+N8n6Hs7jWDMn5bjRy/uXzM4E\n"
+  "pQJAfVykWUJCNQ2vCyXABvBlghBlZg04xbEJ5Xau7A9eg0qIASGunBVm7E7wXP7i\n"
+  "dn7d4VM/34h7nTZckRJEM2ogiQJAfNjdFTLKdsgUSIqu7DEvbZ+xRdmVCsMJV8ou\n"
+  "D0L5BmHxBr1bLTT7wfjAynbL8WqHcsEoGYxoUWf4vIAHYEC/7QJAY93EeOR9aTVp\n"
+  "ky7znURMTAE1Mkxg/9pIwndXdD3pUOUn7U4n94Me5zkhXG+lnmOOo1UHu32pZew6\n"
+  "YFKCdrTK3A==\n"
+  "-----END PRIVATE KEY-----\n";
+static const rchar pem_rsa_pss_any_pub[] =
+  "-----BEGIN PUBLIC KEY-----\n"
+  "MIGdMAsGCSqGSIb3DQEBCgOBjQAwgYkCgYEAuT+3Lt/yNP/6/UIgBy0SUEuQgXpR\n"
+  "eJ2neSjTGswvw1QV3JO7raWTwojb3gXiVTww2AtjtfvnKAYLDZLfNPG26zUpbY+E\n"
+  "QsNyCGmcMYohUK3WMim/lJqtvGeIM/VyxoAeE1atU9rl7cx2ueRQuqcPdcprdLyw\n"
+  "rF3tCcBTiA0HtVkCAwEAAQ==\n"
+  "-----END PUBLIC KEY-----\n";
+static const rchar pem_rsa_pss_sha256[] =
+  "-----BEGIN PRIVATE KEY-----\n"
+  "MIICqQIBADBBBgkqhkiG9w0BAQowNKAPMA0GCWCGSAFlAwQCAQUAoRwwGgYJKoZI\n"
+  "hvcNAQEIMA0GCWCGSAFlAwQCAQUAogMCASAEggJfMIICWwIBAAKBgQC0NpAroIPl\n"
+  "fx9QgbN4uHpuowidpl8i5/ocRKGJFN+WlVZtGdpDNcFBd1LXc1OIHlZUtLoK4CdT\n"
+  "DAK871gtkrEPqDT+aSkL9Qj8I/qTpkwKS9NFj44sztcF8GNOGPzmV3T3n2Koc1fS\n"
+  "RAkSFClSdAz76pzProC0JhkN3jd4VFYUqwIDAQABAoGAagNDEncNwD7lE/4IrvaP\n"
+  "B3CfC+aoRqeCiYiSIksGMNZPDkVMEYeY1UM1l4q/U+7MyG28l9M/Lup83dpK3BxU\n"
+  "Ta3h0iTKkjGDSo3N/1UWSrkStAqPWMuO/oDMc1gb6DAqXBxfGWsCYH3N8U5Vg9tR\n"
+  "Mueulqug7dzhOfrn5vSiujECQQDZmZzx/HgHlAgwrol/DfclqKL3pNCGG1xBo6Ix\n"
+  "cK8oONNRQaNCPrgseskgFrLrtspHEHxtzMivHLcdpPWwINWjAkEA1APxpZ/Rm6BW\n"
+  "8SYJbc97vkVf3u7DZNeruqsPMRs146HrzjDP5ZEpBJvAJmS4sYTXA5ol1Q+f3FJD\n"
+  "nUD54fvlWQJAEqBtqOE9vRhU4yXtqyyc3WJkIOLA3tn0ucGyHp1QwRasMCZ4PTF1\n"
+  "Pol8Mfz/b+IDyrWEkTmYbDT/D9CRH3SQFQJAauR6JvkG4yHZ88crpdOgHfQ4O9vB\n"
+  "Y8xg5sJr7GQ9rUDr9I8joiint40XOcQ6YjYJeeV0AZHZFWnccSJbWhZ4MQJAejef\n"
+  "D68DqT0qnqJu2XMiTQsusy44y3HxelW+2C3/RL7yFQdVjg0EfTtveZPe4Aqz6YId\n"
+  "qi0bLbhA0Q3QqEM7tQ==\n"
+  "-----END PRIVATE KEY-----\n";
+static const rchar pem_rsa_pss_sha256_pub[] =
+  "-----BEGIN PUBLIC KEY-----\n"
+  "MIHTMEEGCSqGSIb3DQEBCjA0oA8wDQYJYIZIAWUDBAIBBQChHDAaBgkqhkiG9w0B\n"
+  "AQgwDQYJYIZIAWUDBAIBBQCiAwIBIAOBjQAwgYkCgYEAtDaQK6CD5X8fUIGzeLh6\n"
+  "bqMInaZfIuf6HEShiRTflpVWbRnaQzXBQXdS13NTiB5WVLS6CuAnUwwCvO9YLZKx\n"
+  "D6g0/mkpC/UI/CP6k6ZMCkvTRY+OLM7XBfBjThj85ld0959iqHNX0kQJEhQpUnQM\n"
+  "++qcz66AtCYZDd43eFRWFKsCAwEAAQ==\n"
+  "-----END PUBLIC KEY-----\n";
+
+RTEST (rcryptopem, rsa_pss_private_key, RTEST_FAST)
+{
+  static const struct {
+    const rchar * pem, * pub;
+    rsize size, pubsize;
+    RCryptoResult sha384;
+  } cases[] = {
+    { pem_rsa_pss_any, pem_rsa_pss_any_pub,
+      sizeof (pem_rsa_pss_any), sizeof (pem_rsa_pss_any_pub), R_CRYPTO_OK },
+    { pem_rsa_pss_sha256, pem_rsa_pss_sha256_pub,
+      sizeof (pem_rsa_pss_sha256), sizeof (pem_rsa_pss_sha256_pub), R_CRYPTO_WRONG_TYPE },
+  };
+  static const ruint8 hash[48] = { 0x5a, 0x01, 0x02, 0x03 };
+  const RMsgDigestType md = R_MSG_DIGEST_TYPE_SHA256;
+  RPrng * prng;
+  rsize i;
+
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RCryptoKey * key, * pub;
+    ruint8 sig[128], out[128];
+    rsize size = sizeof (sig), outsize = sizeof (out);
+    rchar * pem;
+
+    r_assert_cmpptr ((key = read_pem_key (cases[i].pem, cases[i].size, NULL)), !=, NULL);
+    r_assert_cmpptr ((pub = read_pem_key (cases[i].pub, cases[i].pubsize, NULL)), !=, NULL);
+    r_assert_cmpint (r_crypto_key_get_algo (key), ==, R_CRYPTO_ALGO_RSA);
+    r_assert_cmpint (r_crypto_key_get_type (key), ==, R_CRYPTO_PRIVATE_KEY);
+
+    r_assert_cmpint (r_crypto_key_sign (key, prng, md, hash, 32, sig, &size), ==, R_CRYPTO_OK);
+    r_assert_cmpint (r_crypto_key_verify (pub, md, hash, 32, sig, size), ==, R_CRYPTO_OK);
+    r_assert_cmpint (r_rsa_pss_verify_hash (pub, md, hash, 32, sig, size), ==, R_CRYPTO_OK);
+    size = sizeof (sig);
+    r_assert_cmpint (r_crypto_key_sign (key, prng, R_MSG_DIGEST_TYPE_SHA384, hash, 48,
+          sig, &size), ==, cases[i].sha384);
+    r_assert_cmpint (r_crypto_key_verify (pub, R_MSG_DIGEST_TYPE_SHA384, hash, 48,
+          sig, size), ==, cases[i].sha384);
+
+    /* Nothing but RSASSA-PSS. */
+    r_assert (!r_rsa_pub_key_set_padding (key, R_RSA_PADDING_PKCS1_V15));
+    r_assert (r_rsa_pub_key_set_padding (key, R_RSA_PADDING_PKCS1_V21));
+    size = sizeof (sig);
+    r_assert_cmpint (r_crypto_key_encrypt (pub, prng, hash, 16, out, &outsize), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_crypto_key_decrypt (key, prng, sig, size, out, &outsize), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_rsa_raw_encrypt (pub, prng, sig, size, out, &outsize), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_rsa_raw_decrypt (key, sig, size, out, &outsize), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_encrypt (pub, prng, hash, 16, out, &outsize), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_decrypt (key, sig, size, out, &outsize), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_decrypt_implicit (key, sig, size, out, 48), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_sign_msg_hash (key, prng, md, hash, 32, sig, &size), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_sign_msg (key, prng, md, hash, 32, sig, &size), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_sign_hash (key, prng, hash, 32, sig, &size), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg_with_hash (pub, md, hash, 32, sig, size), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_verify_msg (pub, hash, 32, sig, size), ==, R_CRYPTO_WRONG_TYPE);
+    r_assert_cmpint (r_rsa_pkcs1v1_5_verify_hash (pub, hash, 32, sig, size), ==, R_CRYPTO_WRONG_TYPE);
+
+    /* Written out again they are what others read. */
+    r_assert_cmpptr ((pem = r_pem_write_private_key_dup (key, 64, NULL)), !=, NULL);
+    r_assert_cmpstr (pem, ==, cases[i].pem);
+    r_free (pem);
+    r_assert_cmpptr ((pem = r_pem_write_public_key_dup (pub, 64, NULL)), !=, NULL);
+    r_assert_cmpstr (pem, ==, cases[i].pub);
+    r_free (pem);
+
+    r_crypto_key_unref (key);
+    r_crypto_key_unref (pub);
+  }
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 /* PKCS#8 EC private key (P-256), generated with:
  *   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
  *     | openssl pkcs8 -topk8 -nocrypt

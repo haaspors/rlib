@@ -192,10 +192,15 @@ R_API RCryptoResult r_crypto_key_verify (const RCryptoKey * key, RMsgDigestType 
 /**
  * @brief Export @p key to an ASN.1 encoder.
  *
- * Public keys export the SubjectPublicKeyInfo / per-algorithm
- * SEQUENCE; private keys export the corresponding
- * @c PrivateKeyInfo. Encoding is RFC 5208 / RFC 7468 compatible
- * where the algorithm specifies a wire format.
+ * Public keys export the SubjectPublicKeyInfo. What is written for a private key
+ * depends on the algorithm:
+ *
+ * | Key         | Written as |
+ * | ----------- | ---------- |
+ * | RSA         | @c RSAPrivateKey (RFC 8017), also for a key for RSASSA-PSS alone |
+ * | DSA         | version, p, q, g, y, x |
+ * | DH          | version, p, g, x, and q if the key has one |
+ * | ECDSA, ECDH | @c PrivateKeyInfo (RFC 5208) with an @c ECPrivateKey |
  */
 R_API RCryptoResult r_crypto_key_to_asn1 (const RCryptoKey * key, RAsn1BinEncoder * enc);
 /** @brief Shorthand alias for @c r_crypto_key_to_asn1. */

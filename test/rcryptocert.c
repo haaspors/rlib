@@ -991,3 +991,418 @@ RTEST_LOOP (rcryptocert, x509_cut_short, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cer
   r_free (der);
 }
 RTEST_END;
+
+/* Self-signed certificates with RSASSA-PSS (RFC 4055), made with openssl. The keys are:
+ *   openssl genpkey -algorithm RSA-PSS -pkeyopt rsa_keygen_bits:1024
+ *   the same with -pkeyopt rsa_pss_keygen_md:sha256 -pkeyopt rsa_pss_keygen_mgf1_md:sha256
+ *     -pkeyopt rsa_pss_keygen_saltlen:32
+ *   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 (the last two) */
+static const rchar pem_pss_any[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIICPzCCAXSgAwIBAgIBATBBBgkqhkiG9w0BAQowNKAPMA0GCWCGSAFlAwQCAgUA\n"
+  "oRwwGgYJKoZIhvcNAQEIMA0GCWCGSAFlAwQCAgUAogMCATAwEjEQMA4GA1UEAwwH\n"
+  "cHNzLWFueTAeFw0yNjEyMjUwMTEyMzhaFw00NjEyMjAwMTEyMzhaMBIxEDAOBgNV\n"
+  "BAMMB3Bzcy1hbnkwgZ0wCwYJKoZIhvcNAQEKA4GNADCBiQKBgQC5P7cu3/I0//r9\n"
+  "QiAHLRJQS5CBelF4nad5KNMazC/DVBXck7utpZPCiNveBeJVPDDYC2O1++coBgsN\n"
+  "kt808bbrNSltj4RCw3IIaZwxiiFQrdYyKb+Umq28Z4gz9XLGgB4TVq1T2uXtzHa5\n"
+  "5FC6pw91ymt0vLCsXe0JwFOIDQe1WQIDAQABoz8wPTAdBgNVHQ4EFgQU5zX5BGPF\n"
+  "LvX5pkYBzf/JXjn2lU4wDAYDVR0TBAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwQQYJ\n"
+  "KoZIhvcNAQEKMDSgDzANBglghkgBZQMEAgIFAKEcMBoGCSqGSIb3DQEBCDANBglg\n"
+  "hkgBZQMEAgIFAKIDAgEwA4GBAI9ibSQVMNs9bvPiAbZmb1AB20Fn/aNeiMfjSwLn\n"
+  "/LLU5a8BuVdGunPDhMK1IeY2OD34UC5jXnOyOICoYVzR/4W9J17Kc3HlDLT+ITaF\n"
+  "NxuvebPO8eRAgkM5jjKzxeKkqDIU6wczbNTBmYyCxDNLAyrF4n4MsycY6D6D0tpu\n"
+  "eYsh\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar pem_pss_sha256[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIICezCCAbCgAwIBAgIBATBBBgkqhkiG9w0BAQowNKAPMA0GCWCGSAFlAwQCAQUA\n"
+  "oRwwGgYJKoZIhvcNAQEIMA0GCWCGSAFlAwQCAQUAogMCASAwFTETMBEGA1UEAwwK\n"
+  "cHNzLXNoYTI1NjAeFw0yNjEyMjUwMTEyMzhaFw00NjEyMjAwMTEyMzhaMBUxEzAR\n"
+  "BgNVBAMMCnBzcy1zaGEyNTYwgdMwQQYJKoZIhvcNAQEKMDSgDzANBglghkgBZQME\n"
+  "AgEFAKEcMBoGCSqGSIb3DQEBCDANBglghkgBZQMEAgEFAKIDAgEgA4GNADCBiQKB\n"
+  "gQC0NpAroIPlfx9QgbN4uHpuowidpl8i5/ocRKGJFN+WlVZtGdpDNcFBd1LXc1OI\n"
+  "HlZUtLoK4CdTDAK871gtkrEPqDT+aSkL9Qj8I/qTpkwKS9NFj44sztcF8GNOGPzm\n"
+  "V3T3n2Koc1fSRAkSFClSdAz76pzProC0JhkN3jd4VFYUqwIDAQABoz8wPTAdBgNV\n"
+  "HQ4EFgQUl9iFcEysdWDRdeSEqJKdibh0m8swDAYDVR0TBAUwAwEB/zAOBgNVHQ8B\n"
+  "Af8EBAMCAQYwQQYJKoZIhvcNAQEKMDSgDzANBglghkgBZQMEAgEFAKEcMBoGCSqG\n"
+  "SIb3DQEBCDANBglghkgBZQMEAgEFAKIDAgEgA4GBAK9p2POOooyjIbaDZn8WQUj4\n"
+  "YgKIrVRQFxbZtAZBbdenjw8iSSAeh2PDM3IZ8IFNh+lkqx04TdUDWiCfbf3w2T8k\n"
+  "+dllGvYvAj9uOoQGrZps32sSqnm6keoL6VoLtm9JnVCtLpsllG1oa8Vx7+sH1Qsv\n"
+  "KAdoMHpNnoUpuxj6iTS6\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar pem_pss_default[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIB4TCCAUqgAwIBAgIBATANBgkqhkiG9w0BAQowADAWMRQwEgYDVQQDDAtwc3Mt\n"
+  "ZGVmYXVsdDAeFw0yNjEyMjUwMTEyMzhaFw00NjEyMjAwMTEyMzhaMBYxFDASBgNV\n"
+  "BAMMC3Bzcy1kZWZhdWx0MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDWFOvn\n"
+  "VounC+UUXeTT5ykfkh+x4wiARIriLmguF6zP+7+TqrQiajUo1eT4kZh00WB6ALWI\n"
+  "SG84HxjUkCJcMfMHREXfGJmqWNRcMCvyNjuN/MbBDf/SssQn/fBaCGSMPxToibxx\n"
+  "Yykg5rXtjeQ5I9aBD5M1Pb7Yvo28Kdj0Hqea/wIDAQABoz8wPTAdBgNVHQ4EFgQU\n"
+  "qIJMhTZ2PCC1eshOvmNnOmIGaNIwDAYDVR0TBAUwAwEB/zAOBgNVHQ8BAf8EBAMC\n"
+  "AQYwDQYJKoZIhvcNAQEKMAADgYEA0GFxQtv1X1KQc6oyTnUm+O5TteJ4+EkcfX3i\n"
+  "82KuvsRdJ869m9zSyODK5sWuVJVXAOQmEyCG34wAxpzPCN8gQ63vQjyVD9RELYsh\n"
+  "KAhyS1IqecZ0FfncNhn0//I0ycDsKUt2mX7z+V5H7qpVvjn9eu8jUuXQ1OTzoEID\n"
+  "dAWzJKs=\n"
+  "-----END CERTIFICATE-----\n";
+static const rchar pem_pss_mixed[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIICRTCCAXqgAwIBAgIBATBBBgkqhkiG9w0BAQowNKAPMA0GCWCGSAFlAwQCAwUA\n"
+  "oRwwGgYJKoZIhvcNAQEIMA0GCWCGSAFlAwQCAQUAogMCASEwFDESMBAGA1UEAwwJ\n"
+  "cHNzLW1peGVkMB4XDTI2MTIyNTAxMTIzOFoXDTQ2MTIyMDAxMTIzOFowFDESMBAG\n"
+  "A1UEAwwJcHNzLW1peGVkMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDWFOvn\n"
+  "VounC+UUXeTT5ykfkh+x4wiARIriLmguF6zP+7+TqrQiajUo1eT4kZh00WB6ALWI\n"
+  "SG84HxjUkCJcMfMHREXfGJmqWNRcMCvyNjuN/MbBDf/SssQn/fBaCGSMPxToibxx\n"
+  "Yykg5rXtjeQ5I9aBD5M1Pb7Yvo28Kdj0Hqea/wIDAQABoz8wPTAdBgNVHQ4EFgQU\n"
+  "qIJMhTZ2PCC1eshOvmNnOmIGaNIwDAYDVR0TBAUwAwEB/zAOBgNVHQ8BAf8EBAMC\n"
+  "AQYwQQYJKoZIhvcNAQEKMDSgDzANBglghkgBZQMEAgMFAKEcMBoGCSqGSIb3DQEB\n"
+  "CDANBglghkgBZQMEAgEFAKIDAgEhA4GBAA8/lo4f7qLo1fuYBC60fJ8h/yHWBugd\n"
+  "DmVkwuejYXUBVQitWZwTCQsO18VTF8FHwCftkPvtXbH6NWi82Yn0V/DvviblAjWW\n"
+  "L2yQ7a/DN6rk2sK1HNbnU90STeerAPxjeuNhpa9n+MMO0DyoaB+rRU3OuPN4XCTT\n"
+  "E2+Seel9LGn2\n"
+  "-----END CERTIFICATE-----\n";
+
+RTEST (rcryptocert, x509_rsassa_pss, RTEST_FAST)
+{
+  static const struct { const rchar * pem; RMsgDigestType signalgo; RRsaPadding padding; } cases[] = {
+    { pem_pss_any, R_MSG_DIGEST_TYPE_SHA384, R_RSA_PADDING_PKCS1_V21 },
+    { pem_pss_sha256, R_MSG_DIGEST_TYPE_SHA256, R_RSA_PADDING_PKCS1_V21 },
+    { pem_pss_default, R_MSG_DIGEST_TYPE_SHA1, R_RSA_PADDING_PKCS1_V15 },
+    { pem_pss_mixed, R_MSG_DIGEST_TYPE_SHA512, R_RSA_PADDING_PKCS1_V15 },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RCryptoCert * cert, * bad;
+    RCryptoKey * pk;
+    RAsn1BinEncoder * enc;
+    RMsgDigestType signalgo;
+    ruint8 * der, * again;
+    rsize bits, size, againsize;
+
+    r_assert_cmpptr ((cert = cert_of (cases[i].pem)), !=, NULL);
+    r_assert_cmpptr (r_crypto_cert_get_signature (cert, &signalgo, &bits), !=, NULL);
+    r_assert_cmpint (signalgo, ==, cases[i].signalgo);
+    r_assert_cmpuint (bits, ==, 1024);
+    r_assert_cmpptr ((pk = r_crypto_cert_get_public_key (cert)), !=, NULL);
+    r_assert_cmpint (r_crypto_key_get_algo (pk), ==, R_CRYPTO_ALGO_RSA);
+    r_assert_cmpint (r_rsa_pub_key_get_padding (pk), ==, cases[i].padding);
+    r_crypto_key_unref (pk);
+    r_assert_cmpint (r_crypto_x509_cert_verify_signature (cert, cert), ==, R_CRYPTO_OK);
+
+    r_assert_cmpptr ((der = r_crypto_cert_dup_data (cert, &size)), !=, NULL);
+    r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+    r_assert_cmpint (r_crypto_cert_export (cert, enc), ==, R_CRYPTO_OK);
+    r_assert_cmpptr ((again = r_asn1_bin_encoder_get_data (enc, &againsize)), !=, NULL);
+    r_asn1_bin_encoder_unref (enc);
+    r_assert_cmpmemsize (again, againsize, ==, der, size);
+    r_free (again);
+
+    der[size - 1] ^= 1;
+    r_assert_cmpptr ((bad = r_crypto_x509_cert_new (der, size)), !=, NULL);
+    r_assert_cmpint (r_crypto_x509_cert_verify_signature (bad, cert), ==, R_CRYPTO_VERIFY_FAILED);
+    r_crypto_cert_unref (bad);
+    r_free (der);
+    r_crypto_cert_unref (cert);
+  }
+}
+RTEST_END;
+
+/* The TBSCertificate of a certificate. */
+static ruint8 *
+r_test_cert_dup_tbs (const RCryptoCert * cert, rsize * size)
+{
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  ruint8 * der, * ret;
+  rsize dersize;
+
+  r_assert_cmpptr ((der = r_crypto_cert_dup_data (cert, &dersize)), !=, NULL);
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, dersize)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  *size = (rsize)(tlv.value - tlv.start) + tlv.len;
+  r_assert_cmpptr ((ret = r_memdup (tlv.start, *size)), !=, NULL);
+  r_asn1_bin_decoder_unref (dec);
+  r_free (der);
+  return ret;
+}
+
+/* A certificate of the TBSCertificate, whose signatureAlgorithm is oid and then params. */
+static RCryptoCert *
+r_test_cert_new_signed (const ruint8 * tbs, rsize tbssize, const rchar * oid,
+    const ruint8 * params, rsize paramsize, const ruint8 * sig, rsize sigsize)
+{
+  const ruint8 seq = R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE;
+  RAsn1BinEncoder * enc;
+  RCryptoCert * ret;
+  ruint8 * alg, * der, * body, * p;
+  rsize algsize, size;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_add_oid_rawsz (enc, oid), ==, R_ASN1_ENCODER_OK);
+  r_assert_cmpptr ((alg = r_asn1_bin_encoder_get_data (enc, &algsize)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+
+  /* SEQUENCE { oid, params } and the BIT STRING, of sizes that take one byte. */
+  r_assert_cmpuint (algsize + paramsize, <, 128);
+  r_assert_cmpuint (sigsize, ==, 128);
+  r_assert_cmpptr ((body = r_malloc (tbssize + 2 + algsize + paramsize + 4 + sigsize)), !=, NULL);
+  p = body;
+  r_memcpy (p, tbs, tbssize);
+  p += tbssize;
+  *p++ = seq;
+  *p++ = (ruint8)(algsize + paramsize);
+  r_memcpy (p, alg, algsize);
+  p += algsize;
+  if (paramsize > 0)
+    r_memcpy (p, params, paramsize);
+  p += paramsize;
+  *p++ = R_ASN1_ID_BIT_STRING;
+  *p++ = 0x81;
+  *p++ = (ruint8)(sigsize + 1);
+  *p++ = 0;
+  r_memcpy (p, sig, sigsize);
+  p += sigsize;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_add_raw (enc, seq, body, (rsize)(p - body)), ==, R_ASN1_ENCODER_OK);
+  r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  ret = r_crypto_x509_cert_new (der, size);
+  r_free (der);
+  r_free (body);
+  r_free (alg);
+  return ret;
+}
+
+#define R_TEST_PSS_SHA256   "300d06096086480165030402010500"
+#define R_TEST_PSS_MGF1     "06092a864886f70d010108"
+
+/* The parameters of id-RSASSA-PSS: what a signature takes, and what a key does. */
+static const struct { const rchar * params; rboolean sig, key; } r_test_cert_pss_params[] = {
+  { "", FALSE, TRUE },
+  { "0500", FALSE, FALSE },
+  { "3000", TRUE, TRUE },
+  { "3005a203020120", TRUE, TRUE },
+  { "3005a303020101", TRUE, TRUE },
+  { "3011a00f" R_TEST_PSS_SHA256, TRUE, TRUE },
+  { "300fa00d300b0609608648016503040201", TRUE, TRUE },       /* SHA-256 without NULL */
+  { "301ea11c301a" R_TEST_PSS_MGF1 R_TEST_PSS_SHA256, TRUE, TRUE },
+  { "3005a303020102", FALSE, FALSE },                         /* trailer field */
+  { "3005a2030201ff", FALSE, FALSE },                         /* negative salt length */
+  { "3009a207020500ffffffff", FALSE, FALSE },
+  { "300aa303020101a203020120", FALSE, FALSE },               /* not in order */
+  { "300aa203020120a203020120", FALSE, FALSE },
+  { "3005a403020101", FALSE, FALSE },
+  { "30058203020120", FALSE, FALSE },
+  { "3010a00e300c06082a864886f70d02050500", FALSE, FALSE },   /* MD5 */
+  { "3011a00f300d06092a864886f70d01010b0500", FALSE, FALSE }, /* sha256WithRSAEncryption */
+  { "3012a010300e0609608648016503040201020101", FALSE, FALSE },   /* SHA-256 with a number */
+  { "3011a00f310d06096086480165030402010500", FALSE, FALSE }, /* a SET */
+  { "300fa10d300b" R_TEST_PSS_MGF1, FALSE, FALSE },           /* no digest for MGF1 */
+  { "301ea11c301a06092a864886f70d010109" R_TEST_PSS_SHA256, FALSE, FALSE },  /* not MGF1 */
+  { "3002a000", FALSE, FALSE },
+  { "3002a100", FALSE, FALSE },
+  { "3002a200", FALSE, FALSE },
+  /* A NULL too many: after the parameters, in each field, and in what is in there. */
+  { "30000500", FALSE, FALSE },
+  { "3005a2030201200500", FALSE, FALSE },
+  { "3013a011" R_TEST_PSS_SHA256 "0500", FALSE, FALSE },
+  { "3020a11e301a" R_TEST_PSS_MGF1 R_TEST_PSS_SHA256 "0500", FALSE, FALSE },
+  { "3007a2050201200500", FALSE, FALSE },
+  { "3007a3050201010500", FALSE, FALSE },
+  { "3013a011300f060960864801650304020105000500", FALSE, FALSE },
+  { "3020a11e301c" R_TEST_PSS_MGF1 R_TEST_PSS_SHA256 "0500", FALSE, FALSE },
+};
+
+RTEST_LOOP (rcryptocert, x509_rsassa_pss_params, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_pss_params))
+{
+  static const ruint8 oid[] = { 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a };
+  static const ruint8 sig[128] = { 0x01 };
+  RCryptoCert * cert, * made;
+  RCryptoKey * pk, * key;
+  RAsn1BinEncoder * enc;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  rmpint n, e;
+  ruint8 * params = NULL, * tbs, * der;
+  rsize paramsize = 0, size;
+
+  if (r_test_cert_pss_params[__i].params[0] != 0)
+    r_assert_cmpptr ((params = r_str_hex_mem (r_test_cert_pss_params[__i].params, &paramsize)), !=, NULL);
+  r_assert_cmpptr ((cert = cert_of (pem_pss_default)), !=, NULL);
+  r_assert_cmpptr ((tbs = r_test_cert_dup_tbs (cert, &size)), !=, NULL);
+
+  made = r_test_cert_new_signed (tbs, size, R_RSA_OID_RSASSA_PSS, params, paramsize, sig, sizeof (sig));
+  r_assert_cmpint (made != NULL, ==, r_test_cert_pss_params[__i].sig);
+  if (made != NULL)
+    r_crypto_cert_unref (made);
+  r_free (tbs);
+
+  /* A SubjectPublicKeyInfo with them, and the numbers of the certificate's key. */
+  r_mpint_init (&n);
+  r_mpint_init (&e);
+  r_assert_cmpptr ((pk = r_crypto_cert_get_public_key (cert)), !=, NULL);
+  r_assert (r_rsa_pub_key_get_n (pk, &n) && r_rsa_pub_key_get_e (pk, &e));
+  r_crypto_key_unref (pk);
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_asn1_bin_encoder_begin_constructed (enc, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE, 0);
+  {
+    ruint8 alg[128];
+
+    r_memcpy (alg, oid, sizeof (oid));
+    if (paramsize > 0)
+      r_memcpy (alg + sizeof (oid), params, paramsize);
+    r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE, alg, sizeof (oid) + paramsize);
+  }
+  r_asn1_bin_encoder_begin_bit_string (enc, 0);
+  r_asn1_bin_encoder_begin_constructed (enc, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE, 0);
+  r_asn1_bin_encoder_add_integer_mpint (enc, &n);
+  r_asn1_bin_encoder_add_integer_mpint (enc, &e);
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_asn1_bin_encoder_end_bit_string (enc);
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  key = r_crypto_key_from_asn1_public_key (dec, &tlv);
+  r_asn1_bin_decoder_unref (dec);
+  r_assert_cmpint (key != NULL, ==, r_test_cert_pss_params[__i].key);
+  if (key != NULL) {
+    r_assert_cmpint (r_rsa_pub_key_get_padding (key), ==, R_RSA_PADDING_PKCS1_V21);
+    r_crypto_key_unref (key);
+  }
+
+  r_free (der);
+  r_mpint_clear (&n);
+  r_mpint_clear (&e);
+  r_free (params);
+  r_crypto_cert_unref (cert);
+}
+RTEST_END;
+
+static const rchar pem_pss_sha256_key[] =
+  "-----BEGIN PRIVATE KEY-----\n"
+  "MIICqQIBADBBBgkqhkiG9w0BAQowNKAPMA0GCWCGSAFlAwQCAQUAoRwwGgYJKoZI\n"
+  "hvcNAQEIMA0GCWCGSAFlAwQCAQUAogMCASAEggJfMIICWwIBAAKBgQC0NpAroIPl\n"
+  "fx9QgbN4uHpuowidpl8i5/ocRKGJFN+WlVZtGdpDNcFBd1LXc1OIHlZUtLoK4CdT\n"
+  "DAK871gtkrEPqDT+aSkL9Qj8I/qTpkwKS9NFj44sztcF8GNOGPzmV3T3n2Koc1fS\n"
+  "RAkSFClSdAz76pzProC0JhkN3jd4VFYUqwIDAQABAoGAagNDEncNwD7lE/4IrvaP\n"
+  "B3CfC+aoRqeCiYiSIksGMNZPDkVMEYeY1UM1l4q/U+7MyG28l9M/Lup83dpK3BxU\n"
+  "Ta3h0iTKkjGDSo3N/1UWSrkStAqPWMuO/oDMc1gb6DAqXBxfGWsCYH3N8U5Vg9tR\n"
+  "Mueulqug7dzhOfrn5vSiujECQQDZmZzx/HgHlAgwrol/DfclqKL3pNCGG1xBo6Ix\n"
+  "cK8oONNRQaNCPrgseskgFrLrtspHEHxtzMivHLcdpPWwINWjAkEA1APxpZ/Rm6BW\n"
+  "8SYJbc97vkVf3u7DZNeruqsPMRs146HrzjDP5ZEpBJvAJmS4sYTXA5ol1Q+f3FJD\n"
+  "nUD54fvlWQJAEqBtqOE9vRhU4yXtqyyc3WJkIOLA3tn0ucGyHp1QwRasMCZ4PTF1\n"
+  "Pol8Mfz/b+IDyrWEkTmYbDT/D9CRH3SQFQJAauR6JvkG4yHZ88crpdOgHfQ4O9vB\n"
+  "Y8xg5sJr7GQ9rUDr9I8joiint40XOcQ6YjYJeeV0AZHZFWnccSJbWhZ4MQJAejef\n"
+  "D68DqT0qnqJu2XMiTQsusy44y3HxelW+2C3/RL7yFQdVjg0EfTtveZPe4Aqz6YId\n"
+  "qi0bLbhA0Q3QqEM7tQ==\n"
+  "-----END PRIVATE KEY-----\n";
+
+/* What the issuer's key is limited to goes for the certificates it signs. The signatures
+ * are made with the same numbers as a key without a limit. */
+RTEST (rcryptocert, x509_rsassa_pss_issuer_params, RTEST_FAST)
+{
+  static const struct {
+    const rchar * params;
+    RMsgDigestType mdtype, mgf1;
+    rsize saltlen;
+    RCryptoResult expected;
+  } cases[] = {
+    { "3034a00f" R_TEST_PSS_SHA256 "a11c301a" R_TEST_PSS_MGF1 R_TEST_PSS_SHA256 "a203020120",
+      R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_SHA256, 32, R_CRYPTO_OK },
+    { "3034a00f" R_TEST_PSS_SHA256 "a11c301a" R_TEST_PSS_MGF1 R_TEST_PSS_SHA256 "a203020128",
+      R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_SHA256, 40, R_CRYPTO_OK },
+    { "3034a00f" R_TEST_PSS_SHA256 "a11c301a" R_TEST_PSS_MGF1 R_TEST_PSS_SHA256 "a20302011f",
+      R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_SHA256, 31, R_CRYPTO_WRONG_TYPE },
+    { "3016a00f" R_TEST_PSS_SHA256 "a203020120",
+      R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_SHA1, 32, R_CRYPTO_WRONG_TYPE },
+    { "3023a11c301a" R_TEST_PSS_MGF1 R_TEST_PSS_SHA256 "a203020120",
+      R_MSG_DIGEST_TYPE_SHA1, R_MSG_DIGEST_TYPE_SHA256, 32, R_CRYPTO_WRONG_TYPE },
+    { "0500", R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_NONE, 0, R_CRYPTO_WRONG_TYPE },
+  };
+  RCryptoCert * issuer, * plain, * cert;
+  RCryptoKey * key, * limited;
+  RPrng * prng;
+  rmpint n, e, d;
+  ruint8 * tbs, * params;
+  rsize i, tbssize, paramsize;
+
+  r_mpint_init (&n);
+  r_mpint_init (&e);
+  r_mpint_init (&d);
+  r_assert_cmpptr ((prng = r_prng_new_crypto ()), !=, NULL);
+  r_assert_cmpptr ((issuer = cert_of (pem_pss_sha256)), !=, NULL);
+  r_assert_cmpptr ((plain = cert_of (pem_pss_any)), !=, NULL);
+  r_assert_cmpptr ((limited = r_pem_parse_key_from_data (pem_pss_sha256_key, -1, NULL, 0)), !=, NULL);
+  r_assert (r_rsa_pub_key_get_n (limited, &n) && r_rsa_pub_key_get_e (limited, &e) &&
+      r_rsa_priv_key_get_d (limited, &d));
+  r_assert_cmpptr ((key = r_rsa_priv_key_new (&n, &e, &d)), !=, NULL);
+  r_assert_cmpptr ((tbs = r_test_cert_dup_tbs (issuer, &tbssize)), !=, NULL);
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    const rboolean pss = cases[i].mgf1 != R_MSG_DIGEST_TYPE_NONE;
+    RMsgDigest * md;
+    ruint8 hash[64], sig[128];
+    rsize hashsize, sigsize = sizeof (sig);
+
+    r_assert_cmpptr ((md = r_msg_digest_new (cases[i].mdtype)), !=, NULL);
+    r_assert (r_msg_digest_update (md, tbs, tbssize));
+    r_assert (r_msg_digest_get_data (md, hash, sizeof (hash), &hashsize));
+    r_msg_digest_free (md);
+    if (pss) {
+      r_assert_cmpint (r_rsa_pss_sign_hash_full (key, prng, cases[i].mdtype, cases[i].mgf1,
+            cases[i].saltlen, hash, hashsize, sig, &sigsize), ==, R_CRYPTO_OK);
+    } else {
+      r_assert_cmpint (r_rsa_pkcs1v1_5_sign_msg_hash (key, prng, cases[i].mdtype,
+            hash, hashsize, sig, &sigsize), ==, R_CRYPTO_OK);
+    }
+
+    r_assert_cmpptr ((params = r_str_hex_mem (cases[i].params, &paramsize)), !=, NULL);
+    r_assert_cmpptr ((cert = r_test_cert_new_signed (tbs, tbssize,
+            pss ? R_RSA_OID_RSASSA_PSS : R_RSA_OID_SHA256_WITH_RSA,
+            params, paramsize, sig, sigsize)), !=, NULL);
+    r_assert_cmpint (r_crypto_x509_cert_verify_signature (cert, issuer), ==, cases[i].expected);
+    /* Another issuer whose key takes any parameters, but isn't the one that signed. */
+    r_assert_cmpint (r_crypto_x509_cert_verify_signature (cert, plain), ==,
+        pss ? R_CRYPTO_VERIFY_FAILED : R_CRYPTO_WRONG_TYPE);
+    r_crypto_cert_unref (cert);
+    r_free (params);
+  }
+
+  r_free (tbs);
+  r_mpint_clear (&n);
+  r_mpint_clear (&e);
+  r_mpint_clear (&d);
+  r_crypto_key_unref (key);
+  r_crypto_key_unref (limited);
+  r_crypto_cert_unref (issuer);
+  r_crypto_cert_unref (plain);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+/* RSASSA-PSS needs an RSA key, and the padding set on a key doesn't matter. */
+RTEST (rcryptocert, x509_rsassa_pss_issuer_key, RTEST_FAST)
+{
+  RCryptoCert * cert, * ec, * rsa;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((cert = cert_of (pem_pss_default)), !=, NULL);
+  r_assert_cmpptr ((ec = cert_of (rtest_ed448_root_pem)), !=, NULL);
+  r_assert_cmpptr ((rsa = cert_of (rtest_root_pem)), !=, NULL);
+  r_assert_cmpint (r_crypto_x509_cert_verify_signature (cert, ec), ==, R_CRYPTO_WRONG_TYPE);
+
+  r_assert_cmpptr ((pk = r_crypto_cert_get_public_key (rsa)), !=, NULL);
+  r_assert (r_rsa_pub_key_set_padding (pk, R_RSA_PADDING_PKCS1_V21));
+  r_crypto_key_unref (pk);
+  r_assert_cmpint (r_crypto_x509_cert_verify_signature (rsa, rsa), ==, R_CRYPTO_OK);
+
+  r_crypto_cert_unref (cert);
+  r_crypto_cert_unref (ec);
+  r_crypto_cert_unref (rsa);
+}
+RTEST_END;
