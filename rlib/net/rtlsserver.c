@@ -2991,17 +2991,22 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
 
   /* Detect a TLS 1.3 offer (supported_versions) before resolving SNI, so the
    * server_name callback sees the version that will actually be negotiated. The
-   * full 1.3 negotiation runs after SNI (it needs the selected certificate). */
-  if (server->max_version >= R_TLS_VERSION_TLS_1_3) {
+   * full 1.3 negotiation runs after SNI (it needs the selected certificate). With the
+   * extension the version of the ClientHello itself is no offer (RFC 8446 4.2.1). */
+  {
     RTLSHelloExt sv = R_TLS_HELLO_EXT_INIT;
     if (r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SUPPORTED_VERSIONS, &sv)) {
       /* A DTLS ClientHello offers DTLS 1.3 (0xfefc); a stream one TLS 1.3. */
-      if (r_tls_version_is_dtls (server->version)) {
-        if (r_tls_hello_ext_supported_versions_contains (&sv, R_TLS_VERSION_DTLS_1_3))
-          server->version = R_TLS_VERSION_DTLS_1_3;
-      } else if (r_tls_hello_ext_supported_versions_contains (&sv, R_TLS_VERSION_TLS_1_3)) {
-        server->version = R_TLS_VERSION_TLS_1_3;
-      }
+      RTLSVersion v13 = r_tls_version_is_dtls (server->version) ?
+          R_TLS_VERSION_DTLS_1_3 : R_TLS_VERSION_TLS_1_3;
+
+      if (sv.len < 1 + sizeof (ruint16) || sv.data[0] != sv.len - 1 || (sv.data[0] & 1))
+        return R_TLS_ERROR_CORRUPT_RECORD;
+      if (server->max_version >= R_TLS_VERSION_TLS_1_3 &&
+          r_tls_hello_ext_supported_versions_contains (&sv, v13))
+        server->version = v13;
+      else if (!r_tls_hello_ext_supported_versions_contains (&sv, server->version))
+        return R_TLS_ERROR_VERSION;
     }
   }
 

@@ -1248,6 +1248,16 @@ r_tls_client_check_exts (const RTLSClient * client, const RTLSHelloMsg * msg,
   return R_TLS_ERROR_OK;
 }
 
+/* A supported_versions in a hello of the server can only be for 1.3 (RFC 8446 4.2.1). */
+static RTLSError
+r_tls_client_check_version13 (const RTLSClient * client, const RTLSHelloExt * sv)
+{
+  if (sv->len != sizeof (ruint16))
+    return R_TLS_ERROR_CORRUPT_RECORD;
+  return r_tls_hello_ext_selected_version (sv) == (r_tls_version_is_dtls (client->version) ?
+      R_TLS_VERSION_DTLS_1_3 : R_TLS_VERSION_TLS_1_3) ? R_TLS_ERROR_OK : R_TLS_ERROR_ILLEGAL_PARAMETER;
+}
+
 /* Our legacy_session_id is empty and the only compression is none, so that is what a 1.3
  * server has to answer (RFC 8446 4.1.3). */
 static RTLSError
@@ -2054,14 +2064,10 @@ r_tls_client_nego_server_hello13 (RTLSClient * client, const RTLSHelloMsg * hell
   }
   /* The server confirms 1.3 in supported_versions: TLS 1.3 over a stream, or
    * DTLS 1.3 (0xfefc) when we offered DTLS. */
-  {
-    RTLSVersion selver = have_sv ? r_tls_hello_ext_selected_version (&sv)
-                                 : R_TLS_VERSION_UNKNOWN;
-    RTLSVersion want = r_tls_version_is_dtls (client->version) ?
-        R_TLS_VERSION_DTLS_1_3 : R_TLS_VERSION_TLS_1_3;
-    if (!have_sv || selver != want)
-      return R_TLS_ERROR_NOT_NEEDED;
-  }
+  if (!have_sv)
+    return R_TLS_ERROR_NOT_NEEDED;
+  if ((r = r_tls_client_check_version13 (client, &sv)) != R_TLS_ERROR_OK)
+    return r;
   if ((r = r_tls_client_check_fields13 (hello)) != R_TLS_ERROR_OK ||
       (r = r_tls_client_check_exts (client, hello, r_tls_client_server_hello13_exts,
           R_N_ELEMENTS (r_tls_client_server_hello13_exts))) != R_TLS_ERROR_OK)
@@ -2209,10 +2215,10 @@ r_tls_client_handle_hrr (RTLSClient * client, const RTLSHelloMsg * hello,
     else if (ext.type == R_TLS_EXT_TYPE_KEY_SHARE) { ks = ext; have_ks = TRUE; }
     else if (ext.type == R_TLS_EXT_TYPE_COOKIE) { ck = ext; have_ck = TRUE; }
   }
-  if (!have_sv || r_tls_hello_ext_selected_version (&sv) !=
-        (r_tls_version_is_dtls (client->version) ? R_TLS_VERSION_DTLS_1_3
-                                                 : R_TLS_VERSION_TLS_1_3))
-    return R_TLS_ERROR_VERSION;
+  if (!have_sv)
+    return R_TLS_ERROR_MISSING_EXTENSION;
+  if ((r = r_tls_client_check_version13 (client, &sv)) != R_TLS_ERROR_OK)
+    return r;
   if ((r = r_tls_client_check_fields13 (hello)) != R_TLS_ERROR_OK ||
       (r = r_tls_client_check_exts (client, hello, r_tls_client_hrr_exts,
           R_N_ELEMENTS (r_tls_client_hrr_exts))) != R_TLS_ERROR_OK)
@@ -2667,6 +2673,11 @@ r_tls_client_nego_server_hello (RTLSClient * client, const RTLSParser * parser)
     RTLSError r13 = r_tls_client_nego_server_hello13 (client, &hello);
     if (r13 != R_TLS_ERROR_NOT_NEEDED)
       return r13;
+    /* A HelloRetryRequest was for 1.3, and so was early data (RFC 8446 4.1.4, D.3). */
+    if (client->hrr_received)
+      return R_TLS_ERROR_ILLEGAL_PARAMETER;
+    if (client->early13_sent)
+      return R_TLS_ERROR_VERSION;
     /* Offered 1.3 but the server selected a lower version: a downgrade sentinel
      * in the random is a forced downgrade and must abort (RFC 8446 4.1.3). */
     if (r_tls13_random_is_downgrade (hello.random))
