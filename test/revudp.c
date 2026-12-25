@@ -694,15 +694,17 @@ RTEST (revudp, recv_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
   do {
     count = errors = 0;
     r_assert_cmpint (r_socket_send_to (sendsock, addr, (const ruint8 *) "foo", 3, &sent), ==, R_SOCKET_OK);
+    r_assert_cmpint (r_socket_send_to (sendsock, addr, (const ruint8 *) "foo", 3, &sent), ==, R_SOCKET_OK);
     r_test_oom_arm (n++);
     while (count + errors == 0)
       r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
     failed = r_test_oom_disarm ();
     r_assert_cmpint (errors > 0, ==, failed > 0);
 
-    r_assert_cmpint (r_socket_send_to (sendsock, addr, (const ruint8 *) "foo", 3, &sent), ==, R_SOCKET_OK);
-    for (count = 0; count == 0; )
+    /* Nothing more comes that would tell of the one that is still in the socket. */
+    while (count == 0)
       r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_assert_cmpuint (errors, <=, 1);
   } while (failed > 0);
   r_assert_cmpuint (n, >, 2);
 
