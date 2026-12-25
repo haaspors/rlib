@@ -315,25 +315,29 @@ r_crypto_key_read_public_value (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rmpint
   return ret;
 }
 
-/* DHParameter { p, g, privateValueLength OPTIONAL } from PKCS#3, and y. The
- * decoder is at the algorithm's OID, here and below. */
+/* DHParameter { p, g, privateValueLength OPTIONAL } from PKCS#3, or
+ * DomainParameters { p, g, q, j OPTIONAL, validationParms OPTIONAL } from X9.42
+ * (RFC 3279 section 2.3.3), and y. The decoder is at the algorithm's OID, here
+ * and below. */
 static RCryptoKey *
-r_dh_pub_key_new_from_spki (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
+r_dh_pub_key_new_from_spki (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean x942)
 {
   RCryptoKey * ret = NULL;
-  rmpint p, g, y;
-  rmpint * const param[] = { &p, &g };
+  rmpint p, g, q, y;
+  rmpint * const param[] = { &p, &g, &q };
 
   r_mpint_init (&p);
   r_mpint_init (&g);
+  r_mpint_init (&q);
   r_mpint_init (&y);
 
-  if (r_crypto_key_read_algo_params (dec, tlv, param, R_N_ELEMENTS (param)) &&
+  if (r_crypto_key_read_algo_params (dec, tlv, param, x942 ? 3 : 2) &&
       r_crypto_key_read_public_value (dec, tlv, &y))
-    ret = r_dh_pub_key_new (&p, &g, &y);
+    ret = x942 ? r_dh_pub_key_new_with_q (&p, &g, &q, &y) : r_dh_pub_key_new (&p, &g, &y);
 
   r_mpint_clear (&p);
   r_mpint_clear (&g);
+  r_mpint_clear (&q);
   r_mpint_clear (&y);
   return ret;
 }
@@ -403,7 +407,9 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
         r_mpint_clear (&e);
         r_mpint_clear (&n);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_DH_KEY_AGREEMENT)) {
-        ret = r_dh_pub_key_new_from_spki (dec, tlv);
+        ret = r_dh_pub_key_new_from_spki (dec, tlv, FALSE);
+      } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_X9_42_OID_DH_PUBLIC_NUMBER)) {
+        ret = r_dh_pub_key_new_from_spki (dec, tlv, TRUE);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_X9CM_OID_DSA)) {
         ret = r_dsa_pub_key_new_from_spki (dec, tlv);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_X9_62_OID_EC_PUB_KEY)) {
@@ -520,33 +526,35 @@ r_dsa_priv_key_new_from_pkcs8 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   return ret;
 }
 
-/* The same for DH: DHParameter { p, g, privateValueLength OPTIONAL } from
- * PKCS#3, and x alone. rlib used to write { version, p, g, x } instead of x,
- * so that is accepted as well. */
+/* The same for DH, with the parameters of its public key, and x alone. For
+ * PKCS#3 rlib used to write { version, p, g, x } instead of x, so that is
+ * accepted as well. */
 static RCryptoKey *
-r_dh_priv_key_new_from_pkcs8 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
+r_dh_priv_key_new_from_pkcs8 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean x942)
 {
   RCryptoKey * ret = NULL;
-  rmpint p, g, x;
-  rmpint * const param[] = { &p, &g };
+  rmpint p, g, q, x;
+  rmpint * const param[] = { &p, &g, &q };
   rboolean params;
 
   r_mpint_init (&p);
   r_mpint_init (&g);
+  r_mpint_init (&q);
   r_mpint_init_secure (&x);
 
-  params = r_crypto_key_read_algo_params (dec, tlv, param, R_N_ELEMENTS (param));
+  params = r_crypto_key_read_algo_params (dec, tlv, param, x942 ? 3 : 2);
   if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-    if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER))
+    if (!x942 && !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER))
       ret = r_dh_priv_key_new_from_asn1 (dec, tlv);
     else if (params &&
         r_asn1_bin_tlv_parse_integer_mpint (tlv, &x) == R_ASN1_DECODER_OK)
-      ret = r_dh_priv_key_new_from_x (&p, &g, &x);
+      ret = r_dh_priv_key_new_from_x (&p, &g, x942 ? &q : NULL, &x);
     r_asn1_bin_decoder_out (dec, tlv);
   }
 
   r_mpint_clear (&p);
   r_mpint_clear (&g);
+  r_mpint_clear (&q);
   r_mpint_clear (&x);
   return ret;
 }
@@ -576,7 +584,9 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
           r_asn1_bin_decoder_out (dec, tlv);
         }
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_DH_KEY_AGREEMENT)) {
-        ret = r_dh_priv_key_new_from_pkcs8 (dec, tlv);
+        ret = r_dh_priv_key_new_from_pkcs8 (dec, tlv, FALSE);
+      } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_X9_42_OID_DH_PUBLIC_NUMBER)) {
+        ret = r_dh_priv_key_new_from_pkcs8 (dec, tlv, TRUE);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_X9CM_OID_DSA)) {
         ret = r_dsa_priv_key_new_from_pkcs8 (dec, tlv);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_X9_62_OID_EC_PUB_KEY) ||

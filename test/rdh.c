@@ -700,3 +700,264 @@ RTEST (rdh, gen_full_width_on_named_group, RTEST_SLOW)
   r_mpint_clear (&p);
 }
 RTEST_END;
+
+/* A 512 bit p with a q of 160 bits that divides p-1, and a g of order q. */
+static const rchar dh_x942_p[] =
+    "0x870aa254d9ee792f6c46b7d2e24cd8ce1f69b031f3edf196af6590fc6ab579da"
+    "af4169704ff23e0ac5975ad498aaacff3300a31112765ea051f4aa6cbc9555db";
+static const rchar dh_x942_g[] =
+    "0x390a11a6429f715286452a2b3ee542ef9b79899021f97efc5a1ddf15221bf3c0"
+    "5025268db921f2a42051392adf9e35bf910c565bdfb9a7aa4373cb916a20588a";
+static const rchar dh_x942_q[] = "0x9d6ce4dba8872be3a429707e4ed57e5e5268fb25";
+
+typedef enum {
+  R_TEST_DH_X942_PGQ,         /* no more than p, g and q */
+  R_TEST_DH_X942_ALL,         /* with j and validationParms */
+  R_TEST_DH_X942_NO_Q,
+  R_TEST_DH_X942_WRAPPED,     /* { version, p, g, x } instead of x */
+} RTestDhX942Form;
+
+/* A PrivateKeyInfo, or a SubjectPublicKeyInfo, that holds v. */
+static RCryptoKey *
+r_test_dh_x942_import (RTestDhX942Form form, rboolean priv, const rmpint * p,
+    const rmpint * g, const rmpint * q, const rmpint * v)
+{
+  static const ruint8 seed[20] = { 0x17, 0x2a };
+  const ruint8 seq = R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE;
+  RAsn1BinEncoder * enc;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RCryptoKey * ret;
+  ruint8 * der;
+  rsize size;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+  if (priv)
+    r_asn1_bin_encoder_add_integer_i32 (enc, 0);
+  r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+  r_asn1_bin_encoder_add_oid_rawsz (enc, R_X9_42_OID_DH_PUBLIC_NUMBER);
+  r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+  r_asn1_bin_encoder_add_integer_mpint (enc, p);
+  r_asn1_bin_encoder_add_integer_mpint (enc, g);
+  if (form != R_TEST_DH_X942_NO_Q)
+    r_asn1_bin_encoder_add_integer_mpint (enc, q);
+  if (form == R_TEST_DH_X942_ALL) {
+    r_asn1_bin_encoder_add_integer_i32 (enc, 42);
+    r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+    r_asn1_bin_encoder_add_bit_string_raw (enc, seed, sizeof (seed));
+    r_asn1_bin_encoder_add_integer_i32 (enc, 91);
+    r_asn1_bin_encoder_end_constructed (enc);
+  }
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_asn1_bin_encoder_end_constructed (enc);
+  if (priv)
+    r_asn1_bin_encoder_begin_constructed (enc, R_ASN1_ID_OCTET_STRING, 0);
+  else
+    r_asn1_bin_encoder_begin_bit_string (enc, 0);
+  if (form == R_TEST_DH_X942_WRAPPED) {
+    r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+    r_asn1_bin_encoder_add_integer_i32 (enc, 0);
+    r_asn1_bin_encoder_add_integer_mpint (enc, p);
+    r_asn1_bin_encoder_add_integer_mpint (enc, g);
+    r_asn1_bin_encoder_add_integer_mpint (enc, v);
+    r_asn1_bin_encoder_end_constructed (enc);
+  } else {
+    r_asn1_bin_encoder_add_integer_mpint (enc, v);
+  }
+  if (priv)
+    r_asn1_bin_encoder_end_constructed (enc);
+  else
+    r_asn1_bin_encoder_end_bit_string (enc);
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  ret = priv ? r_crypto_key_from_asn1_private_key (dec, &tlv) :
+    r_crypto_key_from_asn1_public_key (dec, &tlv);
+  r_asn1_bin_decoder_unref (dec);
+  r_free (der);
+  return ret;
+}
+
+RTEST (rdh, x942_import, RTEST_FAST)
+{
+  static const RTestDhX942Form forms[] = { R_TEST_DH_X942_PGQ, R_TEST_DH_X942_ALL };
+  rmpint p, g, q, x, y, got;
+  RCryptoKey * key;
+  rsize i;
+  rboolean priv;
+
+  r_mpint_init_str (&p, dh_x942_p, NULL, 16);
+  r_mpint_init_str (&g, dh_x942_g, NULL, 16);
+  r_mpint_init_str (&q, dh_x942_q, NULL, 16);
+  r_mpint_init_str (&x, "0x8a0b0c0d0e0f10", NULL, 16);
+  r_mpint_init (&y);
+  r_mpint_init (&got);
+  r_assert (r_mpint_expmod (&y, &g, &x, &p));
+
+  for (i = 0; i < R_N_ELEMENTS (forms); i++) {
+    for (priv = FALSE; priv <= TRUE; priv++) {
+      r_assert_cmpptr ((key = r_test_dh_x942_import (forms[i], priv, &p, &g, &q,
+              priv ? &x : &y)), !=, NULL);
+      r_assert_cmpuint (r_crypto_key_get_algo (key), ==, R_CRYPTO_ALGO_DH);
+      r_assert (r_dh_pub_key_get_p (key, &got));
+      r_assert_cmpint (r_mpint_cmp (&got, &p), ==, 0);
+      r_assert (r_dh_pub_key_get_g (key, &got));
+      r_assert_cmpint (r_mpint_cmp (&got, &g), ==, 0);
+      r_assert (r_dh_pub_key_get_q (key, &got));
+      r_assert_cmpint (r_mpint_cmp (&got, &q), ==, 0);
+      r_assert (r_dh_pub_key_get_y (key, &got));
+      r_assert_cmpint (r_mpint_cmp (&got, &y), ==, 0);
+      r_crypto_key_unref (key);
+    }
+  }
+
+  for (priv = FALSE; priv <= TRUE; priv++) {
+    r_assert_cmpptr (r_test_dh_x942_import (R_TEST_DH_X942_NO_Q, priv, &p, &g, &q, &x), ==, NULL);
+    r_assert_cmpptr (r_test_dh_x942_import (R_TEST_DH_X942_WRAPPED, priv, &p, &g, &q, &x), ==, NULL);
+    /* A q outside [2, p-1] */
+    r_assert_cmpptr (r_test_dh_x942_import (R_TEST_DH_X942_PGQ, priv, &p, &g, &p, &x), ==, NULL);
+    r_mpint_set_i32 (&got, 1);
+    r_assert_cmpptr (r_test_dh_x942_import (R_TEST_DH_X942_PGQ, priv, &p, &g, &got, &got), ==, NULL);
+    r_mpint_set_i32 (&got, 0);
+    r_assert_cmpptr (r_test_dh_x942_import (R_TEST_DH_X942_PGQ, priv, &p, &g, &got, &x), ==, NULL);
+    r_mpint_set_i32 (&got, -7);
+    r_assert_cmpptr (r_test_dh_x942_import (R_TEST_DH_X942_PGQ, priv, &p, &g, &got, &x), ==, NULL);
+  }
+
+  /* The largest x, and those outside [1, q-1] */
+  r_mpint_sub_i32 (&got, &q, 1);
+  r_assert_cmpptr ((key = r_test_dh_x942_import (R_TEST_DH_X942_PGQ, TRUE, &p, &g, &q, &got)), !=, NULL);
+  r_crypto_key_unref (key);
+  r_assert_cmpptr (r_test_dh_x942_import (R_TEST_DH_X942_PGQ, TRUE, &p, &g, &q, &q), ==, NULL);
+  r_mpint_add_i32 (&got, &q, 1);
+  r_assert_cmpptr (r_test_dh_x942_import (R_TEST_DH_X942_PGQ, TRUE, &p, &g, &q, &got), ==, NULL);
+  r_mpint_set_i32 (&got, 0);
+  r_assert_cmpptr (r_test_dh_x942_import (R_TEST_DH_X942_PGQ, TRUE, &p, &g, &q, &got), ==, NULL);
+  r_mpint_set_i32 (&got, -1);
+  r_assert_cmpptr (r_test_dh_x942_import (R_TEST_DH_X942_PGQ, TRUE, &p, &g, &q, &got), ==, NULL);
+
+  r_mpint_clear (&p);
+  r_mpint_clear (&g);
+  r_mpint_clear (&q);
+  r_mpint_clear (&x);
+  r_mpint_clear (&y);
+  r_mpint_clear (&got);
+}
+RTEST_END;
+
+/* rlib's own form of a private key takes q along. */
+RTEST (rdh, x942_asn1_priv_roundtrip, RTEST_FAST)
+{
+  rmpint p, g, q, x, got;
+  RCryptoKey * key, * again;
+  RAsn1BinEncoder * enc;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  ruint8 * der;
+  rsize size;
+
+  r_mpint_init_str (&p, dh_x942_p, NULL, 16);
+  r_mpint_init_str (&g, dh_x942_g, NULL, 16);
+  r_mpint_init_str (&q, dh_x942_q, NULL, 16);
+  r_mpint_init_str (&x, "0x8a0b0c0d0e0f10", NULL, 16);
+  r_mpint_init (&got);
+  r_assert_cmpptr ((key = r_test_dh_x942_import (R_TEST_DH_X942_PGQ, TRUE, &p, &g, &q, &x)), !=, NULL);
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_crypto_key_to_asn1 (key, enc), ==, R_CRYPTO_OK);
+  r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpptr ((again = r_dh_priv_key_new_from_asn1 (dec, &tlv)), !=, NULL);
+  r_asn1_bin_decoder_unref (dec);
+  r_assert (r_dh_pub_key_get_q (again, &got));
+  r_assert_cmpint (r_mpint_cmp (&got, &q), ==, 0);
+  r_assert (r_dh_priv_key_get_x (again, &got));
+  r_assert_cmpint (r_mpint_cmp (&got, &x), ==, 0);
+  r_crypto_key_unref (again);
+
+  /* q is last, and its first byte is the sign. */
+  der[size - 21] = 0xff;
+  r_memset (&tlv, 0, sizeof (tlv));
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpptr (r_dh_priv_key_new_from_asn1 (dec, &tlv), ==, NULL);
+  r_asn1_bin_decoder_unref (dec);
+
+  r_free (der);
+  r_crypto_key_unref (key);
+  r_mpint_clear (&p);
+  r_mpint_clear (&g);
+  r_mpint_clear (&q);
+  r_mpint_clear (&x);
+  r_mpint_clear (&got);
+}
+RTEST_END;
+
+RTEST (rdh, x942_peer_outside_of_subgroup, RTEST_FAST)
+{
+  rmpint p, g, q, x, y, y_out, tmp;
+  RCryptoKey * key, * plain, * peer;
+  ruint8 out[64], out2[64];
+  rsize size;
+
+  r_mpint_init_str (&p, dh_x942_p, NULL, 16);
+  r_mpint_init_str (&g, dh_x942_g, NULL, 16);
+  r_mpint_init_str (&q, dh_x942_q, NULL, 16);
+  r_mpint_init_str (&x, "0x8a0b0c0d0e0f10", NULL, 16);
+  r_mpint_init (&y);
+  r_mpint_init (&y_out);
+  r_mpint_init (&tmp);
+  r_assert (r_mpint_expmod (&y, &g, &x, &p));
+  /* -y has the order 2q. */
+  r_mpint_sub (&y_out, &p, &y);
+
+  r_assert_cmpptr ((key = r_test_dh_x942_import (R_TEST_DH_X942_PGQ, TRUE, &p, &g, &q, &x)), !=, NULL);
+  r_assert_cmpptr ((plain = r_dh_priv_key_new (&p, &g, &y, &x)), !=, NULL);
+  r_assert (!r_dh_pub_key_get_q (plain, &tmp));
+  r_assert (!r_dh_pub_key_get_q (NULL, &tmp));
+  r_assert (!r_dh_pub_key_get_q (key, NULL));
+
+  /* It is the private key's q that counts, the peer's may be missing. */
+  r_assert_cmpptr ((peer = r_dh_pub_key_new (&p, &g, &y)), !=, NULL);
+  size = sizeof (out);
+  r_assert_cmpint (r_dh_compute_shared (key, peer, out, &size), ==, R_CRYPTO_OK);
+  size = sizeof (out2);
+  r_assert_cmpint (r_dh_compute_shared (plain, peer, out2, &size), ==, R_CRYPTO_OK);
+  r_assert_cmpmem (out, ==, out2, sizeof (out));
+  r_crypto_key_unref (peer);
+
+  r_assert_cmpptr ((peer = r_dh_pub_key_new (&p, &g, &y_out)), !=, NULL);
+  size = sizeof (out);
+  r_assert_cmpint (r_dh_compute_shared (key, peer, out, &size), ==, R_CRYPTO_INVAL);
+  r_assert_cmpint (r_dh_compute_shared (plain, peer, out, &size), ==, R_CRYPTO_OK);
+  r_crypto_key_unref (peer);
+  r_assert_cmpptr ((peer = r_test_dh_x942_import (R_TEST_DH_X942_PGQ, FALSE, &p, &g, &q, &y_out)), !=, NULL);
+  size = sizeof (out);
+  r_assert_cmpint (r_dh_compute_shared (key, peer, out, &size), ==, R_CRYPTO_INVAL);
+  r_crypto_key_unref (peer);
+
+  /* Another q is another group. */
+  r_mpint_sub_i32 (&tmp, &q, 2);
+  r_assert_cmpptr ((peer = r_test_dh_x942_import (R_TEST_DH_X942_PGQ, FALSE, &p, &g, &tmp, &y)), !=, NULL);
+  size = sizeof (out);
+  r_assert_cmpint (r_dh_compute_shared (key, peer, out, &size), ==, R_CRYPTO_WRONG_TYPE);
+  r_crypto_key_unref (peer);
+
+  r_crypto_key_unref (key);
+  r_crypto_key_unref (plain);
+  r_mpint_clear (&p);
+  r_mpint_clear (&g);
+  r_mpint_clear (&q);
+  r_mpint_clear (&x);
+  r_mpint_clear (&y);
+  r_mpint_clear (&y_out);
+  r_mpint_clear (&tmp);
+}
+RTEST_END;

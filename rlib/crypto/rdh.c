@@ -54,6 +54,7 @@ typedef struct {
 
   rmpint p;
   rmpint g;
+  rmpint q;   /* 0 unless it is an X9.42 key */
   rmpint y;
 } RDhPubKey;
 
@@ -73,6 +74,7 @@ r_dh_pub_key_free (rpointer data)
     r_crypto_key_destroy ((RCryptoKey *)key);
     r_mpint_clear (&key->p);
     r_mpint_clear (&key->g);
+    r_mpint_clear (&key->q);
     r_mpint_clear (&key->y);
     r_free (key);
   }
@@ -86,16 +88,22 @@ r_dh_pub_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
   ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
 
   /* SubjectPublicKeyInfo ::= SEQUENCE {
-   *   AlgorithmIdentifier { dhKeyAgreement, DHParameter { p, g } },
+   *   AlgorithmIdentifier { dhKeyAgreement, DHParameter { p, g } } or
+   *     { dhpublicnumber, DomainParameters { p, g, q } },
    *   BIT STRING (INTEGER y)  -- DHPublicKey, RFC 3279 / PKCS#3 */
   if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) != R_ASN1_ENCODER_OK)
     return ret;
 
   if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
-    r_asn1_bin_encoder_add_oid_rawsz (enc, R_RSA_OID_DH_KEY_AGREEMENT);
+    if (r_mpint_iszero (&pk->q))
+      r_asn1_bin_encoder_add_oid_rawsz (enc, R_RSA_OID_DH_KEY_AGREEMENT);
+    else
+      r_asn1_bin_encoder_add_oid_rawsz (enc, R_X9_42_OID_DH_PUBLIC_NUMBER);
     if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
       r_asn1_bin_encoder_add_integer_mpint (enc, &pk->p);
       r_asn1_bin_encoder_add_integer_mpint (enc, &pk->g);
+      if (!r_mpint_iszero (&pk->q))
+        r_asn1_bin_encoder_add_integer_mpint (enc, &pk->q);
       r_asn1_bin_encoder_end_constructed (enc);
     }
     r_asn1_bin_encoder_end_constructed (enc);
@@ -115,8 +123,8 @@ static RCryptoResult
 r_dh_priv_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
 {
   /* Self-describing payload mirroring how rlib treats DSA: a single
-   * SEQUENCE { ver, p, g, x } so the importer doesn't have to thread
-   * (p, g) down from a wrapping AlgorithmIdentifier. */
+   * SEQUENCE { ver, p, g, x, q OPTIONAL } so the importer doesn't have to
+   * thread (p, g) down from a wrapping AlgorithmIdentifier. */
   ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
 
   if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
@@ -124,7 +132,9 @@ r_dh_priv_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
     if (r_asn1_bin_encoder_add_integer_i32 (enc, pk->ver) == R_ASN1_ENCODER_OK &&
         r_asn1_bin_encoder_add_integer_mpint (enc, &pk->pub.p) == R_ASN1_ENCODER_OK &&
         r_asn1_bin_encoder_add_integer_mpint (enc, &pk->pub.g) == R_ASN1_ENCODER_OK &&
-        r_asn1_bin_encoder_add_integer_mpint (enc, &pk->x) == R_ASN1_ENCODER_OK) {
+        r_asn1_bin_encoder_add_integer_mpint (enc, &pk->x) == R_ASN1_ENCODER_OK &&
+        (r_mpint_iszero (&pk->pub.q) ||
+         r_asn1_bin_encoder_add_integer_mpint (enc, &pk->pub.q) == R_ASN1_ENCODER_OK)) {
       r_asn1_bin_encoder_end_constructed (enc);
       return R_CRYPTO_OK;
     }
@@ -216,11 +226,32 @@ r_dh_pub_key_new (const rmpint * p, const rmpint * g, const rmpint * y)
   if ((ret = r_mem_new0 (RDhPubKey)) != NULL) {
     r_mpint_init_copy (&ret->p, p);
     r_mpint_init_copy (&ret->g, g);
+    r_mpint_init (&ret->q);
     r_mpint_init_copy (&ret->y, y);
     r_dh_pub_key_init (&ret->key, r_mpint_bits_used (&ret->p));
   }
 
   return (RCryptoKey *)ret;
+}
+
+static rboolean
+r_dh_q_is_usable (const rmpint * p, const rmpint * q)
+{
+  return r_mpint_cmp_i32 (q, 1) > 0 && r_mpint_cmp (q, p) < 0;
+}
+
+RCryptoKey *
+r_dh_pub_key_new_with_q (const rmpint * p, const rmpint * g, const rmpint * q,
+    const rmpint * y)
+{
+  RCryptoKey * ret;
+
+  if (!r_dh_q_is_usable (p, q))
+    return NULL;
+  if ((ret = r_dh_pub_key_new (p, g, y)) != NULL)
+    r_mpint_set (&((RDhPubKey *) ret)->q, q);
+
+  return ret;
 }
 
 RCryptoKey *
@@ -237,6 +268,7 @@ r_dh_pub_key_new_binary (rconstpointer p, rsize psize,
   if ((ret = r_mem_new0 (RDhPubKey)) != NULL) {
     r_mpint_init_binary (&ret->p, p, psize);
     r_mpint_init_binary (&ret->g, g, gsize);
+    r_mpint_init (&ret->q);
     r_mpint_init_binary (&ret->y, y, ysize);
     r_dh_pub_key_init (&ret->key, r_mpint_bits_used (&ret->p));
   }
@@ -257,6 +289,7 @@ r_dh_priv_key_new (const rmpint * p, const rmpint * g,
     ret->ver = 0;
     r_mpint_init_copy (&ret->pub.p, p);
     r_mpint_init_copy (&ret->pub.g, g);
+    r_mpint_init (&ret->pub.q);
     r_mpint_init_copy (&ret->pub.y, y);
     r_mpint_init_copy_secure (&ret->x, x);
     r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
@@ -286,15 +319,27 @@ r_dh_public_from_private (const rmpint * p, const rmpint * g, const rmpint * x,
   return ok;
 }
 
+/* Whether x is one for the q of an X9.42 key, [1, q-1]. */
+static rboolean
+r_dh_x_is_below_q (const rmpint * p, const rmpint * q, const rmpint * x)
+{
+  return r_dh_q_is_usable (p, q) && r_mpint_cmp (x, q) < 0;
+}
+
 RCryptoKey *
-r_dh_priv_key_new_from_x (const rmpint * p, const rmpint * g, const rmpint * x)
+r_dh_priv_key_new_from_x (const rmpint * p, const rmpint * g, const rmpint * q,
+    const rmpint * x)
 {
   RCryptoKey * ret = NULL;
   rmpint y;
 
+  if (q != NULL && !r_dh_x_is_below_q (p, q, x))
+    return NULL;
+
   r_mpint_init (&y);
-  if (r_dh_public_from_private (p, g, x, &y))
-    ret = r_dh_priv_key_new (p, g, &y, x);
+  if (r_dh_public_from_private (p, g, x, &y) &&
+      (ret = r_dh_priv_key_new (p, g, &y, x)) != NULL && q != NULL)
+    r_mpint_set (&((RDhPubKey *) ret)->q, q);
   r_mpint_clear (&y);
 
   return ret;
@@ -316,6 +361,7 @@ r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
     ret->ver = 0;
     r_mpint_init_binary (&ret->pub.p, p, psize);
     r_mpint_init_binary (&ret->pub.g, g, gsize);
+    r_mpint_init (&ret->pub.q);
     r_mpint_init_binary (&ret->pub.y, y, ysize);
     r_mpint_init_binary_secure (&ret->x, x, xsize);
     r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
@@ -349,6 +395,7 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
   ret->ver = 0;
   r_mpint_init_copy (&ret->pub.p, p);
   r_mpint_init_copy (&ret->pub.g, g);
+  r_mpint_init (&ret->pub.q);
   r_mpint_init (&ret->pub.y);
   r_mpint_init_secure (&ret->x);
 
@@ -400,6 +447,17 @@ r_dh_pub_key_get_g (const RCryptoKey * key, rmpint * g)
 }
 
 rboolean
+r_dh_pub_key_get_q (const RCryptoKey * key, rmpint * q)
+{
+  if (R_UNLIKELY (key == NULL || q == NULL)) return FALSE;
+  if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_DH)) return FALSE;
+  if (r_mpint_iszero (&((const RDhPubKey *)key)->q)) return FALSE;
+
+  r_mpint_set (q, &((const RDhPubKey *)key)->q);
+  return TRUE;
+}
+
+rboolean
 r_dh_pub_key_get_y (const RCryptoKey * key, rmpint * y)
 {
   if (R_UNLIKELY (key == NULL || y == NULL)) return FALSE;
@@ -418,6 +476,20 @@ r_dh_priv_key_get_x (const RCryptoKey * key, rmpint * x)
 
   r_mpint_set (x, &((const RDhPrivKey *)key)->x);
   return TRUE;
+}
+
+/* RFC 2631 section 2.1.5: y^q mod p is 1 for a y in the subgroup of order q. */
+static rboolean
+r_dh_public_is_in_subgroup (const rmpint * p, const rmpint * q, const rmpint * y)
+{
+  rmpint v;
+  rboolean ret;
+
+  r_mpint_init (&v);
+  ret = r_mpint_expmod (&v, y, q, p) && r_mpint_cmp_i32 (&v, 1) == 0;
+  r_mpint_clear (&v);
+
+  return ret;
 }
 
 RCryptoResult
@@ -449,6 +521,9 @@ r_dh_compute_shared (const RCryptoKey * priv, const RCryptoKey * peer_pub,
   if (r_mpint_cmp (&me->pub.p, &peer->p) != 0 ||
       r_mpint_cmp (&me->pub.g, &peer->g) != 0)
     return R_CRYPTO_WRONG_TYPE;
+  if (!r_mpint_iszero (&me->pub.q) && !r_mpint_iszero (&peer->q) &&
+      r_mpint_cmp (&me->pub.q, &peer->q) != 0)
+    return R_CRYPTO_WRONG_TYPE;
 
   pbytes = (r_mpint_bits_used (&me->pub.p) + 7) / 8;
   if (*outsize < pbytes)
@@ -463,6 +538,11 @@ r_dh_compute_shared (const RCryptoKey * priv, const RCryptoKey * peer_pub,
     ret = R_CRYPTO_INVAL;
   } else if (priv->backend == NULL) {
     ret = R_CRYPTO_NOT_AVAILABLE;
+  } else if (!r_mpint_iszero (&me->pub.q) &&
+      !r_dh_public_is_in_subgroup (&me->pub.p, &me->pub.q, &peer->y)) {
+    /* The secret would be one of the few in a small subgroup, and tell
+     * the peer x modulo its order. */
+    ret = R_CRYPTO_INVAL;
   } else if ((ret = R_DH_KEY_OPS (priv)->derive (priv->state, &peer->y, out, pbytes)) == R_CRYPTO_OK) {
     /* A peer y of small order outside a safe-prime group gives a shared
      * secret of 1 or p-1, which carries no secret at all. */
@@ -485,6 +565,7 @@ RCryptoKey *
 r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 {
   RDhPrivKey * ret;
+  RAsn1DecoderStatus status;
 
   if (R_UNLIKELY (dec == NULL || tlv == NULL))
     return NULL;
@@ -493,10 +574,12 @@ r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 
   r_mpint_init (&ret->pub.p);
   r_mpint_init (&ret->pub.g);
+  r_mpint_init (&ret->pub.q);
   r_mpint_init (&ret->pub.y);
   r_mpint_init_secure (&ret->x);
 
-  /* DHPrivateKey ::= SEQUENCE { ver INTEGER, p INTEGER, g INTEGER, x INTEGER }
+  /* DHPrivateKey ::= SEQUENCE { ver INTEGER, p INTEGER, g INTEGER, x INTEGER,
+   *   q INTEGER OPTIONAL }
    * Caller positioned the decoder at the wrapping SEQUENCE. */
   if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
       r_asn1_bin_tlv_parse_integer_i32 (tlv, &ret->ver) != R_ASN1_DECODER_OK ||
@@ -506,6 +589,15 @@ r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
       r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->pub.g) != R_ASN1_DECODER_OK ||
       r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
       r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->x) != R_ASN1_DECODER_OK) {
+    r_dh_priv_key_free (ret);
+    return NULL;
+  }
+
+  status = r_asn1_bin_decoder_next (dec, tlv);
+  if (status != R_ASN1_DECODER_EOC && !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_EOC) &&
+      (status != R_ASN1_DECODER_OK ||
+       r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->pub.q) != R_ASN1_DECODER_OK ||
+       !r_dh_x_is_below_q (&ret->pub.p, &ret->pub.q, &ret->x))) {
     r_dh_priv_key_free (ret);
     return NULL;
   }

@@ -37,6 +37,11 @@
  * RFC tables; @ref r_dh_priv_key_new_gen takes caller-supplied
  * domain parameters for nonstandard groups.
  *
+ * A key read from ASN.1 or PEM may be one of X9.42 (@c dhpublicnumber,
+ * RFC 3279 section 2.3.3), whose group has a subgroup of prime order @c q.
+ * It keeps its @c q (@ref r_dh_pub_key_get_q) and is written as one again,
+ * without the optional @c j and @c validationParms.
+ *
  * For modern elliptic-curve Diffie-Hellman use @ref r_xdh
  * (Curve25519 / Curve448); this module covers the finite-field
  * variant that legacy IKE, SSH and TLS still negotiate.
@@ -126,7 +131,8 @@ R_API RCryptoKey * r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
 
 /**
  * @brief Decode a DH private key from an ASN.1 @c SEQUENCE
- * (version, p, g, x).
+ * (version, p, g, x), with the @c q of an X9.42 key as an optional last
+ * element.
  *
  * This is what @ref r_crypto_key_to_asn1 writes for a DH private key, and is
  * particular to rlib. Use @ref r_crypto_key_from_asn1_private_key for a
@@ -135,8 +141,9 @@ R_API RCryptoKey * r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
  * @c y is not in the encoding, and is computed.
  *
  * @return The private key, or @c NULL unless @c g is in @c [2, p-2], @c x in
- *         @c [1, p-2] and @c y in @c [2, p-2], and when the crypto backend
- *         refuses the group (OpenSSL takes an odd @c p of 512 bits or more).
+ *         @c [1, p-2] and @c y in @c [2, p-2], when @c x isn't below a @c q
+ *         that is there, and when the crypto backend refuses the group
+ *         (OpenSSL takes an odd @c p of 512 bits or more).
  */
 R_API RCryptoKey * r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec,
     RAsn1BinTLV * tlv) R_ATTR_MALLOC;
@@ -185,6 +192,13 @@ R_API RCryptoKey * r_dh_priv_key_new_gen_named (RDhNamedGroup group,
 R_API rboolean r_dh_pub_key_get_p (const RCryptoKey * key, rmpint * p);
 /** @brief Copy the generator @c g into @p g. */
 R_API rboolean r_dh_pub_key_get_g (const RCryptoKey * key, rmpint * g);
+/**
+ * @brief Copy the order @c q of the subgroup into @p q.
+ *
+ * @return @c FALSE when the key has none: only an X9.42 key read from ASN.1 or
+ *         PEM does.
+ */
+R_API rboolean r_dh_pub_key_get_q (const RCryptoKey * key, rmpint * q);
 /** @brief Copy the public value @c y = g^x mod p into @p y. */
 R_API rboolean r_dh_pub_key_get_y (const RCryptoKey * key, rmpint * y);
 /** @brief Copy the private value @c x into @p x. */
@@ -199,7 +213,9 @@ R_API rboolean r_dh_priv_key_get_x (const RCryptoKey * key, rmpint * x);
  * The two keys must share the same @c (p, g) group. The peer's @c y
  * must be in @c (1, p-1), and a shared secret of 1 or @c p-1 is
  * refused (NIST SP 800-56A rev. 3, section 5.7.1.1), so small-subgroup
- * attacks fail with @c R_CRYPTO_INVAL.
+ * attacks fail with @c R_CRYPTO_INVAL. When @p priv is an X9.42 key, the
+ * peer's @c y must be in the subgroup of order @c q as well
+ * (RFC 2631 section 2.1.5).
  *
  * @param priv      Local private key.
  * @param peer_pub  Peer's public key.
@@ -208,7 +224,7 @@ R_API rboolean r_dh_priv_key_get_x (const RCryptoKey * key, rmpint * x);
  *                  to the number of bytes written.
  * @return @c R_CRYPTO_OK on success;
  *         @c R_CRYPTO_INVAL on NULL inputs, a peer @c y out of range or
- *         a degenerate shared secret;
+ *         outside of the subgroup, or a degenerate shared secret;
  *         @c R_CRYPTO_WRONG_TYPE on a non-DH key or different groups;
  *         @c R_CRYPTO_BUFFER_TOO_SMALL when @p out is undersized;
  *         @c R_CRYPTO_NOT_AVAILABLE when the crypto backend can't use @p priv;
