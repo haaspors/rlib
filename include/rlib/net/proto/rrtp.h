@@ -529,7 +529,8 @@ R_API const ruint8 * r_rtcp_packet_fb_get_fci (const RRTCPPacket * packet, ruint
  * the block content. */
 /** @brief Return the first XR report block of @p packet (or @c NULL if none). */
 #define r_rtcp_packet_xr_get_first_block(packet) r_rtcp_packet_xr_get_next_block (packet, NULL)
-/** @brief Return the XR block after @p block (pass @c NULL for the first). */
+/** @brief Return the XR block after @p block (pass @c NULL for the first), or
+ * @c NULL when there is none that fits in @p packet. */
 R_API RRTCPXRBlock * r_rtcp_packet_xr_get_next_block (RRTCPPacket * packet,
     const RRTCPXRBlock * block);
 /** @brief Return the block type (@ref RRTCPXRBlockType) of an XR @p block. */

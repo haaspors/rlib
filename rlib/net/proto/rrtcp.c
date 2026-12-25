@@ -779,11 +779,19 @@ r_rtcp_buffer_add_packet (RBuffer * buf, const RRTCPPacket * packet)
 #define R_RTCP_XR_BLOCK_HDR_SIZE  sizeof (ruint32)
 #define R_RTCP_XR_DLRR_SUB_SIZE   (3 * sizeof (ruint32))
 
+/* The header and the content */
+static rsize
+r_rtcp_packet_xr_block_size (rconstpointer block)
+{
+  return R_RTCP_XR_BLOCK_HDR_SIZE +
+    (rsize)r_load_be16 ((const ruint8 *)block + 2) * sizeof (ruint32);
+}
+
 RRTCPXRBlock *
 r_rtcp_packet_xr_get_next_block (RRTCPPacket * packet, const RRTCPXRBlock * block)
 {
-  const ruint8 * end = r_rtcp_packet_end (packet);
   const ruint8 * ptr;
+  rsize off, size;
 
   if (r_rtcp_packet_get_type (packet) != R_RTCP_PT_XR)
     return NULL;
@@ -792,19 +800,16 @@ r_rtcp_packet_xr_get_next_block (RRTCPPacket * packet, const RRTCPXRBlock * bloc
     /* Blocks follow the 4-octet header and the reporter SSRC. */
     ptr = packet->data + sizeof (ruint32);
   } else {
-    const ruint8 * b = (const ruint8 *)block;
-    ruint16 words;
-
-    if (b + R_RTCP_XR_BLOCK_HDR_SIZE > end)
-      return NULL;
-    words = RUINT16_FROM_BE (*(const ruint16 *)&b[2]);
-    ptr = b + R_RTCP_XR_BLOCK_HDR_SIZE + (rsize)words * sizeof (ruint32);
+    ptr = (const ruint8 *)block + r_rtcp_packet_xr_block_size (block);
   }
 
-  if (ptr + R_RTCP_XR_BLOCK_HDR_SIZE <= end)
-    return (RRTCPXRBlock *)ptr;
+  size = r_rtcp_packet_get_content_length (packet);
+  off = RPOINTER_TO_SIZE (ptr - (const ruint8 *)packet);
+  if (off > size || size - off < R_RTCP_XR_BLOCK_HDR_SIZE ||
+      size - off < r_rtcp_packet_xr_block_size (ptr))
+    return NULL;
 
-  return NULL;
+  return (RRTCPXRBlock *)ptr;
 }
 
 RRTCPXRBlockType

@@ -1221,9 +1221,45 @@ RTEST (rrtcp, xr_padding, RTEST_FAST)
   r_test_rtcp_packet_clear (&t);
 
   packet = r_test_rtcp_packet_init (&t, nossrc, sizeof (nossrc));
-  r_assert_cmpptr ((block = r_rtcp_packet_xr_get_first_block (packet)), !=, NULL);
-  r_assert_cmphex (r_rtcp_packet_xr_block_get_ssrc (packet, block, 0), ==, 0);
+  r_assert_cmpptr (r_rtcp_packet_xr_get_first_block (packet), ==, NULL);
   r_test_rtcp_packet_clear (&t);
+}
+RTEST_END;
+
+RTEST (rrtcp, xr_block_longer_than_packet, RTEST_FAST)
+{
+  ruint8 pkt[] = {
+    0x80, 0xcf, 0x00, 0x05, 0xaa, 0xaa, 0x00, 0x01,
+    0x04, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02,
+    0x04, 0x00, 0x00, 0x00
+  };
+  static const ruint16 lengths[] = { 4, 5, RUINT16_MAX };
+  static const ruint8 last[] = { 1, 0xff };
+  RTestRTCPPacket t;
+  RRTCPPacket * packet;
+  RRTCPXRBlock * block;
+  rsize i;
+
+  packet = r_test_rtcp_packet_init (&t, pkt, sizeof (pkt));
+  r_assert_cmpptr ((block = r_rtcp_packet_xr_get_first_block (packet)), !=, NULL);
+  r_assert_cmpptr ((block = r_rtcp_packet_xr_get_next_block (packet, block)), !=, NULL);
+  r_assert_cmpptr (r_rtcp_packet_xr_get_next_block (packet, block), ==, NULL);
+  r_test_rtcp_packet_clear (&t);
+
+  for (i = 0; i < R_N_ELEMENTS (last); i++) {
+    pkt[sizeof (pkt) - 1] = last[i];
+    packet = r_test_rtcp_packet_init (&t, pkt, sizeof (pkt));
+    r_assert_cmpptr ((block = r_rtcp_packet_xr_get_first_block (packet)), !=, NULL);
+    r_assert_cmpptr (r_rtcp_packet_xr_get_next_block (packet, block), ==, NULL);
+    r_test_rtcp_packet_clear (&t);
+  }
+
+  for (i = 0; i < R_N_ELEMENTS (lengths); i++) {
+    r_store_be16 (&pkt[10], lengths[i]);
+    packet = r_test_rtcp_packet_init (&t, pkt, sizeof (pkt));
+    r_assert_cmpptr (r_rtcp_packet_xr_get_first_block (packet), ==, NULL);
+    r_test_rtcp_packet_clear (&t);
+  }
 }
 RTEST_END;
 
