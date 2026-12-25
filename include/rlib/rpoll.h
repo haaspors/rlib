@@ -109,8 +109,12 @@ typedef struct {
                                    builds -- a set is single-thread (loop) owned. */
 } RPollSet;
 
-/** @brief Initialise @p ps with an initial capacity of @p alloc entries. */
-R_API void r_poll_set_init (RPollSet * ps, ruint alloc);
+/**
+ * @brief Initialise @p ps with an initial capacity of @p alloc entries.
+ * @return @c TRUE on success, or @c FALSE when out of memory: there is
+ * nothing to tear down then.
+ */
+R_API rboolean r_poll_set_init (RPollSet * ps, ruint alloc);
 /** @brief Tear down @p ps; does not close the handles. */
 R_API void r_poll_set_clear (RPollSet * ps);
 

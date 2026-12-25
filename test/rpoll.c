@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "oomhook.h"
 
 RTEST (rpollset, init_clear, RTEST_FAST)
 {
@@ -373,6 +374,53 @@ RTEST (rpollset, remove_sequence_leaves_no_unfindable_handle, RTEST_FAST)
   r_assert_cmpint (r_poll_set_find (&ps, (RIOHandle) 0x3ed), >=, 0);
   r_assert_cmpptr (r_poll_set_get_user (&ps, (RIOHandle) 0x3ed), ==, (rpointer) (ruintptr) 0x3ed);
 
+  r_poll_set_clear (&ps);
+}
+RTEST_END;
+
+static const ruint r_test_pollset_oom_max[] = { 1, RUINT_MAX };
+
+/* A handle is either in the set with its user and index, or not there at all. */
+RTEST_LOOP (rpollset, add_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pollset_oom_max))
+{
+  RPollSet ps;
+  rsize i;
+  ruint n = 0, failed, total = 0;
+  rboolean ok;
+  int idx;
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_pollset_oom_max[__i];
+  do {
+    r_test_oom_arm (n++);
+    ok = r_poll_set_init (&ps, 0);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ok, ==, failed == 0);
+  } while (failed > 0);
+
+  for (i = 1; i <= 100; i++) {
+    n = 0;
+    do {
+      r_test_oom_arm (n++);
+      idx = r_poll_set_add (&ps, (RIOHandle) i, R_IO_IN, RSIZE_TO_POINTER (i));
+      failed = r_test_oom_disarm ();
+      if (idx < 0) {
+        r_assert_cmpuint (failed, >, 0);
+        total++;
+      }
+      r_assert_cmpuint (ps.count, ==, idx < 0 ? i - 1 : i);
+      r_assert_cmpint (r_poll_set_find (&ps, (RIOHandle) i), ==, idx);
+      r_assert_cmpptr (r_poll_set_get_user (&ps, (RIOHandle) i), ==, idx < 0 ? NULL : RSIZE_TO_POINTER (i));
+    } while (idx < 0);
+  }
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (total, >, 0);
+
+  for (i = 1; i <= 100; i++) {
+    r_assert_cmpptr (r_poll_set_get_user (&ps, (RIOHandle) i), ==, RSIZE_TO_POINTER (i));
+    r_assert (r_poll_set_remove (&ps, (RIOHandle) i));
+  }
+  r_assert_cmpuint (ps.count, ==, 0);
   r_poll_set_clear (&ps);
 }
 RTEST_END;
