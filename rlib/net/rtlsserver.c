@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "../rlib-private.h"
+#include "../crypto/rcrypto-private.h"
 #include <rlib/net/rtlsserver.h>
 #include "rtlssessiontickets-private.h"
 #include "proto/rtls-private.h"
@@ -201,6 +202,7 @@ struct RTLSServer {
   ruint8 auth13_ctxlen;                 /* 0 in the handshake */
   rboolean peer_post_handshake_auth;    /* client offered post_handshake_auth */
   rboolean ph_auth_pending;             /* a post-handshake CertificateRequest is outstanding */
+  RMsgDigest * ph_hshash;               /* the transcript of the handshake, which each of those starts from */
   ruint8 cap13_prev[R_TLS13_SECRET_MAX]; /* DTLS: the client's secret before its KeyUpdate */
 
   RBuffer * inbuf;
@@ -279,6 +281,7 @@ r_tls_server_free (RTLSServer * server)
     r_crypto_cipher_unref (server->server.cipher);
   r_free (server->server.fixediv);
   r_msg_digest_free (server->hshash);
+  r_msg_digest_free (server->ph_hshash);
   r_tls_hs_messages_clear (&server->hsmsgs);
   r_tls_hs_reassembler_clear (&server->hsreasm);
   r_dtls_reassembler_free (server->reasm);
@@ -4156,13 +4159,13 @@ r_tls_server_state_finished (RTLSServer * server, const RTLSParser * parser)
         (err = r_tls_server_finished13 (server, parser)) == R_TLS_ERROR_OK)
       err = r_tls_server_change_state (server, R_TLS_SERVER_APPDATA);
     if (err == R_TLS_ERROR_OK) {
-      /* Keep the transcript alive when the client offered post_handshake_auth: a
-       * later CertificateRequest and the client's answer extend it (RFC 8446
-       * 4.6.2). Otherwise release it now that the handshake is done. */
-      if (!server->peer_post_handshake_auth) {
+      /* Post-handshake authentication goes on from the transcript (RFC 8446 4.4).
+       * Otherwise release it now that the handshake is done. */
+      if (server->peer_post_handshake_auth)
+        server->ph_hshash = server->hshash;
+      else
         r_msg_digest_free (server->hshash);
-        server->hshash = NULL;
-      }
+      server->hshash = NULL;
       /* Offer a resumption ticket now that the handshake (and the resumption
        * master secret) is complete. A failure here does not fail the session. */
       r_tls_server_write_new_session_ticket13 (server);
@@ -4360,12 +4363,17 @@ r_tls_server_request_post_handshake_auth (RTLSServer * server)
   if (R_UNLIKELY (server == NULL)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (!server->tls13 || server->state != R_TLS_SERVER_APPDATA ||
         !server->peer_post_handshake_auth || server->ph_auth_pending || server->peer_closed ||
-        server->hshash == NULL))
+        server->ph_hshash == NULL))
     return R_TLS_ERROR_WRONG_STATE;
 
+  if ((server->hshash = r_msg_digest_dup (server->ph_hshash)) == NULL)
+    return R_TLS_ERROR_OOM;
   if ((ret = r_tls_server_send_certificate_request13 (server,
-          (ruint8) sizeof (server->auth13_ctx))) != R_TLS_ERROR_OK)
+          (ruint8) sizeof (server->auth13_ctx))) != R_TLS_ERROR_OK) {
+    r_msg_digest_free (server->hshash);
+    server->hshash = NULL;
     return ret;
+  }
 
   /* Await the client's Certificate / CertificateVerify / Finished flight; a
    * stale leaf from a prior authentication is dropped so get_peer_cert reflects
@@ -4539,7 +4547,7 @@ r_tls_server_ph_finished13 (RTLSServer * server, const RTLSParser * parser)
 
 /* Drive the client's post-handshake authentication flight (RFC 8446 4.6.2):
  * Certificate, an optional CertificateVerify, then Finished. Each message is
- * folded into the transcript; a failure alerts and ends the exchange. */
+ * folded into the transcript of this exchange; a failure alerts and ends it. */
 static RTLSError
 r_tls_server_recv_post_handshake_auth13 (RTLSServer * server,
     const RTLSParser * parser, RTLSHandshakeType hstype)
@@ -4553,7 +4561,8 @@ r_tls_server_recv_post_handshake_auth13 (RTLSServer * server,
     if (hstype != R_TLS_HANDSHAKE_TYPE_FINISHED) {
       err = R_TLS_ERROR_WRONG_TYPE;
     } else if ((err = r_tls_server_ph_finished13 (server, parser)) == R_TLS_ERROR_OK) {
-      r_tls_server_hs_fold (server, parser->fragment.data, parser->fragment.size);
+      r_msg_digest_free (server->hshash);
+      server->hshash = NULL;
       /* Clean completion: report whether a certificate was authenticated (an
        * empty answer under REQUEST authenticates no one). Verification and
        * policy failures instead abort below via the error path. */

@@ -2609,6 +2609,7 @@ typedef struct {
   RTLSVersion version;
   rboolean client;            /* it talks to the fixture's server, not to its client */
   RMsgDigest * md;            /* the transcript */
+  RMsgDigest * md2;           /* and another one, unless there is a HelloRetryRequest */
   RTLS13Schedule sched;
   RTLS13RecordKeys wk;        /* without a cipher as long as nothing is encrypted */
   ruint16 msgseq;
@@ -2634,6 +2635,16 @@ r_test_tls13_peer_clear (RTestTls13Peer * peer)
   if (peer->wk.cipher != NULL)
     r_crypto_cipher_unref (peer->wk.cipher);
   r_msg_digest_free (peer->md);
+  r_msg_digest_free (peer->md2);
+}
+
+/* Add to the transcripts a message, or what is left of one. */
+static void
+r_test_tls13_peer_fold (RTestTls13Peer * peer, rboolean dtls, const ruint8 * data, rsize size)
+{
+  r_dtls13_hs_fold (peer->md, dtls, data, size);
+  if (peer->md2 != NULL)
+    r_dtls13_hs_fold (peer->md2, dtls, data, size);
 }
 
 static void
@@ -2661,6 +2672,7 @@ r_test_tls13_peer_start (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_memclear (peer, sizeof (*peer));
   peer->version = version;
   r_assert_cmpptr ((peer->md = r_msg_digest_new_sha256 ()), !=, NULL);
+  r_assert_cmpptr ((peer->md2 = r_msg_digest_new_sha256 ()), !=, NULL);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
       ==, R_TLS_ERROR_OK);
   r_assert_cmpptr ((ch = r_queue_pop (&fixture->cli_out)), !=, NULL);
@@ -2747,7 +2759,7 @@ r_test_tls13_peer_send (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
           (ruint16) size), ==, R_TLS_ERROR_OK);
   r_memcpy (msg + hshdr, body, size);
   size += hshdr - rechdr;
-  r_dtls13_hs_fold (peer->md, dtls, msg + rechdr, size);
+  r_test_tls13_peer_fold (peer, dtls, msg + rechdr, size);
   peer->msgseq++;
 
   if (peer->wk.cipher == NULL) {
@@ -2919,7 +2931,7 @@ r_test_tls13_peer_recv (RTestTls13Peer * peer, RQueue * q, const ruint8 * secret
       /* More of a message that didn't fit in a TLS record. */
       r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
       r_assert_cmpuint (parser.fragment.size, <=, rest);
-      r_assert (r_msg_digest_update (peer->md, parser.fragment.data, parser.fragment.size));
+      r_test_tls13_peer_fold (peer, FALSE, parser.fragment.data, parser.fragment.size);
       rest -= parser.fragment.size;
     } else if (parser.content == R_TLS_CONTENT_TYPE_HANDSHAKE) {
       r_assert_cmpint (r_tls_parser_parse_handshake_full (&parser, &type, &len, NULL, &foff, NULL),
@@ -2934,10 +2946,10 @@ r_test_tls13_peer_recv (RTestTls13Peer * peer, RQueue * q, const ruint8 * secret
         r_assert_cmpmem (vd, ==, expect, sizeof (expect));
       }
       if (foff == 0)
-        r_dtls13_hs_fold (peer->md, dtls, parser.fragment.data, parser.fragment.size);
+        r_test_tls13_peer_fold (peer, dtls, parser.fragment.data, parser.fragment.size);
       else
-        r_assert (r_msg_digest_update (peer->md, parser.fragment.data + R_DTLS_HS_HDR_SIZE,
-              parser.fragment.size - R_DTLS_HS_HDR_SIZE));
+        r_test_tls13_peer_fold (peer, FALSE, parser.fragment.data + R_DTLS_HS_HDR_SIZE,
+            parser.fragment.size - R_DTLS_HS_HDR_SIZE);
     }
     r_tls_parser_clear (&parser);
   }
@@ -2961,6 +2973,7 @@ r_test_tls13_peer_answer (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   RTLSError err;
 
   r_test_tls13_fold_record (peer->md, ch);
+  r_test_tls13_fold_record (peer->md2, ch);
   r_memcpy (ext + 8, r_test_p256_pub, sizeof (r_test_p256_pub));
   r_test_tls13_peer_send_hello (fixture, peer, random, ext, sizeof (ext));
   r_assert (!fixture->cli_error);
@@ -3042,6 +3055,7 @@ r_test_tls13_peer_connect (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   r_memcpy (p + sizeof (share), r_test_p256_pub, sizeof (r_test_p256_pub));
   r_assert (r_buffer_unmap (buf, &info));
   r_test_tls13_fold_record (peer->md, buf);
+  r_test_tls13_fold_record (peer->md2, buf);
   r_tls_server_incoming_data (fixture->server, buf);
   r_buffer_unref (buf);
   r_assert (!fixture->srv_error);
@@ -3049,6 +3063,7 @@ r_test_tls13_peer_connect (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
   /* The ServerHello has the other half. */
   r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
   r_test_tls13_fold_record (peer->md, buf);
+  r_test_tls13_fold_record (peer->md2, buf);
   r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
   for (e = r_tls_hello_msg_extension_first (&hello, &ext); e == R_TLS_ERROR_OK;
@@ -10831,6 +10846,95 @@ r_test_tls13_peer_open (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
     r_buffer_unref (ch);
   }
 }
+
+/* Open the next record in the queue. */
+static RTLSHandshakeType
+r_test_tls13_peer_next (RTestTls13Peer * peer, RQueue * q, RTLS13RecordKeys * wk, RTLSParser * parser)
+{
+  RBuffer * buf;
+  RTLSHandshakeType type;
+
+  r_assert_cmpptr ((buf = r_queue_pop (q)), !=, NULL);
+  r_assert_cmpint (r_tls_parser_init_buffer (parser, buf), ==, R_TLS_ERROR_OK);
+  r_buffer_unref (buf);
+  if (r_tls_version_is_dtls (peer->version))
+    r_assert_cmpint (r_dtls_parser_unprotect13 (parser, wk), ==, R_TLS_ERROR_OK);
+  else
+    r_assert_cmpint (r_tls_parser_unprotect13 (parser, wk->cipher, wk->iv, wk->ivlen, wk->seq), ==, R_TLS_ERROR_OK);
+  wk->seq++;
+  r_assert_cmpint (r_tls_parser_parse_handshake_peek_type (parser, &type), ==, R_TLS_ERROR_OK);
+  return type;
+}
+
+/* Each request for a certificate after the handshake goes on from the client's Finished,
+ * as if there were no other (RFC 8446, section 4.4). */
+RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_again, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  static const RTLSHandshakeType answer[] = { R_TLS_HANDSHAKE_TYPE_CERTIFICATE,
+    R_TLS_HANDSHAKE_TYPE_CERTIFICATE_VERIFY, R_TLS_HANDSHAKE_TYPE_FINISHED };
+  rsize left = __i, i, size;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  RQueue * q = server ? &fixture->srv_out : &fixture->cli_out;
+  RTestTls13Peer peer, other;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSCertReq13 req;
+  ruint8 vd[32];
+  const ruint8 * got;
+  ruint round;
+
+  r_test_tls_set_client_cert (fixture, testcertpem_ecdsa, testpkpem_ecdsa);
+  r_assert_cmpint (r_tls_client_set_post_handshake_auth (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_test_tls13_peer_open (fixture, &peer, version, server);
+  r_queue_clear (q, r_buffer_unref);
+  r_memclear (&other, sizeof (other));
+  other.version = version;
+  r_test_tls13_peer_set_key (&other, server ? peer.sched.sap : peer.sched.cap, 3);
+
+  for (round = 0; round < 2; round++) {
+    RMsgDigest * handshake = peer.md2;
+
+    peer.md2 = NULL;
+    if (server) {
+      fixture->srv_ph_auth_called = fixture->srv_ph_auth_ok = FALSE;
+      r_assert_cmpint (r_tls_server_request_post_handshake_auth (fixture->server), ==, R_TLS_ERROR_OK);
+      r_assert_cmpint (r_test_tls13_peer_next (&peer, q, &other.wk, &parser), ==, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST);
+      r_test_tls13_peer_fold (&peer, r_tls_version_is_dtls (version), parser.fragment.data, parser.fragment.size);
+      r_assert_cmpint (r_tls_parser_parse_certificate_request13 (&parser, &req), ==, R_TLS_ERROR_OK);
+      r_test_tls13_peer_send_certificate (fixture, &peer, testcertpem_ecdsa, req.context, req.contextlen);
+      r_tls_parser_clear (&parser);
+      r_test_tls13_peer_send_certificate_verify (fixture, &peer, testpkpem_ecdsa, R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256);
+      r_test_tls13_peer_verify_data (&peer, peer.sched.cap, vd);
+      r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_FINISHED, vd, sizeof (vd));
+      r_assert (!fixture->srv_error);
+      r_assert (fixture->srv_ph_auth_called && fixture->srv_ph_auth_ok);
+      r_queue_clear (q, r_buffer_unref);
+      other.wk.seq += r_tls_version_is_dtls (version);    /* an ACK */
+    } else {
+      ruint8 body[] = { 1, (ruint8) round, 0x00, 0x08, 0x00, 0x0d, 0x00, 0x04, 0x00, 0x02, 0x04, 0x03 };
+
+      r_test_tls13_peer_send (fixture, &peer, R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST, body, sizeof (body));
+      r_assert (!fixture->cli_error);
+      for (i = 0; i < R_N_ELEMENTS (answer); i++) {
+        r_assert_cmpint (r_test_tls13_peer_next (&peer, q, &other.wk, &parser), ==, answer[i]);
+        if (answer[i] == R_TLS_HANDSHAKE_TYPE_FINISHED) {
+          r_test_tls13_peer_verify_data (&peer, peer.sched.cap, vd);
+          r_assert_cmpint (r_tls_parser_parse_finished (&parser, &got, &size), ==, R_TLS_ERROR_OK);
+          r_assert_cmpmemsize (got, size, ==, vd, sizeof (vd));
+        }
+        r_test_tls13_peer_fold (&peer, r_tls_version_is_dtls (version), parser.fragment.data, parser.fragment.size);
+        r_tls_parser_clear (&parser);
+      }
+      r_assert (r_queue_is_empty (q));
+    }
+    r_msg_digest_free (peer.md);
+    peer.md = handshake;
+  }
+
+  r_crypto_cipher_unref (other.wk.cipher);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
 
 /* Too short, too long, and with a value that it can't have. */
 static const struct {
