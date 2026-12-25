@@ -1584,7 +1584,7 @@ r_sdp_media_desc_parse (RSdpMediaBuf * media, rchar * str, rsize size)
   if (next >= p || next[0] != '/') {
     media->portcount = 1;
   } else {
-    media->portcount = r_str_to_int (next, NULL, 10, &res);
+    media->portcount = r_str_to_int (next + 1, NULL, 10, &res);
     if (res != R_STR_PARSE_OK)
       return R_SDP_BAD_DATA;
   }
