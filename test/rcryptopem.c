@@ -748,6 +748,28 @@ RTEST (rcryptopem, legacy_encrypted_rsa_aes256, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rcryptopem, legacy_encrypted_crlf, RTEST_FAST)
+{
+  RString * str;
+
+  r_assert_cmpptr ((str = r_string_new_sized (2 * sizeof (pem_legacy_enc_aes256))), !=, NULL);
+  {
+    const rchar * p;
+    for (p = pem_legacy_enc_aes256; *p != 0; p++) {
+      if (*p == '\n')
+        r_string_append_c (str, '\r');
+      r_string_append_c (str, *p);
+    }
+  }
+  {
+    rsize size = r_string_length (str);
+    rchar * pem = r_string_free_keep (str);
+    verify_legacy_pem (pem, size, "test123");
+    r_free (pem);
+  }
+}
+RTEST_END;
+
 /* The same RSA key as pem_legacy_unenc, re-wrapped as PKCS#8
  * EncryptedPrivateKeyInfo with PBES2 (PBKDF2 + AES-CBC), generated with:
  *   openssl pkcs8 -topk8 -v2 <cipher> -v2prf <prf> -passout pass:test123
