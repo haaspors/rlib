@@ -3,12 +3,14 @@
 #include <rlib/ev/revtcp.h>
 #include <rlib/ev/revudp.h>
 #include <rlib/net/proto/rstun.h>
+#include "oomhook.h"
 
 #ifdef R_OS_LINUX
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -3059,6 +3061,336 @@ RTEST (rrtcicetransport, turn_forged_response, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* The test and the peer it plays always have memory. */
+static rpointer
+test_ice_oom_suspend (void)
+{
+  rpointer thread = r_tss_get (&r_test_oom_armed);
+
+  r_tss_set (&r_test_oom_armed, NULL);
+  return thread;
+}
+
+/* As test_ice_id_step, but what is sent and received may be lost. */
+static void
+test_ice_oom_run (TestIceIdCtx * ctx)
+{
+  ruint hops, i, marks;
+
+  for (hops = 0; hops < 4; hops++) {
+    marks = ctx->marks;
+    for (i = 0; i < 2000 && ctx->marks == marks; i++) {
+      if (i % 20 == 0) {
+        rpointer thread = test_ice_oom_suspend ();
+        test_ice_send (ctx->udp, ctx->udpaddr, (const ruint8 *) "mark", 4);
+        r_tss_set (&r_test_oom_armed, thread);
+      }
+      /* On Windows a socket waits before it tries to receive again. */
+      if (i % 100 == 99)
+        r_test_clock_update_time (ctx->clock, r_clock_get_time (ctx->clock) + 100 * R_MSECOND);
+      r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
+    }
+    r_assert_cmpuint (ctx->marks, >, marks);
+  }
+}
+
+static void
+test_ice_oom_step (TestIceIdCtx * ctx)
+{
+  RClockTime next;
+
+  if ((next = r_clock_first_timeout (ctx->clock)) != R_CLOCK_TIME_INFINITE)
+    r_test_clock_update_time (ctx->clock, next);
+  test_ice_oom_run (ctx);
+}
+
+static void
+test_turn_oom_responder (rpointer data, RBuffer * buf, RSocketAddress * addr, REvUDP * udp)
+{
+  rpointer thread = test_ice_oom_suspend ();
+
+  test_turn_id_responder (data, buf, addr, udp);
+  r_tss_set (&r_test_oom_armed, thread);
+}
+
+static void
+test_srflx_oom_responder (rpointer data, RBuffer * buf, RSocketAddress * addr, REvUDP * udp)
+{
+  rpointer thread = test_ice_oom_suspend ();
+
+  test_srflx_id_responder (data, buf, addr, udp);
+  r_tss_set (&r_test_oom_armed, thread);
+}
+
+static void
+test_ice_oom_gather_relay (TestIceIdCtx * ctx)
+{
+  RRtcError err;
+
+  while ((err = r_rtc_ice_transport_gather_relay_candidates (ctx->ice,
+          ctx->udpaddr, "user", "pass")) != R_RTC_OK)
+    r_assert_cmpint (err, ==, R_RTC_OOM);
+}
+
+static void
+test_ice_oom_add_peer (TestIceIdCtx * ctx, RRtcIceCandidate * cand)
+{
+  RRtcError err;
+
+  while ((err = r_rtc_ice_transport_add_remote_candidate (ctx->ice, cand)) != R_RTC_OK)
+    r_assert_cmpint (err, ==, R_RTC_OOM);
+}
+
+static const struct {
+  rboolean peerfirst;     /* it is known before there is a relay candidate */
+  ruint oommax;
+} test_ice_relay_ooms[] = {
+  { FALSE, 1 }, { FALSE, 8 }, { TRUE, 1 }, { TRUE, 8 }
+};
+
+/* Whatever there is no memory for on the way, the transport gets to its peer once there is. */
+RTEST_LOOP (rrtcicetransport, relay_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_relay_ooms))
+{
+  RSocketAddress * peer;
+  RRtcIceCandidate * cand;
+  ruint i, n = 0, failed;
+
+  r_assert_cmpptr ((peer = r_socket_address_ipv4_new_from_string ("198.51.100.7", 3478)), !=, NULL);
+  r_assert_cmpptr ((cand = test_ice_host_candidate ("2", peer)), !=, NULL);
+
+  r_test_oom_install ();
+  r_test_oom_max = test_ice_relay_ooms[__i].oommax;
+  do {
+    TestTurnIdState st = { .requests = 0 };
+    TestIceIdCtx * ctx = &st.ctx;
+
+    test_ice_id_setup_full (ctx, test_turn_oom_responder, &st, TRUE);
+    r_assert_cmpptr ((st.chan.relayed =
+          r_socket_address_ipv4_new_from_string ("203.0.113.1", 50000)), !=, NULL);
+
+    r_test_oom_arm (n++);
+    if (test_ice_relay_ooms[__i].peerfirst)
+      test_ice_oom_add_peer (ctx, cand);
+    test_ice_oom_gather_relay (ctx);
+    if (!test_ice_relay_ooms[__i].peerfirst)
+      test_ice_oom_add_peer (ctx, cand);
+    for (i = 0; i < 40 &&
+        r_rtc_ice_transport_get_state (ctx->ice) != R_RTC_ICE_STATE_CONNECTED; i++)
+      test_ice_oom_step (ctx);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+    r_assert_cmpuint (ctx->obs.count, ==, 1);
+    r_assert (r_socket_address_is_equal (ctx->obs.addr, st.chan.relayed));
+
+    test_turn_id_send_media (&st);
+    test_ice_oom_run (ctx);
+    r_assert_cmpuint (st.media, ==, 1);
+
+    r_rtc_ice_transport_close (ctx->ice);
+    test_ice_id_assert_closed (ctx);
+    test_turn_id_teardown (&st);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 50);
+
+  r_rtc_ice_candidate_unref (cand);
+  r_socket_address_unref (peer);
+}
+RTEST_END;
+
+static const ruint test_ice_oommax[] = { 1, 8 };
+
+RTEST_LOOP (rrtcicetransport, srflx_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_oommax))
+{
+  RRtcError err;
+  rsize timers;
+  ruint i, n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = test_ice_oommax[__i];
+  do {
+    TestSrflxIdState st = { .requests = 0 };
+    TestIceIdCtx * ctx = &st.ctx;
+
+    test_ice_id_setup (ctx, test_srflx_oom_responder, &st);
+    timers = r_clock_timeout_count (ctx->clock);
+    r_test_oom_arm (n++);
+    while ((err = r_rtc_ice_transport_gather_srflx_candidates (ctx->ice, ctx->udpaddr)) != R_RTC_OK)
+      r_assert_cmpint (err, ==, R_RTC_OOM);
+    for (i = 0; i < 6 && ctx->obs.count == 0; i++)
+      test_ice_oom_step (ctx);
+    failed = r_test_oom_disarm ();
+    test_ice_oom_step (ctx);
+    r_assert_cmpuint (ctx->obs.count, ==, 1);
+    r_assert_cmpint (ctx->obs.type, ==, R_RTC_ICE_CANDIDATE_SRFLX);
+    r_assert (r_socket_address_is_equal (ctx->obs.addr, ctx->addr));
+    r_assert_cmpuint (r_clock_timeout_count (ctx->clock), ==, timers);
+    test_ice_id_teardown (ctx);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 10);
+}
+RTEST_END;
+
+/* The old credentials are used until both of the new ones are there. */
+RTEST (rrtcicetransport, credentials_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestTurnIdState st = { .requests = 0 };
+  RRtcError err;
+  ruint n = 0, failed;
+
+  test_turn_id_setup (&st);
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_test_oom_arm (n);
+    err = r_rtc_ice_transport_set_remote_credentials (st.ctx.ice,
+        R_STR_WITH_SIZE_ARGS ("other"), R_STR_WITH_SIZE_ARGS ("anotherpwd012345"));
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (err, ==, failed > 0 ? R_RTC_OOM : R_RTC_OK);
+  } while (failed > 0 && ++n < 2);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, ==, 2);
+
+  test_ice_relay_connect (&st);
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
+typedef struct {
+  RPrng * prng;
+  REvLoop * loop;
+  RRtcSession * s;
+  RRtcIceTransport * ice;
+  RSocketAddress * lo;
+} TestIceHostCtx;
+
+static void
+test_ice_host_setup (TestIceHostCtx * ctx)
+{
+  r_assert_cmpptr ((ctx->prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((ctx->loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((ctx->s = r_rtc_session_new (ctx->prng)), !=, NULL);
+  r_assert_cmpptr ((ctx->ice = r_rtc_session_create_ice_transport (ctx->s,
+          R_STR_WITH_SIZE_ARGS ("uf"), R_STR_WITH_SIZE_ARGS ("password01234567"))), !=, NULL);
+  r_assert_cmpptr ((ctx->lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+}
+
+static void
+test_ice_host_teardown (TestIceHostCtx * ctx)
+{
+  ruint i;
+
+  r_rtc_ice_transport_close (ctx->ice);
+  for (i = 0; i < 4; i++)
+    r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_socket_address_unref (ctx->lo);
+  r_rtc_ice_transport_unref (ctx->ice);
+  r_rtc_session_unref (ctx->s);
+  r_ev_loop_unref (ctx->loop);
+  r_prng_unref (ctx->prng);
+}
+
+#ifdef R_OS_LINUX
+static ruint
+test_ice_count_sockets (void)
+{
+  struct stat st;
+  ruint ret = 0;
+  int fd;
+
+  for (fd = 0; fd < 256; fd++) {
+    if (fstat (fd, &st) == 0 && S_ISSOCK (st.st_mode))
+      ret++;
+  }
+  return ret;
+}
+
+/* Every one of the candidates gets a socket when the transport starts, and none of them has
+ * it any longer when it is closed. */
+RTEST_LOOP (rrtcicetransport, host_candidate_sockets, RTEST_FAST | RTEST_SYSTEM, 1, 25)
+{
+  TestIceHostCtx ctx;
+  RRtcIceCandidate * cand;
+  ruint before;
+  rsize i;
+
+  test_ice_host_setup (&ctx);
+  before = test_ice_count_sockets ();
+  for (i = 0; i < __i; i++) {
+    r_assert_cmpptr ((cand = test_ice_host_candidate ("1", ctx.lo)), !=, NULL);
+    r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (ctx.ice, cand), ==, R_RTC_OK);
+    r_rtc_ice_candidate_unref (cand);
+  }
+  r_assert_cmpint (r_rtc_ice_transport_start (ctx.ice, ctx.loop), ==, R_RTC_OK);
+  r_assert_cmpuint (test_ice_count_sockets () - before, ==, __i);
+
+  r_rtc_ice_transport_close (ctx.ice);
+  for (i = 0; i < 4; i++)
+    r_ev_loop_run (ctx.loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (test_ice_count_sockets (), ==, before);
+  test_ice_host_teardown (&ctx);
+}
+RTEST_END;
+#endif
+
+static RRtcError
+test_ice_host_add (TestIceHostCtx * ctx, RRtcIceCandidate * cand, rboolean mapped)
+{
+  return mapped ? r_rtc_ice_transport_add_local_host_candidate_mapped (ctx->ice, cand, ctx->lo) :
+    r_rtc_ice_transport_add_local_host_candidate (ctx->ice, cand);
+}
+
+static const struct {
+  rboolean started;
+  rboolean mapped;
+} test_ice_host_ooms[] = {
+  { FALSE, FALSE }, { FALSE, TRUE }, { TRUE, FALSE }, { TRUE, TRUE }
+};
+
+/* A host candidate that there is no memory for isn't added, so that it can be later. */
+RTEST_LOOP (rrtcicetransport, host_candidate_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_host_ooms))
+{
+  TestIceHostCtx ctx;
+  RRtcIceCandidate * cand;
+  RSocketAddress * advertised, * local;
+  RRtcError err;
+  ruint n = 0, failed, count;
+
+  r_assert_cmpptr ((advertised = r_socket_address_ipv4_new_from_string ("192.0.2.1", 9999)), !=, NULL);
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    count = 0;
+    test_ice_host_setup (&ctx);
+    r_rtc_ice_transport_set_on_local_candidate (ctx.ice, test_ice_count_candidate, &count);
+    r_assert_cmpptr ((cand = test_ice_host_candidate ("1",
+            test_ice_host_ooms[__i].mapped ? advertised : ctx.lo)), !=, NULL);
+    if (test_ice_host_ooms[__i].started)
+      r_assert_cmpint (r_rtc_ice_transport_start (ctx.ice, ctx.loop), ==, R_RTC_OK);
+
+    r_test_oom_arm (n++);
+    err = test_ice_host_add (&ctx, cand, test_ice_host_ooms[__i].mapped);
+    failed = r_test_oom_disarm ();
+    /* The log does without. */
+    if (err != R_RTC_OK || failed == 0)
+      r_assert_cmpint (err, ==, failed > 0 ? R_RTC_OOM : R_RTC_OK);
+    if (err != R_RTC_OK)
+      r_assert_cmpint (test_ice_host_add (&ctx, cand, test_ice_host_ooms[__i].mapped), ==, R_RTC_OK);
+
+    if (!test_ice_host_ooms[__i].started)
+      r_assert_cmpint (r_rtc_ice_transport_start (ctx.ice, ctx.loop), ==, R_RTC_OK);
+    r_assert_cmpptr ((local = r_rtc_ice_transport_get_local_address (ctx.ice)), !=, NULL);
+    r_socket_address_unref (local);
+    r_rtc_ice_candidate_unref (cand);
+    test_ice_host_teardown (&ctx);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_socket_address_unref (advertised);
+}
+RTEST_END;
+
 RTEST (rrtcicetransport, close_relayed, RTEST_FAST | RTEST_SYSTEM)
 {
   TestTurnIdState st = { .requests = 0 };
@@ -4422,6 +4754,131 @@ RTEST_END;
 #endif
 
 #ifdef R_OS_LINUX
+static const struct {
+  const rchar * tcptype;    /* of the transport */
+  ruint oommax;
+} test_ice_tcp_ooms[] = {
+  { "active", 1 }, { "active", 8 }, { "passive", 1 }, { "passive", 8 }
+};
+
+static void
+test_ice_tcp_oom_recv (rpointer data, RBuffer * buf, REvTCP * tcp)
+{
+  rpointer thread = test_ice_oom_suspend ();
+
+  test_ice_tcp_recv (data, buf, tcp);
+  r_tss_set (&r_test_oom_armed, thread);
+}
+
+static void
+test_ice_tcp_oom_use (TestIceTcpCtx * ctx, REvTCP * tcp)
+{
+  rpointer thread = test_ice_oom_suspend ();
+
+  if (ctx->tcp != NULL)
+    r_ev_tcp_unref (ctx->tcp);
+  ctx->tcp = tcp;
+  ctx->closed = FALSE;
+  ctx->rxlen = 0;
+  r_assert (r_ev_tcp_recv_start (tcp, NULL, test_ice_tcp_oom_recv, ctx, NULL));
+  r_tss_set (&r_test_oom_armed, thread);
+}
+
+static void
+test_ice_tcp_oom_connected (rpointer data, REvTCP * tcp, int status)
+{
+  if (status == 0)
+    test_ice_tcp_oom_use (data, r_ev_tcp_ref (tcp));
+  else
+    ((TestIceTcpCtx *) data)->closed = TRUE;
+}
+
+static void
+test_ice_tcp_oom_accepted (rpointer data, REvTCP * tcp, REvTCP * listener)
+{
+  (void) listener;
+
+  test_ice_tcp_oom_use (data, r_ev_tcp_ref (tcp));
+}
+
+static void
+test_ice_tcp_oom_add_remote (TestIceTcpCtx * ctx, RRtcIceCandidate * cand)
+{
+  RRtcError err;
+
+  while ((err = r_rtc_ice_transport_add_remote_candidate (ctx->ice, cand)) != R_RTC_OK)
+    r_assert_cmpint (err, ==, R_RTC_OOM);
+}
+
+/* Whichever side dials gets a connection if there is none, and the peer nominates the pair.
+ * On this system what is sent over the loopback has arrived when the call returns. */
+static void
+test_ice_tcp_oom_step (TestIceTcpCtx * ctx, RRtcIceCandidate * cand)
+{
+  rpointer thread = test_ice_oom_suspend ();
+  ruint i;
+
+  if (ctx->tcp != NULL && ctx->closed)
+    test_ice_tcp_hangup (ctx);
+  if (ctx->tcp != NULL) {
+    test_ice_tcp_send_check (ctx);
+  } else if (ctx->listener == NULL) {
+    REvTCP * tcp;
+
+    r_assert_cmpptr ((tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, ctx->loop)), !=, NULL);
+    ctx->tcp = tcp;
+    ctx->closed = FALSE;
+    r_ev_tcp_connect (tcp, ctx->addr, test_ice_tcp_oom_connected, ctx, NULL);
+  }
+  r_tss_set (&r_test_oom_armed, thread);
+
+  for (i = 0; i < 8; i++)
+    r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
+  if (r_clock_timeout_count (ctx->clock) > 0)
+    test_ice_tcp_skip (ctx);
+  for (i = 0; i < 8; i++)
+    r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
+  if (ctx->listener != NULL && (ctx->tcp == NULL || ctx->closed))
+    test_ice_tcp_oom_add_remote (ctx, cand);
+}
+
+RTEST_LOOP (rrtcicetransport, tcp_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_ooms))
+{
+  const rboolean active = r_strcmp (test_ice_tcp_ooms[__i].tcptype, "active") == 0;
+  RRtcIceCandidate * cand;
+  ruint i, n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = test_ice_tcp_ooms[__i].oommax;
+  do {
+    TestIceTcpCtx ctx;
+
+    test_ice_tcp_setup (&ctx, test_ice_tcp_ooms[__i].tcptype, "127.0.0.1", TRUE);
+    ctx.answer = TRUE;
+    if (active) {
+      test_ice_tcp_stop_listening (&ctx);
+      r_ev_loop_run (ctx.loop, R_EV_LOOP_RUN_NOWAIT);
+      r_assert_cmpptr ((ctx.listener = r_ev_tcp_new_bind (ctx.from, ctx.loop)), !=, NULL);
+      r_assert_cmpint (r_ev_tcp_listen (ctx.listener, 8, test_ice_tcp_oom_accepted, &ctx, NULL), ==, R_SOCKET_OK);
+    }
+    r_assert_cmpptr ((cand = test_ice_tcp_candidate ("2", active ? ctx.addr : ctx.from,
+            active ? "passive" : "active")), !=, NULL);
+
+    r_test_oom_arm (n++);
+    test_ice_tcp_oom_add_remote (&ctx, cand);
+    for (i = 0; i < 40 && !test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED); i++)
+      test_ice_tcp_oom_step (&ctx, cand);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (r_rtc_ice_transport_get_state (ctx.ice), ==, R_RTC_ICE_STATE_CONNECTED);
+
+    r_rtc_ice_candidate_unref (cand);
+    test_ice_tcp_teardown (&ctx);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 20);
+}
+RTEST_END;
+
 /* The transport can't even start to dial, as the process is out of sockets. */
 RTEST (rrtcicetransport, tcp_redial_without_socket, RTEST_FAST | RTEST_SYSTEM)
 {

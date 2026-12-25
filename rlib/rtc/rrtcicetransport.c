@@ -18,6 +18,9 @@
 
 #include "config.h"
 #include "rrtc-private.h"
+#include "../rclock-private.h"
+#include "../rstr-private.h"
+#include "../ev/rev-private.h"
 #include <rlib/rtc/rrtcicetransport.h>
 
 #include <rlib/rassert.h>
@@ -47,6 +50,38 @@
 #define R_RTC_ICE_TCP_MAX_CONNS   64
 #define R_RTC_ICE_TCP_RX_MAX      (4 * (R_RTC_ICE_TCP_FRAME_HDR + 0xffff))
 
+static rboolean
+r_rtc_ice_timer_init (RRtcIceTimer * timer, REvFunc cb, rpointer data)
+{
+  timer->armed = FALSE;
+  return (timer->entry = r_clock_entry_new ((RFunc) cb, data, NULL)) != NULL;
+}
+
+static void
+r_rtc_ice_timer_cancel (RRtcIceTimer * timer, REvLoop * loop)
+{
+  if (timer->armed)
+    r_ev_loop_cancel_timer (loop, timer->entry);
+  timer->armed = FALSE;
+}
+
+static void
+r_rtc_ice_timer_arm (RRtcIceTimer * timer, REvLoop * loop, RClockTimeDiff delay)
+{
+  r_rtc_ice_timer_cancel (timer, loop);
+  r_ev_loop_add_entry_later (loop, timer->entry, delay);
+  timer->armed = TRUE;
+}
+
+static void
+r_rtc_ice_timer_clear (RRtcIceTimer * timer, REvLoop * loop)
+{
+  r_rtc_ice_timer_cancel (timer, loop);
+  if (timer->entry != NULL)
+    r_clock_entry_unref (timer->entry);
+  timer->entry = NULL;
+}
+
 typedef struct RRtcIceTcpConn RRtcIceTcpConn;
 typedef struct RRtcIceTurnAlloc RRtcIceTurnAlloc;
 
@@ -74,7 +109,7 @@ typedef struct {
   ruint nsent;
 
   RRtcIceTransport * ice;     /* borrowed back-pointer for the timer cb */
-  RClockEntry * timer;        /* retransmission timer, or NULL */
+  RRtcIceTimer timer;         /* retransmission */
 } RRtcIceCheckPair;
 
 /* tcptype (RFC 6544): an active candidate dials out, a passive one listens. */
@@ -125,8 +160,7 @@ r_rtc_ice_check_pair_free (rpointer data)
 {
   RRtcIceCheckPair * pair = data;
 
-  if (pair->timer != NULL && pair->ice->loop != NULL)
-    r_ev_loop_cancel_timer (pair->ice->loop, pair->timer);
+  r_rtc_ice_timer_clear (&pair->timer, pair->ice->loop);
   r_rtc_ice_candidate_unref (pair->local);
   r_rtc_ice_candidate_unref (pair->remote);
   r_free (pair);
@@ -142,7 +176,7 @@ typedef struct {
   ruint8 tid[R_STUN_TRANSACTION_ID_SIZE];
   rboolean has_tid;           /* FALSE until the PRNG delivers an id */
   ruint nsent;
-  RClockEntry * timer;
+  RRtcIceTimer timer;
 } RRtcIceSrflxReq;
 
 static void
@@ -150,8 +184,7 @@ r_rtc_ice_srflx_req_free (rpointer data)
 {
   RRtcIceSrflxReq * req = data;
 
-  if (req->timer != NULL && req->ice->loop != NULL)
-    r_ev_loop_cancel_timer (req->ice->loop, req->timer);
+  r_rtc_ice_timer_clear (&req->timer, req->ice->loop);
   r_rtc_ice_candidate_unref (req->base);
   r_socket_address_unref (req->server);
   r_free (req);
@@ -208,10 +241,7 @@ r_rtc_ice_drop_conn (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
       r_ptr_array_remove_idx_fast (ice->checks, i - 1);
       continue;
     }
-    if (pair->timer != NULL) {
-      r_ev_loop_cancel_timer (ice->loop, pair->timer);
-      pair->timer = NULL;
-    }
+    r_rtc_ice_timer_cancel (&pair->timer, ice->loop);
     pair->conn = NULL;
     pair->state = R_RTC_ICE_CHECK_FAILED;
     failed = TRUE;
@@ -230,19 +260,23 @@ r_rtc_ice_transport_free (RRtcIceTransport * ice)
   if (ice->state != R_RTC_ICE_STATE_CLOSED)
     r_rtc_ice_transport_close (ice);
 
-  r_ptr_array_unref (ice->checks);
-  r_ptr_array_unref (ice->srflx);
-  r_ptr_array_unref (ice->turn);
-  r_ptr_array_unref (ice->allocs);
-  r_ptr_array_unref (ice->tcpconns);
-  r_ptr_array_unref (ice->remote);
+  r_rtc_ice_timer_clear (&ice->ta_timer, ice->loop);
+  r_rtc_ice_timer_clear (&ice->redial_timer, ice->loop);
+  if (ice->checks != NULL)    r_ptr_array_unref (ice->checks);
+  if (ice->srflx != NULL)     r_ptr_array_unref (ice->srflx);
+  if (ice->turn != NULL)      r_ptr_array_unref (ice->turn);
+  if (ice->allocs != NULL)    r_ptr_array_unref (ice->allocs);
+  if (ice->tcpconns != NULL)  r_ptr_array_unref (ice->tcpconns);
+  if (ice->remote != NULL)    r_ptr_array_unref (ice->remote);
 
   if (ice->selected.local != NULL)
     r_rtc_ice_candidate_unref (ice->selected.local);
   if (ice->selected.remote != NULL)
     r_rtc_ice_candidate_unref (ice->selected.remote);
-  r_hash_table_unref (ice->candidateSockets);
-  r_hash_table_unref (ice->bindAddrs);
+  if (ice->candidateSockets != NULL)
+    r_hash_table_unref (ice->candidateSockets);
+  if (ice->bindAddrs != NULL)
+    r_hash_table_unref (ice->bindAddrs);
 
   r_free (ice->rpwd);
   r_free (ice->rufrag);
@@ -258,6 +292,9 @@ r_rtc_ice_transport_free (RRtcIceTransport * ice)
   r_prng_unref (ice->prng);
   r_free (ice);
 }
+
+static void r_rtc_ice_ta_tick (rpointer data, REvLoop * loop);
+static void r_rtc_ice_redial (rpointer data, REvLoop * loop);
 
 RRtcIceTransport *
 r_rtc_ice_transport_new (RPrng * prng,
@@ -281,6 +318,16 @@ r_rtc_ice_transport_new (RPrng * prng,
     ret->turn = r_ptr_array_new ();
     ret->allocs = r_ptr_array_new ();
     ret->tcpconns = r_ptr_array_new ();
+    if (R_UNLIKELY (!r_rtc_ice_timer_init (&ret->ta_timer, r_rtc_ice_ta_tick, ret) ||
+          !r_rtc_ice_timer_init (&ret->redial_timer, r_rtc_ice_redial, ret) ||
+          (ufrag != NULL && ret->ufrag == NULL) || (pwd != NULL && ret->pwd == NULL) ||
+          ret->candidateSockets == NULL || ret->bindAddrs == NULL ||
+          ret->remote == NULL || ret->checks == NULL || ret->srflx == NULL ||
+          ret->turn == NULL || ret->allocs == NULL || ret->tcpconns == NULL)) {
+      ret->state = R_RTC_ICE_STATE_CLOSED;    /* there is nothing to close */
+      r_rtc_ice_transport_unref (ret);
+      return NULL;
+    }
     if (!r_prng_fill (prng, (ruint8 *) &ret->tiebreaker, sizeof (ret->tiebreaker))) {
       r_rtc_ice_transport_unref (ret);
       return NULL;
@@ -421,6 +468,22 @@ r_rtc_ice_reply (const RRtcIceSrc * src, RBuffer * buf)
     r_ev_udp_send (src->udp, buf, src->addr, NULL, NULL, NULL);
 }
 
+/* Ends the message in @buf. One that couldn't be signed is freed instead: it would be refused
+ * for good, while one that isn't sent is retransmitted. */
+static RBuffer *
+r_rtc_ice_end_signed (RBuffer * buf, RMemMapInfo * info, RStunMsgCtx * ctx, rboolean is_signed)
+{
+  rsize size = r_stun_msg_end (ctx, TRUE);
+
+  r_buffer_unmap (buf, info);
+  if (R_UNLIKELY (!is_signed)) {
+    r_buffer_unref (buf);
+    return NULL;
+  }
+  r_buffer_set_size (buf, size);
+  return buf;
+}
+
 static RBuffer *
 r_rtc_ice_transport_create_stun_response_binding (RRtcIceTransport * ice,
     RSocketAddress * addr, const ruint8 transaction_id[R_STUN_TRANSACTION_ID_SIZE])
@@ -432,15 +495,12 @@ r_rtc_ice_transport_create_stun_response_binding (RRtcIceTransport * ice,
 
     if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
       RStunMsgCtx ctx;
-      rsize size;
 
       r_stun_msg_begin (&ctx, info.data, info.size,
             R_STUN_CLASS_SUCCESS_RESPONSE, R_STUN_METHOD_BINDING, transaction_id);
       r_stun_msg_add_xor_address (&ctx, R_STUN_ATTR_TYPE_XOR_MAPPED_ADDRESS, addr);
-      r_stun_msg_add_message_integrity_short_cred (&ctx, ice->pwd, r_strlen (ice->pwd));
-      size = r_stun_msg_end (&ctx, TRUE);
-      r_buffer_unmap (ret, &info);
-      r_buffer_set_size (ret, size);
+      ret = r_rtc_ice_end_signed (ret, &info, &ctx,
+          r_stun_msg_add_message_integrity_short_cred (&ctx, ice->pwd, r_strlen (ice->pwd)));
     } else {
       r_buffer_unref (ret);
       ret = NULL;
@@ -463,15 +523,12 @@ r_rtc_ice_transport_create_error_response (RRtcIceTransport * ice,
 
     if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
       RStunMsgCtx ctx;
-      rsize size;
 
       r_stun_msg_begin (&ctx, info.data, info.size,
           R_STUN_CLASS_ERROR_RESPONSE, R_STUN_METHOD_BINDING, transaction_id);
       r_stun_msg_add_error_code (&ctx, code, NULL);
-      r_stun_msg_add_message_integrity_short_cred (&ctx, ice->pwd, r_strlen (ice->pwd));
-      size = r_stun_msg_end (&ctx, TRUE);
-      r_buffer_unmap (ret, &info);
-      r_buffer_set_size (ret, size);
+      ret = r_rtc_ice_end_signed (ret, &info, &ctx,
+          r_stun_msg_add_message_integrity_short_cred (&ctx, ice->pwd, r_strlen (ice->pwd)));
     } else {
       r_buffer_unref (ret);
       ret = NULL;
@@ -548,6 +605,8 @@ r_rtc_ice_find_pair (RRtcIceTransport * ice, RRtcIceCandidate * local,
   return NULL;
 }
 
+static void r_rtc_ice_check_timeout (rpointer data, REvLoop * loop);
+
 static RRtcIceCheckPair *
 r_rtc_ice_add_pair (RRtcIceTransport * ice, RRtcIceCandidate * local,
     REvUDP * udp, RRtcIceTcpConn * conn, RRtcIceCandidate * remote)
@@ -564,15 +623,23 @@ r_rtc_ice_add_pair (RRtcIceTransport * ice, RRtcIceCandidate * local,
   pair->priority = r_rtc_ice_pair_priority (ice->role, local->pri, remote->pri);
   pair->state = R_RTC_ICE_CHECK_WAITING;
   pair->ice = ice;
+  if (R_UNLIKELY (!r_rtc_ice_timer_init (&pair->timer, r_rtc_ice_check_timeout, pair))) {
+    r_rtc_ice_check_pair_free (pair);
+    return NULL;
+  }
 
-  r_ptr_array_add (ice->checks, pair, r_rtc_ice_check_pair_free);
-  return pair;
+  return r_rtc_array_take (ice->checks, pair, r_rtc_ice_check_pair_free) == R_RTC_OK ?
+      pair : NULL;
 }
 
 static RBuffer *
 r_rtc_ice_build_check (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
 {
   RBuffer * ret;
+  rchar * user;
+
+  if (R_UNLIKELY ((user = r_strprintf ("%s:%s", ice->rufrag, ice->ufrag)) == NULL))
+    return NULL;
 
   if ((ret = r_buffer_new_alloc (NULL, 512, NULL)) != NULL) {
     RMemMapInfo info = R_MEM_MAP_INFO_INIT;
@@ -580,9 +647,7 @@ r_rtc_ice_build_check (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
     if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
       RStunMsgCtx ctx;
       RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
-      rchar * user = r_strprintf ("%s:%s", ice->rufrag, ice->ufrag);
       ruint8 prio[4], tb[8];
-      rsize size;
 
       r_store_be32 (prio, (ruint32) pair->local->pri);
       r_store_be64 (tb, ice->tiebreaker);
@@ -613,17 +678,15 @@ r_rtc_ice_build_check (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
         r_stun_msg_add_attribute (&ctx, &tlv);
       }
 
-      r_stun_msg_add_message_integrity_short_cred (&ctx, ice->rpwd, r_strlen (ice->rpwd));
-      size = r_stun_msg_end (&ctx, TRUE);
-      r_buffer_unmap (ret, &info);
-      r_buffer_set_size (ret, size);
-      r_free (user);
+      ret = r_rtc_ice_end_signed (ret, &info, &ctx,
+          r_stun_msg_add_message_integrity_short_cred (&ctx, ice->rpwd, r_strlen (ice->rpwd)));
     } else {
       r_buffer_unref (ret);
       ret = NULL;
     }
   }
 
+  r_free (user);
   return ret;
 }
 
@@ -653,7 +716,7 @@ r_rtc_ice_maybe_failed (RRtcIceTransport * ice)
 
   if (ice->nominated || ice->state == R_RTC_ICE_STATE_FAILED)
     return;
-  if (ice->ta_timer != NULL ||
+  if (ice->ta_timer.armed ||
       r_ptr_array_size (ice->srflx) > 0 || r_ptr_array_size (ice->turn) > 0)
     return;
 
@@ -697,8 +760,6 @@ r_rtc_ice_is_reconnect (const RRtcIceTransport * ice, const RRtcIceCheckPair * p
       r_rtc_ice_addr_same_ip (pair->remote->addr, ice->selected.remote->addr);
 }
 
-static void r_rtc_ice_check_timeout (rpointer data, REvLoop * loop);
-
 /* (Re)transmit the check for @pair. When @fresh a new transaction is
  * started; otherwise the previous transaction id is retransmitted. An attempt
  * that can't be sent counts as one that got lost, so it is retried and given
@@ -734,9 +795,7 @@ r_rtc_ice_transmit_check (RRtcIceTransport * ice, RRtcIceCheckPair * pair,
     ruint shift = pair->nsent - 1;
     if (shift > 3)
       shift = 3;
-    pair->timer = NULL;
-    r_ev_loop_add_callback_later (ice->loop, &pair->timer,
-        R_RTC_ICE_CHECK_RTO << shift, r_rtc_ice_check_timeout, pair, NULL);
+    r_rtc_ice_timer_arm (&pair->timer, ice->loop, R_RTC_ICE_CHECK_RTO << shift);
   }
 }
 
@@ -772,7 +831,7 @@ r_rtc_ice_check_timeout (rpointer data, REvLoop * loop)
   RRtcIceCheckPair * pair = data;
   (void) loop;
 
-  pair->timer = NULL;   /* one-shot entry just fired */
+  pair->timer.armed = FALSE;
   if (pair->state != R_RTC_ICE_CHECK_IN_PROGRESS ||
       (pair->ice->nominated && !r_rtc_ice_is_reconnect (pair->ice, pair)))
     return;
@@ -801,14 +860,12 @@ r_rtc_ice_next_waiting (RRtcIceTransport * ice)
   return best;
 }
 
-static void r_rtc_ice_ta_tick (rpointer data, REvLoop * loop);
-
 /* Pace ordinary connectivity checks at Ta: arm the scheduler if there is a
  * waiting pair and we can send (credentials known). */
 static void
 r_rtc_ice_schedule_checks (RRtcIceTransport * ice)
 {
-  if (ice->ta_timer != NULL || ice->nominated)
+  if (ice->ta_timer.armed || ice->nominated)
     return;
   if (ice->loop == NULL || ice->rpwd == NULL || ice->rufrag == NULL)
     return;
@@ -816,8 +873,7 @@ r_rtc_ice_schedule_checks (RRtcIceTransport * ice)
     return;
 
   r_rtc_ice_checking (ice);
-  r_ev_loop_add_callback_later (ice->loop, &ice->ta_timer,
-      R_RTC_ICE_TA, r_rtc_ice_ta_tick, ice, NULL);
+  r_rtc_ice_timer_arm (&ice->ta_timer, ice->loop, R_RTC_ICE_TA);
 }
 
 static void
@@ -827,7 +883,7 @@ r_rtc_ice_ta_tick (rpointer data, REvLoop * loop)
   RRtcIceCheckPair * pair;
   (void) loop;
 
-  ice->ta_timer = NULL;
+  ice->ta_timer.armed = FALSE;
   if (ice->nominated)
     return;
 
@@ -876,8 +932,6 @@ r_rtc_ice_build_stun_binding (const ruint8 * tid)
   return ret;
 }
 
-static void r_rtc_ice_srflx_timeout (rpointer data, REvLoop * loop);
-
 static void
 r_rtc_ice_srflx_transmit (RRtcIceSrflxReq * req, rboolean fresh)
 {
@@ -896,9 +950,7 @@ r_rtc_ice_srflx_transmit (RRtcIceSrflxReq * req, rboolean fresh)
   }
   req->nsent++;
 
-  req->timer = NULL;
-  r_ev_loop_add_callback_later (req->ice->loop, &req->timer,
-      R_RTC_ICE_CHECK_RTO, r_rtc_ice_srflx_timeout, req, NULL);
+  r_rtc_ice_timer_arm (&req->timer, req->ice->loop, R_RTC_ICE_CHECK_RTO);
 }
 
 static void
@@ -907,7 +959,7 @@ r_rtc_ice_srflx_timeout (rpointer data, REvLoop * loop)
   RRtcIceSrflxReq * req = data;
   (void) loop;
 
-  req->timer = NULL;
+  req->timer.armed = FALSE;
   if (req->nsent >= R_RTC_ICE_CHECK_MAX_SENDS) {
     R_LOG_INFO ("RtcIceTransport %p srflx gathering timed out", req->ice);
     r_ptr_array_remove_first_fast (req->ice->srflx, req);
@@ -931,6 +983,8 @@ r_rtc_ice_srflx_response (RRtcIceTransport * ice, rconstpointer msg,
     RRtcIceSrflxReq * req = r_ptr_array_get (ice->srflx, i);
     RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
     RSocketAddress * mapped = NULL;
+    RRtcIceCandidate * cand = NULL;
+    rboolean found = FALSE;
 
     if (!req->has_tid ||
         r_memcmp_ct (req->tid, tid, R_STUN_TRANSACTION_ID_SIZE) != 0)
@@ -946,6 +1000,7 @@ r_rtc_ice_srflx_response (RRtcIceTransport * ice, rconstpointer msg,
     if (r_stun_attr_tlv_first (msg, &tlv)) {
       do {
         if (tlv.type == R_STUN_ATTR_TYPE_XOR_MAPPED_ADDRESS) {
+          found = TRUE;
           mapped = r_stun_attr_tlv_parse_xor_address (msg, &tlv);
           break;
         }
@@ -953,17 +1008,22 @@ r_rtc_ice_srflx_response (RRtcIceTransport * ice, rconstpointer msg,
     }
 
     if (mapped != NULL) {
-      RRtcIceCandidate * cand = r_rtc_ice_candidate_new_full ("srflx", -1,
+      cand = r_rtc_ice_candidate_new_full ("srflx", -1,
           r_rtc_ice_srflx_priority (ice->component), ice->component,
           R_RTC_ICE_PROTO_UDP, mapped, R_RTC_ICE_CANDIDATE_SRFLX);
       r_socket_address_unref (mapped);
-      if (cand != NULL) {
-        cand->raddr = r_socket_address_ref (req->base->addr);
-        R_LOG_INFO ("RtcIceTransport %p gathered srflx candidate", ice);
-        if (ice->on_candidate != NULL)
-          ice->on_candidate (ice->on_candidate_data, ice, cand);
-        r_rtc_ice_candidate_unref (cand);
-      }
+    }
+
+    /* Out of memory, most likely: the server answers a retransmission too. */
+    if (found && cand == NULL)
+      return TRUE;
+
+    if (cand != NULL) {
+      cand->raddr = r_socket_address_ref (req->base->addr);
+      R_LOG_INFO ("RtcIceTransport %p gathered srflx candidate", ice);
+      if (ice->on_candidate != NULL)
+        ice->on_candidate (ice->on_candidate_data, ice, cand);
+      r_rtc_ice_candidate_unref (cand);
     }
 
     r_ptr_array_remove_first_fast (ice->srflx, req);
@@ -997,7 +1057,8 @@ typedef struct {
   rboolean has_tid;           /* FALSE until the PRNG delivers an id */
   ruint nsent;
   rboolean authed;            /* the credentialed retry has been sent */
-  RClockEntry * timer;
+  RRtcIceTurnAlloc * alloc;   /* set if there wasn't memory for all of its pairs */
+  RRtcIceTimer timer;
 } RRtcIceTurnReq;
 
 static void
@@ -1005,8 +1066,7 @@ r_rtc_ice_turn_req_free (rpointer data)
 {
   RRtcIceTurnReq * req = data;
 
-  if (req->timer != NULL && req->ice->loop != NULL)
-    r_ev_loop_cancel_timer (req->ice->loop, req->timer);
+  r_rtc_ice_timer_clear (&req->timer, req->ice->loop);
   r_rtc_ice_candidate_unref (req->base);
   r_socket_address_unref (req->server);
   r_free (req->username);
@@ -1028,7 +1088,7 @@ r_rtc_ice_build_allocate (RRtcIceTurnReq * req)
       RStunMsgCtx ctx;
       RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
       ruint8 rt[4] = { 17, 0, 0, 0 };   /* REQUESTED-TRANSPORT: UDP (17) */
-      rsize size;
+      rboolean ok = TRUE;
 
       r_stun_msg_begin (&ctx, info.data, info.size,
           R_STUN_CLASS_REQUEST, R_STUN_METHOD_ALLOCATE, req->tid);
@@ -1045,13 +1105,11 @@ r_rtc_ice_build_allocate (RRtcIceTurnReq * req)
         r_stun_msg_add_string (&ctx, R_STUN_ATTR_TYPE_REALM, req->realm, -1);
         r_stun_msg_add_string (&ctx, R_STUN_ATTR_TYPE_NONCE, req->nonce, -1);
 
-        if (r_stun_turn_long_term_key (req->username, req->realm, req->password, key))
+        ok = r_stun_turn_long_term_key (req->username, req->realm, req->password, key) &&
           r_stun_msg_add_message_integrity_short_cred (&ctx, key, sizeof (key));
       }
 
-      size = r_stun_msg_end (&ctx, TRUE);
-      r_buffer_unmap (ret, &info);
-      r_buffer_set_size (ret, size);
+      ret = r_rtc_ice_end_signed (ret, &info, &ctx, ok);
     } else {
       r_buffer_unref (ret);
       ret = NULL;
@@ -1060,8 +1118,6 @@ r_rtc_ice_build_allocate (RRtcIceTurnReq * req)
 
   return ret;
 }
-
-static void r_rtc_ice_turn_timeout (rpointer data, REvLoop * loop);
 
 static void
 r_rtc_ice_turn_transmit (RRtcIceTurnReq * req, rboolean fresh)
@@ -1081,14 +1137,7 @@ r_rtc_ice_turn_transmit (RRtcIceTurnReq * req, rboolean fresh)
   }
   req->nsent++;
 
-  /* Cancel a still-armed retransmit before re-arming: the 401 -> credentialed
-   * retry re-transmits directly (not from the timeout), so the pending timer
-   * would otherwise be orphaned and fire on the freed request. */
-  if (req->timer != NULL)
-    r_ev_loop_cancel_timer (req->ice->loop, req->timer);
-  req->timer = NULL;
-  r_ev_loop_add_callback_later (req->ice->loop, &req->timer,
-      R_RTC_ICE_CHECK_RTO, r_rtc_ice_turn_timeout, req, NULL);
+  r_rtc_ice_timer_arm (&req->timer, req->ice->loop, R_RTC_ICE_CHECK_RTO);
 }
 
 static void
@@ -1097,7 +1146,7 @@ r_rtc_ice_turn_timeout (rpointer data, REvLoop * loop)
   RRtcIceTurnReq * req = data;
   (void) loop;
 
-  req->timer = NULL;
+  req->timer.armed = FALSE;
   if (req->nsent >= R_RTC_ICE_CHECK_MAX_SENDS) {
     R_LOG_INFO ("RtcIceTransport %p TURN allocate timed out", req->ice);
     r_ptr_array_remove_first_fast (req->ice->turn, req);
@@ -1146,7 +1195,7 @@ struct RRtcIceTurnAlloc {
   rchar * realm;
   rchar * nonce;
   ruint32 lifetime;           /* allocation lifetime in seconds (server-set) */
-  RClockEntry * refresh;      /* allocation / permission refresh timer */
+  RRtcIceTimer refresh;       /* allocation / permission refresh timer */
   RPtrArray * perms;          /* installed permissions (RRtcIceTurnPerm *) */
   RPtrArray * channels;       /* bound channels (RRtcIceTurnChan *) */
   ruint16 next_channel;       /* next channel number to assign (0x4000..0x7fff) */
@@ -1185,10 +1234,11 @@ r_rtc_ice_turn_alloc_free (rpointer data)
 {
   RRtcIceTurnAlloc * alloc = data;
 
-  if (alloc->refresh != NULL && alloc->ice->loop != NULL)
-    r_ev_loop_cancel_timer (alloc->ice->loop, alloc->refresh);
-  r_ptr_array_unref (alloc->perms);
-  r_ptr_array_unref (alloc->channels);
+  r_rtc_ice_timer_clear (&alloc->refresh, alloc->ice->loop);
+  if (alloc->perms != NULL)
+    r_ptr_array_unref (alloc->perms);
+  if (alloc->channels != NULL)
+    r_ptr_array_unref (alloc->channels);
   r_rtc_ice_candidate_unref (alloc->base);
   r_rtc_ice_candidate_unref (alloc->cand);
   r_socket_address_unref (alloc->server);
@@ -1261,7 +1311,7 @@ r_rtc_ice_build_send_indication (RRtcIceTransport * ice, RSocketAddress * peer,
 /* Append the long-term-credential authentication attributes (USERNAME,
  * REALM, NONCE and the covering MESSAGE-INTEGRITY) that every authenticated
  * TURN request carries; MESSAGE-INTEGRITY must come last. */
-static void
+static rboolean
 r_rtc_ice_turn_add_auth (RStunMsgCtx * ctx, RRtcIceTurnAlloc * alloc)
 {
   ruint8 key[16];
@@ -1270,7 +1320,7 @@ r_rtc_ice_turn_add_auth (RStunMsgCtx * ctx, RRtcIceTurnAlloc * alloc)
   r_stun_msg_add_string (ctx, R_STUN_ATTR_TYPE_REALM, alloc->realm, -1);
   r_stun_msg_add_string (ctx, R_STUN_ATTR_TYPE_NONCE, alloc->nonce, -1);
 
-  if (r_stun_turn_long_term_key (alloc->username, alloc->realm, alloc->password, key))
+  return r_stun_turn_long_term_key (alloc->username, alloc->realm, alloc->password, key) &&
     r_stun_msg_add_message_integrity_short_cred (ctx, key, sizeof (key));
 }
 
@@ -1286,15 +1336,11 @@ r_rtc_ice_build_create_permission (RRtcIceTurnAlloc * alloc, RRtcIceTurnPerm * p
 
     if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
       RStunMsgCtx ctx;
-      rsize size;
 
       r_stun_msg_begin (&ctx, info.data, info.size,
           R_STUN_CLASS_REQUEST, R_STUN_METHOD_CREATE_PERMISSION, perm->tid);
       r_stun_msg_add_xor_address (&ctx, R_STUN_ATTR_TYPE_XOR_PEER_ADDRESS, perm->peer);
-      r_rtc_ice_turn_add_auth (&ctx, alloc);
-      size = r_stun_msg_end (&ctx, TRUE);
-      r_buffer_unmap (ret, &info);
-      r_buffer_set_size (ret, size);
+      ret = r_rtc_ice_end_signed (ret, &info, &ctx, r_rtc_ice_turn_add_auth (&ctx, alloc));
     } else {
       r_buffer_unref (ret);
       ret = NULL;
@@ -1317,15 +1363,11 @@ r_rtc_ice_build_refresh (RRtcIceTurnAlloc * alloc, ruint32 lifetime,
 
     if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
       RStunMsgCtx ctx;
-      rsize size;
 
       r_stun_msg_begin (&ctx, info.data, info.size,
           R_STUN_CLASS_REQUEST, R_STUN_METHOD_REFRESH, tid);
       r_stun_msg_add_lifetime (&ctx, lifetime);
-      r_rtc_ice_turn_add_auth (&ctx, alloc);
-      size = r_stun_msg_end (&ctx, TRUE);
-      r_buffer_unmap (ret, &info);
-      r_buffer_set_size (ret, size);
+      ret = r_rtc_ice_end_signed (ret, &info, &ctx, r_rtc_ice_turn_add_auth (&ctx, alloc));
     } else {
       r_buffer_unref (ret);
       ret = NULL;
@@ -1350,7 +1392,7 @@ r_rtc_ice_turn_send_refresh (RRtcIceTurnAlloc * alloc, ruint32 lifetime)
 
 /* Install a permission for @peer's IP if there is not one already; the
  * request is sent without awaiting the response (a dropped first datagram is
- * recovered by connectivity-check retransmission). Without a transaction id
+ * recovered by connectivity-check retransmission). If it can't be sent
  * no permission is recorded, so the next datagram to @peer tries again. */
 static void
 r_rtc_ice_turn_ensure_permission (RRtcIceTurnAlloc * alloc, RSocketAddress * peer)
@@ -1368,16 +1410,17 @@ r_rtc_ice_turn_ensure_permission (RRtcIceTurnAlloc * alloc, RSocketAddress * pee
   if ((perm = r_mem_new0 (RRtcIceTurnPerm)) == NULL)
     return;
   perm->peer = r_socket_address_ref (peer);
-  if (!r_rtc_ice_new_tid (alloc->ice, perm->tid)) {
+  if (!r_rtc_ice_new_tid (alloc->ice, perm->tid) ||
+      (buf = r_rtc_ice_build_create_permission (alloc, perm)) == NULL) {
     r_rtc_ice_turn_perm_free (perm);
     return;
   }
-  r_ptr_array_add (alloc->perms, perm, r_rtc_ice_turn_perm_free);
 
-  if ((buf = r_rtc_ice_build_create_permission (alloc, perm)) != NULL) {
-    r_ev_udp_send (alloc->udp, buf, alloc->server, NULL, NULL, NULL);
-    r_buffer_unref (buf);
-  }
+  if (r_ev_udp_send (alloc->udp, buf, alloc->server, NULL, NULL, NULL))
+    r_rtc_array_take (alloc->perms, perm, r_rtc_ice_turn_perm_free);
+  else
+    r_rtc_ice_turn_perm_free (perm);
+  r_buffer_unref (buf);
 }
 
 /* Build a TURN ChannelBind request binding @chan->number to @chan->peer. */
@@ -1391,16 +1434,12 @@ r_rtc_ice_build_channel_bind (RRtcIceTurnAlloc * alloc, RRtcIceTurnChan * chan)
 
     if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
       RStunMsgCtx ctx;
-      rsize size;
 
       r_stun_msg_begin (&ctx, info.data, info.size,
           R_STUN_CLASS_REQUEST, R_STUN_METHOD_CHANNEL_BIND, chan->tid);
       r_stun_msg_add_channel_number (&ctx, chan->number);
       r_stun_msg_add_xor_address (&ctx, R_STUN_ATTR_TYPE_XOR_PEER_ADDRESS, chan->peer);
-      r_rtc_ice_turn_add_auth (&ctx, alloc);
-      size = r_stun_msg_end (&ctx, TRUE);
-      r_buffer_unmap (ret, &info);
-      r_buffer_set_size (ret, size);
+      ret = r_rtc_ice_end_signed (ret, &info, &ctx, r_rtc_ice_turn_add_auth (&ctx, alloc));
     } else {
       r_buffer_unref (ret);
       ret = NULL;
@@ -1413,13 +1452,14 @@ r_rtc_ice_build_channel_bind (RRtcIceTurnAlloc * alloc, RRtcIceTurnChan * chan)
 /* The channel bound (or being bound) to @peer's transport address, creating
  * one and kicking off its ChannelBind if none exists yet. Channels bind a
  * specific IP and port, so they are matched on the full address. NULL once the
- * 0x4000..0x7fff range is exhausted, or if there is no transaction id for the
- * ChannelBind; the next datagram to @peer then tries again. */
+ * 0x4000..0x7fff range is exhausted, or if the ChannelBind can't be sent; the
+ * next datagram to @peer then tries again. */
 static RRtcIceTurnChan *
 r_rtc_ice_turn_ensure_channel (RRtcIceTurnAlloc * alloc, RSocketAddress * peer)
 {
   RRtcIceTurnChan * chan;
   RBuffer * buf;
+  rboolean sent = FALSE;
   rsize i, c;
 
   for (i = 0, c = r_ptr_array_size (alloc->channels); i < c; i++) {
@@ -1437,13 +1477,20 @@ r_rtc_ice_turn_ensure_channel (RRtcIceTurnAlloc * alloc, RSocketAddress * peer)
     r_rtc_ice_turn_chan_free (chan);
     return NULL;
   }
-  chan->number = alloc->next_channel++;
-  r_ptr_array_add (alloc->channels, chan, r_rtc_ice_turn_chan_free);
+  chan->number = alloc->next_channel;
+  if (R_UNLIKELY (r_rtc_array_take (alloc->channels, chan, r_rtc_ice_turn_chan_free) != R_RTC_OK))
+    return NULL;
 
   if ((buf = r_rtc_ice_build_channel_bind (alloc, chan)) != NULL) {
-    r_ev_udp_send (alloc->udp, buf, alloc->server, NULL, NULL, NULL);
+    sent = r_ev_udp_send (alloc->udp, buf, alloc->server, NULL, NULL, NULL);
     r_buffer_unref (buf);
   }
+  if (R_UNLIKELY (!sent)) {
+    r_ptr_array_remove_first_fast (alloc->channels, chan);
+    return NULL;
+  }
+
+  alloc->next_channel++;
   return chan;
 }
 
@@ -1613,9 +1660,7 @@ r_rtc_ice_turn_schedule_refresh (RRtcIceTurnAlloc * alloc)
   if (secs > 240)
     secs = 240;
 
-  alloc->refresh = NULL;
-  r_ev_loop_add_callback_later (alloc->ice->loop, &alloc->refresh,
-      secs * R_SECOND, r_rtc_ice_turn_refresh_timeout, alloc, NULL);
+  r_rtc_ice_timer_arm (&alloc->refresh, alloc->ice->loop, secs * R_SECOND);
 }
 
 static void
@@ -1624,7 +1669,7 @@ r_rtc_ice_turn_refresh_timeout (rpointer data, REvLoop * loop)
   RRtcIceTurnAlloc * alloc = data;
   (void) loop;
 
-  alloc->refresh = NULL;
+  alloc->refresh.armed = FALSE;
   r_rtc_ice_turn_send_refresh (alloc, alloc->lifetime);
   r_rtc_ice_turn_refresh_permissions (alloc);
   r_rtc_ice_turn_refresh_channels (alloc);
@@ -1702,42 +1747,52 @@ r_rtc_ice_turn_alloc_new (RRtcIceTurnReq * req, RRtcIceCandidate * cand)
   alloc->perms = r_ptr_array_new ();
   alloc->channels = r_ptr_array_new ();
   alloc->next_channel = R_STUN_CHANNEL_NUMBER_MIN;
+  if (R_UNLIKELY (!r_rtc_ice_timer_init (&alloc->refresh, r_rtc_ice_turn_refresh_timeout, alloc) ||
+        alloc->username == NULL || alloc->password == NULL ||
+        alloc->realm == NULL || alloc->nonce == NULL ||
+        alloc->perms == NULL || alloc->channels == NULL)) {
+    r_rtc_ice_turn_alloc_free (alloc);
+    return NULL;
+  }
   return alloc;
 }
 
 /* Pair @alloc's relay candidate with UDP remote @remote, so the relay path
- * takes part in connectivity checks. */
-static RRtcIceCheckPair *
+ * takes part in connectivity checks. FALSE when there is no memory for that. */
+static rboolean
 r_rtc_ice_alloc_add_pair (RRtcIceTurnAlloc * alloc, RRtcIceCandidate * remote)
 {
   RRtcIceTransport * ice = alloc->ice;
   RRtcIceCheckPair * pair;
 
   if (remote->proto != R_RTC_ICE_PROTO_UDP)
-    return NULL;
+    return TRUE;
   if (r_rtc_ice_find_pair (ice, alloc->cand, remote->addr) != NULL)
-    return NULL;
+    return TRUE;
   if ((pair = r_rtc_ice_add_pair (ice, alloc->cand, NULL, NULL, remote)) == NULL)
-    return NULL;
+    return FALSE;
   pair->alloc = alloc;
-  return pair;
+  r_rtc_ice_schedule_checks (ice);
+  return TRUE;
 }
 
-static void
+static rboolean
 r_rtc_ice_alloc_pair_with_remotes (RRtcIceTurnAlloc * alloc)
 {
   RRtcIceTransport * ice = alloc->ice;
+  rboolean ret = TRUE;
   rsize i, c;
 
-  for (i = 0, c = r_ptr_array_size (ice->remote); i < c; i++) {
-    if (r_rtc_ice_alloc_add_pair (alloc, r_ptr_array_get (ice->remote, i)) != NULL)
-      r_rtc_ice_schedule_checks (ice);
-  }
+  for (i = 0, c = r_ptr_array_size (ice->remote); i < c; i++)
+    ret &= r_rtc_ice_alloc_add_pair (alloc, r_ptr_array_get (ice->remote, i));
+  return ret;
 }
 
 /* Handle a TURN Allocate response: answer a 401 challenge with long-term
  * credentials, or turn the (integrity-verified) XOR-RELAYED-ADDRESS into a
- * relay candidate. */
+ * relay candidate. The request stays when there is no memory for that, as the
+ * server answers a retransmission in the same way, and when the response can't be
+ * verified, as it may be forged (RFC 8489 9.2.5). */
 static void
 r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
     const RSocketAddress * from)
@@ -1753,6 +1808,7 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
     rchar * realm = NULL, * nonce = NULL;
     ruint32 lifetime = 0;
     ruint code = 0;
+    rboolean oom = FALSE;
 
     if (!req->has_tid ||
         r_memcmp_ct (req->tid, tid, R_STUN_TRANSACTION_ID_SIZE) != 0)
@@ -1769,7 +1825,7 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
         switch (tlv.type) {
           case R_STUN_ATTR_TYPE_XOR_RELAYED_ADDRESS:
             if (relayed == NULL)
-              relayed = r_stun_attr_tlv_parse_xor_address (msg, &tlv);
+              oom |= (relayed = r_stun_attr_tlv_parse_xor_address (msg, &tlv)) == NULL;
             break;
           case R_STUN_ATTR_TYPE_LIFETIME:
             if (tlv.len >= 4)
@@ -1780,11 +1836,11 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
             break;
           case R_STUN_ATTR_TYPE_REALM:
             if (realm == NULL)
-              realm = r_strdup_size ((const rchar *) tlv.value, tlv.len);
+              oom |= (realm = r_strdup_size ((const rchar *) tlv.value, tlv.len)) == NULL;
             break;
           case R_STUN_ATTR_TYPE_NONCE:
             if (nonce == NULL)
-              nonce = r_strdup_size ((const rchar *) tlv.value, tlv.len);
+              oom |= (nonce = r_strdup_size ((const rchar *) tlv.value, tlv.len)) == NULL;
             break;
           default:
             break;
@@ -1797,28 +1853,34 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
       r_free (req->nonce); req->nonce = nonce; nonce = NULL;
       req->authed = TRUE;
       r_rtc_ice_turn_transmit (req, TRUE);
+    } else if (!err && relayed != NULL && req->alloc != NULL) {
+      if (r_rtc_ice_alloc_pair_with_remotes (req->alloc))
+        r_ptr_array_remove_first_fast (ice->turn, req);
     } else if (!err && relayed != NULL &&
         r_rtc_ice_turn_check_integrity (msg, req)) {
-      RRtcIceCandidate * cand = r_rtc_ice_candidate_new_full ("relay", -1,
-          r_rtc_ice_relay_priority (ice->component), ice->component,
-          R_RTC_ICE_PROTO_UDP, relayed, R_RTC_ICE_CANDIDATE_RELAY);
-      if (cand != NULL) {
-        RRtcIceTurnAlloc * alloc = r_rtc_ice_turn_alloc_new (req, cand);
+      RRtcIceCandidate * cand;
+      RRtcIceTurnAlloc * alloc = NULL;
+
+      if ((cand = r_rtc_ice_candidate_new_full ("relay", -1,
+              r_rtc_ice_relay_priority (ice->component), ice->component,
+              R_RTC_ICE_PROTO_UDP, relayed, R_RTC_ICE_CANDIDATE_RELAY)) != NULL &&
+          (alloc = r_rtc_ice_turn_alloc_new (req, cand)) != NULL &&
+          r_rtc_array_take (ice->allocs, alloc, r_rtc_ice_turn_alloc_free) == R_RTC_OK) {
         cand->raddr = r_socket_address_ref (req->base->addr);
         R_LOG_INFO ("RtcIceTransport %p gathered relay candidate", ice);
-        if (alloc != NULL) {
-          alloc->lifetime = lifetime > 0 ? lifetime : 600;   /* RFC 8656 default */
-          r_ptr_array_add (ice->allocs, alloc, r_rtc_ice_turn_alloc_free);
-          r_rtc_ice_alloc_pair_with_remotes (alloc);
-          r_rtc_ice_turn_schedule_refresh (alloc);
-        }
+        alloc->lifetime = lifetime > 0 ? lifetime : 600;   /* RFC 8656 default */
+        r_rtc_ice_turn_schedule_refresh (alloc);
+        if (R_LIKELY (r_rtc_ice_alloc_pair_with_remotes (alloc)))
+          r_ptr_array_remove_first_fast (ice->turn, req);
+        else
+          req->alloc = alloc;
         /* Last: the callback may close the transport, which releases @alloc. */
         if (ice->on_candidate != NULL)
           ice->on_candidate (ice->on_candidate_data, ice, cand);
-        r_rtc_ice_candidate_unref (cand);
       }
-      r_ptr_array_remove_first_fast (ice->turn, req);
-    } else if (!err && relayed != NULL) {
+      if (cand != NULL)
+        r_rtc_ice_candidate_unref (cand);
+    } else if (oom || (!err && relayed != NULL)) {
       R_LOG_WARNING ("RtcIceTransport %p TURN response ignored", ice);
     } else {
       R_LOG_WARNING ("RtcIceTransport %p TURN allocate failed (code %u)", ice, code);
@@ -1898,7 +1960,7 @@ r_rtc_ice_handle_binding_request (RRtcIceTransport * ice, rconstpointer msg,
     const RRtcIceSrc * src)
 {
   RRtcIceCandidate * remote;
-  RRtcIceCheckPair * pair;
+  RRtcIceCheckPair * pair = NULL;
   RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
   rboolean use_candidate = FALSE;
   RStunAttrType peer_role = 0;
@@ -1977,6 +2039,22 @@ r_rtc_ice_handle_binding_request (RRtcIceTransport * ice, rconstpointer msg,
     }
   }
 
+  /* Learn a peer-reflexive remote candidate when the source is unknown. Without
+   * memory for one there is no response either, so that the peer tries again. */
+  if (src->local != NULL &&
+      (pair = r_rtc_ice_find_pair (ice, src->local, src->addr)) == NULL) {
+    remote = r_rtc_ice_candidate_new_full (R_STR_WITH_SIZE_ARGS ("prflx"),
+        peer_priority, ice->component, proto, src->addr, R_RTC_ICE_CANDIDATE_PRFLX);
+    if (remote == NULL ||
+        r_rtc_array_take (ice->remote, remote, r_rtc_ice_candidate_unref) != R_RTC_OK)
+      return;
+    if ((pair = r_rtc_ice_add_pair (ice, src->local, src->udp, src->conn, remote)) == NULL) {
+      r_ptr_array_remove_first_fast (ice->remote, remote);
+      return;
+    }
+    pair->alloc = src->alloc;   /* a relay-arrived request yields a relay pair */
+  }
+
   /* Respond, keyed with our own (local) password. */
   if ((outbuf = r_rtc_ice_transport_create_stun_response_binding (ice,
           src->addr, r_stun_msg_transaction_id (msg))) != NULL) {
@@ -1984,21 +2062,8 @@ r_rtc_ice_handle_binding_request (RRtcIceTransport * ice, rconstpointer msg,
     r_buffer_unref (outbuf);
   }
 
-  if (src->local == NULL)
+  if (pair == NULL)
     return;
-
-  /* Learn a peer-reflexive remote candidate when the source is unknown. */
-  if ((pair = r_rtc_ice_find_pair (ice, src->local, src->addr)) == NULL) {
-    remote = r_rtc_ice_candidate_new_full (R_STR_WITH_SIZE_ARGS ("prflx"),
-        peer_priority, ice->component, proto, src->addr, R_RTC_ICE_CANDIDATE_PRFLX);
-    if (remote == NULL)
-      return;
-    r_ptr_array_add (ice->remote, remote, r_rtc_ice_candidate_unref);
-    pair = r_rtc_ice_add_pair (ice, src->local, src->udp, src->conn, remote);
-    if (pair == NULL)
-      return;
-    pair->alloc = src->alloc;   /* a relay-arrived request yields a relay pair */
-  }
 
   /* A request is also a triggered check (RFC 8445 7.3.1.4): (re)probe the
    * pair unless a check is already in flight or the pair is already valid, so
@@ -2041,10 +2106,7 @@ r_rtc_ice_handle_binding_response (RRtcIceTransport * ice, rconstpointer msg,
         r_memcmp_ct (pair->tid, tid, R_STUN_TRANSACTION_ID_SIZE) != 0)
       continue;
 
-    if (pair->timer != NULL) {
-      r_ev_loop_cancel_timer (ice->loop, pair->timer);
-      pair->timer = NULL;
-    }
+    r_rtc_ice_timer_cancel (&pair->timer, ice->loop);
 
     /* A 487 Role Conflict: the peer kept the role we tried; switch and
      * re-check (RFC 8445 7.2.5.1). */
@@ -2181,9 +2243,10 @@ r_rtc_ice_turn_data_indication (RRtcIceTransport * ice, RRtcIceTurnAlloc * alloc
 
   if (r_stun_attr_tlv_first (msg, &tlv)) {
     do {
-      if (tlv.type == R_STUN_ATTR_TYPE_XOR_PEER_ADDRESS)
-        peer = r_stun_attr_tlv_parse_xor_address (msg, &tlv);
-      else if (tlv.type == R_STUN_ATTR_TYPE_DATA) {
+      if (tlv.type == R_STUN_ATTR_TYPE_XOR_PEER_ADDRESS) {
+        if (peer == NULL)
+          peer = r_stun_attr_tlv_parse_xor_address (msg, &tlv);
+      } else if (tlv.type == R_STUN_ATTR_TYPE_DATA) {
         payload = tlv.value;
         plen = tlv.len;
       }
@@ -2233,6 +2296,8 @@ r_rtc_ice_turn_handle (RRtcIceTransport * ice, RRtcIceTurnAlloc * alloc,
     return;
   if (r_stun_msg_is_indication (data) && r_stun_msg_method_is_data (data))
     r_rtc_ice_turn_data_indication (ice, alloc, data);
+  else if (r_stun_msg_method_is_allocate (data))
+    r_rtc_ice_turn_response (ice, data, alloc->server);
   else
     r_rtc_ice_turn_control_response (alloc, data);
 }
@@ -2247,8 +2312,9 @@ r_rtc_ice_transport_udp_packet_cb (rpointer data,
 
   R_LOG_TRACE ("RtcIceTransport %p packet", ice);
 
+  if (R_UNLIKELY (!r_buffer_map (buf, &info, R_MEM_MAP_READ)))
+    return;
   r_rtc_ice_transport_ref (ice);    /* a callback may drop the last one */
-  r_buffer_map (buf, &info, R_MEM_MAP_READ);
   /* A datagram from a TURN server is relay traffic, not a peer's. (Before an
    * allocation exists, the Allocate responses fall through to the STUN path.) */
   if ((alloc = r_rtc_ice_alloc_for_server (ice, evudp, addr)) != NULL) {
@@ -2363,12 +2429,30 @@ r_rtc_ice_tcp_error (rpointer data, REvTCP * evtcp, RSocketStatus error)
   r_rtc_ice_drop_conn (conn->ice, conn);
 }
 
-static void
+/* Drops @conn when it can't receive. */
+static rboolean
 r_rtc_ice_tcp_conn_start (RRtcIceTcpConn * conn)
 {
   conn->up = TRUE;
   r_ev_tcp_set_error_handler (conn->tcp, r_rtc_ice_tcp_error, conn, NULL);
-  r_ev_tcp_recv_start (conn->tcp, NULL, r_rtc_ice_tcp_recv_cb, conn, NULL);
+  if (R_LIKELY (r_ev_tcp_recv_start (conn->tcp, NULL, r_rtc_ice_tcp_recv_cb, conn, NULL)))
+    return TRUE;
+
+  r_rtc_ice_drop_conn (conn->ice, conn);
+  return FALSE;
+}
+
+/* Sets the socket of @candidate, which has to be in the table when @sock isn't NULL,
+ * so that only adding a candidate needs memory. Takes @sock. */
+static rboolean
+r_rtc_ice_set_socket (RRtcIceTransport * ice, RRtcIceCandidate * candidate, rpointer sock)
+{
+  if (r_hash_table_insert (ice->candidateSockets,
+        r_rtc_ice_candidate_ref (candidate), sock) == R_HASH_TABLE_OK)
+    return TRUE;
+
+  r_rtc_ice_candidate_unref (candidate);
+  return FALSE;
 }
 
 /* Pair each remote candidate with @local (its socket @udp) and, once the
@@ -2411,8 +2495,12 @@ r_rtc_ice_transport_setup_udp (RRtcIceTransport * ice, RRtcIceCandidate * candid
     r_free (tmp);
 
     if (r_ev_udp_bind (udp, bind_addr, TRUE)) {
-      r_ev_udp_recv_start (udp, NULL, r_rtc_ice_transport_udp_packet_cb, ice, NULL);
-      r_hash_table_insert (ice->candidateSockets, r_rtc_ice_candidate_ref (candidate), udp);
+      if (R_UNLIKELY (!r_ev_udp_recv_start (udp, NULL,
+              r_rtc_ice_transport_udp_packet_cb, ice, NULL))) {
+        r_ev_udp_unref (udp);
+        return R_RTC_OOM;
+      }
+      r_rtc_ice_set_socket (ice, candidate, udp);
       if (ice->state == R_RTC_ICE_STATE_NEW)
         ice->state = R_RTC_ICE_STATE_CHECKING;
       r_rtc_ice_pair_local_with_remotes (ice, candidate, udp);
@@ -2447,8 +2535,8 @@ r_rtc_ice_tcp_conn_new (RRtcIceTransport * ice, REvTCP * tcp,
   conn->remotecand = remotecand != NULL ? r_rtc_ice_candidate_ref (remotecand) : NULL;
   conn->remote = remote;
   conn->late = ice->nominated;
-  r_ptr_array_add (ice->tcpconns, conn, r_rtc_ice_tcp_conn_free);
-  return conn;
+  return r_rtc_array_take (ice->tcpconns, conn, r_rtc_ice_tcp_conn_free) == R_RTC_OK ?
+      conn : NULL;
 }
 
 /* Passive side: a peer dialed our listening socket. */
@@ -2473,8 +2561,8 @@ r_rtc_ice_tcp_on_accept (rpointer data, REvTCP * newtcp, REvTCP * listening)
   if ((conn = r_rtc_ice_tcp_conn_new (ice, r_ev_tcp_ref (newtcp), local, NULL,
           remote)) == NULL)
     return;
-  r_rtc_ice_tcp_conn_start (conn);
-  R_LOG_TRACE ("RtcIceTransport %p accepted TCP connection", ice);
+  if (r_rtc_ice_tcp_conn_start (conn))
+    R_LOG_TRACE ("RtcIceTransport %p accepted TCP connection", ice);
 }
 
 static RRtcError
@@ -2491,7 +2579,7 @@ r_rtc_ice_transport_setup_tcp_passive (RRtcIceTransport * ice,
     return R_RTC_WRONG_STATE;
   }
 
-  r_hash_table_insert (ice->candidateSockets, r_rtc_ice_candidate_ref (candidate), tcp);
+  r_rtc_ice_set_socket (ice, candidate, tcp);
   if (ice->state == R_RTC_ICE_STATE_NEW)
     ice->state = R_RTC_ICE_STATE_CHECKING;
   return R_RTC_OK;
@@ -2514,26 +2602,33 @@ r_rtc_ice_tcp_connected (rpointer data, REvTCP * evtcp, int status)
     return;
   }
 
-  r_rtc_ice_tcp_conn_start (conn);
+  if (R_UNLIKELY (!r_rtc_ice_tcp_conn_start (conn))) {
+    r_rtc_ice_maybe_failed (ice);
+    return;
+  }
   R_LOG_TRACE ("RtcIceTransport %p TCP connected", ice);
 
   if ((pair = r_rtc_ice_find_pair (ice, conn->local, conn->remote)) == NULL) {
     pair = r_rtc_ice_add_pair (ice, conn->local, NULL, conn, conn->remotecand);
+    if (R_UNLIKELY (pair == NULL)) {
+      r_rtc_ice_drop_conn (ice, conn);
+      r_rtc_ice_maybe_failed (ice);
+      return;
+    }
   } else {
     /* Its earlier connection was dropped: check it again over this one. */
     pair->conn = conn;
     pair->state = R_RTC_ICE_CHECK_WAITING;
   }
-  if (pair != NULL) {
-    if (r_rtc_ice_is_reconnect (ice, pair))
-      r_rtc_ice_transmit_check (ice, pair, TRUE);
-    else
-      r_rtc_ice_schedule_checks (ice);
-  }
+  if (r_rtc_ice_is_reconnect (ice, pair))
+    r_rtc_ice_transmit_check (ice, pair, TRUE);
+  else
+    r_rtc_ice_schedule_checks (ice);
 }
 
-/* Dial a passive remote from an active local candidate. */
-static void
+/* Dial a passive remote from an active local candidate. FALSE when there is no
+ * memory or socket for that; whether the peer answers shows later. */
+static rboolean
 r_rtc_ice_tcp_connect (RRtcIceTransport * ice, RRtcIceCandidate * local,
     RRtcIceCandidate * remote)
 {
@@ -2542,19 +2637,21 @@ r_rtc_ice_tcp_connect (RRtcIceTransport * ice, RRtcIceCandidate * local,
   RSocketStatus st;
 
   if ((tcp = r_ev_tcp_new (r_socket_address_get_family (remote->addr), ice->loop)) == NULL)
-    return;
+    return FALSE;
 
   if ((conn = r_rtc_ice_tcp_conn_new (ice, tcp, local, remote,
           r_socket_address_ref (remote->addr))) == NULL)
-    return;
+    return FALSE;
   /* An async connect reports WOULD_BLOCK; the result arrives via the cb. */
   st = r_ev_tcp_connect (tcp, remote->addr, r_rtc_ice_tcp_connected, conn, NULL);
-  if (st != R_SOCKET_OK && st != R_SOCKET_WOULD_BLOCK)
+  if (st != R_SOCKET_OK && st != R_SOCKET_WOULD_BLOCK) {
     r_ptr_array_remove_first_fast (ice->tcpconns, conn);
-  else
-    /* Dialing has begun: an active-only agent must leave NEW even though no
-     * connection has completed yet. */
-    r_rtc_ice_checking (ice);
+    return st != R_SOCKET_OOM;
+  }
+  /* Dialing has begun: an active-only agent must leave NEW even though no
+   * connection has completed yet. */
+  r_rtc_ice_checking (ice);
+  return TRUE;
 }
 
 static rboolean
@@ -2578,7 +2675,7 @@ r_rtc_ice_redial (rpointer data, REvLoop * loop)
   RRtcIceTransport * ice = data;
   (void) loop;
 
-  ice->redial_timer = NULL;
+  ice->redial_timer.armed = FALSE;
   if (!r_rtc_ice_tcp_conn_exists (ice, ice->selected.local, ice->selected.remote->addr)) {
     r_rtc_ice_tcp_connect (ice, ice->selected.local, ice->selected.remote);
     r_rtc_ice_schedule_redial (ice);    /* if it failed right away */
@@ -2591,7 +2688,7 @@ r_rtc_ice_redial (rpointer data, REvLoop * loop)
 static void
 r_rtc_ice_schedule_redial (RRtcIceTransport * ice)
 {
-  if (ice->state != R_RTC_ICE_STATE_DISCONNECTED || ice->redial_timer != NULL ||
+  if (ice->state != R_RTC_ICE_STATE_DISCONNECTED || ice->redial_timer.armed ||
       r_rtc_ice_candidate_tcptype (ice->selected.local) != R_RTC_ICE_TCP_ACTIVE ||
       r_rtc_ice_tcp_conn_exists (ice, ice->selected.local, ice->selected.remote->addr))
     return;
@@ -2603,50 +2700,58 @@ r_rtc_ice_schedule_redial (RRtcIceTransport * ice)
   }
 
   /* Almost at once, and then backing off like the checks do. */
-  r_ev_loop_add_callback_later (ice->loop, &ice->redial_timer,
-      ice->redials == 0 ? R_RTC_ICE_TA : R_RTC_ICE_CHECK_RTO << MIN (ice->redials - 1, 3),
-      r_rtc_ice_redial, ice, NULL);
+  r_rtc_ice_timer_arm (&ice->redial_timer, ice->loop,
+      ice->redials == 0 ? R_RTC_ICE_TA : R_RTC_ICE_CHECK_RTO << MIN (ice->redials - 1, 3));
   ice->redials++;
 }
 
 /* An active local TCP candidate dials each passive remote TCP candidate;
  * a passive local candidate waits to be dialed (see on_accept). */
-static void
+static rboolean
 r_rtc_ice_tcp_start_candidate (RRtcIceTransport * ice, RRtcIceCandidate * local)
 {
+  rboolean ret = TRUE;
   rsize i, c;
 
   if (r_rtc_ice_candidate_tcptype (local) != R_RTC_ICE_TCP_ACTIVE)
-    return;
+    return TRUE;
   if (ice->loop == NULL || ice->rpwd == NULL || ice->rufrag == NULL)
-    return;
+    return TRUE;
 
   for (i = 0, c = r_ptr_array_size (ice->remote); i < c; i++) {
     RRtcIceCandidate * remote = r_ptr_array_get (ice->remote, i);
     if (remote->proto == R_RTC_ICE_PROTO_TCP &&
         r_rtc_ice_candidate_tcptype (remote) == R_RTC_ICE_TCP_PASSIVE &&
         !r_rtc_ice_tcp_conn_exists (ice, local, remote->addr))
-      r_rtc_ice_tcp_connect (ice, local, remote);
+      ret &= r_rtc_ice_tcp_connect (ice, local, remote);
   }
+
+  return ret;
+}
+
+/* Gives @candidate, which is in the table, its socket. */
+static RRtcError
+r_rtc_ice_start_candidate (RRtcIceTransport * ice, RRtcIceCandidate * candidate)
+{
+  if (candidate->proto == R_RTC_ICE_PROTO_UDP)
+    return r_rtc_ice_transport_setup_udp (ice, candidate,
+        r_hash_table_lookup (ice->bindAddrs, candidate));
+
+  /* A passive candidate listens; an active one only dials out, so it has
+   * no socket of its own until it pairs with a passive remote. */
+  if (r_rtc_ice_candidate_tcptype (candidate) == R_RTC_ICE_TCP_PASSIVE)
+    return r_rtc_ice_transport_setup_tcp_passive (ice, candidate);
+  return r_rtc_ice_tcp_start_candidate (ice, candidate) ? R_RTC_OK : R_RTC_OOM;
 }
 
 static void
 _candidate_socket_start (rpointer key, rpointer value, rpointer user)
 {
-  RRtcIceCandidate * candidate = key;
   RRtcIceTransport * ice = user;
+  RRtcError ret;
 
-  if (candidate->proto == R_RTC_ICE_PROTO_TCP) {
-    if (r_rtc_ice_candidate_tcptype (candidate) == R_RTC_ICE_TCP_PASSIVE) {
-      if (value == NULL)
-        r_rtc_ice_transport_setup_tcp_passive (ice, candidate);
-    } else {
-      r_rtc_ice_tcp_start_candidate (ice, candidate);
-    }
-  } else if (value == NULL) {
-    r_rtc_ice_transport_setup_udp (ice, candidate,
-        r_hash_table_lookup (ice->bindAddrs, candidate));
-  }
+  if (value == NULL && (ret = r_rtc_ice_start_candidate (ice, key)) != R_RTC_OK)
+    R_LOG_WARNING ("RtcIceTransport %p can't use a local candidate (%d)", ice, ret);
 }
 
 RRtcError
@@ -2677,7 +2782,7 @@ _candidate_socket_close (rpointer key, rpointer value, rpointer user)
     r_ev_udp_recv_stop (value);
   else
     r_ev_tcp_close (value, NULL, NULL, NULL);   /* TCP listener */
-  r_hash_table_insert (ice->candidateSockets, r_rtc_ice_candidate_ref (candidate), NULL);
+  r_rtc_ice_set_socket (ice, candidate, NULL);
 }
 
 RRtcError
@@ -2692,14 +2797,8 @@ r_rtc_ice_transport_close (RRtcIceTransport * ice)
 
   /* Drop everything that borrows a socket before the sockets go: a timer left
    * running, or a packet sent later, would use a freed one. */
-  if (ice->ta_timer != NULL) {
-    r_ev_loop_cancel_timer (ice->loop, ice->ta_timer);
-    ice->ta_timer = NULL;
-  }
-  if (ice->redial_timer != NULL) {
-    r_ev_loop_cancel_timer (ice->loop, ice->redial_timer);
-    ice->redial_timer = NULL;
-  }
+  r_rtc_ice_timer_cancel (&ice->ta_timer, ice->loop);
+  r_rtc_ice_timer_cancel (&ice->redial_timer, ice->loop);
   r_ptr_array_clear (ice->checks);
   r_ptr_array_clear (ice->srflx);
   r_ptr_array_clear (ice->turn);
@@ -2727,9 +2826,29 @@ r_rtc_ice_transport_send_fake (rpointer rtc, RBuffer * buf)
 }
 
 static RRtcError
+r_rtc_ice_set_bind_address (RRtcIceTransport * ice, RRtcIceCandidate * candidate,
+    const RSocketAddress * bind_addr)
+{
+  RSocketAddress * addr;
+
+  if (R_UNLIKELY ((addr = r_socket_address_copy (bind_addr)) == NULL))
+    return R_RTC_OOM;
+  if (R_UNLIKELY (r_hash_table_insert (ice->bindAddrs,
+          r_rtc_ice_candidate_ref (candidate), addr) != R_HASH_TABLE_OK)) {
+    r_rtc_ice_candidate_unref (candidate);
+    r_socket_address_unref (addr);
+    return R_RTC_OOM;
+  }
+
+  return R_RTC_OK;
+}
+
+static RRtcError
 r_rtc_ice_add_host_candidate (RRtcIceTransport * ice,
     RRtcIceCandidate * candidate, RSocketAddress * bind_addr)
 {
+  RRtcError ret = R_RTC_OK;
+
   if (R_UNLIKELY (ice->send == r_rtc_ice_transport_send_fake)) return R_RTC_WRONG_STATE;
   if (R_UNLIKELY (ice->state == R_RTC_ICE_STATE_CLOSED)) return R_RTC_WRONG_STATE;
   if (R_UNLIKELY (candidate == NULL)) return R_RTC_INVAL;
@@ -2741,28 +2860,18 @@ r_rtc_ice_add_host_candidate (RRtcIceTransport * ice,
   if (R_UNLIKELY (r_hash_table_contains (ice->candidateSockets, candidate) == R_HASH_TABLE_OK))
     return R_RTC_ALREADY_FOUND;
 
-  if (candidate->proto == R_RTC_ICE_PROTO_TCP) {
-    /* A passive candidate listens; an active one only dials out, so it has
-     * no socket of its own until it pairs with a passive remote. */
-    if (ice->loop != NULL &&
-        r_rtc_ice_candidate_tcptype (candidate) == R_RTC_ICE_TCP_PASSIVE)
-      return r_rtc_ice_transport_setup_tcp_passive (ice, candidate);
-
-    r_hash_table_insert (ice->candidateSockets, r_rtc_ice_candidate_ref (candidate), NULL);
-    if (ice->loop != NULL)
-      r_rtc_ice_tcp_start_candidate (ice, candidate);
-    return R_RTC_OK;
-  }
-
+  if (R_UNLIKELY (!r_rtc_ice_set_socket (ice, candidate, NULL)))
+    return R_RTC_OOM;
   if (bind_addr != NULL)
-    r_hash_table_insert (ice->bindAddrs, r_rtc_ice_candidate_ref (candidate),
-        r_socket_address_copy (bind_addr));
+    ret = r_rtc_ice_set_bind_address (ice, candidate, bind_addr);
+  if (ret == R_RTC_OK && ice->loop != NULL)
+    ret = r_rtc_ice_start_candidate (ice, candidate);
 
-  if (ice->loop != NULL)
-    return r_rtc_ice_transport_setup_udp (ice, candidate, bind_addr);
-
-  r_hash_table_insert (ice->candidateSockets, r_rtc_ice_candidate_ref (candidate), NULL);
-  return R_RTC_OK;
+  if (R_UNLIKELY (ret != R_RTC_OK)) {
+    r_hash_table_remove (ice->bindAddrs, candidate);
+    r_hash_table_remove (ice->candidateSockets, candidate);
+  }
+  return ret;
 }
 
 RRtcError
@@ -2795,20 +2904,22 @@ r_rtc_ice_transport_gather_host_candidates (RRtcIceTransport * ice,
     RRtcIceInterfaceFilter filter, rpointer user)
 {
   RPtrArray * ifaces;
+  RRtcError ret = R_RTC_OK;
   rsize i, c;
 
   if (R_UNLIKELY (ice == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (ice->send == r_rtc_ice_transport_send_fake)) return R_RTC_WRONG_STATE;
   if (R_UNLIKELY (ice->state == R_RTC_ICE_STATE_CLOSED)) return R_RTC_WRONG_STATE;
 
-  ifaces = r_net_query_interfaces ();
+  if (R_UNLIKELY ((ifaces = r_net_query_interfaces ()) == NULL))
+    return R_RTC_OOM;
   for (i = 0, c = r_ptr_array_size (ifaces); i < c; i++) {
     RNetInterface * iface = r_ptr_array_get (ifaces, i);
     rsize j, n;
 
     for (j = 0, n = r_ptr_array_size (iface->addrs); j < n; j++) {
       RNetInterfaceAddr * ia = r_ptr_array_get (iface->addrs, j);
-      RRtcIceCandidate * cand;
+      RRtcIceCandidate * cand = NULL;
       rchar * foundation;
 
       if (filter != NULL) {
@@ -2819,20 +2930,23 @@ r_rtc_ice_transport_gather_host_candidates (RRtcIceTransport * ice,
         continue;
       }
 
-      foundation = r_strprintf ("%"RSIZE_FMT"-%"RSIZE_FMT, i, j);
-      cand = r_rtc_ice_candidate_new_full (foundation, -1,
-          r_rtc_ice_host_priority (ice->component), ice->component,
-          R_RTC_ICE_PROTO_UDP, ia->addr, R_RTC_ICE_CANDIDATE_HOST);
-      r_free (foundation);
+      if ((foundation = r_strprintf ("%"RSIZE_FMT"-%"RSIZE_FMT, i, j)) != NULL) {
+        cand = r_rtc_ice_candidate_new_full (foundation, -1,
+            r_rtc_ice_host_priority (ice->component), ice->component,
+            R_RTC_ICE_PROTO_UDP, ia->addr, R_RTC_ICE_CANDIDATE_HOST);
+        r_free (foundation);
+      }
       if (cand != NULL) {
         r_rtc_ice_transport_add_local_host_candidate (ice, cand);
         r_rtc_ice_candidate_unref (cand);
+      } else {
+        ret = R_RTC_OOM;
       }
     }
   }
   r_ptr_array_unref (ifaces);
 
-  return R_RTC_OK;
+  return ret;
 }
 
 RRtcError
@@ -2849,6 +2963,7 @@ r_rtc_ice_transport_set_on_local_candidate (RRtcIceTransport * ice,
 typedef struct {
   RRtcIceTransport * ice;
   RSocketAddress * server;
+  RRtcError ret;
 } RRtcIceSrflxGather;
 
 static void
@@ -2863,13 +2978,22 @@ r_rtc_ice_gather_srflx_cb (rpointer key, rpointer value, rpointer user)
   if (udp == NULL || base->proto != R_RTC_ICE_PROTO_UDP)
     return;
 
-  req = r_mem_new0 (RRtcIceSrflxReq);
+  if (R_UNLIKELY ((req = r_mem_new0 (RRtcIceSrflxReq)) == NULL)) {
+    ctx->ret = R_RTC_OOM;
+    return;
+  }
   req->ice = ctx->ice;
   req->base = r_rtc_ice_candidate_ref (base);
   req->udp = udp;
   req->server = r_socket_address_ref (ctx->server);
-  r_ptr_array_add (ctx->ice->srflx, req, r_rtc_ice_srflx_req_free);
-  r_rtc_ice_srflx_transmit (req, TRUE);
+  if (R_UNLIKELY (!r_rtc_ice_timer_init (&req->timer, r_rtc_ice_srflx_timeout, req))) {
+    r_rtc_ice_srflx_req_free (req);
+    ctx->ret = R_RTC_OOM;
+  } else if (r_rtc_array_take (ctx->ice->srflx, req, r_rtc_ice_srflx_req_free) != R_RTC_OK) {
+    ctx->ret = R_RTC_OOM;
+  } else {
+    r_rtc_ice_srflx_transmit (req, TRUE);
+  }
 }
 
 RRtcError
@@ -2885,8 +3009,9 @@ r_rtc_ice_transport_gather_srflx_candidates (RRtcIceTransport * ice,
 
   ctx.ice = ice;
   ctx.server = stun_server;
+  ctx.ret = R_RTC_OK;
   r_hash_table_foreach (ice->candidateSockets, r_rtc_ice_gather_srflx_cb, &ctx);
-  return R_RTC_OK;
+  return ctx.ret;
 }
 
 typedef struct {
@@ -2894,6 +3019,7 @@ typedef struct {
   RSocketAddress * server;
   const rchar * username;
   const rchar * password;
+  RRtcError ret;
 } RRtcIceRelayGather;
 
 static void
@@ -2907,15 +3033,25 @@ r_rtc_ice_gather_relay_cb (rpointer key, rpointer value, rpointer user)
   if (udp == NULL || base->proto != R_RTC_ICE_PROTO_UDP)
     return;
 
-  req = r_mem_new0 (RRtcIceTurnReq);
+  if (R_UNLIKELY ((req = r_mem_new0 (RRtcIceTurnReq)) == NULL)) {
+    ctx->ret = R_RTC_OOM;
+    return;
+  }
   req->ice = ctx->ice;
   req->base = r_rtc_ice_candidate_ref (base);
   req->udp = udp;
   req->server = r_socket_address_ref (ctx->server);
   req->username = r_strdup (ctx->username);
   req->password = r_strdup (ctx->password);
-  r_ptr_array_add (ctx->ice->turn, req, r_rtc_ice_turn_req_free);
-  r_rtc_ice_turn_transmit (req, TRUE);
+  if (R_UNLIKELY (!r_rtc_ice_timer_init (&req->timer, r_rtc_ice_turn_timeout, req) ||
+        req->username == NULL || req->password == NULL)) {
+    r_rtc_ice_turn_req_free (req);
+    ctx->ret = R_RTC_OOM;
+  } else if (r_rtc_array_take (ctx->ice->turn, req, r_rtc_ice_turn_req_free) != R_RTC_OK) {
+    ctx->ret = R_RTC_OOM;
+  } else {
+    r_rtc_ice_turn_transmit (req, TRUE);
+  }
 }
 
 RRtcError
@@ -2934,8 +3070,9 @@ r_rtc_ice_transport_gather_relay_candidates (RRtcIceTransport * ice,
   ctx.server = turn_server;
   ctx.username = username;
   ctx.password = password;
+  ctx.ret = R_RTC_OK;
   r_hash_table_foreach (ice->candidateSockets, r_rtc_ice_gather_relay_cb, &ctx);
-  return R_RTC_OK;
+  return ctx.ret;
 }
 
 RRtcIceState
@@ -2993,19 +3130,20 @@ RRtcError
 r_rtc_ice_transport_set_remote_credentials (RRtcIceTransport * ice,
     const rchar * ufrag, rssize usize, const rchar * pwd, rssize psize)
 {
+  RStrReplace strs[2];
+
   if (R_UNLIKELY (ice == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (ufrag == NULL || pwd == NULL)) return R_RTC_INVAL;
 
-  r_free (ice->rufrag);
-  r_free (ice->rpwd);
-  ice->rufrag = r_strdup_size (ufrag, usize);
-  ice->rpwd = r_strdup_size (pwd, psize);
-  return R_RTC_OK;
+  strs[0].dst = &ice->rufrag; strs[0].src = ufrag; strs[0].size = usize;
+  strs[1].dst = &ice->rpwd;   strs[1].src = pwd;   strs[1].size = psize;
+  return r_str_replace_all (strs, R_N_ELEMENTS (strs)) ? R_RTC_OK : R_RTC_OOM;
 }
 
 typedef struct {
   RRtcIceTransport * ice;
   RRtcIceCandidate * remote;
+  RRtcError ret;
 } RRtcIcePairRemote;
 
 static void
@@ -3014,20 +3152,21 @@ r_rtc_ice_pair_new_remote_cb (rpointer key, rpointer value, rpointer user)
   RRtcIceCandidate * local = key;
   REvUDP * udp = value;
   RRtcIcePairRemote * ctx = user;
-  RRtcIceCheckPair * pair;
 
   /* Active TCP locals dial passive remotes; handled separately. */
   if (local->proto == R_RTC_ICE_PROTO_TCP) {
-    r_rtc_ice_tcp_start_candidate (ctx->ice, local);
+    if (R_UNLIKELY (!r_rtc_ice_tcp_start_candidate (ctx->ice, local)))
+      ctx->ret = R_RTC_OOM;
     return;
   }
   if (udp == NULL || ctx->remote->proto != R_RTC_ICE_PROTO_UDP)
     return;
   if (r_rtc_ice_find_pair (ctx->ice, local, ctx->remote->addr) != NULL)
     return;
-  if ((pair = r_rtc_ice_add_pair (ctx->ice, local, udp, NULL, ctx->remote)) == NULL)
-    return;
-  r_rtc_ice_schedule_checks (ctx->ice);
+  if (r_rtc_ice_add_pair (ctx->ice, local, udp, NULL, ctx->remote) != NULL)
+    r_rtc_ice_schedule_checks (ctx->ice);
+  else
+    ctx->ret = R_RTC_OOM;
 }
 
 RRtcError
@@ -3044,26 +3183,29 @@ r_rtc_ice_transport_add_remote_candidate (RRtcIceTransport * ice,
         candidate->proto != R_RTC_ICE_PROTO_TCP))
     return R_RTC_INVALID_TYPE;
 
-  r_ptr_array_add (ice->remote, r_rtc_ice_candidate_ref (candidate),
-      r_rtc_ice_candidate_unref);
+  /* It is there already when the pairs that there was no memory for are tried again. */
+  if (r_ptr_array_find (ice->remote, candidate) == R_PTR_ARRAY_INVALID_IDX &&
+      r_rtc_array_take (ice->remote, r_rtc_ice_candidate_ref (candidate),
+          r_rtc_ice_candidate_unref) != R_RTC_OK)
+    return R_RTC_OOM;
 
   /* Pair the new remote with every local candidate: UDP locals form a
    * pair per socket; active TCP locals dial a passive TCP remote. */
   ctx.ice = ice;
   ctx.remote = candidate;
+  ctx.ret = R_RTC_OK;
   r_hash_table_foreach (ice->candidateSockets, r_rtc_ice_pair_new_remote_cb, &ctx);
 
   /* ...and with every relay allocation's local candidate. */
   {
     rsize i, c;
     for (i = 0, c = r_ptr_array_size (ice->allocs); i < c; i++) {
-      if (r_rtc_ice_alloc_add_pair (r_ptr_array_get (ice->allocs, i),
-              candidate) != NULL)
-        r_rtc_ice_schedule_checks (ice);
+      if (R_UNLIKELY (!r_rtc_ice_alloc_add_pair (r_ptr_array_get (ice->allocs, i), candidate)))
+        ctx.ret = R_RTC_OOM;
     }
   }
 
-  return R_RTC_OK;
+  return ctx.ret;
 }
 
 RRtcError
@@ -3079,6 +3221,14 @@ r_rtc_ice_transport_create_fake_pair (RRtcIceTransport ** a, RRtcIceTransport **
   *a = r_rtc_ice_transport_new (prng, NULL, 0, NULL, 0);
   *b = r_rtc_ice_transport_new (prng, NULL, 0, NULL, 0);
   r_prng_unref (prng);
+  if (R_UNLIKELY (*a == NULL || *b == NULL)) {
+    if (*a != NULL)
+      r_rtc_ice_transport_unref (*a);
+    if (*b != NULL)
+      r_rtc_ice_transport_unref (*b);
+    *a = *b = NULL;
+    return R_RTC_OOM;
+  }
   (*a)->related = *b;
   (*b)->related = *a;
   (*a)->send = r_rtc_ice_transport_send_fake;

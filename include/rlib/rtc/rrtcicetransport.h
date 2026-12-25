@@ -191,6 +191,9 @@ typedef rboolean (*RRtcIceInterfaceFilter) (const RNetInterface * iface,
  * up and non-loopback; pass a @p filter for full control (e.g. an
  * allow-list of interfaces, or to include loopback). Servers that advertise
  * a fixed address should skip this and add candidates explicitly instead.
+ *
+ * @return @c R_RTC_OK, or @c R_RTC_OOM if there was no memory for some of the
+ *   candidates. An address that can't be bound is left out.
  */
 R_API RRtcError r_rtc_ice_transport_gather_host_candidates (RRtcIceTransport * ice,
     RRtcIceInterfaceFilter filter, rpointer user);
@@ -218,6 +221,9 @@ R_API RRtcError r_rtc_ice_transport_set_on_local_candidate (RRtcIceTransport * i
  * server-reflexive candidate delivered through the callback set with
  * @ref r_rtc_ice_transport_set_on_local_candidate. Requires the transport to
  * be started (its host sockets bound). @p stun_server is copied.
+ *
+ * @return @c R_RTC_OK, or @c R_RTC_OOM if there was no memory for some of the
+ *   requests.
  */
 R_API RRtcError r_rtc_ice_transport_gather_srflx_candidates (RRtcIceTransport * ice,
     RSocketAddress * stun_server);
@@ -231,6 +237,9 @@ R_API RRtcError r_rtc_ice_transport_gather_srflx_candidates (RRtcIceTransport * 
  * callback set with @ref r_rtc_ice_transport_set_on_local_candidate.
  * Requires the transport to be started. @p turn_server / @p username /
  * @p password are copied.
+ *
+ * @return @c R_RTC_OK, or @c R_RTC_OOM if there was no memory for some of the
+ *   requests.
  */
 R_API RRtcError r_rtc_ice_transport_gather_relay_candidates (RRtcIceTransport * ice,
     RSocketAddress * turn_server, const rchar * username, const rchar * password);
@@ -241,6 +250,9 @@ R_API RRtcError r_rtc_ice_transport_gather_relay_candidates (RRtcIceTransport * 
  * Each remote candidate is paired with every local socket; once the
  * transport is started (and credentials / role are set) a STUN Binding
  * connectivity check is issued for the new pairs.
+ *
+ * @return @c R_RTC_OK, or @c R_RTC_OOM if there was no memory for some of the
+ *   pairs; adding the candidate again adds those.
  */
 R_API RRtcError r_rtc_ice_transport_add_remote_candidate (RRtcIceTransport * ice,
     RRtcIceCandidate * candidate);

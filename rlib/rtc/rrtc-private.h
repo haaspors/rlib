@@ -233,6 +233,12 @@ struct RRtcIceCandidate {
 R_API_HIDDEN RRtcIceCandidate * r_rtc_ice_candidate_new_from_sdp_attrib_value_full (
     const rchar * value, rssize size, rboolean * oom) R_ATTR_MALLOC;
 
+/* Has its entry from the start, so that arming it needs no memory. */
+typedef struct {
+  RClockEntry * entry;
+  rboolean armed;
+} RRtcIceTimer;
+
 struct RRtcIceTransport {
   RRef ref;
 
@@ -267,8 +273,8 @@ struct RRtcIceTransport {
   RPtrArray * tcpconns;   /* TCP connections (RRtcIceTcpConn *) */
   rpointer selected_conn; /* selected pair's TCP connection, or NULL */
   rpointer selected_alloc;/* selected pair's TURN allocation, or NULL */
-  RClockEntry * ta_timer; /* Ta-paced connectivity-check scheduler */
-  RClockEntry * redial_timer; /* next attempt to get selected_conn back */
+  RRtcIceTimer ta_timer;  /* Ta-paced connectivity-check scheduler */
+  RRtcIceTimer redial_timer; /* next attempt to get selected_conn back */
   ruint redials;          /* attempts since it was lost */
   rboolean nominated;     /* a pair has been selected + ready fired */
 
