@@ -1,4 +1,5 @@
 #include <rlib/rev.h>
+#include "oomhook.h"
 #ifdef R_OS_UNIX
 #include <sys/resource.h>
 #include <unistd.h>
@@ -1034,6 +1035,73 @@ RTEST (revtcp, close_again_until_closed, RTEST_FAST | RTEST_SYSTEM)
   r_test_conn_clear (&c);
   r_assert_cmpuint (again.closed, ==, 1);
   r_assert_cmpuint (again.notified, ==, 1);
+}
+RTEST_END;
+
+RTEST (revtcp, new_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  REvTCP * evtcp;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  do {
+    r_test_oom_arm (n++);
+    evtcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop);
+    failed = r_test_oom_disarm ();
+
+    r_assert_cmpint (evtcp == NULL, ==, failed > 0);
+    if (evtcp != NULL)
+      r_ev_tcp_unref (evtcp);
+    r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  } while (failed > 0);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+static const struct {
+  rboolean (*close) (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotify datanotify);
+  rboolean blocked;   /* by a send */
+} r_test_tcp_closes[] = {
+  { r_ev_tcp_abort, FALSE },
+  { r_ev_tcp_abort, TRUE },
+  { r_ev_tcp_close, FALSE },
+};
+
+/* A connection that is closed when there is no memory left is closed nevertheless. */
+RTEST_LOOP (revtcp, close_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_tcp_closes))
+{
+  RTestConn c;
+  RTestCloseAgain closes = { NULL, 0, 0 };
+  ruint8 * in;
+  rsize n;
+  rboolean ret;
+
+  r_test_oom_install ();
+  r_test_conn_init (&c);
+  r_assert_cmpptr ((in = r_malloc (RTEST_BLOCKING_SEND_SIZE)), !=, NULL);
+  if (r_test_tcp_closes[__i].blocked)
+    r_test_conn_block_send (&c);
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+
+  r_test_oom_arm (0);
+  ret = r_test_tcp_closes[__i].close (c.conn, closed_once, &closes, close_notified);
+  while (closes.notified == 0) {
+    r_socket_receive (c.peer, in, RTEST_BLOCKING_SEND_SIZE, &n);
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_test_oom_disarm ();
+
+  r_assert (ret);
+  r_assert_cmpuint (closes.closed, ==, 1);
+  r_assert_cmpuint (closes.notified, ==, 1);
+  r_assert_cmpuint (r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (r_ref_refcount (c.conn), ==, 1);
+  r_free (in);
+  r_test_conn_clear (&c);
+  r_test_oom_uninstall ();
 }
 RTEST_END;
 

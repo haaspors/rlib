@@ -1005,6 +1005,17 @@ r_ev_loop_add_cb_after (REvLoop * loop, RFunc func,
   r_cbqueue_push (&loop->acbs, func, data, datanotify, user, usernotify);
 }
 
+void
+r_ev_loop_add_link_after (REvLoop * loop, RCBList ** link, RFunc func,
+    rpointer data, RDestroyNotify datanotify, rpointer user, RDestroyNotify usernotify)
+{
+  RCBQueue q = { *link, *link, 1 };
+
+  r_func_callback_ctx_init (&(*link)->data, func, data, datanotify, user, usernotify);
+  *link = NULL;
+  r_cbqueue_merge (&loop->acbs, &q);
+}
+
 rboolean
 r_ev_loop_add_callback_at (REvLoop * loop, RClockEntry ** timer,
     RClockTime deadline, REvFunc cb, rpointer data, RDestroyNotify datanotify)
@@ -1262,6 +1273,8 @@ r_ev_io_clear (REvIO * evio)
 #endif
 
   r_ev_iocb_queue_clear (&evio->iocbq);
+  if (evio->close_link != NULL)
+    r_cblist_free1 (evio->close_link);
 
   if (evio->loop != NULL)
     r_ev_loop_unref (evio->loop);
@@ -1289,6 +1302,7 @@ r_ev_io_init (REvIO * evio, REvLoop * loop, RIOHandle handle, RDestroyNotify not
   evio->iocbq.head = evio->iocbq.tail = NULL;
   evio->iocbq.size = 0;
   evio->iocbq.dispatching = 0;
+  evio->close_link = NULL;
   evio->user = NULL;
   evio->usernotify = NULL;
 
@@ -1403,6 +1417,9 @@ r_ev_io_close (REvIO * evio, REvIOFunc close_cb,
     rpointer data, RDestroyNotify datanotify)
 {
   if (R_UNLIKELY (evio == NULL)) return FALSE;
+  if (R_UNLIKELY (evio->close_link == NULL &&
+        (evio->close_link = r_cblist_alloc (NULL, NULL, NULL)) == NULL))
+    return FALSE;
 
   R_LOG_TRACE ("loop %p evio "R_EV_IO_FORMAT, evio->loop, R_EV_IO_ARGS (evio));
 
@@ -1440,7 +1457,7 @@ r_ev_io_close (REvIO * evio, REvIOFunc close_cb,
   }
 #endif
 
-  r_cbqueue_push (&evio->loop->acbs, (RFunc)close_cb,
+  r_ev_loop_add_link_after (evio->loop, &evio->close_link, (RFunc)close_cb,
       data, datanotify, r_ev_io_ref (evio), r_ev_io_unref);
 
   return TRUE;
