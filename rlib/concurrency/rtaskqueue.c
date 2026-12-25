@@ -413,6 +413,7 @@ r_task_queue_add_task_with_group (RTaskQueue * queue,
     RTask * task, ruint group)
 {
   RTQCtx * ctx;
+  rboolean ret;
 
   if (R_UNLIKELY (queue == NULL)) return FALSE;
   if (R_UNLIKELY (task == NULL)) return FALSE;
@@ -426,13 +427,16 @@ r_task_queue_add_task_with_group (RTaskQueue * queue,
     R_LOG_DEBUG ("TQ: %p [%u] - push task %p", queue, group, task);
   else
     R_LOG_WARNING ("TQ: %p [%u] - push task %p (no threads)", queue, group, task);
-  task->group = group;
-  r_atomic_uint_store (&task->state, R_TASK_QUEUED);
-  r_queue_push (ctx->q, r_task_ref (task));
-  r_cond_signal (&ctx->cond);
+  if ((ret = r_queue_push (ctx->q, r_task_ref (task)) != NULL)) {
+    task->group = group;
+    r_atomic_uint_store (&task->state, R_TASK_QUEUED);
+    r_cond_signal (&ctx->cond);
+  } else {
+    r_task_unref (task);
+  }
   r_mutex_unlock (&ctx->mutex);
 
-  return TRUE;
+  return ret;
 }
 
 RTask *
