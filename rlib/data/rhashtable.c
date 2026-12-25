@@ -201,8 +201,8 @@ r_hash_table_lookup_bucket (RHashTable * ht, rconstpointer key, rsize * hash)
 
   while (ht->buckets[idx].hash != R_HASH_EMPTY) {
     if (ht->buckets[idx].hash == *hash) {
-      if ((ht->equalfunc == NULL && key == ht->buckets[idx].key) ||
-          ht->equalfunc (key, ht->buckets[idx].key))
+      if (ht->equalfunc != NULL ?
+          ht->equalfunc (key, ht->buckets[idx].key) : key == ht->buckets[idx].key)
         break;
     }
 

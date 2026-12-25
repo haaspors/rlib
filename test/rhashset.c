@@ -252,3 +252,23 @@ RTEST (rhashset, insert_out_of_memory, RTEST_FAST)
   r_hash_set_unref (hs);
 }
 RTEST_END;
+
+/* These share a hash, as two of them are ones that a set has a use of its own for. */
+static const rsize r_test_hash_set_reserved[] = { RSIZE_MAX, RSIZE_MAX - 1, RSIZE_MAX - 2 };
+
+RTEST (rhashset, same_hash_without_equal_func, RTEST_FAST)
+{
+  RHashSet * hs;
+  rsize i;
+
+  r_assert_cmpptr ((hs = r_hash_set_new (NULL, NULL)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (r_test_hash_set_reserved); i++) {
+    r_assert (!r_hash_set_contains (hs, RSIZE_TO_POINTER (r_test_hash_set_reserved[i])));
+    r_assert (r_hash_set_insert (hs, RSIZE_TO_POINTER (r_test_hash_set_reserved[i])));
+    r_assert_cmpuint (r_hash_set_size (hs), ==, i + 1);
+  }
+  for (i = 0; i < R_N_ELEMENTS (r_test_hash_set_reserved); i++)
+    r_assert (r_hash_set_contains (hs, RSIZE_TO_POINTER (r_test_hash_set_reserved[i])));
+  r_hash_set_unref (hs);
+}
+RTEST_END;
