@@ -114,4 +114,12 @@ meson setup build -Denable_sockets=false
 `-Dcrypto_backend=openssl` runs all of rlib's crypto on OpenSSL 3.5 or newer
 and leaves rlib's own implementation out of the build.
 Algorithms OpenSSL lacks, such as MD2 and MD4, are then not available.
+The curve arithmetic of `r_ecurve_*` is rlib's own code with either backend.
+
+meson finds OpenSSL with `pkg-config`.
+For one that isn't in the default path, name the directory of its `libcrypto.pc`:
+
+```sh
+meson setup build -Dcrypto_backend=openssl --pkg-config-path=/opt/openssl/lib/pkgconfig
+```
 

@@ -430,7 +430,8 @@ R_API rchar ** r_strsplit (const rchar * str, const rchar * delim, rsize max);
  * address at *@p str.
  *
  * @return Number of bytes written (excluding the terminating NUL),
- *         or a negative value on failure.
+ *         or a negative value on failure. It is 0 when @p fmt is @c NULL, and
+ *         *@p str is then @c NULL too.
  */
 R_API int     r_asprintf (rchar ** str, const rchar * fmt, ...) R_ATTR_PRINTF (2, 3);
 #if defined (R_CC_MINGW)
