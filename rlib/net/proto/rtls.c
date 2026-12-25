@@ -52,16 +52,19 @@ r_tls_sign_scheme_to_md (RTLSSignatureScheme scheme, RMsgDigestType * md)
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256:
     case R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256:
       *md = R_MSG_DIGEST_TYPE_SHA256;
       return TRUE;
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA384:
     case R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA384:
       *md = R_MSG_DIGEST_TYPE_SHA384;
       return TRUE;
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512:
     case R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA512:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA512:
       *md = R_MSG_DIGEST_TYPE_SHA512;
       return TRUE;
     case R_TLS_SIGN_SCHEME_ED25519:
@@ -74,45 +77,39 @@ r_tls_sign_scheme_to_md (RTLSSignatureScheme scheme, RMsgDigestType * md)
   }
 }
 
-static RTLSSignatureScheme
-r_tls_sign_scheme_for_key (const RCryptoKey * key, rboolean tls13)
+/* The digest, a salt of the same length and two octets have to fit in one bit less than
+ * the modulus (RFC 8017 9.1.1). */
+static rboolean
+r_tls_pss_fits_modulus (const RCryptoKey * key, RMsgDigestType md)
 {
-  switch (r_crypto_key_get_algo (key)) {
-    case R_CRYPTO_ALGO_RSA:
-      return tls13 ? R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 : R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256;
-    case R_CRYPTO_ALGO_ECDSA:
-      switch (r_ecc_key_get_curve (key)) {
-        case R_ECURVE_ID_SECP384R1: return R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384;
-        case R_ECURVE_ID_SECP521R1: return R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512;
-        default:                    return R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256;
-      }
-    case R_CRYPTO_ALGO_ED25519:
-      return R_TLS_SIGN_SCHEME_ED25519;
-    case R_CRYPTO_ALGO_ED448:
-      return R_TLS_SIGN_SCHEME_ED448;
-    default:
-      return R_TLS_SIGN_SCHEME_NONE;
-  }
+  return (r_crypto_key_get_bitsize (key) + 6) / 8 >= 2 * r_msg_digest_type_size (md) + 2;
 }
 
 static rboolean
 r_tls_sign_scheme_fits_key (RTLSSignatureScheme scheme, const RCryptoKey * key, rboolean tls13)
 {
   RCryptoAlgorithm algo = r_crypto_key_get_algo (key);
+  const RRsaPssParams * pss = r_rsa_key_get_pss (key);
   RMsgDigestType md;
 
   switch (scheme) {
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256:
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA384:
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512:
-      return algo == R_CRYPTO_ALGO_RSA && !tls13;
+      return algo == R_CRYPTO_ALGO_RSA && pss == NULL && !tls13;
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA256:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA384:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA512:
-      /* The digest, a salt of the same length and two octets have to fit in one bit
-       * less than the modulus (RFC 8017 9.1.1). */
-      return algo == R_CRYPTO_ALGO_RSA && r_tls_sign_scheme_to_md (scheme, &md) &&
-          (r_crypto_key_get_bitsize (key) + 6) / 8 >= 2 * r_msg_digest_type_size (md) + 2;
+      return algo == R_CRYPTO_ALGO_RSA && pss == NULL && r_tls_sign_scheme_to_md (scheme, &md) &&
+          r_tls_pss_fits_modulus (key, md);
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA512:
+      /* The digest is that of MGF1 too, and the salt is as long (RFC 8446 4.2.3). */
+      return pss != NULL && r_tls_sign_scheme_to_md (scheme, &md) &&
+          (pss->mdtype == R_MSG_DIGEST_TYPE_NONE || (pss->mdtype == md && pss->mgf1 == md &&
+            pss->saltlen <= r_msg_digest_type_size (md))) &&
+          r_tls_pss_fits_modulus (key, md);
     case R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256:
       return algo == R_CRYPTO_ALGO_ECDSA &&
           (!tls13 || r_ecc_key_get_curve (key) == R_ECURVE_ID_SECP256R1);
@@ -131,6 +128,41 @@ r_tls_sign_scheme_fits_key (RTLSSignatureScheme scheme, const RCryptoKey * key, 
   }
 }
 
+static RTLSSignatureScheme
+r_tls_sign_scheme_for_key (const RCryptoKey * key, rboolean tls13)
+{
+  static const RTLSSignatureScheme pss[] = {
+    R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256,
+    R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA384,
+    R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA512,
+  };
+  rsize i;
+
+  switch (r_crypto_key_get_algo (key)) {
+    case R_CRYPTO_ALGO_RSA:
+      if (r_rsa_key_get_pss (key) != NULL) {
+        for (i = 0; i < R_N_ELEMENTS (pss); i++) {
+          if (r_tls_sign_scheme_fits_key (pss[i], key, tls13))
+            return pss[i];
+        }
+        return R_TLS_SIGN_SCHEME_NONE;
+      }
+      return tls13 ? R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 : R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256;
+    case R_CRYPTO_ALGO_ECDSA:
+      switch (r_ecc_key_get_curve (key)) {
+        case R_ECURVE_ID_SECP384R1: return R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384;
+        case R_ECURVE_ID_SECP521R1: return R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512;
+        default:                    return R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256;
+      }
+    case R_CRYPTO_ALGO_ED25519:
+      return R_TLS_SIGN_SCHEME_ED25519;
+    case R_CRYPTO_ALGO_ED448:
+      return R_TLS_SIGN_SCHEME_ED448;
+    default:
+      return R_TLS_SIGN_SCHEME_NONE;
+  }
+}
+
 ruint16
 r_tls_sign_schemes (rboolean tls13, RTLSSignatureScheme schemes[R_TLS_SIGN_SCHEMES_MAX])
 {
@@ -143,6 +175,9 @@ r_tls_sign_schemes (rboolean tls13, RTLSSignatureScheme schemes[R_TLS_SIGN_SCHEM
     R_TLS_SIGN_SCHEME_RSA_PSS_SHA256,
     R_TLS_SIGN_SCHEME_RSA_PSS_SHA384,
     R_TLS_SIGN_SCHEME_RSA_PSS_SHA512,
+    R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256,
+    R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA384,
+    R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA512,
     R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256,
     R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA384,
     R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512,
@@ -163,9 +198,10 @@ r_tls_sign_schemes (rboolean tls13, RTLSSignatureScheme schemes[R_TLS_SIGN_SCHEM
 }
 
 RTLSSignatureScheme
-r_tls_sign_scheme_choose (const RCryptoKey * key, rboolean tls13,
+r_tls_sign_scheme_choose (const RCryptoCert * cert, rboolean tls13,
     const ruint8 * list, rsize count)
 {
+  const RCryptoKey * key = cert->pk;
   RTLSSignatureScheme scheme, best = r_tls_sign_scheme_for_key (key, tls13);
   rsize i;
 
@@ -183,6 +219,25 @@ r_tls_sign_scheme_choose (const RCryptoKey * key, rboolean tls13,
   }
 
   return R_TLS_SIGN_SCHEME_NONE;
+}
+
+rboolean
+r_tls_cert_fits_key_exchange (const RCryptoCert * cert, RKeyExchangeType kx)
+{
+  RCryptoAlgorithm algo = cert != NULL ? r_crypto_key_get_algo (cert->pk) : R_CRYPTO_ALGO_TYPE_COUNT;
+
+  switch (kx) {
+    case R_KEY_EXCHANGE_ECDHE_ECDSA:
+      /* EdDSA too (RFC 8422 5.10). */
+      return algo == R_CRYPTO_ALGO_ECDSA || algo == R_CRYPTO_ALGO_ED25519 || algo == R_CRYPTO_ALGO_ED448;
+    case R_KEY_EXCHANGE_ECDHE_RSA:
+      return algo == R_CRYPTO_ALGO_RSA;
+    case R_KEY_EXCHANGE_RSA:
+      /* The client encrypts with the key, which one for RSASSA-PSS alone isn't for. */
+      return algo == R_CRYPTO_ALGO_RSA && r_rsa_key_get_pss (cert->pk) == NULL;
+    default:
+      return TRUE;
+  }
 }
 
 /* Replace @data with its hash, unless @scheme signs the data itself: PureEdDSA does. */
@@ -228,6 +283,9 @@ r_tls_sign (const RCryptoKey * key, RPrng * prng, RTLSSignatureScheme scheme,
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA256:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA384:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA512:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA512:
       res = r_rsa_pss_sign_hash (key, prng, md, data, size, sig, sigsize);
       break;
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256:
@@ -261,6 +319,9 @@ r_tls_verify (const RCryptoKey * key, rboolean tls13, RTLSSignatureScheme scheme
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA256:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA384:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA512:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA512:
       res = r_rsa_pss_verify_hash (key, md, data, size, sig, sigsize);
       break;
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256:

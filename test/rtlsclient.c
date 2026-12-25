@@ -8,6 +8,7 @@
 #endif
 #include "rtlstestcerts.h"
 #include "rsa1024cert.h"
+#include "rsapsscert.h"
 
 /* Self-signed test certificate + matching RSA private key (CN=rlib). */
 static const rchar testcertpem[] =
@@ -5122,34 +5123,13 @@ RTEST_LOOP_F (rtlsclient, tls13_server_packed_client_auth, RTEST_FAST, 0, R_N_EL
 }
 RTEST_END;
 
-static void
-r_test_tls_set_client_dsa_cert (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture)
-{
-  rmpint p, q, g, y, x;
-  RCryptoCert * cert;
-  RCryptoKey * pk;
-
-  r_mpint_init_str (&p, "283", NULL, 10);
-  r_mpint_init_str (&q, "47", NULL, 10);
-  r_mpint_init_str (&g, "60", NULL, 10);
-  r_mpint_init_str (&y, "158", NULL, 10);
-  r_mpint_init_str (&x, "24", NULL, 10);
-  r_assert_cmpptr ((pk = r_dsa_priv_key_new (&p, &q, &g, &y, &x)), !=, NULL);
-  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
-  r_assert_cmpint (r_tls_client_set_cert (fixture->client, cert, pk), ==, R_TLS_ERROR_OK);
-  r_crypto_key_unref (pk);
-  r_crypto_cert_unref (cert);
-  r_mpint_clear (&p);
-  r_mpint_clear (&q);
-  r_mpint_clear (&g);
-  r_mpint_clear (&y);
-  r_mpint_clear (&x);
-}
-
 /* The client has no certificate, one the server doesn't take, one it takes, and one that
  * has no scheme. */
-static const struct { rboolean ecdsa, dsa; ruint16 nschemes; rboolean taken; } r_test_tls13_cert_requests[] = {
-  { FALSE, FALSE, 3, FALSE }, { TRUE, FALSE, 1, FALSE }, { TRUE, FALSE, 3, TRUE }, { FALSE, TRUE, 3, FALSE }
+static const struct { const rchar * cert, * key; ruint16 nschemes; rboolean taken; } r_test_tls13_cert_requests[] = {
+  { NULL, NULL, 3, FALSE },
+  { testcertpem_ecdsa, testpkpem_ecdsa, 1, FALSE },
+  { testcertpem_ecdsa, testpkpem_ecdsa, 3, TRUE },
+  { testcertpem_rsapss_mgf1sha1, testpkpem_rsapss_mgf1sha1, 3, FALSE },
 };
 
 /* The client answers a CertificateRequest with its certificate if the server takes the
@@ -5167,10 +5147,8 @@ RTEST_LOOP_F (rtlsclient, tls13_client_certificate_request, RTEST_FAST, 0, R_N_E
   RBuffer * ch;
   ruint32 flight = 1u << R_TLS_HANDSHAKE_TYPE_CERTIFICATE | 1u << R_TLS_HANDSHAKE_TYPE_FINISHED;
 
-  if (r_test_tls13_cert_requests[left].dsa)
-    r_test_tls_set_client_dsa_cert (fixture);
-  if (r_test_tls13_cert_requests[left].ecdsa)
-    r_test_tls_set_client_cert (fixture, testcertpem_ecdsa, testpkpem_ecdsa);
+  if (r_test_tls13_cert_requests[left].cert != NULL)
+    r_test_tls_set_client_cert (fixture, r_test_tls13_cert_requests[left].cert, r_test_tls13_cert_requests[left].key);
   ch = r_test_tls13_peer_start (fixture, &peer, version);
   r_test_tls13_peer_answer (fixture, &peer, ch);
   r_assert_cmpint (r_tls_write_hs_certificate_request13 (body, sizeof (body), &size, NULL, 0,
@@ -9259,17 +9237,23 @@ RTEST_END;
 /* Certificates of each kind, and the scheme that their key usually signs with in 1.2. */
 static const struct {
   const rchar * cert, * key;
+  rboolean rsa;
   RTLSSignatureScheme scheme;
 } r_test_tls_certs[] = {
-  { testcertpem, testpkpem, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256 },
-  { testcertpem_ecdsa, testpkpem_ecdsa, R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256 },
-  { testcertpem_ecdsa384, testpkpem_ecdsa384, R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384 },
-  { testcertpem_ecdsa521, testpkpem_ecdsa521, R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512 },
-  { testcertpem_ed25519, testpkpem_ed25519, R_TLS_SIGN_SCHEME_ED25519 },
-  { testcertpem_ed448, testpkpem_ed448, R_TLS_SIGN_SCHEME_ED448 },
-  { testcertpem_rsa1024, testpkpem_rsa1024, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256 },
+  { testcertpem, testpkpem, TRUE, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256 },
+  { testcertpem_ecdsa, testpkpem_ecdsa, FALSE, R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256 },
+  { testcertpem_ecdsa384, testpkpem_ecdsa384, FALSE, R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384 },
+  { testcertpem_ecdsa521, testpkpem_ecdsa521, FALSE, R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512 },
+  { testcertpem_ed25519, testpkpem_ed25519, FALSE, R_TLS_SIGN_SCHEME_ED25519 },
+  { testcertpem_ed448, testpkpem_ed448, FALSE, R_TLS_SIGN_SCHEME_ED448 },
+  { testcertpem_rsa1024, testpkpem_rsa1024, TRUE, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256 },
+  { testcertpem_rsapss, testpkpem_rsapss, TRUE, R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256 },
+  { testcertpem_rsapss, testpkpem_rsapss_rsa, TRUE, R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256 },
+  { testcertpem_rsapss_sha384, testpkpem_rsapss_sha384, TRUE, R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA384 },
 };
 #define R_TEST_TLS_CERT_RSA1024 6
+#define R_TEST_TLS_CERT_RSA_PSS 7
+#define R_TEST_TLS_CERT_RSA_PSS_SHA384 9
 
 static void
 r_test_tls_set_server_cert (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rsize kind)
@@ -9313,16 +9297,19 @@ r_test_tls12_tap_check (rsize kind, RTLSSignatureScheme scheme, const ruint8 * d
   switch (scheme) {
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA256:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256:
     case R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256:
       type = R_MSG_DIGEST_TYPE_SHA256;
       break;
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA384:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA384:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA384:
     case R_TLS_SIGN_SCHEME_ECDSA_SECP384R1_SHA384:
       type = R_MSG_DIGEST_TYPE_SHA384;
       break;
     case R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA512:
     case R_TLS_SIGN_SCHEME_RSA_PSS_SHA512:
+    case R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA512:
     case R_TLS_SIGN_SCHEME_ECDSA_SECP521R1_SHA512:
       type = R_MSG_DIGEST_TYPE_SHA512;
       break;
@@ -9337,8 +9324,8 @@ r_test_tls12_tap_check (rsize kind, RTLSSignatureScheme scheme, const ruint8 * d
     r_msg_digest_free (md);
     data = hash;
   }
-  if (scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 || scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA384 ||
-      scheme == R_TLS_SIGN_SCHEME_RSA_PSS_SHA512)
+  if ((scheme >= R_TLS_SIGN_SCHEME_RSA_PSS_SHA256 && scheme <= R_TLS_SIGN_SCHEME_RSA_PSS_SHA512) ||
+      (scheme >= R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256 && scheme <= R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA512))
     res = r_rsa_pss_verify_hash (key, type, data, size, sig, sigsize);
   else
     res = r_crypto_key_verify (key, type, data, size, sig, sigsize);
@@ -9441,8 +9428,8 @@ RTEST_LOOP_F (rtlsclient, tls12_signatures, RTEST_FAST, 0, R_N_ELEMENTS (r_test_
   rsize kind = left;
   RTestTls12Tap tap;
 
-  fixture->force_suite = r_test_tls_certs[kind].scheme != R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256 ?
-      r_test_tls12_suites[suite].ecdsa : r_test_tls12_suites[suite].rsa;
+  fixture->force_suite = r_test_tls_certs[kind].rsa ?
+      r_test_tls12_suites[suite].rsa : r_test_tls12_suites[suite].ecdsa;
   r_test_tls12_tap_start (fixture, &tap, version, kind, kind);
   while (!r_queue_is_empty (&fixture->cli_out)) {
     r_test_tls12_tap_deliver (fixture, &tap, TRUE);
@@ -9457,17 +9444,18 @@ RTEST_LOOP_F (rtlsclient, tls12_signatures, RTEST_FAST, 0, R_N_ELEMENTS (r_test_
 RTEST_END;
 
 /* Have a ClientHello or CertificateRequest list just these, in place of all of ours. */
+#define R_TEST_TLS_SCHEMES_SIZE   0x1c
 static void
 r_test_tls_list_sign_schemes (RBuffer * buf, RTLSSignatureScheme first, RTLSSignatureScheme second)
 {
-  static const ruint8 list[] = { 0x00, 0x16, 0x04, 0x03, 0x05, 0x03, 0x06, 0x03 };
+  static const ruint8 list[] = { 0x00, R_TEST_TLS_SCHEMES_SIZE, 0x04, 0x03, 0x05, 0x03, 0x06, 0x03 };
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
   rsize i, off;
 
   r_assert (r_buffer_map (buf, &info, R_MEM_MAP_WRITE));
-  for (off = 0; off + 2 + 0x16 <= info.size && r_memcmp (info.data + off, list, sizeof (list)) != 0; off++);
-  r_assert_cmpuint (off + 2 + 0x16, <=, info.size);
-  for (i = 0; i < 0x16; i += 2)
+  for (off = 0; off + 2 + R_TEST_TLS_SCHEMES_SIZE <= info.size && r_memcmp (info.data + off, list, sizeof (list)) != 0; off++);
+  r_assert_cmpuint (off + 2 + R_TEST_TLS_SCHEMES_SIZE, <=, info.size);
+  for (i = 0; i < R_TEST_TLS_SCHEMES_SIZE; i += 2)
     r_store_be16 (info.data + off + 2 + i, (ruint16) (i == 0 ? first : second));
   r_assert (r_buffer_unmap (buf, &info));
 }
@@ -9489,6 +9477,15 @@ static const struct {
   { 2, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256, FALSE, FALSE },
   { 4, R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256, FALSE, FALSE },
   { 4, R_TLS_SIGN_SCHEME_ED448, FALSE, FALSE },
+  /* What a key is for decides between rsa_pss_rsae and rsa_pss_pss. */
+  { 0, R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256, FALSE, FALSE },
+  { R_TEST_TLS_CERT_RSA_PSS, R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256, TRUE, TRUE },
+  { R_TEST_TLS_CERT_RSA_PSS, R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA384, TRUE, TRUE },
+  { R_TEST_TLS_CERT_RSA_PSS, R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA512, FALSE, FALSE },  /* too long for it */
+  { R_TEST_TLS_CERT_RSA_PSS, R_TLS_SIGN_SCHEME_RSA_PSS_SHA256, FALSE, FALSE },
+  { R_TEST_TLS_CERT_RSA_PSS, R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA256, FALSE, FALSE },
+  { R_TEST_TLS_CERT_RSA_PSS_SHA384, R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA384, TRUE, TRUE },
+  { R_TEST_TLS_CERT_RSA_PSS_SHA384, R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256, FALSE, FALSE },
 };
 
 /* The server signs with a scheme that the client lists, or gives up. */
@@ -9545,6 +9542,73 @@ RTEST_LOOP_F (rtlsclient, tls_server_sign_scheme_short_key, RTEST_FAST, 0, R_N_E
 }
 RTEST_END;
 
+/* Both ends have a key for RSASSA-PSS alone, and choose the suite themselves. */
+RTEST_LOOP_F (rtlsclient, tls_rsa_pss_certificates, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * (R_N_ELEMENTS (r_test_tls_certs) - R_TEST_TLS_CERT_RSA_PSS))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  RTestTls12Tap tap;
+
+  left += R_TEST_TLS_CERT_RSA_PSS;
+  r_test_tls12_tap_start (fixture, &tap, version, left, left);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), !=, NULL);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* A client can't encrypt with a key for RSASSA-PSS alone. */
+RTEST_F (rtlsclient, tls12_rsa_pss_certificate_static_rsa, RTEST_FAST)
+{
+  fixture->force_suite = R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256;
+  r_test_tls_set_server_cert (fixture, R_TEST_TLS_CERT_RSA_PSS);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->srv_error && !fixture->srv_hs_done);
+  r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+}
+RTEST_END;
+
+/* A scheme has the same digest for MGF1, so there is none for a key with another one. */
+RTEST_LOOP_F (rtlsclient, tls_rsa_pss_certificate_unusable, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_ends))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem_rsapss_mgf1sha1, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem_rsapss_mgf1sha1, -1, NULL, 0)), !=, NULL);
+  if (server) {
+    r_assert_cmpint (r_tls_server_set_cert (fixture->server, cert, pk), ==, R_TLS_ERROR_OK);
+  } else {
+    r_assert_cmpint (r_tls_client_set_cert (fixture->client, cert, pk), ==, R_TLS_ERROR_OK);
+    r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+          R_TLS_CLIENT_CERT_MODE_REQUEST), ==, R_TLS_ERROR_OK);
+  }
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls_loopback_pump (fixture);
+  if (server) {
+    r_assert (fixture->srv_error && !fixture->srv_hs_done);
+    r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+  } else {
+    /* The client goes on without a certificate. */
+    r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), ==, NULL);
+    r_test_tls_assert_works (fixture);
+  }
+}
+RTEST_END;
+
 /* So does the client, or else it answers with an empty certificate (RFC 5246 7.4.6). */
 RTEST_LOOP_F (rtlsclient, tls12_client_sign_scheme, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions) * R_N_ELEMENTS (r_test_tls_listed))
 {
@@ -9586,6 +9650,7 @@ static const struct { RTLSSignatureScheme scheme; RTLSAlertType alert; } r_test_
   { R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
   { R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA1, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
   { R_TLS_SIGN_SCHEME_RSA_PSS_SHA256, R_TLS_ALERT_TYPE_DECRYPT_ERROR },
+  { R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256, R_TLS_ALERT_TYPE_ILLEGAL_PARAMETER },
 };
 
 /* A signature has to have a scheme for its key, and be right. */

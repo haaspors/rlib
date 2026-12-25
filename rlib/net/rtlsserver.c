@@ -2101,7 +2101,7 @@ r_tls_server_nego_hello13 (RTLSServer * server)
 
   /* The certificate has to be one that the client can check (RFC 8446 4.4.2.2). */
   server->cv_scheme = r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS, &sa) ?
-      r_tls_sign_scheme_choose (server->privkey, TRUE,
+      r_tls_sign_scheme_choose (server->cert, TRUE,
           sa.data + sizeof (ruint16), r_tls_hello_ext_sign_scheme_count (&sa)) :
       R_TLS_SIGN_SCHEME_NONE;
 
@@ -3147,8 +3147,6 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
    * static-RSA suite rather than selecting an unusable ECDHE one. */
   {
     rboolean have_curve = r_tls_server_nego_ecdhe_curve (server, &server->ecdhe_curve);
-    RCryptoAlgorithm certalgo = (server->privkey != NULL) ?
-        r_crypto_key_get_algo (server->privkey) : R_CRYPTO_ALGO_TYPE_COUNT;
     rsize w = 0, k;
 
     for (k = 0; k < psize; k++) {
@@ -3159,16 +3157,8 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
         continue;
       kx = pi->key_exchange;
 
-      /* The suite's authentication must match the certificate key: ECDHE_ECDSA
-       * needs an ECDSA or EdDSA cert (RFC 8422 5.10); RSA / ECDHE_RSA need an RSA cert. */
-      if (kx == R_KEY_EXCHANGE_ECDHE_ECDSA) {
-        if (certalgo != R_CRYPTO_ALGO_ECDSA && certalgo != R_CRYPTO_ALGO_ED25519 &&
-            certalgo != R_CRYPTO_ALGO_ED448)
-          continue;
-      } else if (kx == R_KEY_EXCHANGE_RSA || kx == R_KEY_EXCHANGE_ECDHE_RSA) {
-        if (certalgo != R_CRYPTO_ALGO_RSA)
-          continue;
-      }
+      if (!r_tls_cert_fits_key_exchange (server->cert, kx))
+        continue;
       /* Ephemeral suites need a curve the client offered. */
       if ((kx == R_KEY_EXCHANGE_ECDHE_RSA || kx == R_KEY_EXCHANGE_ECDHE_ECDSA) &&
           !have_curve)
@@ -3212,7 +3202,7 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
   server->alpn_selected = NULL;
   server->max_fragment = 0;
   if (server->ecdhe)
-    server->cv_scheme = r_tls_sign_scheme_choose (server->privkey, FALSE, NULL, 0);
+    server->cv_scheme = r_tls_sign_scheme_choose (server->cert, FALSE, NULL, 0);
 
   for (r = r_tls_hello_msg_extension_first (&server->hello, &hsext);
       r == R_TLS_ERROR_OK;
@@ -3246,7 +3236,7 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
       case R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS:
         /* What we sign is the ServerKeyExchange of an ECDHE suite. An absent
          * extension means no constraint. */
-        if (server->ecdhe && (server->cv_scheme = r_tls_sign_scheme_choose (server->privkey, FALSE,
+        if (server->ecdhe && (server->cv_scheme = r_tls_sign_scheme_choose (server->cert, FALSE,
                 hsext.data + sizeof (ruint16), r_tls_hello_ext_sign_scheme_count (&hsext))) == R_TLS_SIGN_SCHEME_NONE)
           return R_TLS_ERROR_HANDSHAKE_FAILURE;
         break;
