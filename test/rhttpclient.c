@@ -450,8 +450,6 @@ r_test_http_client_big_handler (rpointer data, RHttpRequest * req,
       r_http_response_set_body_buffer_full (res, buf,
           "application/octet-stream", -1, TRUE);
       r_buffer_unref (buf);
-    } else {
-      r_free (mem);
     }
   }
 
