@@ -4959,8 +4959,10 @@ r_tls_server_replay_deferred (RTLSServer * server, RTLSServerState oldstate)
     r_dtls13_take_deferred (&server->deferred, server->rk_read.epoch, &ready);
   } else if (server->state != oldstate &&
       (server->state == R_TLS_SERVER_FINISHED || server->state == R_TLS_SERVER_APPDATA)) {
-    while ((rec = r_queue_pop (&server->deferred)) != NULL)
-      r_queue_push (&ready, rec);
+    while ((rec = r_queue_pop (&server->deferred)) != NULL) {
+      if (r_queue_push (&ready, rec) == NULL)
+        r_buffer_unref (rec);
+    }
   }
   while ((rec = r_queue_pop (&ready)) != NULL) {
     r_tls_server_recv (server, rec);
