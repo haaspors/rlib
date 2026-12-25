@@ -287,6 +287,10 @@ r_ecc_priv_key_load_scalar (REccPrivKey * priv, REcurveID curve,
 {
   r_mpint_init_secure (&priv->d);
   r_mpint_set_binary (&priv->d, scalar, scalarsize);
+  if (r_mpint_isoom (&priv->d)) {
+    r_mpint_clear (&priv->d);
+    return FALSE;
+  }
 
   if (priv->pub.has_math) {
     /* Public point already loaded; just range-check d against the
@@ -751,7 +755,7 @@ r_ecc_key_get_q (const RCryptoKey * key, REcurveAffinePoint * q)
   pub = (const REccPubKey *) key;
   if (!pub->has_math) return FALSE;
   r_ecurve_point_copy (q, &pub->Q);
-  return TRUE;
+  return !r_mpint_isoom (&q->x) && !r_mpint_isoom (&q->y);
 }
 
 RCryptoKey *

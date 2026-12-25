@@ -1,4 +1,5 @@
 #include <rlib/rcrypto.h>
+#include "oomhook.h"
 
 #include "wycheproof_ecdh.h"
 
@@ -931,5 +932,95 @@ HEAVY_RTEST_LOOP (recdh, wycheproof_secp521r1, RTEST_SLOW,
     0, R_N_ELEMENTS (wp_ecdh_secp521r1_tests))
 {
   run_wycheproof_ecdh_test (&wp_ecdh_secp521r1_tests[__i]);
+}
+RTEST_END;
+
+RTEST_LOOP (recdh, out_of_memory, RTEST_SLOW, 0,
+    R_N_ELEMENTS (r_test_ecdh_curves) * R_N_ELEMENTS (r_test_oom_maxes))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_oom_maxes);
+  static const ruint8 scalar[16] = { 0x12, 0x34, 0x56 };
+  const REcurveID id = r_test_ecdh_curves[idx].id;
+  REcurve params;
+  REcurveAffinePoint expected, Q;
+  RCryptoKey * key, * priv, * peer;
+  RCryptoResult ret;
+  ruint8 ecp[1 + 2 * 66], secret[66], out[66];
+  rsize ecpsize = sizeof (ecp), secretsize = sizeof (secret), size;
+  ruint n, failed;
+  rboolean ok;
+
+  r_assert (r_ecurve_init (&params, id));
+  r_ecurve_point_init (&expected);
+  r_assert_cmpptr ((priv = r_ecdh_priv_key_new (id, NULL, 0, scalar, sizeof (scalar))), !=, NULL);
+  r_assert (r_ecc_key_get_q (priv, &expected));
+  r_assert (r_ecurve_point_to_uncompressed (&expected, &params, ecp, &ecpsize));
+  r_assert_cmpptr ((peer = r_ecdh_pub_key_new (id, ecp, ecpsize)), !=, NULL);
+  r_assert_cmpint (r_ecdh_compute_shared (priv, peer, secret, &secretsize), ==, R_CRYPTO_OK);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i % R_N_ELEMENTS (r_test_oom_maxes)];
+  n = 0;
+  do {
+    r_test_oom_arm (n);
+    key = r_ecdh_priv_key_new (id, NULL, 0, scalar, sizeof (scalar));
+    failed = r_test_oom_disarm ();
+
+    if (failed == 0)
+      r_assert_cmpptr (key, !=, NULL);
+    if (key != NULL) {
+      r_ecurve_point_init (&Q);
+      r_assert (r_ecc_key_get_q (key, &Q));
+      r_assert_cmpint (r_mpint_cmp (&Q.x, &expected.x), ==, 0);
+      r_assert_cmpint (r_mpint_cmp (&Q.y, &expected.y), ==, 0);
+      r_ecurve_point_clear (&Q);
+
+      r_test_oom_arm (0);
+      r_ecurve_point_init (&Q);
+      ok = r_ecc_key_get_q (key, &Q);
+      r_test_oom_disarm ();
+      r_assert (!ok || (r_mpint_cmp (&Q.x, &expected.x) == 0 &&
+            r_mpint_cmp (&Q.y, &expected.y) == 0));
+      r_ecurve_point_clear (&Q);
+      r_crypto_key_unref (key);
+    }
+    n += 1 + n / 8;
+  } while (failed > 0);
+
+  n = 0;
+  do {
+    size = sizeof (out);
+    r_test_oom_arm (n);
+    ret = r_ecdh_compute_shared (priv, peer, out, &size);
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+    if (ret == R_CRYPTO_OK)
+      r_assert_cmpmemsize (out, size, ==, secret, secretsize);
+    n += 1 + n / 8;
+  } while (failed > 0);
+
+  /* Doesn't draw scalars for ever. */
+  n = 0;
+  do {
+    r_test_oom_arm (n);
+    key = r_ecdh_priv_key_new_gen (id, NULL);
+    failed = r_test_oom_disarm ();
+    if (failed == 0)
+      r_assert_cmpptr (key, !=, NULL);
+    if (key != NULL) {
+      r_ecurve_point_init (&Q);
+      r_assert (r_ecc_key_get_q (key, &Q));
+      r_ecurve_point_clear (&Q);
+      r_crypto_key_unref (key);
+    }
+    n += 1 + n / 8;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_crypto_key_unref (peer);
+  r_crypto_key_unref (priv);
+  r_ecurve_point_clear (&expected);
+  r_ecurve_clear (&params);
 }
 RTEST_END;
