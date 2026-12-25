@@ -80,6 +80,14 @@ r_dh_pub_key_free (rpointer data)
   }
 }
 
+/* FALSE if there wasn't memory for them all */
+static rboolean
+r_dh_pub_key_has_values (const RDhPubKey * pub)
+{
+  return !r_mpint_isoom (&pub->p) && !r_mpint_isoom (&pub->g) &&
+    !r_mpint_isoom (&pub->q) && !r_mpint_isoom (&pub->y);
+}
+
 static RCryptoResult
 r_dh_pub_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
 {
@@ -228,6 +236,10 @@ r_dh_pub_key_new (const rmpint * p, const rmpint * g, const rmpint * y)
     r_mpint_init_copy (&ret->g, g);
     r_mpint_init (&ret->q);
     r_mpint_init_copy (&ret->y, y);
+    if (!r_dh_pub_key_has_values (ret)) {
+      r_dh_pub_key_free (ret);
+      return NULL;
+    }
     r_dh_pub_key_init (&ret->key, r_mpint_bits_used (&ret->p));
   }
 
@@ -240,18 +252,30 @@ r_dh_q_is_usable (const rmpint * p, const rmpint * q)
   return r_mpint_cmp_i32 (q, 1) > 0 && r_mpint_cmp (q, p) < 0;
 }
 
+/* There is no key without its q: it would pass for one of PKCS#3. */
+static RCryptoKey *
+r_dh_key_set_q (RCryptoKey * key, const rmpint * q)
+{
+  RDhPubKey * pub = (RDhPubKey *) key;
+
+  if (pub != NULL) {
+    r_mpint_set (&pub->q, q);
+    if (r_mpint_isoom (&pub->q)) {
+      r_crypto_key_unref (key);
+      key = NULL;
+    }
+  }
+
+  return key;
+}
+
 RCryptoKey *
 r_dh_pub_key_new_with_q (const rmpint * p, const rmpint * g, const rmpint * q,
     const rmpint * y)
 {
-  RCryptoKey * ret;
-
   if (!r_dh_q_is_usable (p, q))
     return NULL;
-  if ((ret = r_dh_pub_key_new (p, g, y)) != NULL)
-    r_mpint_set (&((RDhPubKey *) ret)->q, q);
-
-  return ret;
+  return r_dh_key_set_q (r_dh_pub_key_new (p, g, y), q);
 }
 
 RCryptoKey *
@@ -270,6 +294,10 @@ r_dh_pub_key_new_binary (rconstpointer p, rsize psize,
     r_mpint_init_binary (&ret->g, g, gsize);
     r_mpint_init (&ret->q);
     r_mpint_init_binary (&ret->y, y, ysize);
+    if (!r_dh_pub_key_has_values (ret)) {
+      r_dh_pub_key_free (ret);
+      return NULL;
+    }
     r_dh_pub_key_init (&ret->key, r_mpint_bits_used (&ret->p));
   }
 
@@ -292,6 +320,10 @@ r_dh_priv_key_new (const rmpint * p, const rmpint * g,
     r_mpint_init (&ret->pub.q);
     r_mpint_init_copy (&ret->pub.y, y);
     r_mpint_init_copy_secure (&ret->x, x);
+    if (!r_dh_pub_key_has_values (&ret->pub) || r_mpint_isoom (&ret->x)) {
+      r_dh_priv_key_free (ret);
+      return NULL;
+    }
     r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
   }
 
@@ -337,9 +369,11 @@ r_dh_priv_key_new_from_x (const rmpint * p, const rmpint * g, const rmpint * q,
     return NULL;
 
   r_mpint_init (&y);
-  if (r_dh_public_from_private (p, g, x, &y) &&
-      (ret = r_dh_priv_key_new (p, g, &y, x)) != NULL && q != NULL)
-    r_mpint_set (&((RDhPubKey *) ret)->q, q);
+  if (r_dh_public_from_private (p, g, x, &y)) {
+    ret = r_dh_priv_key_new (p, g, &y, x);
+    if (q != NULL)
+      ret = r_dh_key_set_q (ret, q);
+  }
   r_mpint_clear (&y);
 
   return ret;
@@ -364,6 +398,10 @@ r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
     r_mpint_init (&ret->pub.q);
     r_mpint_init_binary (&ret->pub.y, y, ysize);
     r_mpint_init_binary_secure (&ret->x, x, xsize);
+    if (!r_dh_pub_key_has_values (&ret->pub) || r_mpint_isoom (&ret->x)) {
+      r_dh_priv_key_free (ret);
+      return NULL;
+    }
     r_dh_priv_key_setup (&ret->pub.key, r_mpint_bits_used (&ret->pub.p));
   }
 
@@ -402,9 +440,10 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
   if (ebits >= r_mpint_bits_used (p))
     ebits = 0;
   r_mpint_init (&p_2);
-  r_mpint_sub_i32 (&p_2, p, 2);
 
-  if (!r_dh_ops ()->generate (p, g, ebits, prng, &ret->x, &ret->pub.y) ||
+  if (!r_mpint_sub_i32 (&p_2, p, 2) ||
+      !r_dh_ops ()->generate (p, g, ebits, prng, &ret->x, &ret->pub.y) ||
+      !r_dh_pub_key_has_values (&ret->pub) ||
       r_mpint_cmp_i32 (&ret->x, 2) < 0 || r_mpint_cmp (&ret->x, &p_2) > 0) {
     r_dh_priv_key_free (ret);
     ret = NULL;
@@ -433,7 +472,7 @@ r_dh_pub_key_get_p (const RCryptoKey * key, rmpint * p)
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_DH)) return FALSE;
 
   r_mpint_set (p, &((const RDhPubKey *)key)->p);
-  return TRUE;
+  return !r_mpint_isoom (p);
 }
 
 rboolean
@@ -443,7 +482,7 @@ r_dh_pub_key_get_g (const RCryptoKey * key, rmpint * g)
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_DH)) return FALSE;
 
   r_mpint_set (g, &((const RDhPubKey *)key)->g);
-  return TRUE;
+  return !r_mpint_isoom (g);
 }
 
 rboolean
@@ -454,7 +493,7 @@ r_dh_pub_key_get_q (const RCryptoKey * key, rmpint * q)
   if (r_mpint_iszero (&((const RDhPubKey *)key)->q)) return FALSE;
 
   r_mpint_set (q, &((const RDhPubKey *)key)->q);
-  return TRUE;
+  return !r_mpint_isoom (q);
 }
 
 rboolean
@@ -464,7 +503,7 @@ r_dh_pub_key_get_y (const RCryptoKey * key, rmpint * y)
   if (R_UNLIKELY (key->algo->algo != R_CRYPTO_ALGO_DH)) return FALSE;
 
   r_mpint_set (y, &((const RDhPubKey *)key)->y);
-  return TRUE;
+  return !r_mpint_isoom (y);
 }
 
 rboolean
@@ -475,7 +514,7 @@ r_dh_priv_key_get_x (const RCryptoKey * key, rmpint * x)
   if (R_UNLIKELY (key->type != R_CRYPTO_PRIVATE_KEY)) return FALSE;
 
   r_mpint_set (x, &((const RDhPrivKey *)key)->x);
-  return TRUE;
+  return !r_mpint_isoom (x);
 }
 
 /* RFC 2631 section 2.1.5: y^q mod p is 1 for a y in the subgroup of order q. */
@@ -533,8 +572,9 @@ r_dh_compute_shared (const RCryptoKey * priv, const RCryptoKey * peer_pub,
    * trivially leak the secret (y in {0, 1, p-1}) or have to come from a
    * non-conformant party — drop them rather than compute. */
   r_mpint_init (&p_1);
-  r_mpint_sub_i32 (&p_1, &me->pub.p, 1);
-  if (r_mpint_cmp_i32 (&peer->y, 1) <= 0 || r_mpint_cmp (&peer->y, &p_1) >= 0) {
+  if (!r_mpint_sub_i32 (&p_1, &me->pub.p, 1)) {
+    ret = R_CRYPTO_ERROR;
+  } else if (r_mpint_cmp_i32 (&peer->y, 1) <= 0 || r_mpint_cmp (&peer->y, &p_1) >= 0) {
     ret = R_CRYPTO_INVAL;
   } else if (priv->backend == NULL) {
     ret = R_CRYPTO_NOT_AVAILABLE;
@@ -549,7 +589,10 @@ r_dh_compute_shared (const RCryptoKey * priv, const RCryptoKey * peer_pub,
     rmpint z;
 
     r_mpint_init_binary_secure (&z, out, pbytes);
-    if (r_mpint_cmp_i32 (&z, 1) == 0 || r_mpint_cmp (&z, &p_1) == 0) {
+    if (r_mpint_isoom (&z)) {
+      r_memclear_secure (out, pbytes);
+      ret = R_CRYPTO_ERROR;
+    } else if (r_mpint_cmp_i32 (&z, 1) == 0 || r_mpint_cmp (&z, &p_1) == 0) {
       r_memclear_secure (out, pbytes);
       ret = R_CRYPTO_INVAL;
     } else {
@@ -627,6 +670,11 @@ r_dh_named_group_get_params (RDhNamedGroup group, rmpint * p, rmpint * g)
   r_mpint_init_binary (p, gp->p, gp->p_len);
   r_mpint_init (g);
   r_mpint_set_u32 (g, gp->g);
+  if (R_UNLIKELY (r_mpint_isoom (p) || r_mpint_isoom (g))) {
+    r_mpint_clear (p);
+    r_mpint_clear (g);
+    return FALSE;
+  }
   return TRUE;
 }
 
