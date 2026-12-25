@@ -392,6 +392,103 @@ RTEST (rbuffer, mem_insert_overflow_frees_slots, RTEST_FAST)
 }
 RTEST_END;
 
+static RMemVTable g__test_copied_sys;
+static rsize g__test_copied;
+
+static rpointer
+r_test_copied_malloc (rsize size)
+{
+  g__test_copied += size;
+  return g__test_copied_sys.malloc (size);
+}
+
+static rboolean
+r_test_buffer_add_last (RBuffer ** buf, RMem * mem)
+{
+  return r_buffer_mem_append (*buf, mem);
+}
+
+static rboolean
+r_test_buffer_add_first (RBuffer ** buf, RMem * mem)
+{
+  return r_buffer_mem_prepend (*buf, mem);
+}
+
+static rboolean
+r_test_buffer_add_second (RBuffer ** buf, RMem * mem)
+{
+  return r_buffer_mem_insert (*buf, mem, 1);
+}
+
+static rboolean
+r_test_buffer_add_merge_take (RBuffer ** buf, RMem * mem)
+{
+  RBuffer * other;
+
+  if ((other = r_buffer_new ()) == NULL || !r_buffer_mem_append (other, mem))
+    return FALSE;
+  return (*buf = r_buffer_merge_take (*buf, other, NULL)) != NULL;
+}
+
+static const struct {
+  rboolean (*add) (RBuffer ** buf, RMem * mem);
+  rboolean reverse;   /* what is added last comes first */
+  ruint fixed;        /* parts that nothing gets in front of */
+} g__test_buffer_adds[] = {
+  { r_test_buffer_add_last,       FALSE,  0 },
+  { r_test_buffer_add_first,      TRUE,   0 },
+  { r_test_buffer_add_second,     TRUE,   1 },
+  { r_test_buffer_add_merge_take, FALSE,  0 },
+};
+
+#define R_TEST_ADD_PARTS      4096
+#define R_TEST_ADD_PARTSIZE   64
+
+/* What is there already isn't copied again and again. */
+RTEST_LOOP (rbuffer, add_over_and_over, RTEST_FAST, 0, R_N_ELEMENTS (g__test_buffer_adds))
+{
+  const ruint fixed = g__test_buffer_adds[__i].fixed;
+  RBuffer * buf;
+  RMemVTable hook;
+  RMem * mem;
+  ruint8 part[R_TEST_ADD_PARTSIZE];
+  ruint i, expected;
+  rboolean ok = TRUE;
+
+  r_mem_get_vtable (&g__test_copied_sys);
+  hook = g__test_copied_sys;
+  hook.malloc = r_test_copied_malloc;
+
+  r_assert_cmpptr ((buf = r_buffer_new ()), !=, NULL);
+  g__test_copied = 0;
+  for (i = 0; i < R_TEST_ADD_PARTS && ok; i++) {
+    r_memset (part, 0, sizeof (part));
+    r_memcpy (part, &i, sizeof (i));
+    r_assert_cmpptr ((mem = r_mem_new_take (R_MEM_FLAG_NONE, r_memdup (part, sizeof (part)),
+            sizeof (part), sizeof (part), 0)), !=, NULL);
+    r_mem_set_vtable (&hook);
+    ok = g__test_buffer_adds[__i].add (&buf, mem);
+    r_mem_set_vtable (&g__test_copied_sys);
+    r_mem_unref (mem);
+  }
+  r_assert (ok);
+  r_assert_cmpuint (g__test_copied, <, 16 * R_TEST_ADD_PARTS * R_TEST_ADD_PARTSIZE);
+
+  r_assert_cmpuint (r_buffer_get_size (buf), ==, R_TEST_ADD_PARTS * R_TEST_ADD_PARTSIZE);
+  for (i = 0; i < R_TEST_ADD_PARTS; i++) {
+    ruint got;
+
+    if (g__test_buffer_adds[__i].reverse && i >= fixed)
+      expected = R_TEST_ADD_PARTS - 1 - (i - fixed);
+    else
+      expected = i;
+    r_assert_cmpuint (r_buffer_extract (buf, i * R_TEST_ADD_PARTSIZE, &got, sizeof (got)), ==, sizeof (got));
+    r_assert_cmpuint (got, ==, expected);
+  }
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 RTEST (rbuffer, mem_replace, RTEST_FAST)
 {
   RBuffer * buf;
