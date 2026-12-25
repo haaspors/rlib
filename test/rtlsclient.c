@@ -6962,6 +6962,24 @@ RTEST_LOOP_F (rtlsclient, dtls13_key_update_waits_for_ack, RTEST_FAST, 0, R_N_EL
 }
 RTEST_END;
 
+/* A close_notify is the last that an end sends, so it doesn't ACK what comes after. */
+RTEST_LOOP_F (rtlsclient, dtls13_no_ack_after_close, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
+{
+  rboolean server = r_test_tls_ends[__i];
+  RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
+
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_loopback_pump (fixture);
+
+  r_assert (server ? r_tls_server_close (fixture->server) : r_tls_client_close (fixture->client));
+  r_assert_cmpuint (r_queue_size (out), ==, 1);
+  r_assert (server ? r_tls_client_key_update (fixture->client, FALSE) :
+      r_tls_server_key_update (fixture->server, FALSE));
+  r_test_tls_relay (fixture, server);
+  r_assert_cmpuint (r_queue_size (out), ==, 1);
+}
+RTEST_END;
+
 /* RFC 9147 4: several records may be coalesced into a single datagram. Our
  * sender always writes the unified-header length (L) bit, so each record is
  * self-delimiting; the receiver must chain through them and deprotect each. Feed
