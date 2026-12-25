@@ -99,6 +99,15 @@ typedef struct {
   SOCKET fd_array[1];   /* over-allocated to hold fd_count sockets */
 } RWinFdSet;
 
+#define R_WIN_FD_SET_SIZE(count)  (offsetof (RWinFdSet, fd_array) + (rsize) (count) * sizeof (SOCKET))
+#define R_WIN_POLL_FEW            64u
+
+/* Sets that take no memory, for few sockets. */
+typedef union {
+  RWinFdSet set;
+  ruint8 mem[R_WIN_FD_SET_SIZE (R_WIN_POLL_FEW)];
+} RWinFewFdSet;
+
 static rboolean
 r_win_fd_isset (SOCKET s, const RWinFdSet * set)
 {
@@ -110,36 +119,14 @@ r_win_fd_isset (SOCKET s, const RWinFdSet * set)
   return FALSE;
 }
 
-int
-r_poll (RPoll * handles, ruint count, RClockTime timeout)
+static int
+r_win_select (RPoll * handles, ruint count, RClockTime timeout,
+    RWinFdSet * rset, RWinFdSet * wset, RWinFdSet * xset)
 {
-  RWinFdSet * rset, * wset, * xset;
-  rsize setsz;
   struct timeval tv, * ptv;
   ruint i;
   int ret, nready = 0;
 
-  for (i = 0; i < count; i++)
-    handles[i].revents = 0;
-
-  /* select() rejects a call with no descriptors; just honour the timeout. */
-  if (R_UNLIKELY (count == 0)) {
-    if (timeout != 0 && timeout != R_CLOCK_TIME_INFINITE)
-      Sleep ((DWORD) MIN (R_TIME_AS_MSECONDS (timeout), INFINITE - 1));
-    return 0;
-  }
-
-  setsz = sizeof (u_int) + (rsize) count * sizeof (SOCKET);
-  if (R_UNLIKELY ((rset = r_malloc (setsz)) == NULL))
-    return -1;
-  if (R_UNLIKELY ((wset = r_malloc (setsz)) == NULL)) {
-    r_free (rset);
-    return -1;
-  }
-  if (R_UNLIKELY ((xset = r_malloc (setsz)) == NULL)) {
-    r_free (rset); r_free (wset);
-    return -1;
-  }
   rset->fd_count = wset->fd_count = xset->fd_count = 0;
 
   for (i = 0; i < count; i++) {
@@ -196,12 +183,58 @@ r_poll (RPoll * handles, ruint count, RClockTime timeout)
     }
   }
 
-  r_free (rset);
-  r_free (wset);
-  r_free (xset);
-
   /* A genuine error with no dead entry to report stays an error. */
   return (ret == SOCKET_ERROR && nready == 0) ? -1 : nready;
+}
+
+int
+r_poll (RPoll * handles, ruint count, RClockTime timeout)
+{
+  RWinFewFdSet few[3];
+  RWinFdSet * rset, * wset = NULL, * xset = NULL;
+  RClockTime nap;
+  rsize setsz;
+  ruint i;
+  int ret, nready = 0;
+
+  for (i = 0; i < count; i++)
+    handles[i].revents = 0;
+
+  /* select() rejects a call with no descriptors; just honour the timeout. */
+  if (R_UNLIKELY (count == 0)) {
+    if (timeout != 0 && timeout != R_CLOCK_TIME_INFINITE)
+      Sleep ((DWORD) MIN (R_TIME_AS_MSECONDS (timeout), INFINITE - 1));
+    return 0;
+  }
+
+  if (count <= R_WIN_POLL_FEW)
+    return r_win_select (handles, count, timeout, &few[0].set, &few[1].set, &few[2].set);
+
+  setsz = R_WIN_FD_SET_SIZE (count);
+  if (R_LIKELY ((rset = r_malloc (setsz)) != NULL && (wset = r_malloc (setsz)) != NULL &&
+        (xset = r_malloc (setsz)) != NULL)) {
+    ret = r_win_select (handles, count, timeout, rset, wset, xset);
+    r_free (rset); r_free (wset); r_free (xset);
+    return ret;
+  }
+  r_free (rset); r_free (wset);
+
+  /* Without memory for all of them, look at a few at a time until one is ready. */
+  for (;;) {
+    for (i = 0; i < count; i += R_WIN_POLL_FEW) {
+      if ((ret = r_win_select (handles + i, MIN (count - i, R_WIN_POLL_FEW), 0,
+              &few[0].set, &few[1].set, &few[2].set)) < 0)
+        return nready > 0 ? nready : -1;
+      nready += ret;
+    }
+    if (nready > 0 || timeout == 0)
+      return nready;
+
+    nap = MIN (timeout, 10 * R_MSECOND);
+    Sleep ((DWORD) MAX (R_TIME_AS_MSECONDS (nap), 1));
+    if (timeout != R_CLOCK_TIME_INFINITE)
+      timeout -= nap;
+  }
 }
 #elif defined (HAVE_SELECT)
 static inline int

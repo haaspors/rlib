@@ -1,5 +1,7 @@
 #include <rlib/rlib.h>
+#include <rlib/rnet.h>
 #include "oomhook.h"
+#include "needs.h"
 
 RTEST (rpollset, init_clear, RTEST_FAST)
 {
@@ -422,5 +424,45 @@ RTEST_LOOP (rpollset, add_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pol
   }
   r_assert_cmpuint (ps.count, ==, 0);
   r_poll_set_clear (&ps);
+}
+RTEST_END;
+
+/* Fewer and more sockets than can be waited for at once without memory on Windows. */
+static const ruint r_test_poll_oom_counts[] = { 3, 150 };
+
+SOCKETS_RTEST_LOOP (rpoll, out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_poll_oom_counts))
+{
+  const ruint count = r_test_poll_oom_counts[__i];
+  RPoll handles[150];
+  RClockTime start, elapsed;
+  ruint i;
+  int none, waited, ready;
+
+  for (i = 0; i < count; i++) {
+    r_assert ((handles[i].handle = r_io_socket (R_SOCKET_FAMILY_IPV4,
+            R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)) != R_IO_HANDLE_INVALID);
+    handles[i].events = R_IO_IN;
+    handles[i].revents = 0;
+  }
+
+  r_test_oom_install ();
+  r_test_oom_arm (0);
+  none = r_poll (handles, count, 0);
+  start = r_time_get_ts_monotonic ();
+  waited = r_poll (handles, count, 50 * R_MSECOND);
+  elapsed = r_time_get_ts_monotonic () - start;
+  handles[count - 1].events = R_IO_OUT;
+  ready = r_poll (handles, count, R_CLOCK_TIME_INFINITE);
+  r_test_oom_disarm ();
+  r_test_oom_uninstall ();
+
+  r_assert_cmpint (none, ==, 0);
+  r_assert_cmpint (waited, ==, 0);
+  r_assert_cmpuint (elapsed, >=, 40 * R_MSECOND);
+  r_assert_cmpint (ready, ==, 1);
+  r_assert_cmpuint (handles[count - 1].revents, ==, R_IO_OUT);
+
+  for (i = 0; i < count; i++)
+    r_io_socket_close (handles[i].handle);
 }
 RTEST_END;
