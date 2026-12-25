@@ -101,8 +101,8 @@ R_API rboolean r_task_add_dep_v (RTask * task, RTask * dep, va_list args);
  *                        block until it returns. If @c FALSE, return
  *                        immediately leaving the task to finish on
  *                        its own.
- * @return @c TRUE if the task was cancelled before running, @c FALSE
- *         if it had already started.
+ * @return @c FALSE if the task hasn't been added to its queue. It is
+ *         @c TRUE otherwise, also when the task runs or has run.
  */
 R_API rboolean r_task_cancel (RTask * task, rboolean wait_if_running);
 /**

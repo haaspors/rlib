@@ -158,6 +158,9 @@ R_API rboolean r_ev_loop_cancel_timer (REvLoop * loop, RClockEntry * entry);
  * @brief Queue @p task on @p taskgroup; @p done runs on the loop
  * thread once it finishes. Trailing args are @c RTask dependencies
  * (@c NULL-terminated).
+ *
+ * If the task is cancelled before it runs, @p done isn't called.
+ * @p datanotify is called on the loop thread either way.
  * @return The task, or @c NULL if there is no such group or no memory, or if
  *         a dependency can't be used; see @ref r_task_add_dep.
  *         @p datanotify isn't called then.

@@ -17,7 +17,7 @@
  */
 
 #include "config.h"
-#include <rlib/concurrency/rtaskqueue.h>
+#include "rtaskqueue-private.h"
 
 #include <rlib/data/rlist.h>
 #include <rlib/data/rqueue.h>
@@ -49,7 +49,7 @@ struct RTask {
 
   RTaskQueue * queue;
   ruint group;
-  RTaskFunc func;
+  RTaskFunc func, skip;
   rpointer data;
   RDestroyNotify datanotify;
 
@@ -462,10 +462,20 @@ RTask *
 r_task_queue_add_full_v (RTaskQueue * queue, ruint group,
     RTaskFunc func, rpointer data, RDestroyNotify datanotify, va_list args)
 {
+  return r_task_queue_add_with_skip_v (queue, group, func, NULL, data, datanotify, args);
+}
+
+RTask *
+r_task_queue_add_with_skip_v (RTaskQueue * queue, ruint group,
+    RTaskFunc func, RTaskFunc skip, rpointer data, RDestroyNotify datanotify,
+    va_list args)
+{
   RTask * ret = NULL;
 
   if ((ret = r_task_queue_allocate (queue, func, data, datanotify)) != NULL) {
     RTask * dep = va_arg (args, RTask *);
+
+    ret->skip = skip;
     if (!r_task_add_dep_v (ret, dep, args) ||
         !r_task_queue_add_task_with_group (queue, ret, group)) {
       ret->datanotify = NULL;   /* the data stays with the caller */
@@ -535,9 +545,11 @@ r_task_queue_loop (rpointer common, rpointer spec)
       } else {
         R_LOG_DEBUG ("TQ: %p [%p] - process task %p - not queued 0x%.2x",
             queue, ctx, task, r_atomic_uint_load (&task->state));
-        if (dep != NULL) {
+        if (dep != NULL || task->skip != NULL) {
           r_mutex_unlock (&(ctx)->mutex);
           r_slist_destroy_full (dep, r_task_unref);
+          if (task->skip != NULL)
+            task->skip (task->data, queue, task);
           r_mutex_lock (&(ctx)->mutex);
         }
       }
