@@ -286,6 +286,33 @@ RTEST (revloop, callback_later_after_a_while, RTEST_FAST)
 }
 RTEST_END;
 
+static void
+r_test_loop_advance_clock (rpointer data, REvLoop * loop)
+{
+  (void) loop;
+  r_assert (r_test_clock_update_time (data, (3600 * R_SECOND)));
+}
+
+/* The time that a callback takes doesn't come on top of a timer. */
+RTEST (revloop, timer_after_slow_callback, RTEST_FAST)
+{
+  REvLoop * loop;
+  RClock * clock;
+  rsize size = 0;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert (r_ev_loop_add_callback_at (loop, NULL, (3600 * R_SECOND), increment_rsize, &size, NULL));
+  r_assert (r_ev_loop_add_callback (loop, TRUE, r_test_loop_advance_clock, clock, NULL));
+
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE), ==, 0);
+  r_assert_cmpuint (size, ==, 1);
+
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
 RTEST (revloop, callback_later_cancel, RTEST_FAST)
 {
   REvLoop * loop;
