@@ -698,13 +698,15 @@ r_rtc_session_description_parse_sdp_mline (RRtcSessionDescription * sd,
       r_memcpy (&trans, mid, sizeof (RStrChunk));
   } else {
     /* FIXME: Better way of generating some form of random??? */
-    rsize hash, hashsize;
-    if (r_sdp_media_buf_attrib_count (media) > 0)
-      hashsize = media->attrib[media->acount - 1].val.str - media->type.str;
-    else
-      hashsize = r_str_idx_of_c (media->type.str, -1, '\n');
-    hash = r_str_hash_sized (media->type.str, hashsize);
-    midchunk.str = r_base64_encode_dup (RSIZE_TO_POINTER (hash), sizeof (rsize), &midchunk.size);
+    const RStrChunk * last = &media->fmt[media->fmtcount - 1];
+
+    if (media->acount > 0) {
+      const RStrKV * attrib = &media->attrib[media->acount - 1];
+      last = attrib->val.str != NULL ? &attrib->val : &attrib->key;
+    }
+    midchunk.str = r_strprintf ("%"RSIZE_MODIFIER"x", r_str_hash_sized (media->type.str,
+          last->str + last->size - media->type.str));
+    midchunk.size = r_strlen (midchunk.str);
     mid = &midchunk;
     r_memcpy (&trans, mid, sizeof (RStrChunk));
     bundled = FALSE;

@@ -1271,3 +1271,40 @@ RTEST (rrtcsessiondescription, random_ice_parameters, RTEST_FAST)
   r_rtc_transport_info_unref (trans);
 }
 RTEST_END;
+
+RTEST (rrtcsessiondescription, sdp_parse_without_mid, RTEST_FAST)
+{
+  static const rchar head[] = "v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n";
+  static const rchar * const sections[] = {
+    "m=audio 9 RTP/AVP 0\r\n",
+    "m=audio 9 RTP/AVP 0\r\na=sendrecv\r\n",
+    "m=audio 9 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n",
+    "m=audio 9 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=recvonly\r\n",
+  };
+  RRtcSessionDescription * sd;
+  RRtcMediaLineInfo * mline;
+  RBuffer * buf;
+  RRtcError err;
+  rchar * sdp;
+  rsize i, j;
+
+  for (i = 0; i < R_N_ELEMENTS (sections); i++) {
+    r_assert_cmpptr ((sdp = r_strprintf ("%s%sm=video 9 RTP/AVP 96\r\n", head, sections[i])), !=, NULL);
+    r_assert_cmpptr ((buf = r_buffer_new_take (sdp, r_strlen (sdp))), !=, NULL);
+    r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (
+            R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+    r_assert_cmpint (err, ==, R_RTC_OK);
+    r_buffer_unref (buf);
+
+    /* Each section gets a name of its own, which finds it again. */
+    for (j = 0; j < 2; j++) {
+      r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line_by_idx (sd, j)), !=, NULL);
+      r_assert_cmpuint (r_strlen (mline->mid), >, 0);
+      r_assert_cmpptr (r_rtc_session_description_get_media_line (sd, mline->mid, -1), ==, mline);
+      r_assert_cmpstr (mline->trans, ==, mline->mid);
+    }
+
+    r_rtc_session_description_unref (sd);
+  }
+}
+RTEST_END;
