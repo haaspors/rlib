@@ -22,6 +22,7 @@
 #include "rev-private.h"
 #include "../net/rsocket-private.h"
 #include "../net/rnet-private.h"
+#include "../rclock-private.h"
 #include <rlib/ev/revudp.h>
 
 #include <rlib/rmem.h>
@@ -67,6 +68,8 @@ struct REvUDP {
   RDestroyNotify error_datanotify;
   rpointer recv_iocb_ctx;
   rpointer send_iocb_ctx;
+  RClockEntry * recv_retry;    /* set when receiving, so that trying again can't fail */
+  rboolean recv_waiting;       /* to try again */
 
   RQueue qsend;
 
@@ -93,11 +96,34 @@ struct REvUDP {
 #endif
 };
 
+/* When there is no memory to receive with, nothing tells when there would be again. Nor
+ * does an edge-triggered event tell of a datagram that was left in the socket. */
+#define R_EV_UDP_RECV_RETRY         (100 * R_MSECOND)
+
+static void
+r_ev_udp_recv_wait (REvUDP * evudp)
+{
+  if (!evudp->recv_waiting)
+    r_ev_loop_add_entry_later (evudp->evio.loop, evudp->recv_retry, R_EV_UDP_RECV_RETRY);
+  evudp->recv_waiting = TRUE;
+}
+
+static void
+r_ev_udp_recv_wait_stop (REvUDP * evudp)
+{
+  if (evudp->recv_waiting)
+    r_ev_loop_cancel_timer (evudp->evio.loop, evudp->recv_retry);
+  evudp->recv_waiting = FALSE;
+}
+
 static void
 r_ev_udp_free (REvUDP * evudp)
 {
   r_ev_io_stop (&evudp->evio, evudp->send_iocb_ctx);
   r_queue_clear (&evudp->qsend, r_ev_udp_send_ctx_free);
+  r_ev_udp_recv_wait_stop (evudp);
+  if (evudp->recv_retry != NULL)
+    r_clock_entry_unref (evudp->recv_retry);
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
   /* No op can be in flight (each holds a ref); release leftovers. */
   if (evudp->iocp_recv_buf != NULL)
@@ -180,6 +206,7 @@ r_ev_udp_recv_iocb (REvUDP * evudp)
 
   r_memclear (&addr, sizeof (RSocketAddress));
 
+  r_ev_udp_recv_wait_stop (evudp);
   /* No recv_iocb_ctx means stopped, possibly by a callback. */
   while (evudp->recv_iocb_ctx != NULL) {
     if ((buf = evudp->alloc (evudp->recv_data, evudp)) == NULL) {
@@ -215,10 +242,23 @@ r_ev_udp_recv_iocb (REvUDP * evudp)
       break;
   }
 
+  if (res == R_SOCKET_OOM && evudp->recv_iocb_ctx != NULL)
+    r_ev_udp_recv_wait (evudp);
   /* A datagram socket stays usable on error: stop draining until the
    * next event and report. */
   if (res != R_SOCKET_OK && res != R_SOCKET_WOULD_BLOCK && evudp->error != NULL)
     evudp->error (evudp->error_data, evudp, res);
+}
+
+static void
+r_ev_udp_recv_retry (rpointer data, REvLoop * loop)
+{
+  REvUDP * evudp = r_ev_udp_ref (data);
+  (void) loop;
+
+  evudp->recv_waiting = FALSE;
+  r_ev_udp_recv_iocb (evudp);
+  r_ev_udp_unref (evudp);
 }
 #endif
 
@@ -405,12 +445,27 @@ r_ev_udp_iocp_recv_next (REvUDP * evudp)
 {
   RSocketStatus res;
 
-  while (evudp->iocp_recv_active && evudp->iocp_recv_buf == NULL &&
+  while (evudp->iocp_recv_active && evudp->iocp_recv_buf == NULL && !evudp->recv_waiting &&
       (res = r_ev_udp_iocp_post_recv (evudp)) != R_SOCKET_OK) {
-    evudp->iocp_recv_active = r_ev_udp_iocp_is_bounce (res);
+    if (res != R_SOCKET_OOM) {
+      evudp->iocp_recv_active = r_ev_udp_iocp_is_bounce (res);
+    } else if (evudp->iocp_recv_active && evudp->iocp_recv_buf == NULL) {
+      r_ev_udp_recv_wait (evudp);
+    }
     if (evudp->error != NULL)
       evudp->error (evudp->error_data, evudp, res);
   }
+}
+
+static void
+r_ev_udp_recv_retry (rpointer data, REvLoop * loop)
+{
+  REvUDP * evudp = r_ev_udp_ref (data);
+  (void) loop;
+
+  evudp->recv_waiting = FALSE;
+  r_ev_udp_iocp_recv_next (evudp);
+  r_ev_udp_unref (evudp);
 }
 
 static void
@@ -632,6 +687,9 @@ r_ev_udp_recv_start (REvUDP * evudp,
 {
   if (R_UNLIKELY (recv == NULL)) return FALSE;
   if (R_UNLIKELY (evudp->recv_iocb_ctx != NULL)) return FALSE;
+  if (R_UNLIKELY (evudp->recv_retry == NULL &&
+        (evudp->recv_retry = r_clock_entry_new ((RFunc)r_ev_udp_recv_retry,
+          evudp, evudp->evio.loop)) == NULL)) return FALSE;
 
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
   if (R_UNLIKELY (evudp->iocp_recv_active)) return FALSE;
@@ -691,6 +749,7 @@ r_ev_udp_recv_stop (REvUDP * evudp)
   /* Stop re-arming and cancel any in-flight WSARecvFrom. It may already have
    * completed; the completion checks iocp_recv_active before calling back. */
   evudp->iocp_recv_active = FALSE;
+  r_ev_udp_recv_wait_stop (evudp);
   if (evudp->iocp_recv_buf != NULL)
     CancelIoEx ((HANDLE) evudp->socket->handle, &evudp->iocp_recv.overlapped);
   return TRUE;
@@ -699,6 +758,7 @@ r_ev_udp_recv_stop (REvUDP * evudp)
   rpointer ctx = evudp->recv_iocb_ctx;
 
   evudp->recv_iocb_ctx = NULL;
+  r_ev_udp_recv_wait_stop (evudp);
   return r_ev_io_stop (&evudp->evio, ctx);
 #endif
 }
