@@ -1403,6 +1403,12 @@ r_ev_io_start (REvIO * evio, REvIOEvents events, REvIOCB io_cb,
   return ret;
 }
 
+RSocketStatus
+r_ev_io_start_error (const REvIO * evio)
+{
+  return evio->loop->stop_request ? R_SOCKET_CANCELED : R_SOCKET_OOM;
+}
+
 rboolean
 r_ev_io_stop (REvIO * evio, rpointer ctx)
 {
