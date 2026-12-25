@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "oomhook.h"
 
 RTEST (rhashset, insert_1_remove, RTEST_FAST)
 {
@@ -213,6 +214,41 @@ RTEST (rhashset, sequential_items_stay_well_distributed, RTEST_FAST)
   for (i = 0; i < n; i++)
     r_assert (r_hash_set_contains (hs, RSIZE_TO_POINTER (i + 1)));
 
+  r_hash_set_unref (hs);
+}
+RTEST_END;
+
+/* A set that can't grow takes items while probes still end, and then says so. */
+RTEST (rhashset, insert_out_of_memory, RTEST_FAST)
+{
+  RHashSet * hs;
+  rsize cap, i, count = 0;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  do {
+    r_test_oom_arm (n++);
+    hs = r_hash_set_new (NULL, NULL);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (hs == NULL, ==, failed > 0);
+  } while (failed > 0);
+  cap = r_hash_set_current_alloc_size (hs);
+
+  r_test_oom_arm (0);
+  while (r_hash_set_insert (hs, RSIZE_TO_POINTER (count + 1)))
+    count++;
+  r_assert_cmpuint (count, >, cap / 2);
+  r_assert_cmpuint (count, <, cap);
+  r_assert_cmpuint (r_hash_set_size (hs), ==, count);
+  r_assert (!r_hash_set_contains (hs, RSIZE_TO_POINTER (count + 1)));
+  r_assert (r_hash_set_insert (hs, RSIZE_TO_POINTER (1)));
+  r_test_oom_disarm ();
+  r_test_oom_uninstall ();
+
+  r_assert (r_hash_set_insert (hs, RSIZE_TO_POINTER (count + 1)));
+  r_assert_cmpuint (r_hash_set_size (hs), ==, count + 1);
+  for (i = 0; i <= count; i++)
+    r_assert (r_hash_set_contains (hs, RSIZE_TO_POINTER (i + 1)));
   r_hash_set_unref (hs);
 }
 RTEST_END;
