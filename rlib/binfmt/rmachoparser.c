@@ -106,6 +106,14 @@ static const struct {
   R_MACHO_LC_LAYOUT (R_MACHO_LC_ENCRYPTION_INFO_64, RMachoEncryptionInfo64Cmd, 0, 0),
   R_MACHO_LC_LAYOUT (R_MACHO_LC_LINKER_OPTION, RMachoLinkerOptionCmd, 0, 0),
   R_MACHO_LC_LAYOUT (R_MACHO_LC_LINKER_OPTIMIZATION_HINT, RMachoLinkeditDataCmd, 0, 0),
+  R_MACHO_LC_LAYOUT (R_MACHO_LC_VERSION_MIN_TVOS, RMachoVersionMinCmd, 0, 0),
+  R_MACHO_LC_LAYOUT (R_MACHO_LC_VERSION_MIN_WATCHOS, RMachoVersionMinCmd, 0, 0),
+  R_MACHO_LC_LAYOUT (R_MACHO_LC_NOTE, RMachoNoteCmd, R_MACHO_NAME_SIZE, 2),
+  R_MACHO_LC_LAYOUT (R_MACHO_LC_BUILD_VERSION, RMachoBuildVersionCmd, 0, 0),
+  R_MACHO_LC_LAYOUT (R_MACHO_LC_DYLD_EXPORTS_TRIE, RMachoLinkeditDataCmd, 0, 0),
+  R_MACHO_LC_LAYOUT (R_MACHO_LC_DYLD_CHAINED_FIXUPS, RMachoLinkeditDataCmd, 0, 0),
+  R_MACHO_LC_LAYOUT (R_MACHO_LC_FILESET_ENTRY, RMachoFilesetEntryCmd, 0, 2),
+  R_MACHO_LC_LAYOUT (R_MACHO_LC_ATOM_INFO, RMachoLinkeditDataCmd, 0, 0),
 };
 
 static inline ruint32
@@ -154,13 +162,17 @@ r_macho_swap_loadcmd (RMachoLoadCmd * lc)
   if ((off = sizeof (RMachoLoadCmd) + r_macho_lc_layouts[i].name) < lc->cmdsize)
     r_macho_swap (mem + off, lc->cmdsize - off, r_macho_lc_layouts[i].quads, r_macho_lc_layouts[i].words);
 
-  /* The rest of a segment is its sections, which start with two names. */
+  /* The rest of a build version is its tools, and of a segment its sections, which
+   * start with two names. */
   if (lc->cmd == R_MACHO_LC_SEGMENT) {
     for (off = sizeof (RMachoSegment32Cmd); lc->cmdsize >= off + sizeof (RMachoSection32); off += sizeof (RMachoSection32))
       r_macho_swap (mem + off + 2 * R_MACHO_NAME_SIZE, sizeof (RMachoSection32) - 2 * R_MACHO_NAME_SIZE, 0, 9);
   } else if (lc->cmd == R_MACHO_LC_SEGMENT_64) {
     for (off = sizeof (RMachoSegment64Cmd); lc->cmdsize >= off + sizeof (RMachoSection64); off += sizeof (RMachoSection64))
       r_macho_swap (mem + off + 2 * R_MACHO_NAME_SIZE, sizeof (RMachoSection64) - 2 * R_MACHO_NAME_SIZE, 2, 8);
+  } else if (lc->cmd == R_MACHO_LC_BUILD_VERSION) {
+    for (off = sizeof (RMachoBuildVersionCmd); lc->cmdsize >= off + sizeof (RMachoBuildToolVersion); off += sizeof (RMachoBuildToolVersion))
+      r_macho_swap (mem + off, sizeof (RMachoBuildToolVersion), 0, 2);
   }
 }
 
