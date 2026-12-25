@@ -1667,10 +1667,10 @@ r_dtls_rtx_ack (RDtlsRtx * rtx, REvLoop * loop, ruint64 epoch, const ruint8 * ac
 }
 
 ruint64
-r_dtls13_record_epoch (const RTLS13RecordKeys * cur, const RTLS13RecordKeys * prev,
-    const RTLSParser * parser)
+r_dtls13_record_epoch (const RTLS13RecordKeys * cur, const RTLSParser * parser)
 {
-  return parser->epoch == (cur->epoch & 0x03) ? cur->epoch : prev->epoch;
+  /* Its header has the lowest two bits. */
+  return cur->epoch - ((cur->epoch - parser->epoch) & 0x03);
 }
 
 /* Take the lowest one that has been in an ACK off the list. */

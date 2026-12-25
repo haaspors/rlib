@@ -117,9 +117,9 @@ R_API_HIDDEN rboolean r_dtls_rtx_retry (RDtlsRtx * rtx);
 /* The DTLSPlaintext @rec with another sequence number. */
 R_API_HIDDEN RBuffer * r_dtls_record_renumber (RBuffer * rec, ruint64 seq);
 
-/* The epoch of a record that was read with @cur, or with @prev from before that. */
+/* The epoch of a record that was read with @cur, or with keys from before that. */
 R_API_HIDDEN ruint64 r_dtls13_record_epoch (const RTLS13RecordKeys * cur,
-    const RTLS13RecordKeys * prev, const RTLSParser * parser);
+    const RTLSParser * parser);
 
 /* What has come of the peer's flight. An ACK is for all of it, so that one that is lost
  * makes no difference (RFC 9147 7.1). */

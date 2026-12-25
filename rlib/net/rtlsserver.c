@@ -171,6 +171,7 @@ struct RTLSServer {
   RTLS13Schedule sched13;               /* 1-RTT key schedule */
   RTLS13RecordKeys rk_write, rk_read;   /* installed 1.3 record keys */
   RTLS13RecordKeys rk_read_prev;        /* previous read epoch (DTLS 1.3 demux) */
+  RTLS13RecordKeys rk_read_hs;          /* that of the handshake, once it isn't the previous one */
   RTLS13RecordKeys rk_write_prev;       /* previous write epoch, to send a flight again */
   rboolean ku_pending;                  /* DTLS, our KeyUpdate isn't acknowledged yet */
   rboolean ku_due;                      /* the peer has asked for one in the meantime */
@@ -264,6 +265,8 @@ r_tls_server_free (RTLSServer * server)
     r_crypto_cipher_unref (server->rk_read.cipher);
   if (server->rk_read_prev.cipher != NULL)
     r_crypto_cipher_unref (server->rk_read_prev.cipher);
+  if (server->rk_read_hs.cipher != NULL)
+    r_crypto_cipher_unref (server->rk_read_hs.cipher);
   if (server->rk_write_prev.cipher != NULL)
     r_crypto_cipher_unref (server->rk_write_prev.cipher);
   if (server->alpn_protocols != NULL) {
@@ -2777,6 +2780,17 @@ r_tls_server_install_keys13 (RTLSServer * server, RTLS13RecordKeys * rk,
    * decrypting after the epoch advances (RFC 9147 6.1), and ours can be sent again. */
   if (server->dtls13 && rk->cipher != NULL) {
     RTLS13RecordKeys * prev = rk == &server->rk_read ? &server->rk_read_prev : &server->rk_write_prev;
+    /* If the ACK for its Finished is lost the client sends it again, and there has to be
+     * another (RFC 9147 5.8.1), even if a KeyUpdate has come after it. */
+    if (rk == &server->rk_read) {
+      if (server->rk_read_hs.cipher != NULL)
+        r_crypto_cipher_unref (server->rk_read_hs.cipher);
+      server->rk_read_hs.cipher = NULL;
+      if (prev->cipher != NULL && prev->epoch == R_DTLS13_EPOCH_HANDSHAKE) {
+        server->rk_read_hs = *prev;
+        prev->cipher = NULL;
+      }
+    }
     if (prev->cipher != NULL)
       r_crypto_cipher_unref (prev->cipher);
     *prev = *rk;                        /* transfers the cipher reference */
@@ -4387,7 +4401,7 @@ r_tls_server_count_failure13 (RTLSServer * server, RTLS13RecordKeys * rk)
 static void
 r_tls_server_recv_ack13 (RTLSServer * server, const RTLSParser * parser)
 {
-  if (r_dtls_rtx_ack (&server->rtx, server->loop, r_dtls13_record_epoch (&server->rk_read, &server->rk_read_prev, parser),
+  if (r_dtls_rtx_ack (&server->rtx, server->loop, r_dtls13_record_epoch (&server->rk_read, parser),
         parser->fragment.data, parser->fragment.size))
     r_tls_server_resend_lost (server);
   r_tls_server_finish_key_update13 (server);
@@ -4947,7 +4961,7 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
   if ((err = r_dtls_reassembler_add (server->reasm, parser)) != R_TLS_ERROR_OK)
     return err;
   progressed = r_dtls_reassembler_prefix (server->reasm) > prefix;
-  epoch = r_dtls13_record_epoch (&server->rk_read, &server->rk_read_prev, parser);
+  epoch = r_dtls13_record_epoch (&server->rk_read, parser);
   /* It takes all of our flight to send any of what answers it (RFC 9147 7.2). */
   if (server->dtls13 && server->state < R_TLS_SERVER_APPDATA &&
       (r_ptr_array_size (&server->rtx.flight) > 0 ? epoch >= R_DTLS13_EPOCH_HANDSHAKE : progressed))
@@ -5132,6 +5146,8 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
         } else if (server->rk_read_prev.cipher != NULL &&
             parser.epoch == (server->rk_read_prev.epoch & 0x03)) {
           rk = &server->rk_read_prev;
+        } else if (server->rk_read_hs.cipher != NULL && parser.epoch == R_DTLS13_EPOCH_HANDSHAKE) {
+          rk = &server->rk_read_hs;
         } else {
           if (parser.epoch == ((server->rk_read.epoch + 1) & 0x03))
             r_dtls_defer_record (&server->deferred, &parser);
@@ -5263,7 +5279,7 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
      * limit we advertised is a fatal record_overflow. The handshake flight is exempt (see
      * r_tls_server_protect_record13), and can also come later in DTLS. */
     if (server->state == R_TLS_SERVER_APPDATA &&
-        (!server->dtls13 || r_dtls13_record_epoch (&server->rk_read, &server->rk_read_prev, &parser) >= R_DTLS13_EPOCH_APPLICATION) &&
+        (!server->dtls13 || r_dtls13_record_epoch (&server->rk_read, &parser) >= R_DTLS13_EPOCH_APPLICATION) &&
         server->record_size_limit != 0 && server->peer_record_size_limit != 0 &&
         MAX (inner, parser.fragment.size) > (rsize) server->record_size_limit) {
       r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);

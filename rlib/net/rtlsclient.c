@@ -3892,7 +3892,7 @@ r_tls_client_count_failure13 (RTLSClient * client, RTLS13RecordKeys * rk)
 static void
 r_tls_client_recv_ack13 (RTLSClient * client, const RTLSParser * parser)
 {
-  if (r_dtls_rtx_ack (&client->rtx, client->loop, r_dtls13_record_epoch (&client->rk_read, &client->rk_read_prev, parser),
+  if (r_dtls_rtx_ack (&client->rtx, client->loop, r_dtls13_record_epoch (&client->rk_read, parser),
         parser->fragment.data, parser->fragment.size))
     r_tls_client_resend_lost (client);
   if (!r_dtls_rtx_has (&client->rtx, R_TLS_HANDSHAKE_TYPE_CERTIFICATE) &&
@@ -4168,7 +4168,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
    * or the superseded one if it arrived under the previous-epoch key. */
   if (client->rk_read.cipher != NULL)
     r_dtls13_ack_list_add (&client->rx_acks,
-        r_dtls13_record_epoch (&client->rk_read, &client->rk_read_prev, parser), parser->seqno);
+        r_dtls13_record_epoch (&client->rk_read, parser), parser->seqno);
 
   /* What comes after a ChangeCipherSpec has to come under the keys, so it isn't here yet. */
   while (client->state != R_TLS_CLIENT_CHANGE_CIPHER &&
@@ -4427,7 +4427,7 @@ r_tls_client_recv (RTLSClient * client, RBuffer * buffer)
      * limit we advertised is a fatal record_overflow. The handshake flight is exempt (see
      * r_tls_client_protect_record13), and can also come later in DTLS. */
     if (client->state == R_TLS_CLIENT_APPDATA &&
-        (!client->dtls13 || r_dtls13_record_epoch (&client->rk_read, &client->rk_read_prev, &parser) >= R_DTLS13_EPOCH_APPLICATION) &&
+        (!client->dtls13 || r_dtls13_record_epoch (&client->rk_read, &parser) >= R_DTLS13_EPOCH_APPLICATION) &&
         client->record_size_limit != 0 && client->peer_record_size_limit != 0 &&
         MAX (inner, parser.fragment.size) > (rsize) client->record_size_limit) {
       r_tls_client_send_alert (client, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
