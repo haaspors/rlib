@@ -47,7 +47,7 @@ r_stun_msg_begin (RStunMsgCtx * ctx, rpointer buf, rsize size,
 {
   ruint16 type;
 
-  if (R_UNLIKELY (buf == NULL || size == 0)) return FALSE;
+  if (R_UNLIKELY (buf == NULL || size < R_STUN_HEADER_SIZE)) return FALSE;
   if (R_UNLIKELY (((ruint16)cls & ~R_STUN_TYPE_CLASS_MASK) != 0)) return FALSE;
   if (R_UNLIKELY (((ruint16)method & ~R_STUN_TYPE_METHOD_MASK) != 0)) return FALSE;
 
@@ -255,7 +255,10 @@ r_stun_msg_end (RStunMsgCtx * ctx, rboolean fingerprint)
     /* Update message len including the FINGERPRINT attribute */
     *(ruint16 *)&ctx->buf[R_STUN_MSGLEN_OFFSET] = RUINT16_TO_BE (l);
     crc = RUINT32_TO_BE (r_stun_msg_calc_fingerprint (ctx->buf, &tlv));
-    r_stun_msg_add_attribute (ctx, &tlv);
+    if (!r_stun_msg_add_attribute (ctx, &tlv)) {
+      r_memclear (ctx, sizeof (RStunMsgCtx));
+      return 0;
+    }
   }
 
   ret = ctx->used_size;

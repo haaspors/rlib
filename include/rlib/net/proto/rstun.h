@@ -264,6 +264,7 @@ typedef struct {
  * @param cls            Message class.
  * @param method         Message method.
  * @param transaction_id 12-byte transaction ID.
+ * @return @c FALSE if @p buf has no room for the header.
  */
 R_API rboolean r_stun_msg_begin (RStunMsgCtx * ctx, rpointer buf, rsize size,
     RStunClass cls, RStunMethod method,
@@ -293,7 +294,8 @@ R_API rboolean r_stun_msg_add_string (RStunMsgCtx * ctx, RStunAttrType type,
  * @brief Finalise the message, patching the length field.
  * @param ctx         Builder cursor.
  * @param fingerprint @c TRUE to append a FINGERPRINT attribute.
- * @return Total message length in bytes.
+ * @return Total message length in bytes, or 0 if there is no room for the
+ *         FINGERPRINT.
  */
 R_API ruint16 r_stun_msg_end (RStunMsgCtx * ctx, rboolean fingerprint);
 /** @} */
