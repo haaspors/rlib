@@ -279,7 +279,8 @@ R_API RAsn1BinDecoder * r_asn1_bin_decoder_new (RAsn1EncodingRules enc,
  * @param dec Decoder.
  * @param tlv Out-pointer: populated with the TLV at the new position.
  * @return @c R_ASN1_DECODER_EOC at end of a constructed value,
- *         @c R_ASN1_DECODER_EOS at end of stream.
+ *         @c R_ASN1_DECODER_EOS at end of stream. @p tlv is cleared then, so the last one
+ *         isn't taken for one that follows.
  */
 R_API RAsn1DecoderStatus r_asn1_bin_decoder_next (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv);
 /**
@@ -291,7 +292,12 @@ R_API RAsn1DecoderStatus r_asn1_bin_decoder_next (RAsn1BinDecoder * dec, RAsn1Bi
  *         @p tlv is at its end-of-contents then.
  */
 R_API RAsn1DecoderStatus r_asn1_bin_decoder_into (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv);
-/** @brief Ascend back to the enclosing constructed TLV. */
+/**
+ * @brief Leave the constructed TLV that the decoder is in, for the one that follows it.
+ *
+ * @return @c R_ASN1_DECODER_EOC if it was the last at its depth, and @c R_ASN1_DECODER_EOS if
+ *         it was the last of all. @p tlv is cleared then.
+ */
 R_API RAsn1DecoderStatus r_asn1_bin_decoder_out (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv);
 
 /**

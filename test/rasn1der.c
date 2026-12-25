@@ -914,6 +914,61 @@ RTEST_END;
 static const RAsn1EncodingRules r_test_asn1_rules[] = { R_ASN1_DER, R_ASN1_BER };
 
 /* What comes after an empty element isn't in it. */
+/* What was last inside an element isn't what comes after it. */
+RTEST_LOOP (rasn1der, out_of_last_element, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_rules))
+{
+  /* SEQUENCE { SEQUENCE { 5 } }, 6 */
+  static const ruint8 data[] = { 0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06 };
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  rint32 v;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (r_test_asn1_rules[__i], data, sizeof (data))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert (R_ASN1_BIN_TLV_ID_IS_TAG (&tlv, R_ASN1_ID_INTEGER));
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_EOC);
+  r_assert_cmpptr (tlv.start, ==, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_INVALID_ARG);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_EOC);
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_integer_i32 (&tlv, &v), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (v, ==, 6);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_EOS);
+  r_asn1_bin_decoder_unref (dec);
+
+  /* The same when it is stepped over. */
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (r_test_asn1_rules[__i], data, sizeof (data))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_EOC);
+  r_assert_cmpptr (tlv.start, ==, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_EOC);
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_integer_i32 (&tlv, &v), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (v, ==, 6);
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;
+
+RTEST (rasn1der, ber_unterminated, RTEST_FAST)
+{
+  /* SEQUENCE { 5 with no end-of-contents */
+  static const ruint8 data[] = { 0x30, 0x80, 0x02, 0x01, 0x05 };
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_BER, data, sizeof (data))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OVERFLOW);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OVERFLOW);
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_OVERFLOW);
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;
+
 RTEST_LOOP (rasn1der, into_empty_element, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_rules))
 {
   static const struct {
