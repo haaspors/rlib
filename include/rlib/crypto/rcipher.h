@@ -88,8 +88,8 @@ typedef enum {
   R_CRYPTO_CIPHER_MODE_CFB,         /**< Cipher Feedback. */
   R_CRYPTO_CIPHER_MODE_OFB,         /**< Output Feedback. */
   R_CRYPTO_CIPHER_MODE_CTR,         /**< Counter mode. */
-  R_CRYPTO_CIPHER_MODE_GCM,         /**< Galois / Counter Mode (AEAD; future). */
-  R_CRYPTO_CIPHER_MODE_CCM,         /**< Counter with CBC-MAC (AEAD; future). */
+  R_CRYPTO_CIPHER_MODE_GCM,         /**< Galois / Counter Mode (AEAD). */
+  R_CRYPTO_CIPHER_MODE_CCM,         /**< Counter with CBC-MAC (AEAD). */
   R_CRYPTO_CIPHER_MODE_POLY1305,    /**< ChaCha20-Poly1305 AEAD (RFC 8439). */
   R_CRYPTO_CIPHER_MODE_STREAM,      /**< Generic stream cipher (no block boundary). */
 } RCryptoCipherMode;

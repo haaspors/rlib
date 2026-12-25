@@ -19,7 +19,7 @@
 #define __R_CRYPTO_PRIVATE_H__
 
 #if !defined(RLIB_COMPILATION)
-#error "rcert-private.h should only be used internally in rlib!"
+#error "rcrypto-private.h should only be used internally in rlib!"
 #endif
 
 #include <rlib/rtypes.h>

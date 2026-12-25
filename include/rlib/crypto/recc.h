@@ -71,6 +71,11 @@ R_BEGIN_DECLS
  * @param ecp      Encoded point (typically SEC 1 uncompressed
  *                 @c 0x04 || X || Y).
  * @param ecpsize  Length of @p ecp.
+ *
+ * The key also constructs when the curve isn't supported, @p ecp isn't in the
+ * uncompressed form or the point isn't on the curve. Verifying with it then gives
+ * @c R_CRYPTO_NOT_AVAILABLE. An ECDH key is refused instead, see
+ * @ref r_ecdh_pub_key_new.
  */
 R_API RCryptoKey * r_ecdsa_pub_key_new (REcurveID curve,
     rconstpointer ecp, rsize ecpsize) R_ATTR_MALLOC;
@@ -82,6 +87,8 @@ R_API RCryptoKey * r_ecdsa_pub_key_new (REcurveID curve,
  * @param curve    The short-Weierstrass curve (@ref REcurveID).
  * @param ecp      Encoded point (SEC 1 uncompressed).
  * @param ecpsize  Length of @p ecp.
+ * @return @c NULL when the curve isn't supported, @p ecp isn't in the
+ *         uncompressed form or the point isn't on the curve.
  */
 R_API RCryptoKey * r_ecdh_pub_key_new (REcurveID curve,
     rconstpointer ecp, rsize ecpsize) R_ATTR_MALLOC;

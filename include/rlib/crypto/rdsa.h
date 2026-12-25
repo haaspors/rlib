@@ -43,7 +43,8 @@
  *
  * A key that takes too long to use, as one that a peer sends could, loads but
  * every operation gives @c R_CRYPTO_NOT_AVAILABLE. That is one with a @c p over
- * 10000 bits or a @c q over 256 bits.
+ * 10000 bits or a @c q over 256 bits. The OpenSSL crypto backend also requires a
+ * @c q of 160, 224 or 256 bits, the sizes of FIPS 186-4.
  *
  * @{
  */

@@ -231,11 +231,11 @@ R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_bit_string_bits (const RAsn1BinTLV
  * @brief Copy any ASN.1 string-typed TLV into a fresh NUL-terminated
  * buffer.
  *
- * Accepts UTF8String, NumericString, PrintableString, T61String,
- * IA5String, VisibleString, GeneralString, GraphicString, BMPString
- * and UniversalString. Bytes are passed through verbatim — no
- * character-set validation, so callers that need to enforce e.g.
- * PrintableString rules must do so themselves.
+ * | Type                                                  | Result |
+ * | ----------------------------------------------------- | ------ |
+ * | UTF8String, NumericString, PrintableString, IA5String | As it is, or @c R_ASN1_DECODER_PARSE_ERROR if the type doesn't allow the bytes. |
+ * | BMPString, UniversalString                            | Converted to UTF-8. |
+ * | T61String, VideotexString, VisibleString, GeneralString, GraphicString | As it is; the bytes aren't checked. |
  */
 R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_string (const RAsn1BinTLV * tlv,
     rchar ** str);
@@ -372,7 +372,7 @@ R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_integer_u64 (RAsn1BinEncoder * e
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_integer_mpint (RAsn1BinEncoder * enc, const rmpint * value);
 /** @brief Append an @c OBJECT @c IDENTIFIER from a null-terminated raw OID byte string. */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_oid_rawsz (RAsn1BinEncoder * enc, const rchar * rawsz);
-/** @brief Append a @c BIT @c STRING from a raw bit array. */
+/** @brief Append a @c BIT @c STRING of whole octets, @p size of them at @p bits. */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_bit_string_raw (RAsn1BinEncoder * enc, const ruint8 * bits, rsize size);
 /** @brief Append a @c UTCTime from a Unix timestamp. */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_utc_time (RAsn1BinEncoder * enc, ruint64 time);

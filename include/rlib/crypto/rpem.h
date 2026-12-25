@@ -79,10 +79,8 @@ typedef struct RPemBlock RPemBlock;
  *
  * @param data        PEM-formatted bytes.
  * @param size        Length of @p data, or @c -1 if NUL-terminated.
- * @param passphrase  Optional passphrase for legacy RFC 1421
- *                    (Proc-Type / DEK-Info) encrypted keys. Pass
- *                    @c NULL for unencrypted blocks. PKCS#8
- *                    EncryptedPrivateKeyInfo is not yet supported.
+ * @param passphrase  For an encrypted key, see @ref r_pem_block_get_key.
+ *                    Pass @c NULL when not applicable.
  * @param ppsize      Length of @p passphrase.
  * @return Parsed @ref RCryptoKey, or @c NULL if the buffer does not
  *         contain a key block or the passphrase is wrong.
@@ -195,11 +193,16 @@ R_API RAsn1BinDecoder * r_pem_block_get_asn1_decoder (RPemBlock * block);
 /**
  * @brief Materialise a key block as an @ref RCryptoKey.
  *
+ * These encrypted keys are supported:
+ *
+ * | Encryption                            | Key derivation    | Cipher  |
+ * | ------------------------------------- | ----------------- | ------- |
+ * | RFC 1421 (Proc-Type / DEK-Info)       | MD5, one round    | AES-CBC |
+ * | PKCS#8 EncryptedPrivateKeyInfo, PBES2 | PBKDF2 (RFC 8018) | AES-CBC |
+ *
  * @param block       The PEM block. Must satisfy @ref r_pem_block_is_key.
- * @param passphrase  Required for legacy RFC 1421 (Proc-Type /
- *                    DEK-Info) encrypted keys; ignored otherwise. Pass
- *                    @c NULL when not applicable. PKCS#8
- *                    EncryptedPrivateKeyInfo is not yet supported.
+ * @param passphrase  Required for an encrypted key; ignored otherwise.
+ *                    Pass @c NULL when not applicable.
  * @param ppsize      Length of @p passphrase.
  */
 R_API RCryptoKey * r_pem_block_get_key (RPemBlock * block,
