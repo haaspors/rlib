@@ -162,6 +162,7 @@ typedef enum {
   R_TLS_ALERT_TYPE_INAPPROPRIATE_FALLBACK               = 0x56, /* [RFC7507] */
   R_TLS_ALERT_TYPE_USER_CANCELED                        = 0x5a, /* [RFC5246] */
   R_TLS_ALERT_TYPE_NO_RENEGOTIATION                     = 0x64, /* [RFC5246] */
+  R_TLS_ALERT_TYPE_MISSING_EXTENSION                    = 0x6d, /* [RFC8446] */
   R_TLS_ALERT_TYPE_UNSUPPORTED_EXTENSION                = 0x6e, /* [RFC5246] */
   R_TLS_ALERT_TYPE_CERTIFICATE_UNOBTAINABLE             = 0x6f, /* [RFC6066] */
   R_TLS_ALERT_TYPE_UNRECOGNIZED_NAME                    = 0x70, /* [RFC6066] */
@@ -395,6 +396,7 @@ typedef enum {
   R_TLS_ERROR_ILLEGAL_PARAMETER                         = -0x12, /**< Field value well-formed but out of range. */
   R_TLS_ERROR_NO_APPLICATION_PROTOCOL                   = -0x13, /**< No ALPN protocol in common with the peer. */
   R_TLS_ERROR_INAPPROPRIATE_FALLBACK                    = -0x14, /**< Client signalled a fallback below the highest common version (RFC 7507). */
+  R_TLS_ERROR_MISSING_EXTENSION                         = -0x15, /**< Message lacks an extension that it has to have. */
 } RTLSError;
 
 /** @brief TLS record compression method (only @c NULL is supported / non-deprecated). */
