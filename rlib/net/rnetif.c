@@ -79,13 +79,15 @@ r_net_interface_free (rpointer data)
   RNetInterface * iface = data;
 
   r_free (iface->name);
-  r_ptr_array_unref (iface->addrs);
+  if (iface->addrs != NULL)
+    r_ptr_array_unref (iface->addrs);
   r_free (iface);
 }
 
 /* Return the interface named @name from @array, creating and appending it
  * if it is not there yet, so addresses and link metadata group per
- * interface regardless of how the platform reports them. */
+ * interface regardless of how the platform reports them. NULL when out of
+ * memory. */
 static RNetInterface *
 r_net_interface_get (RPtrArray * array, const rchar * name)
 {
@@ -98,11 +100,35 @@ r_net_interface_get (RPtrArray * array, const rchar * name)
       return iface;
   }
 
-  iface = r_mem_new0 (RNetInterface);
-  iface->name = r_strdup (name);
-  iface->addrs = r_ptr_array_new ();
-  r_ptr_array_add (array, iface, r_net_interface_free);
+  if (R_UNLIKELY ((iface = r_mem_new0 (RNetInterface)) == NULL))
+    return NULL;
+  if (R_UNLIKELY ((iface->name = r_strdup (name)) == NULL ||
+        (iface->addrs = r_ptr_array_new ()) == NULL ||
+        r_ptr_array_add (array, iface, r_net_interface_free) == R_PTR_ARRAY_INVALID_IDX)) {
+    r_net_interface_free (iface);
+    return NULL;
+  }
   return iface;
+}
+
+/* The native addresses have @size bytes, and @broadcast may be NULL. */
+static rboolean
+r_net_interface_add_addr (RNetInterface * iface, rconstpointer addr,
+    rconstpointer broadcast, rsize size, ruint prefixlen)
+{
+  RNetInterfaceAddr * ia;
+
+  if (R_UNLIKELY ((ia = r_mem_new0 (RNetInterfaceAddr)) == NULL))
+    return FALSE;
+  ia->prefixlen = prefixlen;
+  if (R_UNLIKELY ((ia->addr = r_socket_address_new_from_native (addr, size)) == NULL ||
+        (broadcast != NULL &&
+         (ia->broadcast = r_socket_address_new_from_native (broadcast, size)) == NULL) ||
+        r_ptr_array_add (iface->addrs, ia, r_net_interface_addr_free) == R_PTR_ARRAY_INVALID_IDX)) {
+    r_net_interface_addr_free (ia);
+    return FALSE;
+  }
+  return TRUE;
 }
 #endif
 
@@ -314,24 +340,27 @@ r_net_query_interfaces (void)
 {
   RPtrArray * ret = r_ptr_array_new ();
   struct ifaddrs * ifa, * it;
+  rboolean ok = ret != NULL;
   rsize i, c;
   int fd = -1;
 
-  if (getifaddrs (&ifa) != 0)
+  if (R_UNLIKELY (!ok) || getifaddrs (&ifa) != 0)
     return ret;
 
 #if defined (HAVE_SYS_IOCTL_H) && defined (SIOCGIFMTU)
   fd = socket (AF_INET, SOCK_DGRAM, 0);
 #endif
 
-  for (it = ifa; it != NULL; it = it->ifa_next) {
+  for (it = ifa; it != NULL && ok; it = it->ifa_next) {
     RNetInterface * iface;
+    rconstpointer broadcast = NULL;
     rsize salen;
 
     if (it->ifa_addr == NULL)
       continue;
 
-    iface = r_net_interface_get (ret, it->ifa_name);
+    if (R_UNLIKELY (!(ok = (iface = r_net_interface_get (ret, it->ifa_name)) != NULL)))
+      break;
     iface->flags = r_net_flags_from_ifflags (it->ifa_flags);
     if (iface->index == 0)
       iface->index = if_nametoindex (it->ifa_name);
@@ -353,18 +382,11 @@ r_net_query_interfaces (void)
     else
       continue;
 
-    {
-      RNetInterfaceAddr * ia = r_mem_new0 (RNetInterfaceAddr);
-      ia->addr = r_socket_address_new_from_native (it->ifa_addr, salen);
-      ia->prefixlen = r_net_prefixlen (it->ifa_netmask);
-      if (it->ifa_broadaddr != NULL &&
-          it->ifa_broadaddr->sa_family == it->ifa_addr->sa_family)
-        ia->broadcast = r_socket_address_new_from_native (it->ifa_broadaddr, salen);
-      if (ia->addr != NULL)
-        r_ptr_array_add (iface->addrs, ia, r_net_interface_addr_free);
-      else
-        r_net_interface_addr_free (ia);
-    }
+    if (it->ifa_broadaddr != NULL &&
+        it->ifa_broadaddr->sa_family == it->ifa_addr->sa_family)
+      broadcast = it->ifa_broadaddr;
+    ok = r_net_interface_add_addr (iface, it->ifa_addr, broadcast, salen,
+        r_net_prefixlen (it->ifa_netmask));
   }
 
   /* Upgrade Ethernet-looking interfaces that are really Wi-Fi. */
@@ -378,6 +400,10 @@ r_net_query_interfaces (void)
   if (fd >= 0)
     close (fd);
   freeifaddrs (ifa);
+  if (R_UNLIKELY (!ok)) {
+    r_ptr_array_unref (ret);
+    ret = NULL;
+  }
   return ret;
 }
 #elif defined (R_NETIF_WINDOWS)
@@ -404,10 +430,16 @@ r_net_query_interfaces (void)
       GAA_FLAG_SKIP_DNS_SERVER;
   DWORD rv;
   ruint tries;
+  rboolean ok = TRUE;
+
+  if (R_UNLIKELY (ret == NULL))
+    return NULL;
 
   for (tries = 0; tries < 3; tries++) {
-    if ((adapters = r_malloc (size)) == NULL)
-      return ret;
+    if (R_UNLIKELY ((adapters = r_malloc (size)) == NULL)) {
+      r_ptr_array_unref (ret);
+      return NULL;
+    }
     rv = GetAdaptersAddresses (AF_UNSPEC, gaaflags, NULL, adapters, &size);
     if (rv != ERROR_BUFFER_OVERFLOW)
       break;
@@ -420,11 +452,13 @@ r_net_query_interfaces (void)
     return ret;
   }
 
-  for (ad = adapters; ad != NULL; ad = ad->Next) {
+  for (ad = adapters; ad != NULL && ok; ad = ad->Next) {
     IP_ADAPTER_UNICAST_ADDRESS * ua;
-    RNetInterface * iface = r_net_interface_get (ret, ad->AdapterName);
+    RNetInterface * iface;
     rsize hwlen = ad->PhysicalAddressLength;
 
+    if (R_UNLIKELY (!(ok = (iface = r_net_interface_get (ret, ad->AdapterName)) != NULL)))
+      break;
     iface->index = ad->IfIndex != 0 ? ad->IfIndex : ad->Ipv6IfIndex;
     iface->type = r_net_type_from_iftype (ad->IfType);
     iface->mtu = (ad->Mtu == (ULONG) -1) ? 0 : (ruint) ad->Mtu;
@@ -443,23 +477,21 @@ r_net_query_interfaces (void)
     r_memcpy (iface->hwaddr, ad->PhysicalAddress, hwlen);
     iface->hwaddrlen = hwlen;
 
-    for (ua = ad->FirstUnicastAddress; ua != NULL; ua = ua->Next) {
+    for (ua = ad->FirstUnicastAddress; ua != NULL && ok; ua = ua->Next) {
       SOCKADDR * sa = ua->Address.lpSockaddr;
-      RNetInterfaceAddr * ia;
 
       if (sa == NULL || (sa->sa_family != AF_INET && sa->sa_family != AF_INET6))
         continue;
-      ia = r_mem_new0 (RNetInterfaceAddr);
-      ia->addr = r_socket_address_new_from_native (sa, (rsize) ua->Address.iSockaddrLength);
-      ia->prefixlen = ua->OnLinkPrefixLength;
-      if (ia->addr != NULL)
-        r_ptr_array_add (iface->addrs, ia, r_net_interface_addr_free);
-      else
-        r_net_interface_addr_free (ia);
+      ok = r_net_interface_add_addr (iface, sa, NULL,
+          (rsize) ua->Address.iSockaddrLength, ua->OnLinkPrefixLength);
     }
   }
 
   r_free (adapters);
+  if (R_UNLIKELY (!ok)) {
+    r_ptr_array_unref (ret);
+    ret = NULL;
+  }
   return ret;
 }
 #else

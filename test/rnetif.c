@@ -1,5 +1,6 @@
 #include <rlib/rlib.h>
 #include "needs.h"
+#include "oomhook.h"
 
 SOCKETS_RTEST (rnetif, query_interfaces, RTEST_FAST | RTEST_SYSTEM)
 {
@@ -68,5 +69,26 @@ RTEST (rnetif, hwaddr_to_str, RTEST_FAST)
   r_assert_cmpptr ((str = r_net_interface_hwaddr_to_str (&iface)), !=, NULL);
   r_assert_cmpstr (str, ==, "00:1b:2c:3d:4e:5f");
   r_free (str);
+}
+RTEST_END;
+
+/* All of the interfaces or none, so that nobody goes on with some of them. */
+SOCKETS_RTEST (rnetif, query_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  RPtrArray * ifaces;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_test_oom_arm (n++);
+    ifaces = r_net_query_interfaces ();
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ifaces == NULL, ==, failed > 0);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_assert_cmpuint (r_ptr_array_size (ifaces), >, 0);
+  r_ptr_array_unref (ifaces);
 }
 RTEST_END;

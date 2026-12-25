@@ -101,9 +101,9 @@ typedef struct {
  *
  * Returns a (possibly empty) array of @ref RNetInterface, each grouping the
  * IPv4 / IPv6 addresses on one interface together with its status, type,
- * MTU and hardware address; unref it with @ref r_ptr_array_unref. Never
- * returns @c NULL. Fields that a platform does not report are left zero /
- * @ref R_NET_IFACE_TYPE_UNKNOWN.
+ * MTU and hardware address; unref it with @ref r_ptr_array_unref. Returns
+ * @c NULL only when out of memory. Fields that a platform does not report are
+ * left zero / @ref R_NET_IFACE_TYPE_UNKNOWN.
  */
 R_API RPtrArray * r_net_query_interfaces (void) R_ATTR_MALLOC;
 
