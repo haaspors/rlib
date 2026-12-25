@@ -68,6 +68,7 @@ typedef enum {
   R_EV_IO_ADDED       = (1 << 0),
   R_EV_IO_INTERNAL    = (1 << 1),
   R_EV_IO_CLOSED      = (1 << 2),
+  R_EV_IO_CHANGING    = (1 << 3),
 } REvIOFlag;
 typedef ruint32 REvIOFlags;
 
@@ -154,7 +155,7 @@ struct REvIO {
 
   REvLoop * loop;
   RList * alnk; /* If NULL -> inactive, else -> link in REvLoop::active queue */
-  RList * chglnk; /* If not NULL -> changing link in REvLoop::chg queue */
+  RList chglnk; /* When changing -> link in REvLoop::chg queue */
 
   RIOHandle handle;
   REvIOEvents events;
@@ -174,7 +175,7 @@ struct REvIO {
 #define R_EV_IO_IS_CLOSED(evio)     (evio->flags & R_EV_IO_CLOSED)
 #define R_EV_IO_IS_ADDED(evio)      (evio->flags & R_EV_IO_ADDED)
 #define R_EV_IO_IS_ACTIVE(evio)     ((evio->alnk) != NULL)
-#define R_EV_IO_IS_CHANGING(evio)   ((evio->chglnk) != NULL)
+#define R_EV_IO_IS_CHANGING(evio)   (evio->flags & R_EV_IO_CHANGING)
 
 R_API_HIDDEN void r_ev_io_init (REvIO * evio, REvLoop * loop, RIOHandle handle,
     RDestroyNotify notify);

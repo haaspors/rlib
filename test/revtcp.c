@@ -1105,6 +1105,45 @@ RTEST_LOOP (revtcp, close_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEME
 }
 RTEST_END;
 
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
+static void
+r_test_tcp_timer_noop (rpointer data, REvLoop * loop)
+{
+  (void) data;
+  (void) loop;
+}
+
+/* What is stopped when there is no memory left doesn't wake the loop any more. */
+RTEST (revtcp, recv_stop_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestRecvCount rc = { 0, FALSE };
+  RClockEntry * timer;
+  rsize idle, n;
+
+  r_test_oom_install ();
+  r_test_conn_init (&c);
+  r_assert (r_ev_loop_add_callback_later (c.loop, &timer, 60 * R_SECOND, r_test_tcp_timer_noop, NULL, NULL));
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, data_count_eos, &rc, NULL));
+  r_test_conn_run (&c, 4);
+
+  r_test_oom_arm (0);
+  r_assert (r_ev_tcp_recv_stop (c.conn));
+  r_test_oom_disarm ();
+  r_assert_cmpint (r_socket_send (c.peer, (const ruint8 *) "foobar", 6, &n), ==, R_SOCKET_OK);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  idle = r_ev_loop_get_idle_count (c.loop);
+  r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (r_ev_loop_get_idle_count (c.loop), ==, idle + 1);
+  r_assert_cmpuint (rc.bytes, ==, 0);
+
+  r_assert (r_ev_loop_cancel_timer (c.loop, timer));
+  r_test_conn_clear (&c);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+#endif
+
 static void
 send_next (rpointer data, RBuffer * buf, REvTCP * evtcp)
 {
