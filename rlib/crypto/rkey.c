@@ -253,8 +253,9 @@ r_crypto_key_import_ssh_public_key (const rchar * data, rsize size)
     ruint8 * keydata;
 
     size -= (++next - data);
-    if ((keydata = r_base64_decode_dup (next, size, &size)) != NULL &&
-        size > sizeof (ruint32)) {
+    if ((keydata = r_base64_decode_dup (next, size, &size)) == NULL)
+      return NULL;
+    if (size > sizeof (ruint32)) {
       /* Read length big-endian byte-by-byte (no alignment assumption
        * on the malloc return, even though malloc typically aligns). */
       rsize algsize = ((ruint32)keydata[0] << 24) |
@@ -274,9 +275,8 @@ r_crypto_key_import_ssh_public_key (const rchar * data, rsize size)
           ret = r_crypto_key_decode_bin_dsa_pub (bindata, binsize);
         }
       }
-
-      r_free (keydata);
     }
+    r_free (keydata);
   }
 
   return ret;
