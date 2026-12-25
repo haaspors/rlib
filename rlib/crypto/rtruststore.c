@@ -522,6 +522,25 @@ r_trust_system_new_win32 (void)
 #endif /* R_OS_WIN32 */
 
 #if defined (R_OS_DARWIN)
+static SecCertificateRef
+r_trust_darwin_cert_new (const RCryptoCert * cert)
+{
+  SecCertificateRef ret = NULL;
+  CFDataRef data;
+  ruint8 * der;
+  rsize size;
+
+  if ((der = r_crypto_cert_dup_data (cert, &size)) != NULL) {
+    if ((data = CFDataCreate (NULL, der, (CFIndex) size)) != NULL) {
+      ret = SecCertificateCreateWithData (NULL, data);
+      CFRelease (data);
+    }
+    r_free (der);
+  }
+
+  return ret;
+}
+
 static RTrustResult
 r_trust_system_verify_darwin (RTrustStore * base, RCryptoCert * const * chain,
     ruint count, ruint64 now, RX509ExtKeyUsage required_eku)
@@ -542,26 +561,16 @@ r_trust_system_verify_darwin (RTrustStore * base, RCryptoCert * const * chain,
 
   /* The chain is leaf first; SecTrust takes the leaf as element 0. */
   for (i = 0; i < count; i++) {
-    rsize derlen;
-    ruint8 * der = r_crypto_cert_dup_data (chain[i], &derlen);
-    CFDataRef data;
     SecCertificateRef cert;
-    if (der == NULL)
-      continue;
-    data = CFDataCreate (NULL, der, (CFIndex) derlen);
-    r_free (der);
-    if (data == NULL)
-      continue;
-    cert = SecCertificateCreateWithData (NULL, data);
-    CFRelease (data);
-    if (cert != NULL) {
+
+    if ((cert = r_trust_darwin_cert_new (chain[i])) != NULL) {
       CFArrayAppendValue (certs, cert);
       CFRelease (cert);
+    } else if (i == 0) {
+      /* Without it the verdict would be about another one of the chain. */
+      CFRelease (certs);
+      return R_TRUST_INVALID;
     }
-  }
-  if (CFArrayGetCount (certs) == 0) {
-    CFRelease (certs);
-    return R_TRUST_INVALID;
   }
 
   /* The SSL policy's server flag selects the server-auth EKU (client otherwise);
@@ -585,10 +594,12 @@ r_trust_system_verify_darwin (RTrustStore * base, RCryptoCert * const * chain,
   /* Pin the evaluation time (CFAbsoluteTime is seconds since 2001-01-01). */
   date = CFDateCreate (NULL,
       (CFAbsoluteTime) ((double) now - kCFAbsoluteTimeIntervalSince1970));
-  if (date != NULL) {
-    SecTrustSetVerifyDate (trust, date);
-    CFRelease (date);
+  if (date == NULL) {
+    CFRelease (trust);
+    return R_TRUST_INVALID;
   }
+  SecTrustSetVerifyDate (trust, date);
+  CFRelease (date);
 
   /* The native verifier is coarse: trusted or not. */
   if (SecTrustEvaluateWithError (trust, &err))
