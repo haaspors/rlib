@@ -274,6 +274,14 @@ typedef struct {
 #define R_MACHO_LC_ENCRYPTION_INFO_64 0x2c /**< 64-bit encrypted segment information */
 #define R_MACHO_LC_LINKER_OPTION      0x2d /**< linker options in MH_OBJECT files */
 #define R_MACHO_LC_LINKER_OPTIMIZATION_HINT 0x2e /**< optimization hints in MH_OBJECT files */
+#define R_MACHO_LC_VERSION_MIN_TVOS   0x2f /**< build for tvOS min OS version */
+#define R_MACHO_LC_VERSION_MIN_WATCHOS 0x30 /**< build for watchOS min OS version */
+#define R_MACHO_LC_NOTE               0x31 /**< arbitrary data included within a Mach-O file */
+#define R_MACHO_LC_BUILD_VERSION      0x32 /**< build for platform min OS version */
+#define R_MACHO_LC_DYLD_EXPORTS_TRIE (0x33 | R_MACHO_LC_REQ_DYLD) /**< exported symbols, as a trie */
+#define R_MACHO_LC_DYLD_CHAINED_FIXUPS (0x34 | R_MACHO_LC_REQ_DYLD) /**< chained rebases and binds */
+#define R_MACHO_LC_FILESET_ENTRY     (0x35 | R_MACHO_LC_REQ_DYLD) /**< an image within a file set */
+#define R_MACHO_LC_ATOM_INFO          0x36 /**< atom information for the linker */
 /** @} */
 
 /** @brief Common load-command header (cmd + cmdsize). */
@@ -653,7 +661,9 @@ typedef struct {
 
 /* R_MACHO_LC_CODE_SIGNATURE, R_MACHO_LC_SEGMENT_SPLIT_INFO,
  * R_MACHO_LC_FUNCTION_STARTS, R_MACHO_LC_DATA_IN_CODE,
- * R_MACHO_LC_DYLIB_CODE_SIGN_DRS, R_MACHO_LC_LINKER_OPTIMIZATION_HINT */
+ * R_MACHO_LC_DYLIB_CODE_SIGN_DRS, R_MACHO_LC_LINKER_OPTIMIZATION_HINT,
+ * R_MACHO_LC_DYLD_EXPORTS_TRIE, R_MACHO_LC_DYLD_CHAINED_FIXUPS,
+ * R_MACHO_LC_ATOM_INFO */
 /** @brief @c LC_CODE_SIGNATURE / @c LC_FUNCTION_STARTS / etc.: offset + size into the @c __LINKEDIT segment. */
 typedef struct {
   RMachoLoadCmd lc;
@@ -680,13 +690,49 @@ typedef struct {
   ruint32 pad;
 } RMachoEncryptionInfo64Cmd;
 
-/* R_MACHO_LC_VERSION_MIN_MACOSX, R_MACHO_LC_VERSION_MIN_IPHONEOS */
+/* R_MACHO_LC_VERSION_MIN_MACOSX, R_MACHO_LC_VERSION_MIN_IPHONEOS,
+ * R_MACHO_LC_VERSION_MIN_TVOS, R_MACHO_LC_VERSION_MIN_WATCHOS */
 /** @brief LC_VERSION_MIN_MACOSX / LC_VERSION_MIN_IPHONEOS / etc.: minimum OS version the image targets. */
 typedef struct {
   RMachoLoadCmd lc;
   ruint32 version;
   ruint32 sdk;
 } RMachoVersionMinCmd;
+
+/* R_MACHO_LC_BUILD_VERSION */
+/** @brief LC_BUILD_VERSION: platform and minimum OS version, with @c ntools of @ref RMachoBuildToolVersion after it. */
+typedef struct {
+  RMachoLoadCmd lc;
+  ruint32 platform;
+  ruint32 minos;
+  ruint32 sdk;
+  ruint32 ntools;
+} RMachoBuildVersionCmd;
+
+/** @brief A tool that the image was built with. */
+typedef struct {
+  ruint32 tool;
+  ruint32 version;
+} RMachoBuildToolVersion;
+
+/* R_MACHO_LC_NOTE */
+/** @brief LC_NOTE: a range of the file with data of whoever @c data_owner names. */
+typedef struct {
+  RMachoLoadCmd lc;
+  rchar   data_owner[16];
+  ruint64 offset;
+  ruint64 size;
+} RMachoNoteCmd;
+
+/* R_MACHO_LC_FILESET_ENTRY */
+/** @brief LC_FILESET_ENTRY: where one of the images of a file set is. */
+typedef struct {
+  RMachoLoadCmd lc;
+  ruint64 vmaddr;
+  ruint64 fileoff;
+  RMachoStrOffset entry_id;
+  ruint32         reserved;
+} RMachoFilesetEntryCmd;
 
 /* R_MACHO_LC_DYLD_INFO, R_MACHO_LC_DYLD_INFO_ONLY */
 /** @brief LC_DYLD_INFO / LC_DYLD_INFO_ONLY: offsets to the rebase, bind, weak-bind, lazy-bind and export streams. */

@@ -118,6 +118,14 @@ r_macho_lc_str (ruint32 cmd)
     "Encryption Info 64bit",
     "Linker Option",
     "Linker Optimization Hint",
+    "Version Min tvOS",
+    "Version Min watchOS",
+    "Note",
+    "Build Version",
+    "DyLD Exports Trie",
+    "DyLD Chained Fixups",
+    "Fileset Entry",
+    "Atom Info",
   };
 
   cmd = cmd & ~R_MACHO_LC_REQ_DYLD;

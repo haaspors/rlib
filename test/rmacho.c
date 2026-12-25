@@ -201,6 +201,7 @@ RTEST_LOOP (rmacho, truncated_loadcmd, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho
     { R_MACHO_LC_SEGMENT_64, sizeof (RMachoSegment64Cmd) + sizeof (RMachoSection64) },
     { R_MACHO_LC_SYMTAB, sizeof (RMachoSymTabCmd) },
     { R_MACHO_LC_SOURCE_VERSION, sizeof (RMachoSourceVersionCmd) },
+    { R_MACHO_LC_BUILD_VERSION, sizeof (RMachoBuildVersionCmd) + sizeof (RMachoBuildToolVersion) },
   };
   const rboolean is64 = r_test_macho_kinds[__i].is64;
   const rsize hdrsize = is64 ? sizeof (RMacho64Hdr) : sizeof (RMacho32Hdr);
@@ -238,13 +239,15 @@ RTEST (rmacho, lc_str, RTEST_FAST)
 {
   ruint32 cmd;
 
-  for (cmd = R_MACHO_LC_SEGMENT; cmd <= R_MACHO_LC_LINKER_OPTIMIZATION_HINT; cmd++) {
+  for (cmd = R_MACHO_LC_SEGMENT; cmd <= R_MACHO_LC_ATOM_INFO; cmd++) {
     r_assert_cmpstr (r_macho_lc_str (cmd), !=, "Unknown");
     r_assert_cmpstr (r_macho_lc_str (cmd | R_MACHO_LC_REQ_DYLD), ==, r_macho_lc_str (cmd));
   }
   r_assert_cmpstr (r_macho_lc_str (R_MACHO_LC_DYLD_INFO_ONLY), ==, "DyLD Info");
   r_assert_cmpstr (r_macho_lc_str (R_MACHO_LC_MAIN), ==, "Main");
   r_assert_cmpstr (r_macho_lc_str (R_MACHO_LC_LINKER_OPTIMIZATION_HINT), ==, "Linker Optimization Hint");
+  r_assert_cmpstr (r_macho_lc_str (R_MACHO_LC_BUILD_VERSION), ==, "Build Version");
+  r_assert_cmpstr (r_macho_lc_str (R_MACHO_LC_ATOM_INFO), ==, "Atom Info");
   r_assert_cmpstr (r_macho_lc_str (cmd), ==, "Unknown");
 }
 RTEST_END;
@@ -607,7 +610,9 @@ RTEST_LOOP (rmacho, loadcmd_fields, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_ki
   static const ruint8 uuid[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
   const rboolean is64 = r_test_macho_kinds[__i].is64;
   const ruint32 cmdsize = sizeof (RMachoDySymTabCmd) + sizeof (RMachoEntryPointCmd) +
-    sizeof (RMachoDyLibCmd) + 16 + sizeof (RMachoRPathCmd) + 16 + sizeof (RMachoUUIDCmd);
+    sizeof (RMachoDyLibCmd) + 16 + sizeof (RMachoRPathCmd) + 16 + sizeof (RMachoUUIDCmd) +
+    sizeof (RMachoBuildVersionCmd) + sizeof (RMachoBuildToolVersion) + sizeof (RMachoNoteCmd) +
+    sizeof (RMachoFilesetEntryCmd);
   RTestMacho macho = { { 0 }, 0, is64, r_test_macho_kinds[__i].be };
   RMachoParser * parser;
   RMachoLoadCmd * lc;
@@ -617,7 +622,7 @@ RTEST_LOOP (rmacho, loadcmd_fields, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_ki
   r_test_macho_put32 (&macho, is64 ? R_MACH_CPU_TYPE_POWERPC64 : R_MACH_CPU_TYPE_POWERPC);
   r_test_macho_put32 (&macho, 0);
   r_test_macho_put32 (&macho, R_MACHO_FT_EXECUTE);
-  r_test_macho_put32 (&macho, 5);
+  r_test_macho_put32 (&macho, 8);
   r_test_macho_put32 (&macho, cmdsize);
   r_test_macho_put32 (&macho, 0);
   if (is64)
@@ -651,6 +656,29 @@ RTEST_LOOP (rmacho, loadcmd_fields, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_ki
   r_memcpy (&macho.mem[macho.size], uuid, sizeof (uuid));
   macho.size += sizeof (uuid);
 
+  r_test_macho_put32 (&macho, R_MACHO_LC_BUILD_VERSION);
+  r_test_macho_put32 (&macho, sizeof (RMachoBuildVersionCmd) + sizeof (RMachoBuildToolVersion));
+  r_test_macho_put32 (&macho, 1);
+  r_test_macho_put32 (&macho, 0x000b0000);
+  r_test_macho_put32 (&macho, 0x000e0500);
+  r_test_macho_put32 (&macho, 1);
+  r_test_macho_put32 (&macho, 3);
+  r_test_macho_put32 (&macho, 0x04160100);
+
+  r_test_macho_put32 (&macho, R_MACHO_LC_NOTE);
+  r_test_macho_put32 (&macho, sizeof (RMachoNoteCmd));
+  r_test_macho_put_name (&macho, "addrable bits");
+  r_test_macho_put64 (&macho, 0x1000);
+  r_test_macho_put64 (&macho, 0x20);
+
+  r_test_macho_put32 (&macho, R_MACHO_LC_FILESET_ENTRY);
+  r_test_macho_put32 (&macho, sizeof (RMachoFilesetEntryCmd));
+  r_test_macho_put64 (&macho, RUINT64_CONSTANT (0xfffffe0007004000));
+  r_test_macho_put64 (&macho, 0x4000);
+  r_test_macho_put32 (&macho, sizeof (RMachoFilesetEntryCmd));
+  r_test_macho_put32 (&macho, 0);
+  r_assert_cmpuint (macho.size, <=, sizeof (macho.mem));
+
   r_assert_cmpptr ((parser = r_macho_parser_new_from_mem (macho.mem, macho.size)), !=, NULL);
 
   r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 0)), !=, NULL);
@@ -672,6 +700,21 @@ RTEST_LOOP (rmacho, loadcmd_fields, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_ki
 
   r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 4)), !=, NULL);
   r_assert_cmpmem (((RMachoUUIDCmd *)lc)->uuid, ==, uuid, sizeof (uuid));
+
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 5)), !=, NULL);
+  r_assert_cmphex (((RMachoBuildVersionCmd *)lc)->minos, ==, 0x000b0000);
+  r_assert_cmpuint (((RMachoBuildVersionCmd *)lc)->ntools, ==, 1);
+  r_assert_cmpuint (((RMachoBuildToolVersion *)((RMachoBuildVersionCmd *)lc + 1))->tool, ==, 3);
+  r_assert_cmphex (((RMachoBuildToolVersion *)((RMachoBuildVersionCmd *)lc + 1))->version, ==, 0x04160100);
+
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 6)), !=, NULL);
+  r_assert_cmpstr (((RMachoNoteCmd *)lc)->data_owner, ==, "addrable bits");
+  r_assert_cmphex (((RMachoNoteCmd *)lc)->offset, ==, 0x1000);
+  r_assert_cmphex (((RMachoNoteCmd *)lc)->size, ==, 0x20);
+
+  r_assert_cmpptr ((lc = r_macho_parser_get_loadcmd (parser, 7)), !=, NULL);
+  r_assert_cmphex (((RMachoFilesetEntryCmd *)lc)->vmaddr, ==, RUINT64_CONSTANT (0xfffffe0007004000));
+  r_assert_cmpuint (((RMachoFilesetEntryCmd *)lc)->entry_id, ==, sizeof (RMachoFilesetEntryCmd));
 
   r_macho_parser_unref (parser);
 }
