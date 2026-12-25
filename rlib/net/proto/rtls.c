@@ -1497,12 +1497,25 @@ r_dtls_rtx_disarm (RDtlsRtx * rtx, REvLoop * loop)
   }
 }
 
+/* The flight has arrived. What was sent more than once doesn't tell how long that took. */
+static void
+r_dtls_rtx_measure (RDtlsRtx * rtx, REvLoop * loop)
+{
+  RClockTimeDiff rtt;
+
+  if (rtx->sent == R_CLOCK_TIME_NONE || rtx->resent)
+    return;
+  rtt = (RClockTimeDiff) (r_clock_get_time (r_ev_loop_get_clock (loop)) - rtx->sent);
+  rtx->timeout = CLAMP (rtt + rtt / 2, (RClockTimeDiff) R_DTLS_RTX_INITIAL, (RClockTimeDiff) R_DTLS_RTX_MAX);
+}
+
 /* All of the flight is to be sent again. */
 static void
 r_dtls_rtx_lose (RDtlsRtx * rtx)
 {
   rsize i;
 
+  rtx->resent = TRUE;
   rtx->wait = 0;
   for (i = 0; i < r_ptr_array_size (&rtx->flight); i++)
     ((RDtlsFlightRec *) r_ptr_array_get (&rtx->flight, i))->lost = TRUE;
@@ -1616,6 +1629,7 @@ r_dtls_rtx_ack (RDtlsRtx * rtx, REvLoop * loop, ruint64 epoch, const ruint8 * ac
   if (r_ptr_array_size (&rtx->flight) == count)
     return FALSE;
   if (r_ptr_array_size (&rtx->flight) == 0) {
+    r_dtls_rtx_measure (rtx, loop);
     r_dtls_rtx_cancel (rtx, loop);
     return FALSE;
   }
@@ -1625,7 +1639,7 @@ r_dtls_rtx_ack (RDtlsRtx * rtx, REvLoop * loop, ruint64 epoch, const ruint8 * ac
   for (i = 0; i < r_ptr_array_size (&rtx->flight); i++) {
     RDtlsFlightRec * fr = r_ptr_array_get (&rtx->flight, i);
     if (rtx->tries > R_DTLS_RTX_TRIES || fr->epoch < last || (fr->epoch == last && fr->seq[fr->nseq - 1] < seq))
-      lost = fr->lost = TRUE;
+      lost = fr->lost = rtx->resent = TRUE;
   }
   if (rtx->sent != R_CLOCK_TIME_NONE) {
     RClockTimeDiff wait = (RClockTimeDiff) (r_clock_get_time (r_ev_loop_get_clock (loop)) - rtx->sent);
@@ -1847,7 +1861,6 @@ r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more, REvFunc fire, rpo
     return;
   if (rtx->fresh) {
     r_dtls_rtx_disarm (rtx, loop);
-    rtx->timeout = R_DTLS_RTX_INITIAL;
     rtx->wait = 0;
     rtx->tries = 0;
     rtx->fresh = FALSE;
@@ -1859,7 +1872,7 @@ r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more, REvFunc fire, rpo
     if (rtx->sent == R_CLOCK_TIME_NONE)
       rtx->sent = r_clock_get_time (r_ev_loop_get_clock (loop));
   } else if (more) {
-    wait = rtx->tries > 0 ? rtx->timeout : rtx->timeout / 4;
+    wait = rtx->tries > 0 ? MIN (rtx->timeout << rtx->tries, (RClockTimeDiff) R_DTLS_RTX_MAX) : rtx->timeout / 4;
   } else {
     return;
   }
@@ -1869,11 +1882,13 @@ r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more, REvFunc fire, rpo
 void
 r_dtls_rtx_cancel (RDtlsRtx * rtx, REvLoop * loop)
 {
+  if (r_ptr_array_size (&rtx->flight) > 0)
+    r_dtls_rtx_measure (rtx, loop);
   r_dtls_rtx_disarm (rtx, loop);
   r_ptr_array_clear (&rtx->flight);
   rtx->sent = R_CLOCK_TIME_NONE;
-  rtx->timeout = R_DTLS_RTX_INITIAL;
   rtx->wait = 0;
+  rtx->resent = FALSE;
   rtx->tries = 0;
   rtx->answers = -1;
   rtx->repeats = 0;
@@ -1929,8 +1944,11 @@ r_dtls_rtx_retry (RDtlsRtx * rtx)
 {
   if (++rtx->tries > R_DTLS_RTX_TRIES)
     return FALSE;
-  rtx->timeout = MIN (rtx->timeout * 2, (RClockTimeDiff) R_DTLS_RTX_MAX);
-  r_dtls_rtx_lose (rtx);
+  /* The wait for more of the peer's flight says nothing of how long ours takes. */
+  if (r_ptr_array_size (&rtx->flight) > 0) {
+    rtx->timeout = MIN (rtx->timeout * 2, (RClockTimeDiff) R_DTLS_RTX_MAX);
+    r_dtls_rtx_lose (rtx);
+  }
   return TRUE;
 }
 
