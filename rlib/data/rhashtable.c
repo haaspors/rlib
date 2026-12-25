@@ -79,14 +79,16 @@ r_hash_table_free (RHashTable * ht)
   r_free (ht);
 }
 
-static void
+static rboolean
 r_hash_table_resize (RHashTable * ht, ruint8 allocidx)
 {
-  RHashTableBucket * buckets = ht->buckets;
+  RHashTableBucket * buckets = ht->buckets, * nbuckets;
   rsize i, size;
 
   size = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (allocidx);
-  ht->buckets = r_mem_new_n (RHashTableBucket, size);
+  if (R_UNLIKELY ((nbuckets = r_mem_new_n (RHashTableBucket, size)) == NULL))
+    return FALSE;
+  ht->buckets = nbuckets;
   for (i = 0; i < size; i++)
     ht->buckets[i].hash = R_HASH_EMPTY;
 
@@ -110,6 +112,7 @@ r_hash_table_resize (RHashTable * ht, ruint8 allocidx)
   }
 
   r_free (buckets);
+  return TRUE;
 }
 
 RHashTable *
@@ -126,7 +129,10 @@ r_hash_table_new_full (RHashFunc hash, REqualFunc equal,
     ret->tombs = 0;
     ret->allocidx = 0;
     size = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (ret->allocidx);
-    ret->buckets = r_mem_new_n (RHashTableBucket, size);
+    if (R_UNLIKELY ((ret->buckets = r_mem_new_n (RHashTableBucket, size)) == NULL)) {
+      r_free (ret);
+      return NULL;
+    }
     for (i = 0; i < size; i++)
       ret->buckets[i].hash = R_HASH_EMPTY;
     ret->hashfunc = hash != NULL ? hash : r_direct_hash;
@@ -210,7 +216,7 @@ r_hash_table_lookup_bucket (RHashTable * ht, rconstpointer key, rsize * hash)
 RHashTableError
 r_hash_table_insert (RHashTable * ht, rpointer key, rpointer value)
 {
-  rsize idx, hash;
+  rsize idx, hash, cap;
 
   if (R_UNLIKELY (ht == NULL)) return R_HASH_TABLE_INVAL;
 
@@ -220,12 +226,11 @@ r_hash_table_insert (RHashTable * ht, rpointer key, rpointer value)
    * tombstones toward the load (they still occupy buckets and lengthen probes):
    * resize at 3/4 occupancy, but only grow if live entries alone are crowding
    * the table; otherwise rehash at the same size to reclaim the tombstones. */
-  {
-    rsize cap = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (ht->allocidx);
-    if (ht->size + ht->tombs >= cap - (cap >> 2))
+  cap = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (ht->allocidx);
+  if (ht->size + ht->tombs >= cap - (cap >> 2) &&
       r_hash_table_resize (ht,
-          (ht->size >= cap - (cap >> 2)) ? ht->allocidx + 1 : ht->allocidx);
-  }
+        (ht->size >= cap - (cap >> 2)) ? ht->allocidx + 1 : ht->allocidx))
+    cap = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (ht->allocidx);
 
   idx = r_hash_table_lookup_bucket (ht, key, &hash);
   if (ht->buckets[idx].hash == hash) {
@@ -234,6 +239,9 @@ r_hash_table_insert (RHashTable * ht, rpointer key, rpointer value)
     if (ht->valuenotify != NULL && ht->buckets[idx].val != NULL)
       ht->valuenotify (ht->buckets[idx].val);
   } else {
+    /* Not resized for lack of memory, and this is the last EMPTY one. */
+    if (R_UNLIKELY (ht->size + ht->tombs + 1 >= cap))
+      return R_HASH_TABLE_OOM;
     ht->buckets[idx].hash = hash;
     ht->size++;
   }

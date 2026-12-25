@@ -79,7 +79,8 @@ R_API rsize r_hash_set_max_probe (RHashSet * ht);
 /**
  * @brief Add @p item to the set.
  *
- * @return @c TRUE on success (@c FALSE only when @p ht is @c NULL). If
+ * @return @c TRUE on success, or @c FALSE when @p ht is @c NULL or there
+ * is no memory for it: @p item is then still the caller's. If
  * an equal item is already present it is replaced and its destroy
  * notifier runs.
  */

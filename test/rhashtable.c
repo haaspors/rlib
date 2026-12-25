@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include "oomhook.h"
 
 RTEST (rhashtable, insert_1_remove, RTEST_FAST)
 {
@@ -379,6 +380,49 @@ RTEST (rhashtable, sequential_keys_stay_well_distributed, RTEST_FAST)
     r_assert_cmpuint (RPOINTER_TO_UINT (r_hash_table_lookup (ht,
             RSIZE_TO_POINTER (i + 1))), ==, i + 1);
 
+  r_hash_table_unref (ht);
+}
+RTEST_END;
+
+/* A table that can't grow takes entries while probes still end, and then says so. */
+RTEST (rhashtable, insert_out_of_memory, RTEST_FAST)
+{
+  RHashTable * ht;
+  RHashTableError ret;
+  rsize cap, i, count = 0;
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  do {
+    r_test_oom_arm (n++);
+    ht = r_hash_table_new (NULL, NULL);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (ht == NULL, ==, failed > 0);
+  } while (failed > 0);
+  cap = r_hash_table_current_alloc_size (ht);
+
+  r_test_oom_arm (0);
+  while ((ret = r_hash_table_insert (ht, RSIZE_TO_POINTER (count + 1),
+          RSIZE_TO_POINTER (count + 101))) == R_HASH_TABLE_OK)
+    count++;
+  r_assert_cmpint (ret, ==, R_HASH_TABLE_OOM);
+  r_assert_cmpuint (count, >, cap / 2);
+  r_assert_cmpuint (count, <, cap);
+  r_assert_cmpuint (r_hash_table_size (ht), ==, count);
+  r_assert_cmpint (r_hash_table_contains (ht, RSIZE_TO_POINTER (count + 1)), ==, R_HASH_TABLE_NOT_FOUND);
+
+  /* Replacing takes no room, but what is removed still does until it can be resized. */
+  r_assert_cmpint (r_hash_table_insert (ht, RSIZE_TO_POINTER (1), RSIZE_TO_POINTER (42)), ==, R_HASH_TABLE_OK);
+  r_assert_cmpint (r_hash_table_insert (ht, RSIZE_TO_POINTER (1), RSIZE_TO_POINTER (101)), ==, R_HASH_TABLE_OK);
+  r_assert_cmpint (r_hash_table_remove (ht, RSIZE_TO_POINTER (2)), ==, R_HASH_TABLE_OK);
+  r_assert_cmpint (r_hash_table_insert (ht, RSIZE_TO_POINTER (2), RSIZE_TO_POINTER (102)), ==, R_HASH_TABLE_OOM);
+  r_test_oom_disarm ();
+  r_test_oom_uninstall ();
+
+  r_assert_cmpint (r_hash_table_insert (ht, RSIZE_TO_POINTER (2), RSIZE_TO_POINTER (102)), ==, R_HASH_TABLE_OK);
+  r_assert_cmpuint (r_hash_table_size (ht), ==, count);
+  for (i = 0; i < count; i++)
+    r_assert_cmpptr (r_hash_table_lookup (ht, RSIZE_TO_POINTER (i + 1)), ==, RSIZE_TO_POINTER (i + 101));
   r_hash_table_unref (ht);
 }
 RTEST_END;

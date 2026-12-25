@@ -72,6 +72,7 @@ typedef enum {
   R_HASH_TABLE_INVAL,           /**< Invalid argument. */
   R_HASH_TABLE_NOT_FOUND,       /**< Key not present. */
   R_HASH_TABLE_ERROR,           /**< Internal failure. */
+  R_HASH_TABLE_OOM,             /**< Out of memory. */
 } RHashTableError;
 /** @brief Convenience predicate: @c TRUE iff @p err is a success code. */
 #define R_HASH_TABLE_IS_SUCCESS(err)  (err <= R_HASH_TABLE_OK)
@@ -112,7 +113,9 @@ R_API rsize r_hash_table_max_probe (RHashTable * ht);
  *
  * Returns @c R_HASH_TABLE_REPLACE if an existing entry was
  * overwritten (existing key + value run through their destroy
- * notifiers), @c R_HASH_TABLE_OK on fresh insert.
+ * notifiers), @c R_HASH_TABLE_OK on fresh insert, or
+ * @c R_HASH_TABLE_OOM if there is no memory for it: @p key and
+ * @p value are then still the caller's.
  */
 R_API RHashTableError r_hash_table_insert (RHashTable * ht,
     rpointer key, rpointer value);

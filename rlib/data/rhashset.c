@@ -63,14 +63,16 @@ r_hash_set_free (RHashSet * hs)
   r_free (hs);
 }
 
-static void
+static rboolean
 r_hash_set_resize (RHashSet * hs, ruint8 allocidx)
 {
-  RHashSetBucket * buckets = hs->buckets;
+  RHashSetBucket * buckets = hs->buckets, * nbuckets;
   rsize i, size;
 
   size = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (allocidx);
-  hs->buckets = r_mem_new_n (RHashSetBucket, size);
+  if (R_UNLIKELY ((nbuckets = r_mem_new_n (RHashSetBucket, size)) == NULL))
+    return FALSE;
+  hs->buckets = nbuckets;
   for (i = 0; i < size; i++)
     hs->buckets[i].hash = R_HASH_EMPTY;
 
@@ -94,6 +96,7 @@ r_hash_set_resize (RHashSet * hs, ruint8 allocidx)
   }
 
   r_free (buckets);
+  return TRUE;
 }
 
 RHashSet *
@@ -109,7 +112,10 @@ r_hash_set_new_full (RHashFunc hash, REqualFunc equal, RDestroyNotify notify)
     ret->tombs = 0;
     ret->allocidx = 0;
     size = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (ret->allocidx);
-    ret->buckets = r_mem_new_n (RHashSetBucket, size);
+    if (R_UNLIKELY ((ret->buckets = r_mem_new_n (RHashSetBucket, size)) == NULL)) {
+      r_free (ret);
+      return NULL;
+    }
     for (i = 0; i < size; i++)
       ret->buckets[i].hash = R_HASH_EMPTY;
     ret->hashfunc = hash != NULL ? hash : r_direct_hash;
@@ -192,7 +198,7 @@ r_hash_set_lookup_bucket (RHashSet * hs, rconstpointer item, rsize * hash)
 rboolean
 r_hash_set_insert (RHashSet * hs, rpointer item)
 {
-  rsize idx, hash;
+  rsize idx, hash, cap;
 
   if (R_UNLIKELY (hs == NULL)) return FALSE;
 
@@ -200,18 +206,20 @@ r_hash_set_insert (RHashSet * hs, rpointer item)
    * on (a full table makes an absent-item lookup loop forever). Count tombstones
    * toward the load; only grow if live items alone are crowding the table,
    * otherwise rehash at the same size to reclaim the tombstones. */
-  {
-    rsize cap = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (hs->allocidx);
-    if (hs->size + hs->tombs >= cap - (cap >> 2))
+  cap = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (hs->allocidx);
+  if (hs->size + hs->tombs >= cap - (cap >> 2) &&
       r_hash_set_resize (hs,
-          (hs->size >= cap - (cap >> 2)) ? hs->allocidx + 1 : hs->allocidx);
-  }
+        (hs->size >= cap - (cap >> 2)) ? hs->allocidx + 1 : hs->allocidx))
+    cap = R_HASH_CONTAINER_ALLOC_IDX_TO_SIZE (hs->allocidx);
 
   idx = r_hash_set_lookup_bucket (hs, item, &hash);
   if (hs->buckets[idx].hash == hash) {
     if (hs->notify != NULL)
       hs->notify (hs->buckets[idx].item);
   } else {
+    /* Not resized for lack of memory, and this is the last EMPTY one. */
+    if (R_UNLIKELY (hs->size + hs->tombs + 1 >= cap))
+      return FALSE;
     hs->buckets[idx].hash = hash;
     hs->size++;
   }
