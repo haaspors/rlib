@@ -386,7 +386,7 @@ turn_handle_channel_bind (TurnServer * srv, rconstpointer msg, RSocketAddress * 
     do {
       if (tlv.type == R_STUN_ATTR_TYPE_CHANNEL_NUMBER && tlv.len >= 2)
         number = RUINT16_FROM_BE (*(const ruint16 *) tlv.value);
-      else if (tlv.type == R_STUN_ATTR_TYPE_XOR_PEER_ADDRESS)
+      else if (tlv.type == R_STUN_ATTR_TYPE_XOR_PEER_ADDRESS && peer == NULL)
         peer = r_stun_attr_tlv_parse_xor_address (msg, &tlv);
     } while (r_stun_attr_tlv_next (msg, &tlv));
   }
@@ -423,7 +423,7 @@ turn_handle_send (TurnServer * srv, rconstpointer msg, RSocketAddress * from)
     return;
   if (r_stun_attr_tlv_first (msg, &tlv)) {
     do {
-      if (tlv.type == R_STUN_ATTR_TYPE_XOR_PEER_ADDRESS)
+      if (tlv.type == R_STUN_ATTR_TYPE_XOR_PEER_ADDRESS && peer == NULL)
         peer = r_stun_attr_tlv_parse_xor_address (msg, &tlv);
       else if (tlv.type == R_STUN_ATTR_TYPE_DATA) {
         data = tlv.value;
