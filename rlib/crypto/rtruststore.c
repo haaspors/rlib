@@ -119,6 +119,17 @@ r_trust_has_weak_key (const RTrustCerts * store, const RCryptoCert * issuer)
   return ret;
 }
 
+/* TRUE if someone could have made @cert out of another one with the same signature. */
+static rboolean
+r_trust_has_weak_signature (const RCryptoCert * cert)
+{
+  RMsgDigestType mdtype = R_MSG_DIGEST_TYPE_NONE;
+
+  r_crypto_cert_get_signature (cert, &mdtype, NULL);
+  return mdtype == R_MSG_DIGEST_TYPE_MD2 || mdtype == R_MSG_DIGEST_TYPE_MD4 ||
+      mdtype == R_MSG_DIGEST_TYPE_MD5 || mdtype == R_MSG_DIGEST_TYPE_SHA1;
+}
+
 /* Checks a certificate that sits above the leaf as a CA in the path: validity,
  * CA flag, keyUsage and its pathLenConstraint against the CAs already below it. */
 static RTrustResult
@@ -139,6 +150,18 @@ r_trust_check_ca (const RCryptoCert * ca, ruint64 now, ruint ncabelow)
   if (pathlen >= 0 && (ruint) pathlen < ncabelow)
     return R_TRUST_PATHLEN;
   return R_TRUST_OK;
+}
+
+/* Checks what @issuer vouches for @cert with, and @issuer as a CA. */
+static RTrustResult
+r_trust_check_issuer (const RTrustCerts * store, const RCryptoCert * cert,
+    const RCryptoCert * issuer, ruint64 now, ruint ncabelow)
+{
+  if (r_trust_has_weak_key (store, issuer))
+    return R_TRUST_WEAK_KEY;
+  if (r_trust_has_weak_signature (cert))
+    return R_TRUST_WEAK_SIGNATURE;
+  return r_trust_check_ca (issuer, now, ncabelow);
 }
 
 static RTrustResult
@@ -184,12 +207,12 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
         continue;
       /* The anchor is trusted by inclusion, so a missing CA flag / keyUsage
        * on it is not fatal -- only the length of its key, its validity and
-       * pathLen bound the path. */
-      if (r_trust_has_weak_key (store, a) && !r_trust_is_self (cur, a))
-        res = R_TRUST_WEAK_KEY;
-      else
+       * pathLen bound the path, and how it signed. */
+      if (r_trust_is_self (cur, a))
         res = r_trust_check_ca (a, now, reached[i].ncabelow);
-      if (res != R_TRUST_WEAK_KEY && res != R_TRUST_EXPIRED && res != R_TRUST_PATHLEN)
+      else
+        res = r_trust_check_issuer (store, cur, a, now, reached[i].ncabelow);
+      if (res == R_TRUST_OK || res == R_TRUST_NOT_CA || res == R_TRUST_BAD_USAGE)
         return R_TRUST_OK;
       if (ret == R_TRUST_UNTRUSTED)
         ret = res;
@@ -200,11 +223,9 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
       if ((used & (1u << j)) != 0 || !r_trust_issued_by (cur, chain[j]))
         continue;
 
-      used |= 1u << j;
-      if (r_trust_has_weak_key (store, chain[j]))
-        res = R_TRUST_WEAK_KEY;
-      else
-        res = r_trust_check_ca (chain[j], now, reached[i].ncabelow);
+      /* A weak signature is the fault of cur, and the issuer may have signed another one better. */
+      if ((res = r_trust_check_issuer (store, cur, chain[j], now, reached[i].ncabelow)) != R_TRUST_WEAK_SIGNATURE)
+        used |= 1u << j;
       if (res == R_TRUST_OK) {
         reached[n].cert = chain[j];
         reached[n++].ncabelow = reached[i].ncabelow + 1;

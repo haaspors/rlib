@@ -47,7 +47,8 @@
  *
  * - @ref r_trust_store_new_certs — a set of trust-anchor certificates. The
  *   chain is path-built to an anchor and each intermediate hop validated with
- *   rlib's own engine: signatures, validity window, @c BasicConstraints
+ *   rlib's own engine: signatures, which mustn't use MD5 or SHA-1 (RFC 8446,
+ *   section 4.4.2.4), validity window, @c BasicConstraints
  *   (intermediates must be CAs within their @c pathLenConstraint), @c keyUsage
  *   (CAs need @c keyCertSign), the length of the issuers' RSA keys
  *   (@ref r_trust_store_set_min_rsa_bits) and an optional leaf
@@ -77,6 +78,7 @@ typedef enum {
   R_TRUST_PATHLEN,      /**< A CA's pathLenConstraint is exceeded. */
   R_TRUST_INVALID,      /**< Bad arguments or an unusable certificate. */
   R_TRUST_WEAK_KEY,     /**< An issuer's RSA key is too short, see @ref r_trust_store_set_min_rsa_bits. */
+  R_TRUST_WEAK_SIGNATURE, /**< A signature in the path is made with MD5 or SHA-1. */
 } RTrustResult;
 
 /** @brief Opaque, refcounted trust store. */
