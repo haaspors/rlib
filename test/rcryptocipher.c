@@ -90,6 +90,64 @@ RTEST (rcipher, aead_misuse_guards, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  RCryptoCipherMode mode;
+  ruint keybits;
+} r_test_cipher_aeads[] = {
+  { R_CRYPTO_CIPHER_MODE_GCM, 128 }, { R_CRYPTO_CIPHER_MODE_GCM, 192 }, { R_CRYPTO_CIPHER_MODE_GCM, 256 },
+  { R_CRYPTO_CIPHER_MODE_CCM, 128 }, { R_CRYPTO_CIPHER_MODE_CCM, 192 }, { R_CRYPTO_CIPHER_MODE_CCM, 256 },
+  { R_CRYPTO_CIPHER_MODE_POLY1305, 256 },
+};
+
+/* Whatever is altered, the message is refused and nothing of it is left in the output. */
+RTEST_LOOP (rcipher, aead_rejects_alterations, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cipher_aeads))
+{
+  static const rsize sizes[] = { 1, 16, 65, 200 };
+  static const ruint8 zero[200] = { 0 };
+  ruint8 key[32], iv[12], aad[20], tag[16], in[200], ct[200], out[200];
+  /* The first and the last octet of each */
+  struct { ruint8 * data; rsize size; } parts[] = {
+    { ct, 0 }, { tag, sizeof (tag) }, { aad, sizeof (aad) }, { iv, sizeof (iv) },
+  };
+  RCryptoCipher * cipher;
+  rsize i, j, k, pos;
+
+  r_memset (key, 0x42, sizeof (key));
+  r_memset (iv, 0x24, sizeof (iv));
+  r_memset (aad, 0x11, sizeof (aad));
+  r_memset (in, 0x5a, sizeof (in));
+  cipher = r_test_cipher_aeads[__i].mode == R_CRYPTO_CIPHER_MODE_POLY1305 ? r_cipher_chacha20_poly1305_new (key) :
+    r_cipher_aes_new (r_test_cipher_aeads[__i].mode, r_test_cipher_aeads[__i].keybits, key);
+  r_assert_cmpptr (cipher, !=, NULL);
+
+  for (i = 0; i < R_N_ELEMENTS (sizes); i++) {
+    r_assert_cmpint (r_crypto_cipher_encrypt_aead (cipher, ct, sizes[i], in, aad, sizeof (aad),
+          iv, sizeof (iv), tag, sizeof (tag)), ==, R_CRYPTO_CIPHER_OK);
+    parts[0].size = sizes[i];
+    for (j = 0; j < R_N_ELEMENTS (parts); j++) {
+      for (k = 0; k < 2; k++) {
+        pos = k * (parts[j].size - 1);
+        parts[j].data[pos] ^= 0x80;
+        r_memset (out, 0xaa, sizeof (out));
+        r_assert_cmpint (r_crypto_cipher_decrypt_aead (cipher, out, sizes[i], ct, aad, sizeof (aad),
+              iv, sizeof (iv), tag, sizeof (tag)), ==, R_CRYPTO_CIPHER_AUTH_FAILED);
+        r_assert_cmpmem (out, ==, zero, sizes[i]);
+        /* In place */
+        r_memcpy (out, ct, sizes[i]);
+        r_assert_cmpint (r_crypto_cipher_decrypt_aead (cipher, out, sizes[i], out, aad, sizeof (aad),
+              iv, sizeof (iv), tag, sizeof (tag)), ==, R_CRYPTO_CIPHER_AUTH_FAILED);
+        r_assert_cmpmem (out, ==, zero, sizes[i]);
+        parts[j].data[pos] ^= 0x80;
+      }
+    }
+    r_assert_cmpint (r_crypto_cipher_decrypt_aead (cipher, out, sizes[i], ct, aad, sizeof (aad),
+          iv, sizeof (iv), tag, sizeof (tag)), ==, R_CRYPTO_CIPHER_OK);
+    r_assert_cmpmem (out, ==, in, sizes[i]);
+  }
+  r_crypto_cipher_unref (cipher);
+}
+RTEST_END;
+
 RTEST (rcipher, null, RTEST_FAST)
 {
   RCryptoCipher * cipher;
