@@ -184,7 +184,7 @@ r_strncasecmp (const rchar * a, const rchar * b, rsize len)
   if (R_UNLIKELY (a == NULL)) return -(a != b);
   if (R_UNLIKELY (b == NULL)) return a != b;
 #if defined (HAVE__STRNICMP)
-  return _strnicmp (a, b, len);
+  return _strnicmp (a, b, MIN (len, RINT_MAX));     /* it takes no more */
 #elif defined (HAVE_STRNCASECMP)
   return strncasecmp (a, b, len);
 #else
