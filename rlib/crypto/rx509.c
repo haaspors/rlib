@@ -99,7 +99,18 @@ r_x509_policy_mapping_free (RX509PolicyMapping * pm)
   r_free (pm);
 }
 
-/* Build a GeneralName from a TLV positioned at one CHOICE element. */
+/* FALSE when there is no memory; one of no bytes has no value. */
+static rboolean
+r_x509_buf_init (RX509Buf * buf, const RAsn1BinTLV * tlv)
+{
+  if ((buf->value = r_memdup (tlv->value, tlv->len)) == NULL && tlv->len > 0)
+    return FALSE;
+  buf->size = tlv->len;
+  return TRUE;
+}
+
+/* Build a GeneralName from a TLV positioned at one CHOICE element. NULL only
+ * when there is no memory; a directoryName that isn't one has no string. */
 static RX509GeneralName *
 r_x509_general_name_new_from_tlv (const RAsn1BinTLV * tlv)
 {
@@ -110,24 +121,32 @@ r_x509_general_name_new_from_tlv (const RAsn1BinTLV * tlv)
 
   gn->id = *tlv->start;
   gn->rawsize = tlv->len;
-  gn->raw = r_memdup (tlv->value, tlv->len);
+  if ((gn->raw = r_memdup (tlv->value, tlv->len)) == NULL && tlv->len > 0)
+    goto oom;
 
   switch ((RX509GeneralNameType)(gn->id & R_ASN1_ID_TAG_MASK)) {
     case R_X509_GENERAL_NAME_RFC822:
     case R_X509_GENERAL_NAME_DNS:
     case R_X509_GENERAL_NAME_URI:
-      gn->str = r_strndup ((const rchar *) tlv->value, tlv->len);
+      if ((gn->str = r_strndup ((const rchar *) tlv->value, tlv->len)) == NULL)
+        goto oom;
       break;
     case R_X509_GENERAL_NAME_DIRECTORY: {
       /* [4] is EXPLICIT, wrapping the RDNSequence; parse it with a
        * borrowed sub-decoder over the content bytes. */
       RAsn1BinDecoder * sub;
-      if ((sub = r_asn1_bin_decoder_new (R_ASN1_DER, gn->raw, gn->rawsize)) != NULL) {
-        RAsn1BinTLV stlv = R_ASN1_BIN_TLV_INIT;
-        if (r_asn1_bin_decoder_next (sub, &stlv) == R_ASN1_DECODER_OK)
-          r_asn1_bin_tlv_parse_distinguished_name (sub, &stlv, &gn->str);
-        r_asn1_bin_decoder_unref (sub);
-      }
+      RAsn1BinTLV stlv = R_ASN1_BIN_TLV_INIT;
+      RAsn1DecoderStatus st;
+
+      if (gn->rawsize == 0)
+        break;
+      if ((sub = r_asn1_bin_decoder_new (R_ASN1_DER, gn->raw, gn->rawsize)) == NULL)
+        goto oom;
+      if ((st = r_asn1_bin_decoder_next (sub, &stlv)) == R_ASN1_DECODER_OK)
+        st = r_asn1_bin_tlv_parse_distinguished_name (sub, &stlv, &gn->str);
+      r_asn1_bin_decoder_unref (sub);
+      if (st == R_ASN1_DECODER_OOM)
+        goto oom;
       break;
     }
     default:
@@ -135,6 +154,27 @@ r_x509_general_name_new_from_tlv (const RAsn1BinTLV * tlv)
   }
 
   return gn;
+
+oom:
+  r_x509_general_name_free (gn);
+  return NULL;
+}
+
+/* Append the GeneralName at @p tlv to @p arr. One that is left out for lack of
+ * memory must fail, as a certificate may be good for more without it. */
+static rboolean
+r_x509_add_general_name (RPtrArray * arr, const RAsn1BinTLV * tlv)
+{
+  RX509GeneralName * gn;
+
+  if ((gn = r_x509_general_name_new_from_tlv (tlv)) == NULL)
+    return FALSE;
+  if (r_ptr_array_add (arr, gn, (RDestroyNotify) r_x509_general_name_free) == R_PTR_ARRAY_INVALID_IDX) {
+    r_x509_general_name_free (gn);
+    return FALSE;
+  }
+
+  return TRUE;
 }
 
 RX509GeneralNameType
@@ -196,7 +236,8 @@ r_x509_general_name_as_dn (const RX509GeneralName * gn)
 
 /* Iterate the GeneralName children of the constructed @p tlv points at
  * (a GeneralNames SEQUENCE, or the implicitly-tagged [1] of an AKI),
- * appending each to @p arr. Leaves the decoder stack balanced. */
+ * appending each to @p arr. Leaves the decoder stack balanced, unless it
+ * returns FALSE. */
 static rboolean
 r_x509_parse_general_names (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
     RPtrArray ** arr)
@@ -210,16 +251,12 @@ r_x509_parse_general_names (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
   if (st != R_ASN1_DECODER_OK)
     return FALSE;
 
-  if (*arr == NULL && (*arr = r_ptr_array_new ()) == NULL) {
-    r_asn1_bin_decoder_out (dec, tlv);
+  if (*arr == NULL && (*arr = r_ptr_array_new ()) == NULL)
     return FALSE;
-  }
 
   do {
-    RX509GeneralName * gn;
-    if (tlv->start != NULL &&
-        (gn = r_x509_general_name_new_from_tlv (tlv)) != NULL)
-      r_ptr_array_add (*arr, gn, (RDestroyNotify) r_x509_general_name_free);
+    if (tlv->start != NULL && !r_x509_add_general_name (*arr, tlv))
+      return FALSE;
   } while (r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK);
 
   r_asn1_bin_decoder_out (dec, tlv);
@@ -237,8 +274,8 @@ r_crypto_x509_authority_key_id (RCryptoX509Cert * cert,
   if ((st = r_asn1_bin_decoder_into (dec, tlv)) != R_ASN1_DECODER_OK)
     return st == R_ASN1_DECODER_EOC;
   if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | 0)) {
-    cert->authorityKeyID.value = r_memdup (tlv->value, tlv->len);
-    cert->authorityKeyID.size = tlv->len;
+    if (!r_x509_buf_init (&cert->authorityKeyID, tlv))
+      return FALSE;
     r_asn1_bin_decoder_next (dec, tlv);
   }
   if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 1)) {
@@ -251,8 +288,8 @@ r_crypto_x509_authority_key_id (RCryptoX509Cert * cert,
   if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | 2)) {
     /* authorityCertSerialNumber [2]: keep the raw INTEGER content for
      * a byte-exact re-emit (it has no public accessor). */
-    cert->authorityCertSerial.value = r_memdup (tlv->value, tlv->len);
-    cert->authorityCertSerial.size = tlv->len;
+    if (!r_x509_buf_init (&cert->authorityCertSerial, tlv))
+      return FALSE;
     r_asn1_bin_decoder_next (dec, tlv);
   }
   r_asn1_bin_decoder_out (dec, tlv);
@@ -269,9 +306,7 @@ r_crypto_x509_subject_key_id (RCryptoX509Cert * cert,
   (void) dec;
   (void) critical; /* Warning if critical is TRUE! */
 
-  cert->subjectKeyID.value = r_memdup (tlv->value, tlv->len);
-  cert->subjectKeyID.size = tlv->len;
-  return TRUE;
+  return r_x509_buf_init (&cert->subjectKeyID, tlv);
 }
 
 static rboolean
@@ -425,8 +460,17 @@ r_crypto_x509_certificate_policies (RCryptoX509Cert * cert,
       return FALSE;
     if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
       rchar * oid;
-      if (r_asn1_bin_tlv_parse_oid_to_dot (tlv, &oid) == R_ASN1_DECODER_OK)
-        cert->policies = r_slist_prepend (cert->policies, oid);
+      RAsn1DecoderStatus st;
+      if ((st = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &oid)) == R_ASN1_DECODER_OK) {
+        RSList * lst;
+        if ((lst = r_slist_prepend (cert->policies, oid)) == cert->policies) {
+          r_free (oid);
+          return FALSE;
+        }
+        cert->policies = lst;
+      } else if (st == R_ASN1_DECODER_OOM) {
+        return FALSE;
+      }
     }
   } while (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK);
   r_asn1_bin_decoder_out (dec, tlv);
@@ -485,12 +529,10 @@ r_crypto_x509_name_constraints (RCryptoX509Cert * cert,
       /* This [0]/[1] is the GeneralSubtrees SEQUENCE OF; descend into
        * each GeneralSubtree to reach its base GeneralName. */
       do {
-        RX509GeneralName * gn;
         if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
             r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
-            (gn = r_x509_general_name_new_from_tlv (tlv)) == NULL)
+            !r_x509_add_general_name (*arr, tlv))
           return FALSE;
-        r_ptr_array_add (*arr, gn, (RDestroyNotify) r_x509_general_name_free);
       } while ((st = r_asn1_bin_decoder_out (dec, tlv)) == R_ASN1_DECODER_OK);
       if (st != R_ASN1_DECODER_EOC)
         return FALSE;
@@ -521,19 +563,22 @@ r_crypto_x509_policy_mappings (RCryptoX509Cert * cert,
 
   do {
     RX509PolicyMapping * pm;
+    RAsn1DecoderStatus st = R_ASN1_DECODER_OK;
 
     if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
-        r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+        r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
+        (pm = r_mem_new0 (RX509PolicyMapping)) == NULL)
       return FALSE;
 
-    if ((pm = r_mem_new0 (RX509PolicyMapping)) != NULL) {
-      if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
-        r_asn1_bin_tlv_parse_oid_to_dot (tlv, &pm->issuer);
-      if (r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
-          R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
-        r_asn1_bin_tlv_parse_oid_to_dot (tlv, &pm->subject);
-      r_ptr_array_add (cert->policyMappings, pm,
-          (RDestroyNotify) r_x509_policy_mapping_free);
+    if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+      st = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &pm->issuer);
+    if (st != R_ASN1_DECODER_OOM && r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
+        R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+      st = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &pm->subject);
+    if (st == R_ASN1_DECODER_OOM || r_ptr_array_add (cert->policyMappings, pm,
+          (RDestroyNotify) r_x509_policy_mapping_free) == R_PTR_ARRAY_INVALID_IDX) {
+      r_x509_policy_mapping_free (pm);
+      return FALSE;
     }
   } while (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK);
 

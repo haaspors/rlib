@@ -167,7 +167,8 @@ R_API const rchar * r_x509_general_name_as_dn (const RX509GeneralName * gn);
  *
  * @param data  Pointer to the certificate's DER bytes.
  * @param size  Length of @p data.
- * @return Parsed @ref RCryptoCert, or @c NULL on malformed input.
+ * @return Parsed @ref RCryptoCert, or @c NULL on malformed input or when out
+ * of memory.
  */
 R_API RCryptoCert * r_crypto_x509_cert_new (rconstpointer data, rsize size) R_ATTR_MALLOC;
 

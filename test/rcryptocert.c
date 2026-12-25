@@ -1,5 +1,6 @@
 #include <rlib/rcrypto.h>
 
+#include "oomhook.h"
 #include "rtlstestcerts.h"
 
 #define cert_of(pem)  r_pem_parse_cert_from_data (pem, -1)
@@ -1672,6 +1673,108 @@ RTEST_LOOP (rcryptocert, x509_extensions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_ce
         r_test_cert_extensions[__i].excluded);
     r_crypto_cert_unref (cert);
   }
+}
+RTEST_END;
+
+/* NULL without memory for it. */
+static ruint8 *
+r_test_cert_dup_export (const RCryptoCert * cert, rsize * size)
+{
+  RAsn1BinEncoder * enc;
+  ruint8 * ret = NULL;
+
+  if ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)) != NULL) {
+    if (r_crypto_cert_export (cert, enc) == R_CRYPTO_OK)
+      ret = r_asn1_bin_encoder_get_data (enc, size);
+    r_asn1_bin_encoder_unref (enc);
+  }
+  return ret;
+}
+
+/* Something left out may be what the certificate isn't good for, so there is all of it or no
+ * certificate. */
+RTEST_LOOP (rcryptocert, x509_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  static const rchar hex[] = "810200aa" "820200bb" "a38194308191"
+    /* authorityKeyIdentifier { 0102, CN=a, 5 }, subjectKeyIdentifier 0304 */
+    "30220603551d23041b301980020102a110a40e300c310a300806035504030c0161820105"
+    "300b0603551d0e040404020304"
+    /* certificatePolicies 1.2.3.4 and 1.2.3.5, policyMappings 1.2.3.4 to 1.2.3.6 */
+    "30170603551d200410300e300506032a0304300506032a0305"
+    "30150603551d21040e300c300a06032a030406032a0306"
+    /* subjectAltName a.b and c.d, nameConstraints { permitted .a, excluded .b } */
+    "30130603551d11040c300a8203612e628203632e64"
+    "30190603551d1e04123010a006300482022e61a106300482022e62";
+  RCryptoCert * cert;
+  const RX509GeneralName * gn;
+  const rchar * from, * to;
+  const ruint8 * id;
+  ruint8 * der, * all, * some;
+  rsize dersize, allsize, somesize, idsize;
+  ruint n, failed;
+
+  r_assert_cmpptr ((cert = r_test_cert_new_with ("", "", hex)), !=, NULL);
+  r_assert_cmpptr ((der = r_crypto_cert_dup_data (cert, &dersize)), !=, NULL);
+  r_assert_cmpptr ((all = r_test_cert_dup_export (cert, &allsize)), !=, NULL);
+
+  r_test_oom_install ();
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    some = r_test_cert_dup_export (cert, &somesize);
+    failed = r_test_oom_disarm ();
+
+    if (failed == 0)
+      r_assert_cmpptr (some, !=, NULL);
+    if (some != NULL)
+      r_assert_cmpmemsize (some, somesize, ==, all, allsize);
+    r_free (some);
+  } while (failed > 0);
+  r_test_oom_max = r_test_oom_maxes[__i];
+  r_crypto_cert_unref (cert);
+  r_free (all);
+
+  n = 0;
+  do {
+    r_test_oom_arm (n++);
+    cert = r_crypto_x509_cert_new (der, dersize);
+    failed = r_test_oom_disarm ();
+
+    if (failed == 0)
+      r_assert_cmpptr (cert, !=, NULL);
+    if (cert == NULL)
+      continue;
+
+    r_assert_cmpstr (r_crypto_x509_cert_issuer (cert), ==, "CN=a");
+    r_assert_cmpstr (r_crypto_x509_cert_subject (cert), ==, "CN=b");
+    r_test_cert_assert_unique_ids (cert, "aa", "bb");
+    r_assert_cmpptr ((id = r_crypto_x509_cert_authority_key_id (cert, &idsize)), !=, NULL);
+    r_assert_cmpmemsize (id, idsize, ==, "\x01\x02", 2);
+    r_assert_cmpuint (r_crypto_x509_cert_authority_cert_issuer_count (cert), ==, 1);
+    r_assert_cmpptr ((gn = r_crypto_x509_cert_authority_cert_issuer (cert, 0)), !=, NULL);
+    r_assert_cmpstr (r_x509_general_name_as_dn (gn), ==, "CN=a");
+    r_assert_cmpptr ((id = r_crypto_x509_cert_subject_key_id (cert, &idsize)), !=, NULL);
+    r_assert_cmpmemsize (id, idsize, ==, "\x03\x04", 2);
+    r_assert (r_crypto_x509_cert_has_policy (cert, "1.2.3.4"));
+    r_assert (r_crypto_x509_cert_has_policy (cert, "1.2.3.5"));
+    r_assert_cmpuint (r_crypto_x509_cert_policy_mapping_count (cert), ==, 1);
+    r_assert (r_crypto_x509_cert_policy_mapping (cert, 0, &from, &to));
+    r_assert_cmpstr (from, ==, "1.2.3.4");
+    r_assert_cmpstr (to, ==, "1.2.3.6");
+    r_assert_cmpuint (r_crypto_x509_cert_subject_alt_name_count (cert), ==, 2);
+    r_assert (r_crypto_x509_cert_verify_host (cert, "a.b"));
+    r_assert (r_crypto_x509_cert_verify_host (cert, "c.d"));
+    r_assert_cmpuint (r_crypto_x509_cert_name_constraint_permitted_count (cert), ==, 1);
+    r_assert_cmpptr ((gn = r_crypto_x509_cert_name_constraint_permitted (cert, 0)), !=, NULL);
+    r_assert_cmpstr (r_x509_general_name_as_string (gn), ==, ".a");
+    r_assert_cmpuint (r_crypto_x509_cert_name_constraint_excluded_count (cert), ==, 1);
+    r_assert_cmpptr ((gn = r_crypto_x509_cert_name_constraint_excluded (cert, 0)), !=, NULL);
+    r_assert_cmpstr (r_x509_general_name_as_string (gn), ==, ".b");
+    r_crypto_cert_unref (cert);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_free (der);
 }
 RTEST_END;
 
