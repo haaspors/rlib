@@ -910,6 +910,8 @@ r_tls_client_emit_alert (RTLSClient * client, RTLSAlertLevel level,
 static void
 r_tls_client_send_alert (RTLSClient * client, RTLSAlertType alert)
 {
+  RTLSError err;
+
   /* A fatal alert or a close_notify ends the session, so what we can't read after it
    * doesn't get another. */
   if (client->state >= R_TLS_CLIENT_CLOSED)
@@ -917,11 +919,11 @@ r_tls_client_send_alert (RTLSClient * client, RTLSAlertType alert)
 
   R_LOG_WARNING ("Sending alert: 0x%.2x in state (%d)", alert, client->state);
 
-  if (r_tls_client_emit_alert (client, R_TLS_ALERT_LEVEL_FATAL, alert)
-      == R_TLS_ERROR_OK)
-    r_tls_client_send_out (client);
-
+  err = r_tls_client_emit_alert (client, R_TLS_ALERT_LEVEL_FATAL, alert);
+  /* The peer can answer from within out, and the session is over by then. */
   r_tls_client_change_state (client, R_TLS_CLIENT_ERROR);
+  if (err == R_TLS_ERROR_OK)
+    r_tls_client_send_out (client);
 
   if (client->cb.error != NULL)
     client->cb.error (client->userdata, alert, client);

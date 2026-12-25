@@ -86,10 +86,9 @@ typedef rboolean (*RTLSPreferredCipherSuitesCb) (rpointer ctx, RTLSVersion ver, 
  *
  * @p alert is the alert description sent to the peer or received from it, or
  * @c R_TLS_ALERT_TYPE_INTERNAL_ERROR when a DTLS peer has stopped answering. The
- * session has moved to its error state; the callback may fire more than once for a
- * session, so it should be idempotent (e.g. tear the transport down
- * only once). May be @c NULL. @p session is the @ref RTLSServer or
- * @ref RTLSClient the bundle is attached to.
+ * session has moved to its error state, and the callback isn't called for it again.
+ * May be @c NULL. @p session is the @ref RTLSServer or @ref RTLSClient the bundle is
+ * attached to.
  */
 typedef void (*RTLSErrorCb) (rpointer ctx, RTLSAlertType alert, rpointer session);
 /**
