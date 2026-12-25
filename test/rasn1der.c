@@ -958,7 +958,6 @@ RTEST_END;
 
 static const RAsn1EncodingRules r_test_asn1_rules[] = { R_ASN1_DER, R_ASN1_BER };
 
-/* What comes after an empty element isn't in it. */
 /* What was last inside an element isn't what comes after it. */
 RTEST_LOOP (rasn1der, out_of_last_element, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_rules))
 {
@@ -997,6 +996,69 @@ RTEST_LOOP (rasn1der, out_of_last_element, RTEST_FAST, 0, R_N_ELEMENTS (r_test_a
 }
 RTEST_END;
 
+/* An element that claims more than is left of the one that it is in. */
+RTEST_LOOP (rasn1der, longer_than_parent, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_rules))
+{
+  /* SEQUENCE { SEQUENCE { NULL, OCTET STRING } }, whose last length takes in what follows */
+  static const ruint8 data[] = { 0x30, 0x06, 0x30, 0x04, 0x05, 0x00, 0x04, 0x05, 0x02, 0x01, 0x2a, 0x05, 0x00 };
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  rint32 v;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (r_test_asn1_rules[__i], data, sizeof (data))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert (R_ASN1_BIN_TLV_ID_IS_TAG (&tlv, R_ASN1_ID_NULL));
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OVERFLOW);
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_EOC);
+  r_assert_cmpint (r_asn1_bin_decoder_out (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_integer_i32 (&tlv, &v), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (v, ==, 42);
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;
+
+static const struct {
+  rsize size;
+  ruint8 data[10];
+} r_test_asn1_tag_zero[] = {
+  { 8, { 0x30, 0x06, 0x00, 0x01, 0x07, 0x02, 0x01, 0x2a } },
+  { 7, { 0x30, 0x05, 0x00, 0x00, 0x02, 0x01, 0x2a } },
+  { 7, { 0x30, 0x05, 0x20, 0x00, 0x02, 0x01, 0x2a } },
+  { 9, { 0x30, 0x07, 0x05, 0x00, 0x00, 0x00, 0x02, 0x01, 0x2a } },
+};
+
+/* An element of definite length has no end-of-contents that could hide the rest of it, and
+ * nothing else has that tag. */
+RTEST_LOOP (rasn1der, tag_zero, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_rules) * R_N_ELEMENTS (r_test_asn1_tag_zero))
+{
+  const RAsn1EncodingRules rules = r_test_asn1_rules[__i % R_N_ELEMENTS (r_test_asn1_rules)];
+  const ruint8 * data = r_test_asn1_tag_zero[__i / R_N_ELEMENTS (r_test_asn1_rules)].data;
+  rsize size = r_test_asn1_tag_zero[__i / R_N_ELEMENTS (r_test_asn1_rules)].size;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (rules, data, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  if (data[2] == 0x05) {
+    r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_PARSE_ERROR);
+  } else {
+    r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_PARSE_ERROR);
+  }
+  r_asn1_bin_decoder_unref (dec);
+
+  /* As the outermost one, and after one. */
+  r_memclear (&tlv, sizeof (tlv));
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (rules, data + 2, size - 2)), !=, NULL);
+  if (data[2] == 0x05)
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_PARSE_ERROR);
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;
+
 RTEST (rasn1der, ber_unterminated, RTEST_FAST)
 {
   /* SEQUENCE { 5 with no end-of-contents */
@@ -1014,6 +1076,7 @@ RTEST (rasn1der, ber_unterminated, RTEST_FAST)
 }
 RTEST_END;
 
+/* What comes after an empty element isn't in it. */
 RTEST_LOOP (rasn1der, into_empty_element, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_rules))
 {
   static const struct {
