@@ -199,3 +199,67 @@ RTEST (rslist, foreach_remove, RTEST_FAST)
   }
 }
 RTEST_END;
+
+static RMemVTable r_test_slist_mem;
+static rsize r_test_slist_mallocs;   /* before one fails */
+static rssize r_test_slist_live;
+
+static rpointer
+r_test_slist_malloc (rsize size)
+{
+  if (r_test_slist_mallocs == 0)
+    return NULL;
+
+  r_test_slist_mallocs--;
+  r_test_slist_live++;
+  return r_test_slist_mem.malloc (size);
+}
+
+static void
+r_test_slist_free (rpointer ptr)
+{
+  r_test_slist_live--;
+  r_test_slist_mem.free (ptr);
+}
+
+/* The list stays as it is, and there is no copy with only some of it. */
+RTEST (rslist, out_of_memory, RTEST_FAST)
+{
+  RSList * head = NULL, * ret[5], * copy[3];
+  RMemVTable hook;
+  rsize i;
+
+  r_assert_cmpptr ((head = r_slist_append (head, PTR_CAFEBABE)), !=, NULL);
+  r_assert_cmpptr ((head = r_slist_append (head, PTR_DEADBEEF)), !=, NULL);
+  r_assert_cmpptr ((head = r_slist_append (head, PTR_BAADFOOD)), !=, NULL);
+
+  r_mem_get_vtable (&r_test_slist_mem);
+  hook = r_test_slist_mem;
+  hook.malloc = r_test_slist_malloc;
+  hook.free = r_test_slist_free;
+  r_test_slist_mallocs = 0;
+  r_test_slist_live = 0;
+  r_mem_set_vtable (&hook);
+  ret[0] = r_slist_append (NULL, PTR_BAADFOOD);
+  ret[1] = r_slist_prepend (NULL, PTR_BAADFOOD);
+  ret[2] = r_slist_append (head, PTR_BAADFOOD);
+  ret[3] = r_slist_prepend (head, PTR_BAADFOOD);
+  ret[4] = r_slist_insert_after (head, head, PTR_BAADFOOD);
+  for (i = 0; i < R_N_ELEMENTS (copy); i++) {
+    r_test_slist_mallocs = i;
+    copy[i] = r_slist_copy (head);
+  }
+  r_mem_set_vtable (&r_test_slist_mem);
+
+  r_assert_cmpptr (ret[0], ==, NULL);
+  r_assert_cmpptr (ret[1], ==, NULL);
+  for (i = 2; i < R_N_ELEMENTS (ret); i++)
+    r_assert_cmpptr (ret[i], ==, head);
+  r_assert_cmpuint (r_slist_len (head), ==, 3);
+  for (i = 0; i < R_N_ELEMENTS (copy); i++)
+    r_assert_cmpptr (copy[i], ==, NULL);
+  r_assert_cmpint (r_test_slist_live, ==, 0);
+
+  r_slist_destroy (head);
+}
+RTEST_END;

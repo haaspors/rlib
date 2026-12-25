@@ -143,7 +143,10 @@ static inline void        r_cbqueue_init (RCBQueue * q);
 static inline void        r_cbqueue_free (RCBQueue * q);
 /** @brief Drop all callbacks, running destroy notifiers. */
 static inline void        r_cbqueue_clear (RCBQueue * q);
-/** @brief Append a callback to the tail; returns the new node. */
+/**
+ * @brief Append a callback to the tail; returns the new node, or @c NULL if
+ * there is no memory. Neither notifier is called then.
+ */
 static inline RCBList *   r_cbqueue_push (RCBQueue * q, RFunc cb,
     rpointer data, RDestroyNotify datanotify, rpointer user, RDestroyNotify usernotify);
 /** @brief Detach and return the head node; caller is responsible for invoking / freeing. */
@@ -307,7 +310,10 @@ static inline void r_cbqueue_clear (RCBQueue * q)
 static inline RCBList * r_cbqueue_push (RCBQueue * q, RFunc cb,
     rpointer data, RDestroyNotify datanotify, rpointer user, RDestroyNotify usernotify)
 {
-  RCBList * n = r_cblist_alloc_full (cb, data, datanotify, user, usernotify);
+  RCBList * n;
+
+  if (R_UNLIKELY ((n = r_cblist_alloc_full (cb, data, datanotify, user, usernotify)) == NULL))
+    return NULL;
   if (q->size++ > 0) {
     n->prev = q->tail;
     q->tail->next = n;

@@ -51,6 +51,10 @@
  * (@c r_list_prepend = @c r_list_prepend_copy etc.) make
  * value-by-copy the default insertion path.
  *
+ * When there is no memory for a new entry the list is returned as it
+ * was, and its data stays with the caller. A copy of a list is then
+ * @c NULL.
+ *
  * @{
  */
 

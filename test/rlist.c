@@ -160,3 +160,46 @@ RTEST (rlist, foreach, RTEST_FAST)
 }
 RTEST_END;
 
+static rpointer
+r_test_list_no_malloc (rsize size)
+{
+  (void) size;
+  return NULL;
+}
+
+/* The list stays as it is. */
+RTEST (rlist, out_of_memory, RTEST_FAST)
+{
+  RList * head = NULL, * second, * ret[7];
+  RMemVTable mem, hook;
+  rsize i;
+
+  r_assert_cmpptr ((head = r_list_append (head, PTR_CAFEBABE)), !=, NULL);
+  r_assert_cmpptr ((head = r_list_append (head, PTR_DEADBEEF)), !=, NULL);
+  second = head->next;
+
+  r_mem_get_vtable (&mem);
+  hook = mem;
+  hook.malloc = r_test_list_no_malloc;
+  r_mem_set_vtable (&hook);
+  ret[0] = r_list_append (NULL, PTR_BAADFOOD);
+  ret[1] = r_list_prepend (NULL, PTR_BAADFOOD);
+  ret[2] = r_list_append (head, PTR_BAADFOOD);
+  ret[3] = r_list_prepend (head, PTR_BAADFOOD);
+  ret[4] = r_list_insert_after (head, head, PTR_BAADFOOD);
+  ret[5] = r_list_insert_before (head, second, PTR_BAADFOOD);
+  ret[6] = r_list_insert_before (head, head, PTR_BAADFOOD);
+  r_mem_set_vtable (&mem);
+
+  r_assert_cmpptr (ret[0], ==, NULL);
+  r_assert_cmpptr (ret[1], ==, NULL);
+  for (i = 2; i < R_N_ELEMENTS (ret); i++)
+    r_assert_cmpptr (ret[i], ==, head);
+  r_assert_cmpptr (head->prev, ==, NULL);
+  r_assert_cmpptr (head->next, ==, second);
+  r_assert_cmpptr (second->prev, ==, head);
+  r_assert_cmpptr (second->next, ==, NULL);
+
+  r_list_destroy (head);
+}
+RTEST_END;
