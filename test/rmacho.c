@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <rlib/rbinfmt.h>
 #include "macho32.inc"
 
@@ -143,6 +144,47 @@ RTEST (rmacho, calc_size, RTEST_FAST)
   static ruint8 bad_macho[] = { 0xae, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x00 };
   r_assert_cmpuint (r_macho_calc_size (bad_macho), ==, 0);
   r_assert_cmpuint (r_macho_calc_size (mach_o_32_tiny), ==, sizeof (mach_o_32_tiny));
+}
+RTEST_END;
+
+/* One load command that is too short for what its type has, or that says the wrong length,
+ * at the end of a file which is on the heap at its own size, so that reading on is an error. */
+RTEST_LOOP (rmacho, short_loadcmd, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kinds))
+{
+  static const ruint32 types[] = { R_MACHO_LC_SEGMENT, R_MACHO_LC_SEGMENT_64, R_MACHO_LC_SYMTAB };
+  static const ruint32 sizes[] = { sizeof (RMachoLoadCmd), 0, sizeof (RMachoLoadCmd) - 1, 0x1000 };
+  static const ruint32 counts[] = { 1, 2, RUINT32_MAX };
+  const rboolean is64 = r_test_macho_kinds[__i].is64;
+  const rsize hdrsize = is64 ? sizeof (RMacho64Hdr) : sizeof (RMacho32Hdr);
+  RTestMacho macho;
+  RMachoParser * parser;
+  RMachoLoadCmd * lc;
+  rsize t, s, c;
+  ruint8 * mem;
+
+  for (t = 0; t < R_N_ELEMENTS (types); t++) for (s = 0; s < R_N_ELEMENTS (sizes); s++) for (c = 0; c < R_N_ELEMENTS (counts); c++) {
+    r_test_macho_init_object (&macho, is64, r_test_macho_kinds[__i].be);
+    macho.size = offsetof (RMacho32Hdr, ncmds);
+    r_test_macho_put32 (&macho, counts[c]);
+    r_test_macho_put32 (&macho, sizeof (RMachoLoadCmd));
+    macho.size = hdrsize;
+    r_test_macho_put32 (&macho, types[t]);
+    r_test_macho_put32 (&macho, sizes[s]);
+    r_assert_cmpptr ((mem = r_memdup (macho.mem, macho.size)), !=, NULL);
+
+    r_assert_cmpuint (r_macho_calc_size (mem), ==, macho.size);
+    r_assert_cmpptr ((parser = r_macho_parser_new_from_mem (mem, macho.size)), !=, NULL);
+    r_assert_cmpint ((lc = r_macho_parser_get_loadcmd (parser, 0)) != NULL, ==, sizes[s] == sizeof (RMachoLoadCmd));
+    if (lc != NULL) {
+      r_assert_cmpptr (r_macho_parser_s32cmd_get_data (parser, (RMachoSegment32Cmd *)lc, NULL), ==, NULL);
+      r_assert_cmpptr (r_macho_parser_s64cmd_get_data (parser, (RMachoSegment64Cmd *)lc, NULL), ==, NULL);
+      r_assert_cmpptr (r_macho_parser_get_section32 (parser, (RMachoSegment32Cmd *)lc, 0), ==, NULL);
+      r_assert_cmpptr (r_macho_parser_get_section64 (parser, (RMachoSegment64Cmd *)lc, 0), ==, NULL);
+      r_assert_cmpptr (r_macho_parser_get_loadcmd (parser, 1), ==, NULL);
+    }
+    r_macho_parser_unref (parser);
+    r_free (mem);
+  }
 }
 RTEST_END;
 
@@ -298,5 +340,90 @@ RTEST_LOOP (rmacho, object_offsets, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_ki
     data = r_macho_parser_s32cmd_get_data (parser, (RMachoSegment32Cmd *)lc, &size);
   r_assert_cmpptr (data, ==, NULL);
   r_macho_parser_unref (parser);
+}
+RTEST_END;
+
+static rpointer
+r_test_macho_find_section (RMachoParser * parser, rboolean is64, const rchar * name)
+{
+  return is64 ? (rpointer)r_macho_parser_find_section64 (parser, name, -1) :
+    (rpointer)r_macho_parser_find_section32 (parser, name, -1);
+}
+
+RTEST_LOOP (rmacho, find_section, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kinds))
+{
+  RTestMacho macho;
+  RMachoParser * parser;
+  rpointer first, sec;
+
+  r_test_macho_init_object (&macho, r_test_macho_kinds[__i].is64, r_test_macho_kinds[__i].be);
+  r_assert_cmpptr ((parser = r_macho_parser_new_from_mem (macho.mem, macho.size)), !=, NULL);
+
+  r_assert_cmpptr ((first = r_test_macho_find_section (parser, macho.is64, "__text")), !=, NULL);
+  /* Not the first one, and its name fills all 16 bytes */
+  r_assert_cmpptr ((sec = r_test_macho_find_section (parser, macho.is64, "__compact_unwind")), !=, NULL);
+  if (macho.is64) {
+    r_assert_cmpptr (sec, ==, (RMachoSection64 *)first + 1);
+    r_assert_cmpuint (((RMachoSection64 *)sec)->size, ==, 8);
+  } else {
+    r_assert_cmpptr (sec, ==, (RMachoSection32 *)first + 1);
+    r_assert_cmpuint (((RMachoSection32 *)sec)->size, ==, 8);
+  }
+
+  r_assert_cmpptr (r_test_macho_find_section (parser, macho.is64, "__compact_unwind__LD"), ==, NULL);
+  r_assert_cmpptr (r_test_macho_find_section (parser, macho.is64, "__compact_unwin"), ==, NULL);
+  r_assert_cmpptr (r_test_macho_find_section (parser, !macho.is64, "__text"), ==, NULL);
+  r_macho_parser_unref (parser);
+}
+RTEST_END;
+
+/* The header says how many load commands there are, whatever comes after them. */
+RTEST_LOOP (rmacho, no_loadcmds, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kinds))
+{
+  const rboolean is64 = r_test_macho_kinds[__i].is64;
+  RTestMacho macho;
+  RMachoParser * parser;
+
+  r_test_macho_init_object (&macho, is64, r_test_macho_kinds[__i].be);
+  macho.size = offsetof (RMacho32Hdr, ncmds);
+  r_test_macho_put32 (&macho, 0);
+  r_assert_cmpptr ((parser = r_macho_parser_new_from_mem (macho.mem, sizeof (macho.mem))), !=, NULL);
+  r_assert_cmpuint (r_macho_parser_get_loadcmd_count (parser), ==, 0);
+  r_assert_cmpptr (r_macho_parser_get_loadcmd (parser, 0), ==, NULL);
+  r_assert_cmpptr (r_test_macho_find_section (parser, is64, "__text"), ==, NULL);
+  r_macho_parser_unref (parser);
+}
+RTEST_END;
+
+RTEST_LOOP (rmacho, malformed_loadcmds, RTEST_FAST, 0, R_N_ELEMENTS (r_test_macho_kinds))
+{
+  static const struct {
+    rsize off;      /* in the first load command */
+    ruint32 val;
+    rboolean text;  /* the first section is still there */
+  } cases[] = {
+    { offsetof (RMachoLoadCmd, cmdsize), 0, FALSE },
+    { offsetof (RMachoLoadCmd, cmdsize), sizeof (RMachoLoadCmd), FALSE },
+    { offsetof (RMachoLoadCmd, cmdsize), RUINT32_MAX, FALSE },
+    { 0, RUINT32_MAX, TRUE },   /* the number of sections */
+  };
+  RTestMacho macho;
+  RMachoParser * parser;
+  rsize i, off;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    const rboolean is64 = r_test_macho_kinds[__i].is64;
+
+    r_test_macho_init_object (&macho, is64, r_test_macho_kinds[__i].be);
+    if ((off = cases[i].off) == 0)
+      off = is64 ? offsetof (RMachoSegment64Cmd, nsects) : offsetof (RMachoSegment32Cmd, nsects);
+    macho.size = (is64 ? sizeof (RMacho64Hdr) : sizeof (RMacho32Hdr)) + off;
+    r_test_macho_put32 (&macho, cases[i].val);
+
+    r_assert_cmpptr ((parser = r_macho_parser_new_from_mem (macho.mem, sizeof (macho.mem))), !=, NULL);
+    r_assert_cmpint (r_test_macho_find_section (parser, is64, "__text") != NULL, ==, cases[i].text);
+    r_assert_cmpptr (r_test_macho_find_section (parser, is64, "__data"), ==, NULL);
+    r_macho_parser_unref (parser);
+  }
 }
 RTEST_END;

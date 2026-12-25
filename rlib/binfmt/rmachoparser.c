@@ -28,6 +28,7 @@
 #define RMACHO32_IDX  0
 #define RMACHO64_IDX  1
 
+#define R_MACHO_NAME_SIZE     16
 /* The size of one entry in the symbol table */
 #define R_MACHO_NLIST32_SIZE  12
 #define R_MACHO_NLIST64_SIZE  16
@@ -39,6 +40,7 @@ struct RMachoParser {
   rsize size;
   int machoidx;
   rpointer lc;
+  rsize lcsize;       /* what the load commands that can be read take up of it */
 };
 
 
@@ -47,7 +49,7 @@ _check_macho32_header (RMacho32Hdr * hdr, rsize size)
 {
   if (R_UNLIKELY (size < sizeof (RMacho32Hdr)))
     return -1;
-  if (size < sizeof (RMacho32Hdr) + hdr->sizeofcmds)
+  if (size - sizeof (RMacho32Hdr) < hdr->sizeofcmds)
     return -1;
 
   return RMACHO32_IDX;
@@ -58,7 +60,7 @@ _check_macho64_header (RMacho64Hdr * hdr, rsize size)
 {
   if (R_UNLIKELY (size < sizeof (RMacho64Hdr)))
     return -1;
-  if (size < sizeof (RMacho64Hdr) + hdr->sizeofcmds)
+  if (size - sizeof (RMacho64Hdr) < hdr->sizeofcmds)
     return -1;
 
   return RMACHO64_IDX;
@@ -100,7 +102,7 @@ rsize
 r_macho_calc_size (rconstpointer mem)
 {
   const ruint8 * ptr = mem;
-  rsize size, hdrsize, symsize;
+  rsize size, hdrsize, symsize, left;
   ruint32 ncmds;
 
   switch (((ruint32 *)mem)[0]) {
@@ -109,7 +111,8 @@ r_macho_calc_size (rconstpointer mem)
         const RMacho32Hdr * hdr = mem;
         ncmds = hdr->ncmds;
         ptr += sizeof (RMacho32Hdr);
-        hdrsize = sizeof (RMacho32Hdr) + hdr->sizeofcmds;
+        hdrsize = sizeof (RMacho32Hdr);
+        left = hdr->sizeofcmds;
         symsize = R_MACHO_NLIST32_SIZE;
       }
       break;
@@ -118,7 +121,8 @@ r_macho_calc_size (rconstpointer mem)
         const RMacho64Hdr * hdr = mem;
         ncmds = hdr->ncmds;
         ptr += sizeof (RMacho64Hdr);
-        hdrsize = sizeof (RMacho64Hdr) + hdr->sizeofcmds;
+        hdrsize = sizeof (RMacho64Hdr);
+        left = hdr->sizeofcmds;
         symsize = R_MACHO_NLIST64_SIZE;
       }
       break;
@@ -126,24 +130,29 @@ r_macho_calc_size (rconstpointer mem)
      return 0;
   }
 
-  for (size = hdrsize; ncmds > 0; ncmds--) {
+  size = hdrsize + left;
+
+  for (; ncmds > 0 && left >= sizeof (RMachoLoadCmd); ncmds--) {
     const RMachoLoadCmd * lc = (const RMachoLoadCmd *)ptr;
+
+    if (lc->cmdsize < sizeof (RMachoLoadCmd) || lc->cmdsize > left)
+      break;
 
     switch (lc->cmd) {
       case R_MACHO_LC_SEGMENT:
-        {
+        if (lc->cmdsize >= sizeof (RMachoSegment32Cmd)) {
           const RMachoSegment32Cmd * cmd = (const RMachoSegment32Cmd *)lc;
           size = MAX (size, (rsize)cmd->fileoff + cmd->filesize);
         }
         break;
       case R_MACHO_LC_SEGMENT_64:
-        {
+        if (lc->cmdsize >= sizeof (RMachoSegment64Cmd)) {
           const RMachoSegment64Cmd * cmd = (const RMachoSegment64Cmd *)lc;
           size = MAX (size, (rsize)(cmd->fileoff + cmd->filesize));
         }
         break;
       case R_MACHO_LC_SYMTAB:
-        {
+        if (lc->cmdsize >= sizeof (RMachoSymTabCmd)) {
           /* No segment of an object file covers its symbols and strings. */
           const RMachoSymTabCmd * cmd = (const RMachoSymTabCmd *)lc;
           size = MAX (size, (rsize)cmd->symoff + (rsize)cmd->nsyms * symsize);
@@ -152,11 +161,30 @@ r_macho_calc_size (rconstpointer mem)
         break;
     }
     ptr += lc->cmdsize;
+    left -= lc->cmdsize;
   }
 
   return size;
 }
 
+
+/* The size of the first @ncmds load commands, or of those before the first one that
+ * doesn't end within the @total bytes at @lc. */
+static rsize
+r_macho_loadcmds_size (const ruint8 * lc, rsize total, ruint32 ncmds)
+{
+  rsize off;
+
+  for (off = 0; ncmds > 0 && total - off >= sizeof (RMachoLoadCmd); ncmds--) {
+    const ruint32 cmdsize = ((const RMachoLoadCmd *)(lc + off))->cmdsize;
+
+    if (cmdsize < sizeof (RMachoLoadCmd) || cmdsize > total - off)
+      break;
+    off += cmdsize;
+  }
+
+  return off;
+}
 
 static void
 r_macho_parser_free (RMachoParser * parser)
@@ -190,6 +218,8 @@ r_macho_parser_new_from_mem (rpointer mem, rsize size)
         default:
           r_assert_not_reached ();
       }
+      ret->lcsize = r_macho_loadcmds_size (ret->lc,
+          ((const RMacho32Hdr *)mem)->sizeofcmds, ((const RMacho32Hdr *)mem)->ncmds);
     }
   } else {
     ret = NULL;
@@ -297,43 +327,71 @@ r_macho_parser_get_loadcmd_count (RMachoParser * parser)
   return ((const RMacho32Hdr *)parser->mem)->ncmds;
 }
 
+/* The load command after @lc, or the first one. NULL when there are no more. */
+static RMachoLoadCmd *
+r_macho_parser_next_loadcmd (const RMachoParser * parser, const RMachoLoadCmd * lc)
+{
+  rsize off = 0;
+
+  if (lc != NULL)
+    off = RPOINTER_TO_SIZE (lc) - RPOINTER_TO_SIZE (parser->lc) + lc->cmdsize;
+
+  return off < parser->lcsize ? (RMachoLoadCmd *)((ruint8 *)parser->lc + off) : NULL;
+}
+
 RMachoLoadCmd *
 r_macho_parser_get_loadcmd (RMachoParser * parser, ruint16 idx)
 {
-  const RMacho32Hdr * hdr = parser->mem;
-  RMachoLoadCmd * lc = parser->lc;
+  RMachoLoadCmd * lc;
 
-  while (idx-- > 0) {
-    if (lc->cmdsize < sizeof (RMachoLoadCmd))
-      return NULL;
-    lc = (RMachoLoadCmd *)((ruint8 *)lc + lc->cmdsize);
-    if ((ruint8 *)lc - ((ruint8 *)parser->lc) + sizeof (RMachoLoadCmd) > hdr->sizeofcmds)
-      return NULL;
-  }
+  if (idx >= r_macho_parser_get_loadcmd_count (parser))
+    return NULL;
+
+  for (lc = r_macho_parser_next_loadcmd (parser, NULL); lc != NULL && idx > 0; idx--)
+    lc = r_macho_parser_next_loadcmd (parser, lc);
 
   return lc;
+}
+
+/* The next load command after @lc that is a segment of the parser's class. */
+static RMachoLoadCmd *
+r_macho_parser_next_segment (const RMachoParser * parser, const RMachoLoadCmd * lc)
+{
+  const ruint32 cmd = parser->machoidx == RMACHO64_IDX ?
+    R_MACHO_LC_SEGMENT_64 : R_MACHO_LC_SEGMENT;
+  const ruint32 size = parser->machoidx == RMACHO64_IDX ?
+    sizeof (RMachoSegment64Cmd) : sizeof (RMachoSegment32Cmd);
+  RMachoLoadCmd * ret = r_macho_parser_next_loadcmd (parser, lc);
+
+  while (ret != NULL && (ret->cmd != cmd || ret->cmdsize < size))
+    ret = r_macho_parser_next_loadcmd (parser, ret);
+
+  return ret;
+}
+
+/* A name that takes up all of its field has no terminator. */
+static rboolean
+r_macho_name_equals (const rchar field[R_MACHO_NAME_SIZE], const rchar * name, rssize size)
+{
+  rssize len = 0;
+
+  while (len < R_MACHO_NAME_SIZE && field[len] != 0)
+    len++;
+
+  return r_strcmp_size (field, len, name, size) == 0;
 }
 
 RMachoSegment32Cmd *
 r_macho_parser_find_segment32 (RMachoParser * parser, const rchar * name, rssize size)
 {
-  const RMacho32Hdr * hdr;
+  RMachoLoadCmd * lc = NULL;
 
-  if ((hdr = r_macho_parser_get_hdr32 (parser)) != NULL) {
-    RMachoLoadCmd * lc;
-    ruint16 i;
-    for (i = hdr->ncmds, lc = parser->lc; i > 0; i--) {
-      if (lc->cmdsize < sizeof (RMachoLoadCmd))
-        break;
-      if ((ruint8 *)lc - ((ruint8 *)parser->lc) + lc->cmdsize > hdr->sizeofcmds)
-        break;
-      if (lc->cmd == R_MACHO_LC_SEGMENT) {
-        RMachoSegment32Cmd * seg = (RMachoSegment32Cmd *)lc;
-        if (r_strcmp_size (seg->segname, -1, name, size) == 0)
-          return seg;
-      }
-      lc = (RMachoLoadCmd *)(RPOINTER_TO_SIZE (lc) + lc->cmdsize);
-    }
+  if (r_macho_parser_get_hdr32 (parser) == NULL)
+    return NULL;
+
+  while ((lc = r_macho_parser_next_segment (parser, lc)) != NULL) {
+    if (r_macho_name_equals (((RMachoSegment32Cmd *)lc)->segname, name, size))
+      return (RMachoSegment32Cmd *)lc;
   }
 
   return NULL;
@@ -342,23 +400,14 @@ r_macho_parser_find_segment32 (RMachoParser * parser, const rchar * name, rssize
 RMachoSegment64Cmd *
 r_macho_parser_find_segment64 (RMachoParser * parser, const rchar * name, rssize size)
 {
-  const RMacho64Hdr * hdr;
+  RMachoLoadCmd * lc = NULL;
 
-  if ((hdr = r_macho_parser_get_hdr64 (parser)) != NULL) {
-    RMachoLoadCmd * lc;
-    ruint16 i;
-    for (i = hdr->ncmds, lc = parser->lc; i > 0; i--) {
-      if (lc->cmdsize < sizeof (RMachoLoadCmd))
-        break;
-      if ((ruint8 *)lc - ((ruint8 *)parser->lc) + lc->cmdsize > hdr->sizeofcmds)
-        break;
-      if (lc->cmd == R_MACHO_LC_SEGMENT_64) {
-        RMachoSegment64Cmd * seg = (RMachoSegment64Cmd *)lc;
-        if (r_strcmp_size (seg->segname, -1, name, size) == 0)
-          return seg;
-      }
-      lc = (RMachoLoadCmd *)(RPOINTER_TO_SIZE (lc) + lc->cmdsize);
-    }
+  if (r_macho_parser_get_hdr64 (parser) == NULL)
+    return NULL;
+
+  while ((lc = r_macho_parser_next_segment (parser, lc)) != NULL) {
+    if (r_macho_name_equals (((RMachoSegment64Cmd *)lc)->segname, name, size))
+      return (RMachoSegment64Cmd *)lc;
   }
 
   return NULL;
@@ -367,7 +416,10 @@ r_macho_parser_find_segment64 (RMachoParser * parser, const rchar * name, rssize
 RMachoSection32 *
 r_macho_parser_get_section32 (RMachoParser * parser, RMachoSegment32Cmd * cmd, ruint16 idx)
 {
-  if (R_UNLIKELY (parser == NULL || cmd == NULL || idx >= cmd->nsects))
+  if (R_UNLIKELY (parser == NULL || cmd == NULL))
+    return NULL;
+  if (R_UNLIKELY (cmd->lc.cmdsize < sizeof (*cmd) + ((rsize)idx + 1) * sizeof (RMachoSection32) ||
+        idx >= cmd->nsects))
     return NULL;
   return ((RMachoSection32 * )(cmd + 1)) + idx;
 }
@@ -375,7 +427,10 @@ r_macho_parser_get_section32 (RMachoParser * parser, RMachoSegment32Cmd * cmd, r
 RMachoSection64 *
 r_macho_parser_get_section64 (RMachoParser * parser, RMachoSegment64Cmd * cmd, ruint16 idx)
 {
-  if (R_UNLIKELY (parser == NULL || cmd == NULL || idx >= cmd->nsects))
+  if (R_UNLIKELY (parser == NULL || cmd == NULL))
+    return NULL;
+  if (R_UNLIKELY (cmd->lc.cmdsize < sizeof (*cmd) + ((rsize)idx + 1) * sizeof (RMachoSection64) ||
+        idx >= cmd->nsects))
     return NULL;
   return ((RMachoSection64 * )(cmd + 1)) + idx;
 }
@@ -383,24 +438,21 @@ r_macho_parser_get_section64 (RMachoParser * parser, RMachoSegment64Cmd * cmd, r
 RMachoSection32 *
 r_macho_parser_find_section32 (RMachoParser * parser, const rchar * name, rssize size)
 {
-  const RMacho32Hdr * hdr;
-  RMachoLoadCmd * lc;
-  ruint32 i, j;
+  RMachoLoadCmd * lc = NULL;
 
   if (R_UNLIKELY (parser == NULL || name == NULL))
     return NULL;
+  if (r_macho_parser_get_hdr32 (parser) == NULL)
+    return NULL;
 
-  hdr = parser->mem;
-  for (i = hdr->ncmds, lc = parser->lc; i > 0;
-      i--, lc = (RMachoLoadCmd *)(RPOINTER_TO_SIZE (lc) + lc->cmdsize)) {
-    if (lc->cmd == R_MACHO_LC_SEGMENT) {
-      RMachoSegment32Cmd * seg = (RMachoSegment32Cmd *)lc;
-      RMachoSection32 * sec = (RMachoSection32 * )(seg + 1);
+  while ((lc = r_macho_parser_next_segment (parser, lc)) != NULL) {
+    RMachoSection32 * sec;
+    ruint32 i;
 
-      for (j = 0; j < seg->nsects; j++) {
-        if (r_strcmp_size (sec->sectname, -1, name, size) == 0)
-          return &sec[j];
-      }
+    for (i = 0; i <= RUINT16_MAX &&
+        (sec = r_macho_parser_get_section32 (parser, (RMachoSegment32Cmd *)lc, (ruint16)i)) != NULL; i++) {
+      if (r_macho_name_equals (sec->sectname, name, size))
+        return sec;
     }
   }
 
@@ -410,24 +462,21 @@ r_macho_parser_find_section32 (RMachoParser * parser, const rchar * name, rssize
 RMachoSection64 *
 r_macho_parser_find_section64 (RMachoParser * parser, const rchar * name, rssize size)
 {
-  const RMacho64Hdr * hdr;
-  RMachoLoadCmd * lc;
-  ruint32 i, j;
+  RMachoLoadCmd * lc = NULL;
 
   if (R_UNLIKELY (parser == NULL || name == NULL))
     return NULL;
+  if (r_macho_parser_get_hdr64 (parser) == NULL)
+    return NULL;
 
-  hdr = parser->mem;
-  for (i = hdr->ncmds, lc = parser->lc; i > 0;
-      i--, lc = (RMachoLoadCmd *)(RPOINTER_TO_SIZE (lc) + lc->cmdsize)) {
-    if (lc->cmd == R_MACHO_LC_SEGMENT_64) {
-      RMachoSegment64Cmd * seg = (RMachoSegment64Cmd *)lc;
-      RMachoSection64 * sec = (RMachoSection64 * )(seg + 1);
+  while ((lc = r_macho_parser_next_segment (parser, lc)) != NULL) {
+    RMachoSection64 * sec;
+    ruint32 i;
 
-      for (j = 0; j < seg->nsects; j++) {
-        if (r_strcmp_size (sec[j].sectname, -1, name, size) == 0)
-          return &sec[j];
-      }
+    for (i = 0; i <= RUINT16_MAX &&
+        (sec = r_macho_parser_get_section64 (parser, (RMachoSegment64Cmd *)lc, (ruint16)i)) != NULL; i++) {
+      if (r_macho_name_equals (sec->sectname, name, size))
+        return sec;
     }
   }
 
@@ -437,7 +486,7 @@ r_macho_parser_find_section64 (RMachoParser * parser, const rchar * name, rssize
 rpointer
 r_macho_parser_s32cmd_get_data (RMachoParser * parser, RMachoSegment32Cmd * sc, rsize * size)
 {
-  if (R_UNLIKELY (parser == NULL || sc == NULL))
+  if (R_UNLIKELY (parser == NULL || sc == NULL || sc->lc.cmdsize < sizeof (*sc)))
     return NULL;
 
   if (R_UNLIKELY (sc->fileoff > parser->size ||
@@ -452,7 +501,7 @@ r_macho_parser_s32cmd_get_data (RMachoParser * parser, RMachoSegment32Cmd * sc, 
 rpointer
 r_macho_parser_s64cmd_get_data (RMachoParser * parser, RMachoSegment64Cmd * sc, rsize * size)
 {
-  if (R_UNLIKELY (parser == NULL || sc == NULL))
+  if (R_UNLIKELY (parser == NULL || sc == NULL || sc->lc.cmdsize < sizeof (*sc)))
     return NULL;
 
   if (R_UNLIKELY (sc->fileoff > parser->size ||
