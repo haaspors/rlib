@@ -1,5 +1,6 @@
 #include <rlib/rrtc.h>
 #include "failprng.h"
+#include "oomhook.h"
 
 static const rchar sdp_chrome_webrtc_offer_audio_only[] =
   "v=0\r\n"
@@ -1174,6 +1175,91 @@ RTEST (rrtcsessiondescription, new_from_sdp_to_sdp_symetric, RTEST_FAST)
   r_buffer_unref (buf);
   r_buffer_unref (out);
 #endif
+}
+RTEST_END;
+
+/* What sdp_rlib_webrtc has none of: a related address, header extensions, feedback,
+ * format parameters, layers and a data channel. */
+static const rchar sdp_other_lines[] =
+  "v=0\r\n"
+  "o=jdoe 123456789 2 IN IP4 127.0.0.1\r\n"
+  "s=-\r\n"
+  "t=0 0\r\n"
+  "m=video 9 UDP/TLS/RTP/SAVPF 100\r\n"
+  "c=IN IP6 ::\r\n"
+  "a=candidate:1 1 udp 5 192.0.2.2 46246 typ srflx raddr 192.0.2.3 rport 46247 generation 0\r\n"
+  "a=ice-ufrag:ALgn\r\n"
+  "a=ice-pwd:FckU0ZVjV+e5dfAwXpFREIXq\r\n"
+  "a=ice-lite\r\n"
+  "a=fingerprint:sha-256 DC:1A:C4:76:1E:FF:22:64:75:B8:66:87:F2:BC:D3:17:F5:04:6F:F8:D4:C6:01:36:F5:49:E6:4F:D5:BC:E9:49\r\n"
+  "a=setup:active\r\n"
+  "a=mid:video\r\n"
+  "a=extmap:3 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time\r\n"
+  "a=sendonly\r\n"
+  "a=rtcp-mux-only\r\n"
+  "a=rtpmap:100 VP8/90000\r\n"
+  "a=rtcp-fb:100 nack pli\r\n"
+  "a=fmtp:100 max-fr=30\r\n"
+  "a=rid:hi send pt=100;max-fps=30;max-br=200000\r\n"
+  "a=rid:lo send pt=100\r\n"
+  "a=simulcast:send hi;~lo\r\n"
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+  "c=IN IP4 0.0.0.0\r\n"
+  "a=ice-ufrag:ALgn\r\n"
+  "a=ice-pwd:FckU0ZVjV+e5dfAwXpFREIXq\r\n"
+  "a=fingerprint:sha-256 DC:1A:C4:76:1E:FF:22:64:75:B8:66:87:F2:BC:D3:17:F5:04:6F:F8:D4:C6:01:36:F5:49:E6:4F:D5:BC:E9:49\r\n"
+  "a=setup:passive\r\n"
+  "a=mid:audio\r\n"
+  "a=recvonly\r\n"
+  "a=rtcp-mux\r\n"
+  "a=rtpmap:111 opus/48000/2\r\n"
+  "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+  "c=IN IP4 0.0.0.0\r\n"
+  "a=ice-ufrag:ALgn\r\n"
+  "a=ice-pwd:FckU0ZVjV+e5dfAwXpFREIXq\r\n"
+  "a=mid:data\r\n"
+  "a=sctp-port:5000\r\n"
+  "a=max-message-size:65536\r\n"
+  "a=inactive\r\n";
+
+static const struct {
+  const rchar * sdp;
+  rsize size;
+  ruint oommax;                       /* how many fail before there is memory again */
+} r_test_rtc_to_sdp_oom[] = {
+  { R_STR_WITH_SIZE_ARGS (sdp_rlib_webrtc), 1 },
+  { R_STR_WITH_SIZE_ARGS (sdp_rlib_webrtc), RUINT_MAX },
+  { R_STR_WITH_SIZE_ARGS (sdp_other_lines), 1 },
+  { R_STR_WITH_SIZE_ARGS (sdp_other_lines), RUINT_MAX },
+};
+
+RTEST_LOOP (rrtcsessiondescription, to_sdp_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_to_sdp_oom))
+{
+  RRtcSessionDescription * sd;
+  RRtcError err;
+  RBuffer * buf;
+  ruint n = 0, failed;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (r_test_rtc_to_sdp_oom[__i].sdp,
+          r_test_rtc_to_sdp_oom[__i].size)), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER,
+          buf, &err)), !=, NULL);
+  r_buffer_unref (buf);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_rtc_to_sdp_oom[__i].oommax;
+  do {
+    r_test_oom_arm (n++);
+    buf = r_rtc_session_description_to_sdp (sd, &err);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (buf == NULL, ==, failed > 0);
+    r_assert_cmpint (err, ==, failed == 0 ? R_RTC_OK : R_RTC_OOM);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_assert_cmpbufmem (buf, 0, -1, ==, r_test_rtc_to_sdp_oom[__i].sdp, r_test_rtc_to_sdp_oom[__i].size);
+  r_buffer_unref (buf);
+  r_rtc_session_description_unref (sd);
 }
 RTEST_END;
 

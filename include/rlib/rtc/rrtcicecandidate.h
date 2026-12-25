@@ -156,7 +156,10 @@ R_API RRtcError r_rtc_ice_candidate_add_ext (RRtcIceCandidate * candidate,
 #define r_rtc_ice_candidate_add_ext_kv(candidate, kv) \
   r_rtc_ice_candidate_add_ext(candidate, kv->key.str, kv->key.size, kv->val.str, kv->val.size)
 
-/** @brief Serialise the candidate to its SDP @c candidate attribute string. */
+/**
+ * @brief Serialise the candidate to its SDP @c candidate attribute string.
+ * @return The string, or @c NULL when out of memory, or if an address isn't IPv4 or IPv6.
+ */
 R_API rchar * r_rtc_ice_candidate_to_string (const RRtcIceCandidate * candidate) R_ATTR_MALLOC;
 
 
