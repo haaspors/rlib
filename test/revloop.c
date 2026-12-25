@@ -641,6 +641,32 @@ THREADS_RTEST (revloop, add_task, RTEST_FAST)
 }
 RTEST_END;
 
+static void
+r_test_loop_count_notify (rpointer data)
+{
+  (*(ruint *)data)++;
+}
+
+/* The data of a task that isn't added stays with the caller. */
+THREADS_RTEST (revloop, add_task_no_such_group, RTEST_FAST)
+{
+  REvLoop * loop;
+  RTaskQueue * tq;
+  ruint notified = 0;
+
+  r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (NULL, tq)), !=, NULL);
+  r_assert_cmpptr (r_ev_loop_add_task_with_taskgroup (loop, r_task_queue_group_count (tq),
+        register_thread_task, task_done, &notified, r_test_loop_count_notify), ==, NULL);
+  r_assert_cmpptr (r_ev_loop_add_task_with_taskgroup (loop, r_task_queue_group_count (tq),
+        register_thread_task, NULL, &notified, r_test_loop_count_notify), ==, NULL);
+  r_assert_cmpuint (notified, ==, 0);
+
+  r_ev_loop_unref (loop);
+  r_task_queue_unref (tq);
+}
+RTEST_END;
+
 THREADS_RTEST (revloop, add_task_with_taskgroup, RTEST_FAST)
 {
   REvLoop * loop;
