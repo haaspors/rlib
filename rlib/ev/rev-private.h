@@ -45,6 +45,10 @@ R_API_HIDDEN REvLoop * r_ev_loop_new_private (RClock * clock, RTaskQueue * tq) R
 
 R_API_HIDDEN void r_ev_loop_add_cb_after (REvLoop * loop, RFunc func,
     rpointer data, RDestroyNotify datanotify, rpointer user, RDestroyNotify usernotify);
+/* The same with a link from r_cblist_alloc, for what has to happen even when there is no
+ * memory left by then. Takes the link and sets it to NULL. */
+R_API_HIDDEN void r_ev_loop_add_link_after (REvLoop * loop, RCBList ** link, RFunc func,
+    rpointer data, RDestroyNotify datanotify, rpointer user, RDestroyNotify usernotify);
 
 /* I/O readiness event bits (reactor backends: epoll / kqueue / rpoll). */
 typedef enum {
@@ -157,6 +161,7 @@ struct REvIO {
   REvIOEvents dropped; /* kqueue: unwatched since the last applied change */
   REvIOFlags flags;
   REvIOCBQueue iocbq;
+  RCBList * close_link; /* If not NULL -> closing can't fail */
 
   rpointer user;
   RDestroyNotify usernotify;
@@ -186,6 +191,7 @@ R_API_HIDDEN rpointer r_ev_io_get_user (REvIO * evio) R_ATTR_WARN_UNUSED_RESULT;
 R_API_HIDDEN rpointer r_ev_io_start (REvIO * evio, REvIOEvents events, REvIOCB io_cb,
     rpointer data, RDestroyNotify datanotify) R_ATTR_WARN_UNUSED_RESULT;
 R_API_HIDDEN rboolean r_ev_io_stop (REvIO * evio, rpointer ctx);
+/* Does nothing when it returns FALSE, for lack of memory. */
 R_API_HIDDEN rboolean r_ev_io_close (REvIO * evio, REvIOFunc close_cb,
     rpointer data, RDestroyNotify datanotify);
 

@@ -117,6 +117,7 @@ struct REvTCP {
   REvIOFunc close_cb;
   rpointer close_data;
   RDestroyNotify close_datanotify;
+  RCBList * finish_link;       /* so that finishing can't fail */
 
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
   /* Completion (proactor) backend: an op is posted, its completion delivers
@@ -175,6 +176,8 @@ r_ev_tcp_free (REvTCP * evtcp)
     evtcp->accept_datanotify (evtcp->accept_data);
   if (evtcp->error_datanotify != NULL)
     evtcp->error_datanotify (evtcp->error_data);
+  if (evtcp->finish_link != NULL)
+    r_cblist_free1 (evtcp->finish_link);
   r_socket_unref (evtcp->socket);
   r_ev_io_clear (&evtcp->evio);
   r_free (evtcp);
@@ -213,21 +216,27 @@ static REvTCP *
 r_ev_tcp_new_with_socket (RSocket * socket, REvLoop * loop)
 {
   REvTCP * ret;
+  rboolean ok;
 
   if ((ret = r_mem_new0 (REvTCP)) != NULL) {
     r_ev_io_init (&ret->evio, loop, (RIOHandle)socket->handle,
         (RDestroyNotify)r_ev_tcp_free);
     ret->socket = socket;
     r_queue_init (&ret->qsend);
+    ok = (ret->evio.close_link = r_cblist_alloc (NULL, NULL, NULL)) != NULL &&
+      (ret->finish_link = r_cblist_alloc (NULL, NULL, NULL)) != NULL;
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
     /* Bind the socket to the loop's completion port so its overlapped ops
      * complete on this loop. */
-    if (R_UNLIKELY (!r_ev_loop_iocp_associate (loop, (RIOHandle) socket->handle))) {
+    ok = ok && r_ev_loop_iocp_associate (loop, (RIOHandle) socket->handle);
+#endif
+    if (R_UNLIKELY (!ok)) {
+      if (ret->finish_link != NULL)
+        r_cblist_free1 (ret->finish_link);
       r_ev_io_clear (&ret->evio);
       r_free (ret);
       ret = NULL;
     }
-#endif
   }
 
   return ret;
@@ -837,10 +846,10 @@ r_ev_tcp_finalize_close (REvTCP * evtcp)
 
   r_io_socket_shutdown (evtcp->evio.handle, FALSE, TRUE);
   /* Defer the watch teardown: we are called from within the send path, where
-   * stopping the send watcher synchronously would corrupt loop iteration. */
-  r_ev_loop_add_callback (evtcp->evio.loop, FALSE,
-      r_ev_tcp_finalize_teardown, r_ev_tcp_ref (evtcp), r_ev_tcp_unref);
-  r_ev_tcp_unref (evtcp);
+   * stopping the send watcher synchronously would corrupt loop iteration.
+   * This passes on the reference held since r_ev_tcp_close. */
+  r_ev_loop_add_link_after (evtcp->evio.loop, &evtcp->finish_link,
+      (RFunc)r_ev_tcp_finalize_teardown, evtcp, r_ev_tcp_unref, evtcp->evio.loop, NULL);
 }
 
 rboolean
