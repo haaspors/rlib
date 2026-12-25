@@ -348,7 +348,7 @@ rboolean
 r_stun_attr_tlv_first (rconstpointer buf, RStunAttrTLV * tlv)
 {
   rsize msglen = r_stun_msg_len (buf);
-  if (msglen < 8) return FALSE;
+  if (msglen < R_STUN_ATTR_TLV_HEADER_SIZE) return FALSE;
 
   tlv->start  = &((const ruint8 *)buf)[R_STUN_HEADER_SIZE];
   tlv->type   = RUINT16_FROM_BE (*(ruint16 *)tlv->start);
@@ -513,7 +513,7 @@ r_stun_msg_check_integrity_short_cred (rconstpointer buf,
   if (R_UNLIKELY (tlv->len != R_STUN_MSG_INTEGRITY_SIZE)) return FALSE;
 
   len = (ruint16)(tlv->start - (const ruint8 *)buf);
-  if (R_UNLIKELY (len <= R_STUN_HEADER_SIZE)) return FALSE;
+  if (R_UNLIKELY (len < R_STUN_HEADER_SIZE)) return FALSE;
 
   if ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_SHA1, key, keysize)) != NULL) {
     ruint16 be = RUINT16_TO_BE ((ruint16)len +

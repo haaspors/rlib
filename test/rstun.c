@@ -723,3 +723,38 @@ RTEST (rstun, u32_attribute_length, RTEST_FAST)
   r_assert (!r_stun_msg_check_fingerprint (msg, &tlv));
 }
 RTEST_END;
+
+RTEST (rstun, attribute_without_value, RTEST_FAST)
+{
+  /* The only attribute, and it has no value. */
+  static const ruint8 pkt[] = {
+    0x00, 0x01, 0x00, 0x04, 0x21, 0x12, 0xa4, 0x42, 0x46, 0x76, 0x41, 0x31, 0x65, 0x6d, 0x75, 0x49,
+    0x73, 0x6b, 0x4e, 0x59, 0x00, 0x25, 0x00, 0x00
+  };
+  RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
+
+  r_assert (r_stun_is_valid_msg (pkt, sizeof (pkt)));
+  r_assert_cmpuint (r_stun_msg_attribute_count (pkt), ==, 1);
+  r_assert (r_stun_attr_tlv_first (pkt, &tlv));
+  r_assert_cmphex (tlv.type, ==, R_STUN_ATTR_TYPE_USE_CANDIDATE);
+  r_assert_cmpuint (tlv.len, ==, 0);
+  r_assert (!r_stun_attr_tlv_next (pkt, &tlv));
+}
+RTEST_END;
+
+RTEST (rstun, message_integrity_only, RTEST_FAST)
+{
+  static const ruint8 txid[R_STUN_TRANSACTION_ID_SIZE] = { 0 };
+  static const rchar pwd[] = "jdZU5MNMAUnq+FM5FHHArfdN1Ys9uw==";
+  RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
+  RStunMsgCtx ctx;
+  ruint8 buf[64];
+
+  r_assert (r_stun_msg_begin (&ctx, buf, sizeof (buf), R_STUN_CLASS_REQUEST, R_STUN_METHOD_BINDING, txid));
+  r_assert (r_stun_msg_add_message_integrity_short_cred (&ctx, R_STR_WITH_SIZE_ARGS (pwd)));
+  r_assert_cmpuint (r_stun_msg_end (&ctx, FALSE), ==, R_STUN_HEADER_SIZE + 24);
+  r_assert (r_stun_attr_tlv_first (buf, &tlv));
+  r_assert (r_stun_msg_check_integrity_short_cred (buf, &tlv, R_STR_WITH_SIZE_ARGS (pwd)));
+  r_assert (!r_stun_msg_check_integrity_short_cred (buf, &tlv, "foo", 3));
+}
+RTEST_END;
