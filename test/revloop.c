@@ -5,6 +5,9 @@
 #ifdef R_OS_UNIX
 #include <unistd.h>
 #endif
+#ifdef R_OS_LINUX
+#include <sys/resource.h>
+#endif
 
 THREADS_RTEST (revloop, default, RTEST_FAST)
 {
@@ -816,6 +819,47 @@ THREADS_RTEST_LOOP (revloop, unref_before_task_ends, RTEST_FAST, 0, R_N_ELEMENTS
     r_task_queue_unref (tq);
 }
 RTEST_END;
+
+#ifdef R_OS_LINUX
+static rpointer
+r_test_loop_thread (rpointer data)
+{
+  return data;
+}
+
+/* A loop is of use without its queue, but takes no tasks. */
+RTEST (revloop, no_threads, RTEST_FAST)
+{
+  struct rlimit lim, old;
+  REvLoop * loop;
+  RThread * thread;
+  rsize count = 0;
+
+  r_assert_cmpint (getrlimit (RLIMIT_NPROC, &old), ==, 0);
+  lim = old;
+  lim.rlim_cur = 0;
+  r_assert_cmpint (setrlimit (RLIMIT_NPROC, &lim), ==, 0);
+  loop = r_ev_loop_new ();
+  thread = r_thread_new (NULL, r_test_loop_thread, NULL);
+  r_assert_cmpint (setrlimit (RLIMIT_NPROC, &old), ==, 0);
+  r_assert_cmpptr (loop, !=, NULL);
+
+  if (thread != NULL) {   /* the limit doesn't hold for root */
+    r_thread_join (thread);
+    r_thread_unref (thread);
+  } else {
+    r_assert_cmpuint (r_ev_loop_task_group_count (loop), ==, 0);
+    r_assert_cmpptr (r_ev_loop_add_task (loop, r_test_loop_cancelled_task, NULL, NULL, NULL), ==, NULL);
+    r_assert_cmpptr (r_ev_loop_add_task (loop, r_test_loop_cancelled_task,
+          r_test_loop_cancelled_done, NULL, NULL), ==, NULL);
+  }
+  r_assert (r_ev_loop_add_callback (loop, FALSE, increment_rsize, &count, NULL));
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (count, ==, 1);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+#endif
 
 static void
 r_test_loop_use_up_memory_task (rpointer data, RTaskQueue * queue, RTask * task)

@@ -62,7 +62,6 @@ typedef struct {
   rboolean  running;
   RCond     cond;
   RMutex    mutex;
-  ruint     threads;
 } RTQCtx;
 
 struct RTaskQueue {
@@ -221,8 +220,10 @@ r_task_queue_free (RTaskQueue * queue)
       r_mutex_unlock (&queue->ctx[i].mutex);
     }
 
-    r_thread_pool_join (queue->pool);
-    r_thread_pool_unref (queue->pool);
+    if (queue->pool != NULL) {
+      r_thread_pool_join (queue->pool);
+      r_thread_pool_unref (queue->pool);
+    }
 
     for (i = 0; i < queue->ctxcount; i++) {
       r_queue_free (queue->ctx[i].q, r_task_unref);
@@ -244,29 +245,45 @@ r_task_queue_alloc (rsize ctxcount)
   RTaskQueue * ret;
 
   if ((ret = r_mem_new0 (RTaskQueue)) != NULL) {
-    ruint i;
     r_ref_init (ret, r_task_queue_free);
 
     r_mutex_init (&ret->wait_mutex);
     r_cond_init (&ret->wait_cond);
 
-    ret->ctxcount = (ruint)ctxcount;
-    ret->ctx = r_mem_new_n (RTQCtx, ctxcount);
+    if ((ret->ctx = r_mem_new_n (RTQCtx, ctxcount)) != NULL) {
+      RTQCtx * ctx;
 
-    for (i = 0; i < ctxcount; i++) {
-      ret->ctx[i].q = r_queue_new ();
-      ret->ctx[i].running = TRUE;
-      ret->ctx[i].threads = 0;
-      r_mutex_init (&ret->ctx[i].mutex);
-      r_cond_init (&ret->ctx[i].cond);
+      for (ctx = ret->ctx; ret->ctxcount < ctxcount; ctx++, ret->ctxcount++) {
+        if ((ctx->q = r_queue_new ()) == NULL)
+          break;
+        ctx->running = TRUE;
+        r_mutex_init (&ctx->mutex);
+        r_cond_init (&ctx->cond);
+      }
     }
 
-    ret->pool = r_thread_pool_new ("taskqueue", r_task_queue_loop, ret);
+    if (ret->ctxcount < ctxcount ||
+        (ret->pool = r_thread_pool_new ("taskqueue", r_task_queue_loop, ret)) == NULL) {
+      r_task_queue_unref (ret);
+      ret = NULL;
+    }
   }
 
   return ret;
 }
 
+/* A queue that has got no threads would never run anything. */
+static RTaskQueue *
+r_task_queue_started (RTaskQueue * queue)
+{
+  if (R_UNLIKELY (r_thread_pool_running_threads (queue->pool) == 0)) {
+    R_LOG_WARNING ("TQ: %p has no threads", queue);
+    r_task_queue_unref (queue);
+    return NULL;
+  }
+
+  return queue;
+}
 
 RTaskQueue *
 r_task_queue_new (ruint groups, ruint threads_per_group)
@@ -277,10 +294,16 @@ r_task_queue_new (ruint groups, ruint threads_per_group)
   if (R_UNLIKELY (threads_per_group == 0)) return NULL;
 
   if ((ret = r_task_queue_alloc (groups)) != NULL) {
-    ruint g, t;
+    ruint g, t, started;
     for (g = 0; g < groups; g++) {
-      for (t = 0; t < threads_per_group; t++) {
-        r_thread_pool_start_thread (ret->pool, NULL, NULL, &ret->ctx[g]);
+      for (t = started = 0; t < threads_per_group; t++) {
+        if (r_thread_pool_start_thread (ret->pool, NULL, NULL, &ret->ctx[g]))
+          started++;
+      }
+      if (R_UNLIKELY (started == 0)) {
+        R_LOG_WARNING ("TQ: %p [%u] has no threads", ret, g);
+        r_task_queue_unref (ret);
+        return NULL;
       }
     }
   }
@@ -321,6 +344,7 @@ r_task_queue_new_pin_and_group_on_numa_node (const RBitset * nodeset, ruint thre
       }
     }
     r_assert_cmpuint (g, ==, groups);
+    ret = r_task_queue_started (ret);
   }
 
   return ret;
@@ -354,6 +378,7 @@ r_task_queue_new_pin_on_cpu_group_numa_node (const RBitset * nodeset)
         r_thread_pool_start_thread_on_each_cpu (ret->pool, cpuset, &ret->ctx[g++]);
     }
     r_assert_cmpuint (g, ==, groups);
+    ret = r_task_queue_started (ret);
   }
 
   return ret;
@@ -380,6 +405,7 @@ r_task_queue_new_pin_on_each_cpu (const RBitset * cpuset, ruint groups)
       if (r_bitset_is_bit_set (cpuset_allowed, i))
         r_thread_pool_start_thread_on_cpu (ret->pool, i, &ret->ctx[i % groups]);
     }
+    ret = r_task_queue_started (ret);
   }
 
   return ret;
@@ -414,6 +440,7 @@ r_task_queue_new_pin_on_each_cpu_group_numa_node (const RBitset * cpuset)
         r_thread_pool_start_thread_on_each_cpu (ret->pool, cpuset_node, &ret->ctx[g++]);
     }
     r_assert_cmpuint (g, ==, groups);
+    ret = r_task_queue_started (ret);
   }
 
   return ret;
@@ -470,10 +497,7 @@ r_task_queue_add_task_with_group (RTaskQueue * queue,
 
   ctx = &queue->ctx[group];
   r_mutex_lock (&ctx->mutex);
-  if (ctx->threads > 0)
-    R_LOG_DEBUG ("TQ: %p [%u] - push task %p", queue, group, task);
-  else
-    R_LOG_WARNING ("TQ: %p [%u] - push task %p (no threads)", queue, group, task);
+  R_LOG_DEBUG ("TQ: %p [%u] - push task %p", queue, group, task);
   if ((ret = r_queue_push (ctx->q, r_task_ref (task)) != NULL)) {
     task->group = group;
     r_atomic_uint_store (&task->state, R_TASK_QUEUED);
@@ -566,7 +590,6 @@ r_task_queue_loop (rpointer common, rpointer spec)
   R_LOG_DEBUG ("TQ: %p - start thread for ctx %p", queue, ctx);
   r_tss_set (&g__r_task_queue_tss, queue);
   r_mutex_lock (&(ctx)->mutex);
-  ctx->threads++;
   while (ctx->running) {
     if (R_LIKELY ((task = r_task_queue_ctx_pop_locked (ctx)) != NULL)) {
       RSList * dep = task->dep;
@@ -609,7 +632,6 @@ r_task_queue_loop (rpointer common, rpointer spec)
       r_cond_wait (&(ctx)->cond, &(ctx)->mutex);
     }
   }
-  ctx->threads--;
   r_mutex_unlock (&(ctx)->mutex);
   r_tss_set (&g__r_task_queue_tss, NULL);
   R_LOG_DEBUG ("TQ: %p - end thread for ctx %p", queue, ctx);

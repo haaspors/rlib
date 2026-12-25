@@ -153,7 +153,10 @@ r_ev_loop_free (REvLoop * loop)
   r_cbqueue_clear (&loop->bcbs);
 
   r_clock_unref (loop->clock);    loop->clock = NULL;
-  r_task_queue_unref (loop->tq);  loop->tq = NULL;
+  if (loop->tq != NULL) {
+    r_task_queue_unref (loop->tq);
+    loop->tq = NULL;
+  }
   r_mutex_lock (&loop->done_mutex);
   r_cbqueue_clear (&loop->dcbs);
   r_mutex_unlock (&loop->done_mutex);
@@ -949,7 +952,7 @@ r_ev_loop_get_idle_count (const REvLoop * loop)
 ruint
 r_ev_loop_task_group_count (REvLoop * loop)
 {
-  return r_task_queue_group_count (loop->tq);
+  return loop->tq != NULL ? r_task_queue_group_count (loop->tq) : 0;
 }
 
 rboolean
@@ -1268,7 +1271,7 @@ rboolean
 r_ev_io_validate_taskgroup (REvIO * evio, ruint taskgroup)
 {
   return (taskgroup == RUINT_MAX) ||
-    (taskgroup < r_task_queue_group_count (evio->loop->tq));
+    (taskgroup < r_ev_loop_task_group_count (evio->loop));
 }
 
 void

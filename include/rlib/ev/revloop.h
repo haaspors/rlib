@@ -111,7 +111,10 @@ R_API rsize r_ev_loop_get_iterations (const REvLoop * loop);
 /** @brief Number of registered idle callbacks. */
 R_API rsize r_ev_loop_get_idle_count (const REvLoop * loop);
 
-/** @brief Number of task groups in the loop's task queue. */
+/**
+ * @brief Number of task groups in the loop's task queue; 0 if no threads could be
+ * started for it, in which case the loop takes no tasks.
+ */
 R_API ruint r_ev_loop_task_group_count (REvLoop * loop);
 
 /**

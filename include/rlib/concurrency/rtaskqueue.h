@@ -118,6 +118,9 @@ R_API rboolean r_task_wait (RTask * task);
  *
  * No affinity hints are applied; threads run wherever the OS schedules
  * them. Use one of the @c _pin_on_* constructors for NUMA-aware pinning.
+ *
+ * @return The queue, or @c NULL if there is no memory or a group gets no
+ *         threads, as nothing would run its tasks.
  */
 R_API RTaskQueue * r_task_queue_new (ruint groups, ruint threads_per_group) R_ATTR_MALLOC;
 /**
