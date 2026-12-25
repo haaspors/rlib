@@ -668,6 +668,40 @@ THREADS_RTEST (revloop, add_task_no_such_group, RTEST_FAST)
 }
 RTEST_END;
 
+static void
+r_test_loop_use_up_memory_task (rpointer data, RTaskQueue * queue, RTask * task)
+{
+  (void) data;
+  (void) queue;
+  (void) task;
+  r_test_oom_arm (0);
+}
+
+static void
+r_test_loop_give_memory_back (rpointer data, REvLoop * loop)
+{
+  (void) data;
+  (void) loop;
+  r_test_oom_disarm ();
+}
+
+/* The end of a task gets to the loop, even if there is no memory left then. */
+THREADS_RTEST (revloop, task_done_out_of_memory, RTEST_FAST)
+{
+  REvLoop * loop;
+  RTask * task;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((task = r_ev_loop_add_task (loop, r_test_loop_use_up_memory_task,
+          r_test_loop_give_memory_back, NULL, NULL)), !=, NULL);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_task_unref (task);
+  r_ev_loop_unref (loop);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
 /* What isn't added stays with the caller. */
 RTEST (revloop, add_out_of_memory, RTEST_FAST)
 {

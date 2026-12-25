@@ -1080,7 +1080,16 @@ typedef struct {
   REvFunc done;
   rpointer data;
   RDestroyNotify datanotify;
+  RCBList * link;   /* to be queued at the end, when there may be no memory */
 } REvLoopTaskCtx;
+
+static void
+r_ev_loop_task_ctx_free (REvLoopTaskCtx * ctx)
+{
+  if (ctx->link != NULL)
+    r_cblist_free1 (ctx->link);
+  r_free (ctx);
+}
 
 static void
 r_ev_loop_task_done (rpointer data, rpointer user)
@@ -1105,23 +1114,33 @@ r_ev_loop_task_done (rpointer data, rpointer user)
 }
 
 static void
-r_ev_loop_task_proxy (rpointer data, RTaskQueue * q, RTask * t)
+r_ev_loop_task_finish (REvLoopTaskCtx * ctx, RTask * t)
 {
-  REvLoopTaskCtx * ctx = data;
+  RCBQueue q = { ctx->link, ctx->link, 1 };
   rboolean wakeup;
 
-  ctx->task (ctx->data, q, t);
+  ctx->link->data.user = r_task_ref (t);
+  ctx->link->data.usernotify = r_task_unref;
+  ctx->link = NULL;
 
   r_mutex_lock (&ctx->loop->done_mutex);
   wakeup = r_cbqueue_is_empty (&ctx->loop->dcbs);
   R_LOG_TRACE ("loop %p push r_ev_loop_task_done", ctx->loop);
-  r_cbqueue_push (&ctx->loop->dcbs, r_ev_loop_task_done,
-      ctx, NULL, r_task_ref (t), r_task_unref);
+  r_cbqueue_merge (&ctx->loop->dcbs, &q);
 
   if (wakeup)
     r_ev_loop_wakeup (ctx->loop);
   r_ev_loop_unref (ctx->loop);
   r_mutex_unlock (&ctx->loop->done_mutex);
+}
+
+static void
+r_ev_loop_task_proxy (rpointer data, RTaskQueue * q, RTask * t)
+{
+  REvLoopTaskCtx * ctx = data;
+
+  ctx->task (ctx->data, q, t);
+  r_ev_loop_task_finish (ctx, t);
 }
 
 RTask *
@@ -1157,12 +1176,14 @@ r_ev_loop_add_task_full_v (REvLoop * loop, ruint taskgroup,
     ctx->done = done;
     ctx->data = data;
     ctx->datanotify = datanotify;
-    if ((ret = r_task_queue_add_full_v (loop->tq, taskgroup,
-            r_ev_loop_task_proxy, ctx, r_free, args)) != NULL) {
+    if ((ctx->link = r_cblist_alloc (r_ev_loop_task_done, ctx, NULL)) != NULL &&
+        (ret = r_task_queue_add_full_v (loop->tq, taskgroup, r_ev_loop_task_proxy, ctx,
+            (RDestroyNotify) r_ev_loop_task_ctx_free, args)) != NULL) {
       r_atomic_uint_fetch_add (&loop->tqitems, 1);
     } else {
       r_ev_loop_unref (loop);
-      r_free (ctx);
+      r_ev_loop_task_ctx_free (ctx);
+      ret = NULL;
     }
   } else {
     ret = NULL;
