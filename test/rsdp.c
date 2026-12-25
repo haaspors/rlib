@@ -503,6 +503,92 @@ RTEST (rsdp, last_line_no_newline, RTEST_FAST)
 }
 RTEST_END;
 
+/* What follows a text in memory belongs to somebody else. */
+static const struct {
+  const rchar * text;
+  const rchar * after;
+  RSdpResult expected;
+} sdp_followed[] = {
+  { "v=0\r\n", "o=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\n", R_SDP_MISSING_REQUIRED_LINE },
+  { "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n", "s=secret\r\n", R_SDP_MISSING_REQUIRED_LINE },
+  { "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\nx=1\r\n", "s=secret\r\n", R_SDP_MISSING_REQUIRED_LINE },
+  { "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-", "secret\r\n", R_SDP_OK },
+};
+
+RTEST_LOOP (rsdp, followed_by_other_data, RTEST_FAST, 0, R_N_ELEMENTS (sdp_followed))
+{
+  rsize size = r_strlen (sdp_followed[__i].text);
+  RBuffer * buf;
+  RSdpBuf sdp;
+  rchar * data;
+
+  r_assert_cmpptr ((data = r_strprintf ("%s%s", sdp_followed[__i].text, sdp_followed[__i].after)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_wrapped (R_MEM_FLAG_NONE, data, r_strlen (data), size, 0, data, r_free)), !=, NULL);
+  r_assert_cmpint (r_sdp_buffer_map (&sdp, buf), ==, sdp_followed[__i].expected);
+  if (sdp_followed[__i].expected == R_SDP_OK) {
+    r_assert_cmpuint (sdp.session_name.size, ==, 1);
+    r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
+  }
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+/* A number ends where its field does. */
+RTEST (rsdp, number_at_end_of_field, RTEST_FAST)
+{
+  static const rchar text[] =
+    "v=0\r\n"
+    "o=- 1 1 IN IP4 127.0.0.1\r\n"
+    "s=-\r\n"
+    "b=X-YZ:\r\n"
+    "t=1 2\r\n"
+    "z=3 4\r\n"
+    "m=audio 49170 RTP/AVP 0\r\n"
+    "b=X-YZ:\r\n"
+    "a=ssrc:5 cname:6\r\n"
+    "a=ssrc:7";
+  RBuffer * buf;
+  RSdpBuf sdp;
+  RSdpMsg * msg;
+  RStrKV * kv;
+  RStrChunk chunk;
+  ruint32 * ssrcs;
+  rsize count;
+  rchar * data;
+
+  r_assert_cmpptr ((data = r_strprintf ("%s89 msid:x\r\n", text)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_wrapped (R_MEM_FLAG_NONE, data, r_strlen (data),
+          sizeof (text) - 1, 0, data, r_free)), !=, NULL);
+  r_assert_cmpint (r_sdp_buffer_map (&sdp, buf), ==, R_SDP_OK);
+  r_assert_cmpuint (r_sdp_buf_bandwidth_raw (&sdp, 0), ==, 0);
+  r_assert_cmpuint (r_sdp_buf_zone_time_uint (&sdp, 0), ==, 3);
+  r_assert_cmpuint (r_sdp_buf_zone_offset_uint (&sdp, 0), ==, 4);
+  r_assert_cmpuint (r_sdp_media_buf_bandwidth_raw (&sdp.media[0], 0), ==, 0);
+  r_assert_cmpuint (r_sdp_media_buf_fmt_uint (&sdp.media[0], 0), ==, 0);
+  r_assert_cmpuint (r_sdp_originator_buf_session_id_u64 (&sdp.orig), ==, 1);
+  r_assert_cmpuint (r_sdp_originator_buf_session_version_u64 (&sdp.orig), ==, 1);
+
+  r_assert_cmpptr ((ssrcs = r_sdp_media_buf_source_specific_sources (sdp.media, &count)), !=, NULL);
+  r_assert_cmpuint (count, ==, 2);
+  r_assert_cmpuint (ssrcs[0], ==, 5);
+  r_assert_cmpuint (ssrcs[1], ==, 7);
+  r_free (ssrcs);
+
+  r_assert_cmpptr ((kv = r_sdp_media_buf_source_specific_all_media_attribs (sdp.media, 5, &count)), !=, NULL);
+  r_assert_cmpuint (count, ==, 1);
+  r_assert_cmpuint (kv[0].val.size, ==, 1);
+  r_free (kv);
+  r_assert_cmpint (r_sdp_media_buf_source_specific_media_attrib (sdp.media, 5,
+        R_STR_WITH_SIZE_ARGS ("cname"), &chunk), ==, R_SDP_OK);
+  r_assert_cmpuint (chunk.size, ==, 1);
+
+  r_assert_cmpptr ((msg = r_sdp_msg_new_from_sdp_buffer (&sdp)), !=, NULL);
+  r_sdp_msg_unref (msg);
+  r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 RTEST (rsdp, extmap, RTEST_FAST)
 {
   RBuffer * buf;
