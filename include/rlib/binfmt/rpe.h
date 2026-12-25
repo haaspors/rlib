@@ -184,6 +184,10 @@ typedef struct {
 
 /**
  * @brief Follow @c dos->lfanew to the PE image header.
+ *
+ * Its fields are little-endian, as everything in the file. A parser
+ * (@ref r_pe_parser_new) gives them in the byte order of the host.
+ *
  * @return Pointer to the PE image header inside the same buffer, or
  *         @c NULL if @p dos doesn't look like a valid DOS stub.
  */

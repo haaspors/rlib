@@ -31,6 +31,8 @@
  * @ref r_pe_parser_new_from_handle (from an open file descriptor)
  * or @ref r_pe_parser_new_from_mem (from an already-mapped
  * buffer); accessors hand back pointers into the underlying bytes.
+ * On a big-endian host, they point into a private copy of the headers
+ * and the section table, in the byte order of the host.
  *
  * After construction, callers typically:
  *
