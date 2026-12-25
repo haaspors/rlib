@@ -1078,7 +1078,7 @@ r_tls_parser_unprotect13 (RTLSParser * parser, const RCryptoCipher * cipher,
   RBuffer * buf, * replace;
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
   rsize plainlen = 0;
-  RTLSContentType inner;
+  RTLSContentType inner = R_TLS_CONTENT_TYPE_APPLICATION_DATA;
 
   if (R_UNLIKELY (parser == NULL || cipher == NULL || iv == NULL))
     return R_TLS_ERROR_INVAL;
@@ -1099,7 +1099,7 @@ r_tls_parser_unprotect13 (RTLSParser * parser, const RCryptoCipher * cipher,
         info.data, info.size, &plainlen, &inner)) {
     r_buffer_unmap (buf, &info);
     r_buffer_unref (buf);
-    return R_TLS_ERROR_INVALID_MAC;
+    return inner == 0 ? R_TLS_ERROR_WRONG_TYPE : R_TLS_ERROR_INVALID_MAC;
   }
   r_buffer_unmap (buf, &info);
   r_buffer_set_size (buf, plainlen);
@@ -1192,7 +1192,7 @@ r_dtls_parser_unprotect13 (RTLSParser * parser, const RTLS13RecordKeys * keys)
   ruint16 low;
   rsize plainlen = 0, seqoff, i;
   ruint8 seqlen;
-  RTLSContentType inner;
+  RTLSContentType inner = R_TLS_CONTENT_TYPE_APPLICATION_DATA;
 
   if (R_UNLIKELY (parser == NULL || keys == NULL || keys->cipher == NULL ||
         keys->sn_keylen == 0))
@@ -1236,7 +1236,7 @@ r_dtls_parser_unprotect13 (RTLSParser * parser, const RTLS13RecordKeys * keys)
         info.data, info.size, &plainlen, &inner)) {
     r_buffer_unmap (buf, &info);
     r_buffer_unref (buf);
-    return R_TLS_ERROR_INVALID_MAC;
+    return inner == 0 ? R_TLS_ERROR_WRONG_TYPE : R_TLS_ERROR_INVALID_MAC;
   }
   r_buffer_unmap (buf, &info);
   r_buffer_set_size (buf, plainlen);

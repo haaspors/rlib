@@ -151,6 +151,8 @@ RTEST_LOOP (rtls13, record_padding, R_TEST_TYPE_FAST, 0, R_N_ELEMENTS (r_test_tl
     r_assert_cmphex (type, ==, R_TLS_CONTENT_TYPE_APPLICATION_DATA);
     r_assert_cmpuint (plainlen, ==, size - 1);
     r_assert_cmpmem (plain, ==, inner + sizeof (inner) - size, size - 1);
+  } else {
+    r_assert_cmphex (type, ==, 0);
   }
   r_crypto_cipher_unref (cipher);
 }
