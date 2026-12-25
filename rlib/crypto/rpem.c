@@ -442,8 +442,12 @@ r_pem_parser_next_block (RPemParser * parser)
           R_PEM_BEGIN_END, sizeof (R_PEM_BEGIN_END) - 1)) == NULL)
     return NULL;
 
-  label = r_strndup (lbl, begend - lbl);
-  endstr = r_strprintf (R_PEM_END_START"%s"R_PEM_END_END, label);
+  if ((label = r_strndup (lbl, begend - lbl)) == NULL)
+    return NULL;
+  if ((endstr = r_strprintf (R_PEM_END_START"%s"R_PEM_END_END, label)) == NULL) {
+    r_free (label);
+    return NULL;
+  }
   body = begend + sizeof (R_PEM_BEGIN_END) - 1;
   end = r_str_ptr_of_str (body, size - (body - data), endstr, -1);
   r_free (endstr);
