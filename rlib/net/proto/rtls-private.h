@@ -24,6 +24,7 @@
 
 #include <rlib/net/proto/rtls.h>
 #include <rlib/net/proto/rtls12.h>
+#include <rlib/net/proto/rtls13.h>
 #include <rlib/crypto/recurve.h>
 #include <rlib/crypto/rdh.h>
 #include <rlib/crypto/rkey.h>
@@ -55,6 +56,7 @@ typedef struct {
   ruint64 epoch;
   ruint64 seq[R_DTLS_RTX_TRIES + 1];
   ruint nseq;
+  rboolean lost;                          /* to be sent again */
 } RDtlsFlightRec;
 
 /* Per-endpoint retransmission state. The outstanding flight is captured as it is
@@ -63,7 +65,9 @@ typedef struct {
 typedef struct {
   RPtrArray flight;                       /* RDtlsFlightRec* of the outstanding flight */
   RClockEntry * timer;
+  RClockTime sent;                        /* when the flight first went out, or none */
   RClockTimeDiff timeout;
+  RClockTimeDiff wait;                    /* instead of that, once an ACK was for part of it */
   ruint tries;                            /* over R_DTLS_RTX_TRIES once given up on */
   rboolean capturing;                     /* accumulate emitted records into the flight */
   rboolean fresh;                         /* the flight has got more since the timer was armed */
@@ -90,10 +94,12 @@ R_API_HIDDEN void r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more,
 /* The peer confirmed the flight: cancel the timer, drop the flight, reset backoff. */
 R_API_HIDDEN void r_dtls_rtx_cancel (RDtlsRtx * rtx, REvLoop * loop);
 /* Drop from the flight the records acknowledged by the ACK message body @ack
- * (@acklen bytes: a uint16 length then 16-byte record numbers, RFC 9147 7), and
- * cancel if that is all of them. Scans the body directly, so it handles an ACK of any
- * length. */
-R_API_HIDDEN void r_dtls_rtx_ack (RDtlsRtx * rtx, REvLoop * loop,
+ * (@acklen bytes: a uint16 length then 16-byte record numbers, RFC 9147 7), which came in
+ * a record of @epoch, and cancel if that is all of them. Scans the body directly, so it
+ * handles an ACK of any length. TRUE if it shows that others are lost, which are to be sent
+ * again now (RFC 9147 7.2). The rest may be under way, and is given as long as the ACK
+ * took: stops the timer, for r_dtls_rtx_arm to start it with that. */
+R_API_HIDDEN rboolean r_dtls_rtx_ack (RDtlsRtx * rtx, REvLoop * loop, ruint64 epoch,
     const ruint8 * ack, rsize acklen);
 /* Whether a message of @type that went out under 1.3 keys is still to be acknowledged. */
 R_API_HIDDEN rboolean r_dtls_rtx_has (RDtlsRtx * rtx, RTLSHandshakeType type);
@@ -104,6 +110,10 @@ R_API_HIDDEN void r_dtls_rtx_answered (RDtlsRtx * rtx, REvLoop * loop, RTLSHands
 R_API_HIDDEN rboolean r_dtls_rtx_retry (RDtlsRtx * rtx);
 /* The DTLSPlaintext @rec with another sequence number. */
 R_API_HIDDEN RBuffer * r_dtls_record_renumber (RBuffer * rec, ruint64 seq);
+
+/* The epoch of a record that was read with @cur, or with @prev from before that. */
+R_API_HIDDEN ruint64 r_dtls13_record_epoch (const RTLS13RecordKeys * cur,
+    const RTLS13RecordKeys * prev, const RTLSParser * parser);
 
 /* --- DTLS handshake reassembly (RFC 6347 4.2.3, RFC 9147 5.5) -----------------
  * Buffers fragmented / out-of-order handshake messages keyed by message_seq and

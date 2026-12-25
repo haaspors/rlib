@@ -6778,8 +6778,39 @@ RTEST_F (rtlsclient, dtls13_give_up_post_handshake, RTEST_FAST)
 
   r_assert (r_tls_server_key_update (fixture->server, FALSE));
   r_test_tls_loopback_pump (fixture);
-  r_assert (!r_test_tls_client_has_session (fixture->client));
-  r_test_tls_wait (fixture, 2 * R_SECOND);
+  r_assert (r_test_tls_client_has_session (fixture->client));
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* So does an ACK for a part of it, as none of the rest can still be under way by then. */
+RTEST_F (rtlsclient, dtls13_ack_after_giving_up, RTEST_FAST)
+{
+  RQueue flight = R_QUEUE_INIT;
+  RBuffer * buf;
+  rsize i, count;
+
+  r_assert_cmpint (r_tls_server_set_dtls_handshake_fragment (fixture->server, 100), ==, R_TLS_ERROR_OK);
+  r_test_dtls_start_handshake (fixture, 5);
+  r_test_tls_relay (fixture, TRUE);
+  r_test_tls_relay (fixture, FALSE);
+  r_test_tls_relay (fixture, TRUE);
+  r_assert_cmpuint ((count = r_queue_size (&fixture->srv_out) - 1), >, 1);
+  for (i = 0; i < count; i++)
+    r_queue_push (&flight, r_queue_pop (&fixture->srv_out));
+  r_test_tls_relay (fixture, FALSE);                                        /* the ACK */
+  for (i = 0; i < 12; i++) {
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+    r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, i < 8 ? count : 0);
+    r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  }
+
+  r_assert_cmpptr ((buf = r_queue_pop (&flight)), !=, NULL);
+  r_test_tls_deliver_buffer (fixture, FALSE, buf);
+  r_buffer_unref (buf);
+  r_queue_clear (&flight, r_buffer_unref);
+  r_test_tls_relay (fixture, TRUE);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, count - 1);
   r_test_tls_loopback_pump (fixture);
   r_assert (r_test_tls_client_has_session (fixture->client));
   r_test_dtls_assert_settles (fixture);
@@ -6955,56 +6986,32 @@ RTEST_F (rtlsclient, dtls13_ack_beside_ticket, RTEST_FAST)
 }
 RTEST_END;
 
-/* RFC 9147 7.1: when a partial server flight is ACKed, the server drops the
- * acknowledged records and retransmits only the remainder -- not the whole
- * flight. Withhold a record from the middle of the flight so the client sees a
- * gap and ACKs what it has; the retransmit must then be strictly smaller than
- * the original flight. */
-RTEST_F (rtlsclient, dtls13_partial_ack_retransmits_remainder, RTEST_FAST)
+/* The records of the server's flight that others come after. */
+static const rsize r_test_dtls13_gaps[] = { 1, 2, 3 };
+
+/* The client acknowledges what comes after a gap in the server's flight. That is all it takes
+ * for the server to send again what is missing, and nothing else (RFC 9147 7.2). */
+RTEST_LOOP_F (rtlsclient, dtls13_partial_ack_retransmits_remainder, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls13_gaps))
 {
   RBuffer * buf;
-  RClockTime now;
-  rsize total, drop, idx = 0, rtx_count;
+  rsize i;
 
-  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
-      ==, R_TLS_ERROR_OK);
-  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
-        R_TLS_VERSION_DTLS_1_3), ==, R_TLS_ERROR_OK);
-
-  /* ClientHello -> server; the server emits its flight and arms a retransmit. */
-  while ((buf = r_queue_pop (&fixture->cli_out)) != NULL) {
-    r_tls_server_incoming_data (fixture->server, buf); r_buffer_unref (buf); }
-  total = r_queue_size (&fixture->srv_out);
-  r_assert_cmpuint (total, >, 2);
-  drop = total / 2;               /* a record in the middle of the flight */
-
-  /* Deliver every record but the middle one; the records past the gap buffer,
-   * so the client cannot complete and ACKs what it received. */
-  while ((buf = r_queue_pop (&fixture->srv_out)) != NULL) {
-    if (idx++ != drop)
-      r_tls_client_incoming_data (fixture->client, buf);
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_relay (fixture, TRUE);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 5);
+  for (i = 0; (buf = r_queue_pop (&fixture->srv_out)) != NULL; i++) {
+    if (i != r_test_dtls13_gaps[__i])
+      r_test_tls_deliver_buffer (fixture, FALSE, buf);
     r_buffer_unref (buf);
   }
   r_assert (!fixture->cli_hs_done);
-  r_assert (!r_queue_is_empty (&fixture->cli_out));
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), >, 0);
 
-  /* The client's ACK reaches the server, which drops the acknowledged records. */
-  while ((buf = r_queue_pop (&fixture->cli_out)) != NULL) {
-    r_tls_server_incoming_data (fixture->server, buf); r_buffer_unref (buf); }
-  r_assert (r_queue_is_empty (&fixture->srv_out));
-
-  /* Fire the retransmit timer: only the un-acknowledged remainder goes out. */
-  now = r_clock_get_time (fixture->clock);
-  r_assert (r_test_clock_update_time (fixture->clock, now + 2 * R_SECOND));
-  r_ev_loop_run (fixture->evloop, R_EV_LOOP_RUN_NOWAIT);
-  rtx_count = r_queue_size (&fixture->srv_out);
-  r_assert_cmpuint (rtx_count, >, 0);
-  r_assert_cmpuint (rtx_count, <, total);
-
-  /* The retransmitted remainder completes the handshake. */
+  r_test_tls_relay (fixture, TRUE);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 1);
   r_test_tls_loopback_pump (fixture);
   r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
-  r_assert (!fixture->cli_error && !fixture->srv_error);
+  r_test_dtls_assert_settles (fixture);
 }
 RTEST_END;
 
@@ -11219,6 +11226,61 @@ RTEST_LOOP_F (rtlsclient, dtls13_ack_epoch, RTEST_FAST, 0, R_N_ELEMENTS (r_test_
   r_queue_clear (q, r_buffer_unref);
   r_test_tls_wait (fixture, 70 * R_SECOND);
   r_assert_cmpuint (r_queue_size (q), ==, 0);
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* What an ACK leaves of the server's EncryptedExtensions, Certificate, CertificateVerify and
+ * Finished is sent again right away if it went out ahead of what is acknowledged. The rest
+ * is given as long as the ACK took, but no less than a client waits before it sends one. */
+static const struct { ruint msecs; rsize first, count, resent; } r_test_dtls13_acks[][9] = {
+  { { 0, 1, 1, 1 }, { 0, 3, 1, 1 }, { 0, 4, 1, 0 }, { 0, 5, 1, 0 }, { 70000, 0, 0, 0 } },
+  { { 0, 100, 1, 0 }, { 100, 101, 1, 0 }, { 149, 0, 0, 0 }, { 1, 0, 0, 4 }, { 0, 4, 4, 0 }, { 70000, 0, 0, 0 } },
+  { { 0, 1, 1, 1 }, { 0, 1, 1, 0 }, { 0, 2, 1, 0 }, { 249, 0, 0, 0 }, { 1, 0, 0, 2 },
+    { 0, 3, 1, 0 }, { 250, 0, 0, 1 }, { 0, 0, 1, 0 }, { 70000, 0, 0, 0 } },
+  { { 600, 0, 1, 0 }, { 599, 0, 0, 0 }, { 1, 0, 0, 3 }, { 1999, 0, 0, 0 }, { 1, 0, 0, 3 },
+    { 0, 1, 3, 0 }, { 70000, 0, 0, 0 } },
+  { { 300, 0, 1, 0 }, { 290, 1, 1, 0 }, { 580, 2, 1, 0 }, { 999, 0, 0, 0 }, { 1, 0, 0, 1 },
+    { 0, 3, 1, 0 }, { 70000, 0, 0, 0 } },
+};
+
+RTEST_LOOP_F (rtlsclient, dtls13_ack_shows_loss, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls13_acks))
+{
+  RTestTls13Peer peer;
+  rsize i;
+
+  r_test_tls13_peer_connect (fixture, &peer, R_TLS_VERSION_DTLS_1_3);
+  for (i = 0; i < R_N_ELEMENTS (r_test_dtls13_acks[__i]); i++) {
+    r_test_tls_wait (fixture, r_test_dtls13_acks[__i][i].msecs * R_MSECOND);
+    if (r_test_dtls13_acks[__i][i].count > 0)
+      r_test_tls13_peer_send_ack (fixture, &peer, 2, r_test_dtls13_acks[__i][i].first, r_test_dtls13_acks[__i][i].count);
+    r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, r_test_dtls13_acks[__i][i].resent);
+    r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  }
+  r_test_tls13_peer_clear (&peer);
+}
+RTEST_END;
+
+/* A record that has been sent many times is still known by the number that it had the time
+ * before last. */
+RTEST_F (rtlsclient, dtls13_ack_after_many_times, RTEST_FAST)
+{
+  RTestTls13Peer peer;
+  rsize i, next = 4;
+
+  r_test_tls13_peer_connect (fixture, &peer, R_TLS_VERSION_DTLS_1_3);
+  for (i = 0; i < 12; i++) {
+    if (i == 8)
+      r_test_tls13_peer_send_ack (fixture, &peer, 2, 0, 1);
+    r_test_tls_wait (fixture, 61 * R_SECOND);
+    r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, i < 8 ? 5 : 3);  /* with the ServerHello */
+    r_queue_clear (&fixture->srv_out, r_buffer_unref);
+    next += i < 8 ? 4 : 3;
+  }
+  r_test_tls13_peer_send_ack (fixture, &peer, 2, next - 6, 3);
+  r_test_tls_wait (fixture, 70 * R_SECOND);
+  r_assert (r_queue_is_empty (&fixture->srv_out));
+  r_assert (!fixture->srv_error);
   r_test_tls13_peer_clear (&peer);
 }
 RTEST_END;
