@@ -97,6 +97,7 @@ RTEST (rstr, casecmp, RTEST_FAST)
   r_assert_cmpint (r_strncasecmp (bar, foobar, 3), <, 0);
   r_assert_cmpint (r_strncasecmp (foobar, foo, 3), ==, 0);
   r_assert_cmpint (r_strncasecmp (foobar, FOO, 3), ==, 0);
+  r_assert_cmpint (r_strncasecmp (foobar, FOOBAR, RSIZE_MAX), ==, 0);
 }
 RTEST_END;
 
