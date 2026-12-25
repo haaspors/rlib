@@ -47,7 +47,10 @@
 #define HAVE_MOCK_SOCKETS   1
 #endif
 
-#if defined (HAVE_POSIX_SOCKETS)
+/* Mock sockets use the types of the system where it has them, as its other
+ * headers bring them in as well. */
+#if defined (HAVE_POSIX_SOCKETS) || \
+    (defined (HAVE_MOCK_SOCKETS) && defined (HAVE_SYS_SOCKET_H))
 #include <sys/socket.h>
 /* glibc pulls these in transitively via <sys/socket.h>/<netdb.h>; bionic does
  * not, so the IPPROTO_* / IP_* / IPV6_* socket-option constants need them
@@ -61,7 +64,7 @@
 #ifdef HAVE_NETDB_H
 #include <netdb.h>
 #endif
-#elif defined (HAVE_WINSOCK2)
+#elif defined (R_OS_WIN32)
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0501
 #endif
@@ -72,7 +75,7 @@
 
 R_BEGIN_DECLS
 
-#ifdef HAVE_WINSOCK2
+#ifdef R_OS_WIN32
 #define R_SOCKET_HANDLE_INVALID   INVALID_SOCKET
 typedef SOCKET RSocketHandle;
 #define R_SOCKET_ERRNO            (WSAGetLastError ())
@@ -90,7 +93,7 @@ typedef int RSocketHandle;
 #define R_IO_HANDLE_TO_SOCKET_HANDLE(h)  (h)
 #define R_SOCKET_HANDLE_TO_IO_HANDLE(s)  (s)
 
-#if defined (HAVE_MOCK_SOCKETS)
+#if defined (HAVE_MOCK_SOCKETS) && !defined (HAVE_SYS_SOCKET_H)
 struct in_addr {
   ruint32 s_addr;
 };

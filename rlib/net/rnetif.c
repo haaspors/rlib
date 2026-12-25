@@ -60,6 +60,7 @@
 #endif
 
 
+#if defined (R_NETIF_GETIFADDRS) || defined (R_NETIF_WINDOWS)
 static void
 r_net_interface_addr_free (rpointer data)
 {
@@ -103,6 +104,7 @@ r_net_interface_get (RPtrArray * array, const rchar * name)
   r_ptr_array_add (array, iface, r_net_interface_free);
   return iface;
 }
+#endif
 
 const RNetInterface *
 r_net_interfaces_find_by_name (const RPtrArray * ifaces, const rchar * name)
