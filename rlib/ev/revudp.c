@@ -220,12 +220,13 @@ r_ev_udp_recv_iocb (REvUDP * evudp)
 #if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
 static void r_ev_udp_send_ready (rpointer data, REvIOEvents events, REvIO * evio);
 
-static void
+static rboolean
 r_ev_udp_send_wait (REvUDP * evudp)
 {
   if (evudp->send_iocb_ctx == NULL)
     evudp->send_iocb_ctx = r_ev_io_start (&evudp->evio, R_EV_IO_WRITABLE,
         r_ev_udp_send_ready, NULL, NULL);
+  return evudp->send_iocb_ctx != NULL;
 }
 
 static void
@@ -259,6 +260,11 @@ r_ev_udp_send_iocb (REvUDP * evudp)
     }
 #endif
     res = r_socket_send_message (evudp->socket, ctx->addr, ctx->buf, &sent);
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
+    /* Without a watcher nothing would ever send it. */
+    if (res == R_SOCKET_WOULD_BLOCK && !r_ev_udp_send_wait (evudp))
+      res = r_ev_io_start_error (&evudp->evio);
+#endif
     if (res == R_SOCKET_OK) {
       r_queue_pop (&evudp->qsend);
       if (ctx->done != NULL)
@@ -266,9 +272,7 @@ r_ev_udp_send_iocb (REvUDP * evudp)
       r_ev_udp_send_ctx_clear (ctx);
       r_free (ctx);
     } else if (res == R_SOCKET_WOULD_BLOCK) {
-#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
-      r_ev_udp_send_wait (evudp);
-#else
+#if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
       /* Leave the waiting to the system. */
       if (r_ev_udp_iocp_associate (evudp))
         r_ev_udp_iocp_post_send (evudp);
