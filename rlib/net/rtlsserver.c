@@ -3527,10 +3527,10 @@ r_tls_server_emit_alert (RTLSServer * server, RTLSAlertLevel level,
       rsize sz = 0;
 
       if (r_tls_version_is_dtls (ver))
-        ret = r_dtls_write_alert (info.data, info.size, &sz, ver,
+        ret = r_dtls_write_alert (info.data, info.size, &sz, r_tls_record_version (ver),
             server->server.epoch, server->server.seqno, level, alert);
       else
-        ret = r_tls_write_alert (info.data, info.size, &sz, ver, level, alert);
+        ret = r_tls_write_alert (info.data, info.size, &sz, r_tls_record_version (ver), level, alert);
       r_buffer_unmap (buf, &info);
 
       if (ret == R_TLS_ERROR_OK) {

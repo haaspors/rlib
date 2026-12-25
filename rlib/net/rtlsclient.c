@@ -863,10 +863,10 @@ r_tls_client_emit_alert (RTLSClient * client, RTLSAlertLevel level,
       rsize sz = 0;
 
       if (r_tls_version_is_dtls (ver))
-        ret = r_dtls_write_alert (info.data, info.size, &sz, ver,
+        ret = r_dtls_write_alert (info.data, info.size, &sz, r_tls_record_version (ver),
             client->client.epoch, client->client.seqno, level, alert);
       else
-        ret = r_tls_write_alert (info.data, info.size, &sz, ver, level, alert);
+        ret = r_tls_write_alert (info.data, info.size, &sz, r_tls_record_version (ver), level, alert);
       r_buffer_unmap (buf, &info);
 
       if (ret == R_TLS_ERROR_OK) {
@@ -1539,11 +1539,7 @@ r_tls_client_send_hello (RTLSClient * client, rboolean retry)
       r_buffer_get_size (client->early_data) <= client->resume->max_early_data;
   /* 1.3 keeps the legacy_version fields at the 1.2 value; the real version is
    * carried in the supported_versions extension (0x0303 for TLS, 0xfefd DTLS). */
-  RTLSVersion wire = client->version;
-  if (client->version == R_TLS_VERSION_TLS_1_3)
-    wire = R_TLS_VERSION_TLS_1_2;
-  else if (client->version == R_TLS_VERSION_DTLS_1_3)
-    wire = R_TLS_VERSION_DTLS_1_2;
+  RTLSVersion wire = r_tls_record_version (client->version);
 
   R_LOG_DEBUG ("%p - client hello", client);
 
