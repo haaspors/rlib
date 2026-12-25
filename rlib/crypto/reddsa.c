@@ -290,6 +290,7 @@ static RCryptoResult
 r_eddsa_verify (const REdDsaParams * params, const RCryptoKey * key,
     rconstpointer msg, rsize msgsize, rconstpointer sig, rsize sigsize)
 {
+  const ruint failures = r_mem_failures ();
   RCryptoResult ret;
 
   if (R_UNLIKELY (key == NULL || sig == NULL))
@@ -311,6 +312,8 @@ r_eddsa_verify (const REdDsaParams * params, const RCryptoKey * key,
   ret = R_EDDSA_KEY_OPS (key)->verify (key->state, msg, msgsize, sig);
   if (ret == R_CRYPTO_VERIFY_FAILED && !r_eddsa_point_is_valid (params, sig))
     ret = R_CRYPTO_INVAL;
+  if (ret != R_CRYPTO_OK && r_mem_failures () != failures)
+    ret = R_CRYPTO_ERROR;
   return ret;
 }
 

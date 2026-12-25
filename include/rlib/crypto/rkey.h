@@ -186,7 +186,8 @@ R_API RCryptoResult r_crypto_key_sign (const RCryptoKey * key, RPrng * prng,
     rpointer sig, rsize * sigsize);
 /** @brief Inverse of @c r_crypto_key_sign: verify @p sig against
  *  @p hash with @p key (which must be a public or private key
- *  whose algorithm matches the signature's). */
+ *  whose algorithm matches the signature's). Gives @c R_CRYPTO_ERROR
+ *  when there is no memory to tell whether it is valid. */
 R_API RCryptoResult r_crypto_key_verify (const RCryptoKey * key, RMsgDigestType mdtype,
     rconstpointer hash, rsize hashsize, rconstpointer sig, rsize sigsize);
 /**

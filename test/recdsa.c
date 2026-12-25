@@ -460,7 +460,7 @@ RTEST_LOOP (recdsa, sign_verify_out_of_memory, RTEST_SLOW, 0,
     ret = r_crypto_key_verify (pub, R_MSG_DIGEST_TYPE_SHA256,
         hash_a, sizeof (hash_a), sig, size);
     failed += r_test_oom_disarm ();
-    if (failed == 0)
+    if (failed == 0 || ret != R_CRYPTO_ERROR)
       r_assert_cmpint (ret, ==, R_CRYPTO_OK);
     n += 1 + n / 8;
   } while (failed > 0);

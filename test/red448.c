@@ -428,7 +428,7 @@ RTEST_LOOP (red448, out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_oom_maxes
     r_test_oom_arm (n);
     ret = r_ed448_verify (pub, t2_msg, sizeof (t2_msg), t2_sig, sizeof (t2_sig));
     failed += r_test_oom_disarm ();
-    if (failed == 0)
+    if (failed == 0 || ret != R_CRYPTO_ERROR)
       r_assert_cmpint (ret, ==, R_CRYPTO_OK);
     n += 1 + n / 16;
   } while (failed > 0);
