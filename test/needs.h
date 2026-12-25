@@ -23,8 +23,10 @@
 
 #ifdef RLIB_HAVE_SOCKETS
 #define SOCKETS_RTEST         RTEST
+#define SOCKETS_RTEST_LOOP    RTEST_LOOP
 #else
 #define SOCKETS_RTEST         SKIP_RTEST
+#define SOCKETS_RTEST_LOOP    SKIP_RTEST_LOOP
 #endif
 
 #endif /* __R_TEST_NEEDS_H__ */
