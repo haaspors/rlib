@@ -139,8 +139,8 @@ rlibtest = executable('rlibtest',
   export_dynamic : host_machine.system() == 'android' or not rlib_have_files,
   install : false)
 
-# The whole suite is one test to meson, and takes longer than its default of 30 seconds.
-test('rlib test', rlibtest, timeout : 120)
+# The whole suite is one test to meson. With sanitizers it takes several minutes on CI.
+test('rlib test', rlibtest, timeout : 600)
 
 if host_machine.system() == 'android'
   # JNI bridge for the instrumented trust-store test (test/android). meson builds
