@@ -57,7 +57,7 @@ static void
 dump_section (RPeParser * parser, RPeSectionHdr * sec)
 {
   (void) parser;
-  r_print ("\tSection:   '%s'\n", sec->name);
+  r_print ("\tSection:   '%.8s'\n", sec->name);
   r_print ("\t\tvmsize:   0x%.8x\n", sec->vmsize);
   r_print ("\t\tvmaddr:   0x%.8x\n", sec->vmaddr);
   r_print ("\t\tSize:     0x%.8x\n", sec->size_raw_data);

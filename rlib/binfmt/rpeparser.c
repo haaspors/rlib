@@ -271,7 +271,12 @@ r_pe_parser_get_section_hdr_by_name (RPeParser * parser, const rchar * name, rss
 
   for (i = 0; i < parser->imghdr->coff.nsect; i++) {
     RPeSectionHdr * sec = &parser->sectbl[i];
-    if (r_strcmp_size (sec->name, -1, name, nsize) == 0)
+    rssize len = 0;
+
+    /* A name that takes up all of its field has no terminator. */
+    while (len < (rssize)sizeof (sec->name) && sec->name[len] != 0)
+      len++;
+    if (r_strcmp_size (sec->name, len, name, nsize) == 0)
       return sec;
   }
 
