@@ -136,26 +136,17 @@ r_json_str_escape (RString * dst, const rchar * src, rssize size)
           else
             oom |= r_string_append_c (dst, src[i]) == 0;
         } else {
-          runichar2 * uc2;
-          rssize j;
-          rsize usize;
-          rchar * end;
+          runichar4 uc;
+          runichar2 uc2[2];
+          rsize consumed, units, k;
 
-          for (j = i + 1; j < size && src[j] != 0; j++) {
-            if ((ruint8)src[j] < 0x80)
-              break;
-          }
-
-          usize = (rsize)(j - i);
-          uc2 = r_mem_newa_n (runichar2, usize);
-          if (r_utf8_to_utf16 (uc2, usize, &src[i], usize, &usize, &end) == R_UNICODE_OK) {
-            rsize k;
-            for (k = 0; k < usize; k++)
-              oom |= r_string_append_printf (dst, "\\u%.4x", uc2[k]) == 0;
-            i = (rssize)RPOINTER_TO_SIZE (end - src) - 1;
-          } else {
+          if (r_utf8_decode_codepoint (&src[i], (rsize)(size - i), &uc, &consumed) != R_UNICODE_OK ||
+              r_utf16_encode_codepoint (uc, uc2, R_N_ELEMENTS (uc2), &units) != R_UNICODE_OK)
             return R_JSON_FAILED_TO_UNESCAPE_STRING;
-          }
+
+          for (k = 0; k < units; k++)
+            oom |= r_string_append_printf (dst, "\\u%.4x", uc2[k]) == 0;
+          i += (rssize)consumed - 1;
         }
         break;
     }

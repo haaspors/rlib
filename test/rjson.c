@@ -338,6 +338,42 @@ RTEST (rjson, string_escape, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson, serialize_surrogate_pair, RTEST_FAST)
+{
+  RJsonValue * v;
+  rchar * str;
+
+  r_assert_cmpptr ((v = r_json_string_new_static_unescaped (
+          "a\xc2\xa2\xf0\x9f\x98\x80\xe2\x82\xac" "b\xef\xbb\xbf" "c")), !=, NULL);
+  r_assert_cmpstr ((str = r_json_value_get_string_quoted (v)), ==,
+      "\"a\\u00a2\\ud83d\\ude00\\u20acb\\ufeffc\"");
+  r_free (str);
+  r_json_value_unref (v);
+}
+RTEST_END;
+
+RTEST (rjson, serialize_long_non_ascii, RTEST_FAST)
+{
+  /* As UTF-16 with a unit for each byte this is more than the usual 8 MiB of stack. */
+  const rsize letters = 3 * 512 * 1024;
+  RJsonValue * v;
+  rchar * src, * str;
+  rsize i;
+
+  r_assert_cmpptr ((src = r_malloc (letters * 3)), !=, NULL);
+  for (i = 0; i < letters; i++)
+    r_memcpy (src + i * 3, "\xe2\x82\xac", 3);
+  r_assert_cmpptr ((v = r_json_string_new_unescaped (src, (rssize)(letters * 3))), !=, NULL);
+  r_free (src);
+
+  r_assert_cmpptr ((str = r_json_value_get_string_quoted (v)), !=, NULL);
+  r_assert_cmpuint (r_strlen (str), ==, letters * 6 + 2);
+  r_assert_cmpstr (str + letters * 6 - 5, ==, "\\u20ac\"");
+  r_free (str);
+  r_json_value_unref (v);
+}
+RTEST_END;
+
 RTEST (rjson, serialize_control_chars, RTEST_FAST)
 {
   RJsonValue * v;

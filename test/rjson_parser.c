@@ -296,7 +296,7 @@ static const ruint r_test_json_oom_max[] = { 1, RUINT_MAX };
 /* A document that there isn't memory for is none, rather than one with parts missing. */
 RTEST_LOOP (rjson_parser, parse_and_write_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_json_oom_max))
 {
-  static const rchar doc[] = "{\"a\":[1,\"x\\n\",{\"b\":null}],\"c\":true,\"d\":\"\"}";
+  static const rchar doc[] = "{\"a\":[1,\"x\\n\",{\"b\":null}],\"c\":true,\"d\":\"\\u20ac\"}";
   RJsonValue * v;
   RBuffer * buf;
   RJsonResult res;
