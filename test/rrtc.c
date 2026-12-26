@@ -707,11 +707,11 @@ typedef struct {
   RRtcIceTransport * a, * b;
   RRtcSession * session;
   RRtcCryptoTransport * dtls, * raw;
-  RRtcRtpReceiver * recv;
+  RRtcRtpReceiver * recv, * video;      /* the second one isn't always there */
   RTLSClient * client;          /* one of these */
   RTLSServer * server;
   RQueue in;                    /* what has come for it */
-  ruint ready;
+  ruint ready, closed;
   rboolean done;
 } TestDtls13Peer;
 
@@ -721,6 +721,17 @@ test_dtls13_peer_ready (rpointer data, rpointer ctx)
   (void) ctx;
   ((TestDtls13Peer *) data)->ready++;
 }
+
+static void
+test_dtls13_peer_closed (rpointer data, rpointer ctx)
+{
+  (void) ctx;
+  ((TestDtls13Peer *) data)->closed++;
+}
+
+static const RRtcRtpReceiverCallbacks test_dtls13_peer_cbs = {
+  test_dtls13_peer_ready, test_dtls13_peer_closed, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf,
+};
 
 static void
 test_dtls13_session_done (rpointer data, rpointer session)
@@ -750,13 +761,23 @@ test_dtls13_session_packet (rpointer data, RBuffer * buf, rpointer ctx)
   r_assert_cmpptr (r_queue_push (&((TestDtls13Peer *) data)->in, r_buffer_ref (buf)), !=, NULL);
 }
 
-static void
-test_dtls13_peer_setup (TestDtls13Peer * peer, RRtcCryptoRole role, RRtcEventCb ready)
+static RRtcRtpReceiver *
+test_dtls13_peer_add_receiver (TestDtls13Peer * peer, const rchar * mid, const RRtcRtpReceiverCallbacks * cbs)
 {
-  const RRtcRtpReceiverCallbacks cbs = {
-    ready, test_dtls_peer_noop, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf,
-  };
+  RRtcRtpReceiver * recv;
   RRtcRtpParameters * params;
+
+  r_assert_cmpptr ((recv = r_rtc_session_create_rtp_receiver (peer->session, mid, -1,
+          cbs, peer, NULL, peer->dtls, peer->dtls)), !=, NULL);
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new (mid, -1)), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (recv, params, peer->loop), ==, R_RTC_OK);
+  r_rtc_rtp_parameters_unref (params);
+  return recv;
+}
+
+static void
+test_dtls13_peer_setup (TestDtls13Peer * peer, RRtcCryptoRole role, const RRtcRtpReceiverCallbacks * cbs)
+{
 
   r_memset (peer, 0, sizeof (*peer));
   r_queue_init (&peer->in);
@@ -773,11 +794,7 @@ test_dtls13_peer_setup (TestDtls13Peer * peer, RRtcCryptoRole role, RRtcEventCb 
 
   r_assert_cmpptr ((peer->dtls = r_rtc_session_create_dtls_transport (peer->session, peer->a,
           role, peer->cert, peer->pk)), !=, NULL);
-  r_assert_cmpptr ((peer->recv = r_rtc_session_create_rtp_receiver (peer->session,
-          R_STR_WITH_SIZE_ARGS ("audio"), &cbs, peer, NULL, peer->dtls, peer->dtls)), !=, NULL);
-  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new (R_STR_WITH_SIZE_ARGS ("audio"))), !=, NULL);
-  r_assert_cmpint (r_rtc_rtp_receiver_start (peer->recv, params, peer->loop), ==, R_RTC_OK);
-  r_rtc_rtp_parameters_unref (params);
+  peer->recv = test_dtls13_peer_add_receiver (peer, "audio", cbs);
 }
 
 static const RTLSCallbacks test_dtls13_session_cbs = {
@@ -817,12 +834,16 @@ test_dtls13_peer_pump (TestDtls13Peer * peer)
 static void
 test_dtls13_peer_drop (TestDtls13Peer * peer)
 {
-  r_assert_cmpint (r_rtc_rtp_receiver_stop (peer->recv), ==, R_RTC_OK);
+  r_rtc_rtp_receiver_stop (peer->recv);
   r_rtc_rtp_receiver_unref (peer->recv);
+  if (peer->video != NULL) {
+    r_rtc_rtp_receiver_stop (peer->video);
+    r_rtc_rtp_receiver_unref (peer->video);
+  }
   r_rtc_crypto_transport_unref (peer->dtls);
   r_rtc_session_unref (peer->session);
   r_rtc_ice_transport_unref (peer->a);
-  peer->recv = NULL;
+  peer->recv = peer->video = NULL;
 }
 
 static void
@@ -863,7 +884,7 @@ RTEST (rrtc, dtls13_client, RTEST_FAST)
 {
   TestDtls13Peer peer;
 
-  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, test_dtls13_peer_ready);
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &test_dtls13_peer_cbs);
   test_dtls13_peer_start_client (&peer);
   test_dtls13_peer_pump (&peer);
 
@@ -883,7 +904,7 @@ RTEST_LOOP (rrtc, dtls_server_version, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_ve
 {
   TestDtls13Peer peer;
 
-  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_CLIENT, test_dtls13_peer_ready);
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_CLIENT, &test_dtls13_peer_cbs);
   test_dtls13_peer_start_server (&peer, test_dtls_versions[__i]);
   test_dtls13_peer_pump (&peer);
 
@@ -908,7 +929,7 @@ RTEST (rrtc, dtls13_record_before_client_hello, RTEST_FAST)
   TestDtls13Peer peer;
   RBuffer * buf;
 
-  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, test_dtls13_peer_ready);
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &test_dtls13_peer_cbs);
   r_assert_cmpptr ((buf = r_buffer_new_dup (stray, sizeof (stray))), !=, NULL);
   r_assert_cmpint (r_rtc_crypto_transport_send (peer.raw, buf), ==, R_RTC_OK);
   r_buffer_unref (buf);
@@ -930,7 +951,7 @@ RTEST_LOOP (rrtc, dtls_close_during_handshake, RTEST_FAST, 0, R_N_ELEMENTS (test
   TestDtls13Peer peer;
   rsize count;
 
-  test_dtls13_peer_setup (&peer, test_dtls_roles[__i], test_dtls13_peer_ready);
+  test_dtls13_peer_setup (&peer, test_dtls_roles[__i], &test_dtls13_peer_cbs);
   if (test_dtls_roles[__i] == R_RTC_CRYPTO_ROLE_SERVER) {
     test_dtls13_peer_start_client (&peer);
     r_tls_client_unref (peer.client);
@@ -952,17 +973,79 @@ RTEST_LOOP (rrtc, dtls_close_during_handshake, RTEST_FAST, 0, R_N_ELEMENTS (test
 }
 RTEST_END;
 
-static const RRtcEventCb test_dtls13_ready_cbs[] = { test_dtls13_peer_ready_drop, test_dtls13_peer_ready_close };
+static void
+test_dtls13_peer_closed_drop (rpointer data, rpointer ctx)
+{
+  test_dtls13_peer_closed (data, ctx);
+  test_dtls13_peer_drop (data);
+}
+
+static const RRtcRtpReceiverCallbacks test_dtls13_ready_cbs[] = {
+  { test_dtls13_peer_ready_drop, test_dtls_peer_noop, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf },
+  { test_dtls13_peer_ready_close, test_dtls_peer_noop, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf },
+};
 
 /* An application may let go of all that it has when SRTP comes up, or close the transport. */
 RTEST_LOOP (rrtc, dtls_drop_when_ready, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls13_ready_cbs))
 {
   TestDtls13Peer peer;
 
-  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, test_dtls13_ready_cbs[__i]);
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &test_dtls13_ready_cbs[__i]);
   test_dtls13_peer_start_client (&peer);
   test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ready, ==, 1);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* What the first receiver lets go of can be the second one, which isn't told anything then. */
+RTEST (rrtc, drop_all_receivers_when_ready, RTEST_FAST)
+{
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &test_dtls13_ready_cbs[0]);
+  peer.video = test_dtls13_peer_add_receiver (&peer, "video", &test_dtls13_peer_cbs);
+  test_dtls13_peer_start_client (&peer);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ready, ==, 1);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+RTEST (rrtc, drop_all_receivers_when_closed, RTEST_FAST)
+{
+  static const RRtcRtpReceiverCallbacks cbs = {
+    test_dtls13_peer_ready, test_dtls13_peer_closed_drop, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf,
+  };
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &cbs);
+  peer.video = test_dtls13_peer_add_receiver (&peer, "video", &test_dtls13_peer_cbs);
+  r_assert_cmpint (r_rtc_crypto_transport_close (peer.dtls), ==, R_RTC_OK);
+  r_assert_cmpuint (peer.closed, ==, 1);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+static void
+test_dtls13_peer_closed_stop (rpointer data, rpointer ctx)
+{
+  test_dtls13_peer_closed (data, ctx);
+  r_assert_cmpint (r_rtc_rtp_receiver_stop (ctx), ==, R_RTC_OK);
+}
+
+/* Each receiver is told, though they take themselves off the list. */
+RTEST (rrtc, stop_receivers_when_closed, RTEST_FAST)
+{
+  static const RRtcRtpReceiverCallbacks cbs = {
+    test_dtls13_peer_ready, test_dtls13_peer_closed_stop, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf,
+  };
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &cbs);
+  peer.video = test_dtls13_peer_add_receiver (&peer, "video", &cbs);
+  r_assert_cmpint (r_rtc_crypto_transport_close (peer.dtls), ==, R_RTC_OK);
+  r_assert_cmpuint (peer.closed, ==, 2);
   test_dtls13_peer_teardown (&peer);
 }
 RTEST_END;

@@ -553,43 +553,71 @@ r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
   return R_RTC_OK;
 }
 
+/* A callback may remove any of them, or let go of them all. */
+static void
+r_rtc_rtp_listener_notify (RPtrArray * array, RFunc func)
+{
+  rsize i, c = r_ptr_array_size (array);
+  rpointer * items = r_alloca (c * sizeof (rpointer));
+
+  for (i = 0; i < c; i++)
+    items[i] = r_ref_ref (r_ptr_array_get (array, i));
+  for (i = 0; i < c; i++) {
+    if (r_ptr_array_find (array, items[i]) != R_PTR_ARRAY_INVALID_IDX)
+      func (items[i], NULL);
+    r_ref_unref (items[i]);
+  }
+}
+
+static void
+r_rtc_rtp_listener_receiver_ready (rpointer data, rpointer user)
+{
+  RRtcRtpReceiver * r = data;
+  (void) user;
+  r->cbs.ready (r->data, r);
+}
+
+static void
+r_rtc_rtp_listener_receiver_close (rpointer data, rpointer user)
+{
+  RRtcRtpReceiver * r = data;
+  (void) user;
+  r->cbs.close (r->data, r);
+}
+
+static void
+r_rtc_rtp_listener_sender_ready (rpointer data, rpointer user)
+{
+  RRtcRtpSender * s = data;
+  (void) user;
+  s->cbs.ready (s->data, s);
+}
+
+static void
+r_rtc_rtp_listener_sender_close (rpointer data, rpointer user)
+{
+  RRtcRtpSender * s = data;
+  (void) user;
+  s->cbs.close (s->data, s);
+}
+
 RRtcError
 r_rtc_rtp_listener_notify_ready (RRtcRtpListener * l, RRtcCryptoTransport * t)
 {
-  rsize i, c;
-
   (void) t;
 
-  for (i = 0, c = r_ptr_array_size (l->recv); i < c; i++) {
-    RRtcRtpReceiver * r = r_ptr_array_get (l->recv, i);
-    r->cbs.ready (r->data, r);
-  }
-
-  for (i = 0, c = r_ptr_array_size (l->send); i < c; i++) {
-    RRtcRtpSender * s = r_ptr_array_get (l->send, i);
-    s->cbs.ready (s->data, s);
-  }
-
+  r_rtc_rtp_listener_notify (l->recv, r_rtc_rtp_listener_receiver_ready);
+  r_rtc_rtp_listener_notify (l->send, r_rtc_rtp_listener_sender_ready);
   return R_RTC_OK;
 }
 
 RRtcError
 r_rtc_rtp_listener_notify_close (RRtcRtpListener * l, RRtcCryptoTransport * t)
 {
-  rsize i, c;
-
   (void) t;
 
-  for (i = 0, c = r_ptr_array_size (l->recv); i < c; i++) {
-    RRtcRtpReceiver * r = r_ptr_array_get (l->recv, i);
-    r->cbs.close (r->data, r);
-  }
-
-  for (i = 0, c = r_ptr_array_size (l->send); i < c; i++) {
-    RRtcRtpSender * s = r_ptr_array_get (l->send, i);
-    s->cbs.close (s->data, s);
-  }
-
+  r_rtc_rtp_listener_notify (l->recv, r_rtc_rtp_listener_receiver_close);
+  r_rtc_rtp_listener_notify (l->send, r_rtc_rtp_listener_sender_close);
   return R_RTC_OK;
 }
 
