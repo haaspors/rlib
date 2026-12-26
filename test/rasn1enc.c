@@ -506,6 +506,44 @@ RTEST_LOOP (rasn1enc, out_of_memory, RTEST_FAST, 0,
 }
 RTEST_END;
 
+/* Elements of many sizes, so that the end of each chunk is met in every way. */
+RTEST_LOOP (rasn1enc, many_chunks, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1enc_rules))
+{
+  static const ruint8 raw[96] = { 1, 2, 3 };
+  const rsize count = 1000;
+  RAsn1BinEncoder * enc;
+  RBuffer * buf;
+  ruint8 * expected, * ptr;
+  rsize size, i;
+
+  r_assert_cmpptr ((expected = r_malloc (count * (3 + 2 + sizeof (raw)))), !=, NULL);
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (r_test_asn1enc_rules[__i])), !=, NULL);
+  for (i = 0, ptr = expected; i < count; i++) {
+    rsize n = i % sizeof (raw);
+
+    r_assert_cmpint (r_asn1_bin_encoder_add_integer_i32 (enc, (rint32)(i % 100)), ==, R_ASN1_ENCODER_OK);
+    r_assert_cmpint (r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_OCTET_STRING, raw, n), ==, R_ASN1_ENCODER_OK);
+    *ptr++ = 0x02;
+    *ptr++ = 0x01;
+    *ptr++ = (ruint8)(i % 100);
+    *ptr++ = 0x04;
+    *ptr++ = (ruint8)n;
+    r_memcpy (ptr, raw, n);
+    ptr += n;
+  }
+
+  r_assert_cmpint (r_asn1_bin_encoder_get_buffer (enc, &buf), ==, R_ASN1_ENCODER_OK);
+  size = RPOINTER_TO_SIZE (ptr - expected);
+  r_assert_cmpuint (r_buffer_get_size (buf), ==, size);
+  r_assert_cmpint (r_buffer_memcmp (buf, 0, expected, size), ==, 0);
+  /* They are never merged, as each time would copy all of the encoding. */
+  r_assert_cmpuint (r_buffer_mem_count (buf), >, size / 4096);
+  r_buffer_unref (buf);
+  r_asn1_bin_encoder_unref (enc);
+  r_free (expected);
+}
+RTEST_END;
+
 RTEST_LOOP (rasn1enc, get_buffer_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom_maxes))
 {
   static const ruint8 encoded[] = { 0x02, 0x01, 0x2a };
