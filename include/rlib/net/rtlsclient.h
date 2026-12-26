@@ -52,8 +52,9 @@
  * @ref RTLSCallbacks deliver outgoing records (@c out) and decrypted
  * application data (@c appdata). The server certificate is checked with the
  * @c verify_cert callback (or inspected afterwards via
- * @ref r_tls_client_get_peer_cert). A server certificate with a short RSA key is
- * refused before @c verify_cert is called, see @ref r_tls_client_set_min_rsa_bits.
+ * @ref r_tls_client_get_peer_cert). A server certificate with a short RSA key, or one
+ * that isn't for what the handshake does with its key, is refused before
+ * @c verify_cert is called, see @ref RTLSCertVerifyCb.
  *
  * Mirrors @ref r_tls_server with the roles reversed, for TLS and DTLS 1.2 and 1.3.
  *
@@ -97,7 +98,8 @@ R_API RTLSClient * r_tls_client_new (const RTLSCallbacks * cb,
  * The key is an RSA key or one for P-256, P-384, P-521, Ed25519 or Ed448. If the
  * server doesn't list a signature scheme for it, the certificate is left empty. Of an
  * RSA key in 1.3 those are rsa_pss_rsae_*, or rsa_pss_pss_* if the certificate says it
- * is for RSASSA-PSS alone.
+ * is for RSASSA-PSS alone. It is left empty too if it has a @c keyUsage without
+ * @c digitalSignature, as it isn't for signing then (RFC 5246, section 7.4.6).
  *
  * The handshake of a 1.3 client is done before the server has seen the certificate.
  * If the server refuses it, or requires one that it didn't get, that comes after

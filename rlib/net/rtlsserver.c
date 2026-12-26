@@ -2159,7 +2159,12 @@ r_tls_server_check_cv_scheme13 (const RTLSServer * server)
 
   if (!r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS, &ext))
     return R_TLS_ERROR_MISSING_EXTENSION;
-  return server->cv_scheme != R_TLS_SIGN_SCHEME_NONE ? R_TLS_ERROR_OK : R_TLS_ERROR_HANDSHAKE_FAILURE;
+  if (server->cv_scheme == R_TLS_SIGN_SCHEME_NONE) {
+    R_LOG_WARNING ("%p - our certificate %s", server, r_tls_cert_can_sign (server->cert) ?
+        "has a key that the client takes no signature of" : "isn't for signing");
+    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  }
+  return R_TLS_ERROR_OK;
 }
 
 /* Detect and negotiate TLS 1.3 from the parsed ClientHello. Returns
@@ -2232,7 +2237,8 @@ r_tls_server_nego_hello13 (RTLSServer * server)
   if (!r_tls_ecdhe_group_to_curve (server->ks_group, &server->ecdhe_curve))
     server->ecdhe_curve = R_ECURVE_ID_NONE;   /* ffdhe: no curve */
 
-  /* The certificate has to be one that the client can check (RFC 8446 4.4.2.2). */
+  /* The certificate has to be for signing, and one that the client can check
+   * (RFC 8446 4.4.2.2). */
   server->cv_scheme = r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS, &sa) ?
       r_tls_sign_scheme_choose (server->cert, TRUE,
           sa.data + sizeof (ruint16), r_tls_hello_ext_sign_scheme_count (&sa)) :
@@ -3439,8 +3445,8 @@ r_tls_server_parse_client_certificate (RTLSServer * server,
 
   /* Trust/chain validation is delegated to the caller's verify_cert callback
    * (as on the client side); keep the leaf for the CertificateVerify check. */
-  if (r_tls_cert_has_weak_key (chain[0], server->min_rsa_bits) || (server->cb.verify_cert != NULL &&
-      !server->cb.verify_cert (server->userdata, chain, n))) {
+  if (r_tls_cert_has_weak_key (chain[0], server->min_rsa_bits) || !r_tls_cert_can_sign (chain[0]) ||
+      (server->cb.verify_cert != NULL && !server->cb.verify_cert (server->userdata, chain, n))) {
     err = R_TLS_ERROR_CORRUPT_CERTIFICATE;         /* -> bad_certificate */
   } else if ((server->peer_pubkey = r_crypto_cert_get_public_key (chain[0])) == NULL) {
     err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
@@ -4548,8 +4554,8 @@ r_tls_server_parse_client_certificate13 (RTLSServer * server, const RTLSParser *
     return R_TLS_ERROR_OK;
   }
 
-  if (r_tls_cert_has_weak_key (chain[0], server->min_rsa_bits) || (server->cb.verify_cert != NULL &&
-      !server->cb.verify_cert (server->userdata, chain, n))) {
+  if (r_tls_cert_has_weak_key (chain[0], server->min_rsa_bits) || !r_tls_cert_can_sign (chain[0]) ||
+      (server->cb.verify_cert != NULL && !server->cb.verify_cert (server->userdata, chain, n))) {
     err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
   } else if ((server->peer_pubkey = r_crypto_cert_get_public_key (chain[0])) == NULL) {
     err = R_TLS_ERROR_CORRUPT_CERTIFICATE;

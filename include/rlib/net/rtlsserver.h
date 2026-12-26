@@ -111,9 +111,15 @@ typedef void (*RTLSErrorCb) (rpointer ctx, RTLSAlertType alert, rpointer session
  * @ref r_tls_server_set_client_cert_mode). This callback is the trust
  * decision: the library only checks proof-of-possession (the
  * CertificateVerify signature), so a @c NULL callback authenticates any
- * well-formed certificate. The exception is one with a short RSA key, which is
- * refused without asking: see @ref r_tls_client_set_min_rsa_bits and
- * @ref r_tls_server_set_min_rsa_bits.
+ * well-formed certificate. These are refused without asking, with the same alert:
+ *
+ * - One with a short RSA key, see @ref r_tls_client_set_min_rsa_bits and
+ *   @ref r_tls_server_set_min_rsa_bits.
+ * - One that isn't for what the handshake does with its key. A @c keyUsage has to have
+ *   @c digitalSignature, or @c keyEncipherment for a server's in a suite with static RSA
+ *   (RFC 5246, sections 7.4.2 and 7.4.6, RFC 8446, section 4.4.2.2, and RFC 5280, section
+ *   4.2.1.3). Without that extension a certificate is good for both.
+ * - One of a server in 1.2 whose key is of another type than the suite is for.
  */
 typedef rboolean (*RTLSCertVerifyCb) (rpointer ctx, RCryptoCert * const * chain, ruint count);
 /**
@@ -141,9 +147,9 @@ typedef void (*RTLSClosedCb) (rpointer ctx, rpointer session);
  * named host. Return @ref R_TLS_ERROR_OK to
  * proceed, or an error to abort the handshake. May be @c NULL.
  *
- * Runs before cipher negotiation, so the selected certificate (its key type) and
- * any per-connection cipher preference drive suite selection. It runs in every
- * handshake, and one that wants a client certificate is never a resumption.
+ * Runs before cipher negotiation, so the selected certificate (its key type and its
+ * @c keyUsage) and any per-connection cipher preference drive suite selection. It runs
+ * in every handshake, and one that wants a client certificate is never a resumption.
  */
 typedef RTLSError (*RTLSServerNameCb) (rpointer ctx, const rchar * name, rpointer session);
 
@@ -211,7 +217,13 @@ typedef enum {
  *
  * The certificate decides which suites the server takes in 1.2. One for an RSA key does
  * for the ECDHE_RSA suites and for those with static RSA, but if it says that it is for
- * RSASSA-PSS alone, only for ECDHE_RSA, as the key is for signing (RFC 4055, 1.2).
+ * RSASSA-PSS alone, only for ECDHE_RSA, as the key is for signing (RFC 4055, 1.2). A
+ * @c keyUsage narrows it down too: ECDHE takes @c digitalSignature, and static RSA takes
+ * @c keyEncipherment (RFC 5246, section 7.4.2).
+ *
+ * In 1.3 it is always @c digitalSignature that it takes (RFC 8446, section 4.4.2.2).
+ * With a @c keyUsage that lacks it, the handshake fails for each client that can do 1.3,
+ * unless @ref r_tls_server_set_version_range keeps the server at 1.2.
  */
 R_API RTLSError r_tls_server_set_cert (RTLSServer * server,
     RCryptoCert * cert, RCryptoKey * privkey);
@@ -242,8 +254,8 @@ R_API RTLSError r_tls_server_set_version_range (RTLSServer * server,
  * @ref r_tls_server_request_post_handshake_auth. At any other time this returns
  * @ref R_TLS_ERROR_WRONG_STATE.
  *
- * A client certificate with a short RSA key is refused before @c verify_cert is
- * called, see @ref r_tls_server_set_min_rsa_bits.
+ * A client certificate with a short RSA key, or one that isn't for signing, is refused
+ * before @c verify_cert is called, see @ref RTLSCertVerifyCb.
  */
 R_API RTLSError r_tls_server_set_client_cert_mode (RTLSServer * server,
     RTLSClientCertMode mode);

@@ -392,11 +392,16 @@ R_API_HIDDEN RTLSError r_tls_parser_parse_certificate_chain (const RTLSParser * 
 
 /* The scheme to sign with, of the @count that the peer has at @list: the usual one for the
  * key in @cert, or else the peer's first that fits it. R_TLS_SIGN_SCHEME_NONE if there is
- * none. Any will do if @list is NULL. */
+ * none, or if the certificate isn't for signing. Any will do if @list is NULL. */
 R_API_HIDDEN RTLSSignatureScheme r_tls_sign_scheme_choose (const RCryptoCert * cert,
     rboolean tls13, const ruint8 * list, rsize count);
 
-/* Whether a server with this certificate, or with none, can do the key exchange. */
+/* Whether the keyUsage of @cert lets its key sign a handshake (RFC 5246 7.4.2 and 7.4.6,
+ * RFC 8446 4.4.2.2, and RFC 5280 4.2.1.3 for a client's in 1.3). */
+R_API_HIDDEN rboolean r_tls_cert_can_sign (const RCryptoCert * cert);
+
+/* Whether a server with this certificate, or with none, can do the key exchange: its key
+ * has to be of the right kind, and its keyUsage has to allow for it (RFC 5246 7.4.2). */
 R_API_HIDDEN rboolean r_tls_cert_fits_key_exchange (const RCryptoCert * cert, RKeyExchangeType kx);
 
 /* Sign @data, not its hash: that is up to the scheme. */

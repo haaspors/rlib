@@ -85,6 +85,26 @@ static const rchar testpkpem_ecdsa[] =
   "Np4My2vJp9DCvlHhpADjI99HT50XfWNpou8qVaNctGgG/xyWBf6us+KY\n"
   "-----END PRIVATE KEY-----\n";
 
+/* Another for P-256, with a critical keyUsage of digitalSignature (CN=rlib-ecdsa-ku). */
+static const rchar testcertpem_ecdsa_ku[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIIBXjCCAQSgAwIBAgIBATAKBggqhkjOPQQDAjAYMRYwFAYDVQQDDA1ybGliLWVj\n"
+  "ZHNhLWt1MB4XDTI2MDEwMTAwMDAwMFoXDTQ4MDEwMTAwMDAwMFowGDEWMBQGA1UE\n"
+  "AwwNcmxpYi1lY2RzYS1rdTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABBLx56QT\n"
+  "VPlqnPm3FGhe6gxA13qA647WNDmpVEea2ZASDk2L8+L+oNZ/UZZ9bJJO/ZG5z4z2\n"
+  "q+eVYd/qVddeCnijPzA9MB0GA1UdDgQWBBS43cfdIXxiFJ4OKCZAIGw7ImEuNTAO\n"
+  "BgNVHQ8BAf8EBAMCB4AwDAYDVR0TAQH/BAIwADAKBggqhkjOPQQDAgNIADBFAiEA\n"
+  "rifTgG0WfJvpXQK2YHYORTO0YC618QI3pjzGAuCiYBICIAuEsXstquyRKJtiLgp5\n"
+  "j733FsfkZzNVL0MeqG9m2tYe\n"
+  "-----END CERTIFICATE-----\n";
+
+static const rchar testpkpem_ecdsa_ku[] =
+  "-----BEGIN PRIVATE KEY-----\n"
+  "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgo5kV7VZ54ilaclP4\n"
+  "RXnUbkE2UxzXGFZb/RTR2jUrAkyhRANCAAQS8eekE1T5apz5txRoXuoMQNd6gOuO\n"
+  "1jQ5qVRHmtmQEg5Ni/Pi/qDWf1GWfWySTv2Ruc+M9qvnlWHf6lXXXgp4\n"
+  "-----END PRIVATE KEY-----\n";
+
 /* Self-signed P-384 / P-521 ECDSA test certificates + PKCS#8 keys, for the 1.3
  * CertificateVerify schemes ecdsa_secp384r1_sha384 / ecdsa_secp521r1_sha512.
  * Same generation constraints as testcertpem_ecdsa (small serial, pre-2050). */
@@ -3547,13 +3567,19 @@ RTEST_LOOP_F (rtlsclient, tls13_record_overflow, RTEST_FAST, 0, R_N_ELEMENTS (r_
 RTEST_END;
 
 static void
-r_test_tls_connect (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion version)
+r_test_tls_handshake (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion version)
 {
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
         version), ==, R_TLS_ERROR_OK);
   r_test_tls_loopback_pump (fixture);
+}
+
+static void
+r_test_tls_connect (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RTLSVersion version)
+{
+  r_test_tls_handshake (fixture, version);
   r_assert (fixture->cli_hs_done);
   r_assert (fixture->srv_hs_done);
 }
@@ -9889,6 +9915,237 @@ RTEST_LOOP_F (rtlsclient, cert_does_not_load, RTEST_FAST, 0, R_N_ELEMENTS (r_tes
 }
 RTEST_END;
 
+/* A certificate with its critical keyUsage changed to @usage, of what fits in the first
+ * byte. Unless @known the end that has it doesn't know: what it sends says so. */
+static RCryptoCert *
+r_test_tls_cert_with_key_usage (const rchar * pem, ruint8 usage, rboolean known)
+{
+  static const ruint8 ext[] = { 0x06, 0x03, 0x55, 0x1d, 0x0f, 0x01, 0x01, 0xff, 0x04, 0x04, 0x03, 0x02 };
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RCryptoCert * cert, * changed;
+  RBuffer * buf;
+  rsize off;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (pem, -1)), !=, NULL);
+  r_assert_cmpptr ((buf = r_crypto_cert_get_data_buffer (cert)), !=, NULL);
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_WRITE));
+  for (off = 0; off + sizeof (ext) + 2 <= info.size && r_memcmp (info.data + off, ext, sizeof (ext)) != 0; off++);
+  r_assert_cmpuint (off + sizeof (ext) + 2, <=, info.size);
+  info.data[off + sizeof (ext)] = 0;
+  info.data[off + sizeof (ext) + 1] = usage;
+  r_assert (r_buffer_unmap (buf, &info));
+  if (known) {
+    r_assert_cmpptr ((changed = r_crypto_x509_cert_new_from_buffer (buf)), !=, NULL);
+    r_crypto_cert_unref (cert);
+    cert = changed;
+  }
+  r_buffer_unref (buf);
+  return cert;
+}
+
+static void
+r_test_tls_set_key_usage_cert (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server,
+    const rchar * certpem, const rchar * keypem, ruint8 usage, rboolean known)
+{
+  RCryptoCert * cert = r_test_tls_cert_with_key_usage (certpem, usage, known);
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (keypem, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (server ? r_tls_server_set_cert (fixture->server, cert, pk) :
+      r_tls_client_set_cert (fixture->client, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+}
+
+static const struct { const rchar * cert, * key; } r_test_tls_key_usage_certs[] = {
+  { rtest_leaf_root_pem, rtest_leaf_root_key_pem },
+  { testcertpem_ecdsa_ku, testpkpem_ecdsa_ku },
+};
+
+static const struct { ruint8 usage; rboolean sign, encipher; } r_test_tls_key_usages[] = {
+  { 0x80, TRUE, FALSE },    /* digitalSignature */
+  { 0xa0, TRUE, TRUE },     /* and keyEncipherment */
+  { 0x20, FALSE, TRUE },    /* keyEncipherment */
+  { 0x40, FALSE, FALSE },   /* nonRepudiation */
+  { 0x18, FALSE, FALSE },   /* dataEncipherment, keyAgreement */
+  { 0x06, FALSE, FALSE },   /* keyCertSign, cRLSign */
+};
+
+/* A key that signs the handshake needs a certificate that is for signatures. */
+RTEST_LOOP_F (rtlsclient, cert_key_usage, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) *
+    R_N_ELEMENTS (r_test_tls_ends) * R_N_ELEMENTS (r_test_tls_key_usage_certs) * R_N_ELEMENTS (r_test_tls_key_usages))
+{
+  rsize left = __i, c;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
+
+  c = r_test_pick_index (&left, R_N_ELEMENTS (r_test_tls_key_usage_certs));
+  r_test_tls_set_key_usage_cert (fixture, !server, r_test_tls_key_usage_certs[c].cert,
+      r_test_tls_key_usage_certs[c].key, r_test_tls_key_usages[left].usage, FALSE);
+  if (server) {
+    r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+          R_TLS_CLIENT_CERT_MODE_REQUEST), ==, R_TLS_ERROR_OK);
+  }
+  r_test_tls_handshake (fixture, version);
+
+  if (r_test_tls_key_usages[left].sign) {
+    r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
+    r_assert_cmpptr (server ? r_tls_server_get_peer_cert (fixture->server) :
+        r_tls_client_get_peer_cert (fixture->client), !=, NULL);
+    r_test_tls_assert_works (fixture);
+  } else {
+    r_assert (server ? fixture->srv_error : fixture->cli_error);
+    r_assert_cmpint (server ? fixture->srv_alert : fixture->cli_alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
+    r_assert (!fixture->srv_hs_done);
+    r_assert_cmpptr (server ? r_tls_server_get_peer_cert (fixture->server) :
+        r_tls_client_get_peer_cert (fixture->client), ==, NULL);
+    r_assert_cmpuint (fixture->verify_calls, ==, server ? 1 : 0);
+  }
+}
+RTEST_END;
+
+/* With static RSA the client encrypts with the key, which is another use of it. */
+RTEST_LOOP_F (rtlsclient, cert_key_usage_static_rsa, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_tls12_versions) * R_N_ELEMENTS (r_test_tls_key_usages))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls12_versions);
+
+  r_test_tls_set_key_usage_cert (fixture, TRUE, rtest_leaf_root_pem, rtest_leaf_root_key_pem,
+      r_test_tls_key_usages[left].usage, FALSE);
+  fixture->force_suite = R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256;
+  r_test_tls_handshake (fixture, version);
+
+  r_assert_cmpint (fixture->cli_hs_done, ==, r_test_tls_key_usages[left].encipher);
+  r_assert_cmpint (fixture->srv_hs_done, ==, r_test_tls_key_usages[left].encipher);
+  if (!r_test_tls_key_usages[left].encipher)
+    r_assert_cmpint (fixture->cli_alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
+}
+RTEST_END;
+
+/* The client signs there too, so the two certificates are for different things. */
+RTEST_LOOP_F (rtlsclient, client_key_usage_static_rsa, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_tls12_versions) * R_N_ELEMENTS (r_test_tls_key_usages))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls12_versions);
+
+  r_test_tls_set_key_usage_cert (fixture, TRUE, rtest_leaf_root_pem, rtest_leaf_root_key_pem,
+      0x20, TRUE);
+  r_test_tls_set_key_usage_cert (fixture, FALSE, rtest_leaf_root_pem, rtest_leaf_root_key_pem,
+      r_test_tls_key_usages[left].usage, FALSE);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
+  fixture->force_suite = R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256;
+  r_test_tls_handshake (fixture, version);
+
+  r_assert_cmpint (fixture->cli_hs_done, ==, r_test_tls_key_usages[left].sign);
+  r_assert_cmpint (fixture->srv_hs_done, ==, r_test_tls_key_usages[left].sign);
+  if (!r_test_tls_key_usages[left].sign)
+    r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
+}
+RTEST_END;
+
+/* A client leaves a certificate out that it knows the server has to refuse. */
+RTEST_LOOP_F (rtlsclient, client_key_usage_left_out, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_key_usages))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+
+  r_test_tls_set_key_usage_cert (fixture, FALSE, rtest_leaf_root_pem, rtest_leaf_root_key_pem,
+      r_test_tls_key_usages[left].usage, TRUE);
+  r_assert_cmpint (r_tls_server_set_client_cert_mode (fixture->server,
+        R_TLS_CLIENT_CERT_MODE_REQUEST), ==, R_TLS_ERROR_OK);
+  r_test_tls_connect (fixture, version);
+  r_assert_cmpint (r_tls_server_get_peer_cert (fixture->server) != NULL, ==, r_test_tls_key_usages[left].sign);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* There is no suite in 1.3 that such a certificate is good for. */
+RTEST_LOOP_F (rtlsclient, tls13_server_key_usage, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_tls_key_usages))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+
+  r_test_tls_set_key_usage_cert (fixture, TRUE, rtest_leaf_root_pem, rtest_leaf_root_key_pem,
+      r_test_tls_key_usages[left].usage, TRUE);
+  r_test_tls_handshake (fixture, version);
+
+  r_assert_cmpint (fixture->cli_hs_done, ==, r_test_tls_key_usages[left].sign);
+  r_assert_cmpint (fixture->srv_hs_done, ==, r_test_tls_key_usages[left].sign);
+  if (!r_test_tls_key_usages[left].sign)
+    r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+}
+RTEST_END;
+
+/* What both have in common, and what a server with such a certificate takes of it. */
+static const struct {
+  ruint8 usage;
+  RTLSCipherSuite first, second;
+  RKeyExchangeType kx;    /* NULL: none */
+} r_test_tls_key_usage_suites[] = {
+  { 0xa0, R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256, R_KEY_EXCHANGE_ECDHE_RSA },
+  { 0x80, R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256, R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, R_KEY_EXCHANGE_ECDHE_RSA },
+  { 0x20, R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256, R_KEY_EXCHANGE_RSA },
+  { 0x80, R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256, R_TLS_CS_NONE, R_KEY_EXCHANGE_NULL },
+  { 0x20, R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, R_TLS_CS_NONE, R_KEY_EXCHANGE_NULL },
+};
+
+/* A server leaves the suites alone that the client would have to refuse its certificate for. */
+RTEST_LOOP_F (rtlsclient, server_key_usage_suite, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_tls12_versions) * R_N_ELEMENTS (r_test_tls_key_usage_suites))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls12_versions);
+
+  r_test_tls_set_key_usage_cert (fixture, TRUE, rtest_leaf_root_pem, rtest_leaf_root_key_pem,
+      r_test_tls_key_usage_suites[left].usage, TRUE);
+  fixture->force_suite = r_test_tls_key_usage_suites[left].first;
+  fixture->second_suite = r_test_tls_key_usage_suites[left].second;
+  r_test_tls_handshake (fixture, version);
+
+  if (r_test_tls_key_usage_suites[left].kx != R_KEY_EXCHANGE_NULL) {
+    r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
+    r_assert_cmpint (r_tls_client_get_cipher_suite (fixture->client)->key_exchange, ==,
+        r_test_tls_key_usage_suites[left].kx);
+  } else {
+    r_assert (!fixture->srv_hs_done && !fixture->cli_hs_done);
+    r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+  }
+}
+RTEST_END;
+
+/* The key has to be of the type that the suite names. It isn't once the suite is changed
+ * in the ServerHello. */
+RTEST_LOOP_F (rtlsclient, server_key_of_another_type, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+{
+  RTLSVersion version = r_test_tls12_versions[__i];
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem_ecdsa_ku, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem_ecdsa_ku, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_cert (fixture->server, cert, pk), ==, R_TLS_ERROR_OK);
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  fixture->force_suite = R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256;
+  fixture->second_suite = R_TLS_CS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256;
+
+  buf = r_test_tls_first_server_record (fixture, version);
+  r_test_tls_server_hello_set_suite (buf, version, R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256);
+  r_tls_client_incoming_data (fixture->client, buf);
+  r_buffer_unref (buf);
+  r_assert (!fixture->cli_error);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->srv_out)), !=, NULL);
+  r_test_tls_client_refuses (fixture, buf, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
+  r_assert_cmpuint (fixture->verify_calls, ==, 0);
+}
+RTEST_END;
+
 /* None, one with a weak key, and one that the server's application doesn't want. */
 static const struct {
   rboolean weak, good;
@@ -11474,6 +11731,20 @@ RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_no_cert, RTEST_FAST, 0, R_N_
   r_assert (!fixture->srv_error);
   r_assert (fixture->srv_ph_auth_called);
   r_assert (!fixture->srv_ph_auth_ok);
+  r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), ==, NULL);
+}
+RTEST_END;
+
+/* The same with a certificate that isn't for signing. */
+RTEST_LOOP_F (rtlsclient, tls13_post_handshake_auth_key_usage, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions))
+{
+  r_test_tls_set_key_usage_cert (fixture, FALSE, rtest_leaf_root_pem, rtest_leaf_root_key_pem,
+      0x20, TRUE);
+  r_test_tls13_post_handshake_auth (fixture, r_test_tls13_versions[__i],
+      R_TLS_CLIENT_CERT_MODE_REQUEST);
+
+  r_assert (!fixture->cli_error && !fixture->srv_error);
+  r_assert (fixture->srv_ph_auth_called && !fixture->srv_ph_auth_ok);
   r_assert_cmpptr (r_tls_server_get_peer_cert (fixture->server), ==, NULL);
 }
 RTEST_END;
