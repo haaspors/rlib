@@ -132,8 +132,11 @@ RTEST_LOOP (rcryptokey, public_key_params, RTEST_FAST, 0, R_N_ELEMENTS (r_test_k
   ruint8 buf[128];
   rsize size;
   RAsn1BinDecoder * dec;
+  RAsn1BinEncoder * enc;
   RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
   RCryptoKey * key;
+  ruint8 * der;
+  rsize dersize;
   rmpint v;
 
   size = r_test_key_spki_new (buf, dsa ? oid_dsa : oid_dh, dsa ? sizeof (oid_dsa) : sizeof (oid_dh),
@@ -166,6 +169,14 @@ RTEST_LOOP (rcryptokey, public_key_params, RTEST_FAST, 0, R_N_ELEMENTS (r_test_k
     }
     r_assert_cmpint (r_mpint_cmp_i32 (&v, 42), ==, 0);
     r_mpint_clear (&v);
+    if (dsa && r_test_key_spki_params[__i].params != R_TEST_KEY_SPKI_PARAMS_INDEFINITE) {
+      r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+      r_assert_cmpint (r_crypto_key_to_asn1 (key, enc), ==, R_CRYPTO_OK);
+      r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &dersize)), !=, NULL);
+      r_assert_cmpmemsize (der, dersize, ==, buf, size);
+      r_free (der);
+      r_asn1_bin_encoder_unref (enc);
+    }
     r_crypto_key_unref (key);
   }
 }
