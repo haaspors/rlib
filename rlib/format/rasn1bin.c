@@ -405,26 +405,85 @@ r_asn1_bin_tlv_parse_string (const RAsn1BinTLV * tlv, rchar ** str)
   return R_ASN1_DECODER_OK;
 }
 
+/* Write the number that has the @size octets at @ptr, and return how long that is. The @first of an
+ * OID stands for two numbers (X.690 8.19.4). */
+static rsize
+r_asn1_oid_number_to_str (rchar * str, const ruint8 * ptr, rsize size, rboolean first)
+{
+  static const ruint32 base = 1000000000;
+  ruint32 digits[R_ASN1_OID_MAX_OCTETS / 4] = { 0 };    /* nine in each, the last ones first */
+  rsize i, j, n = 1, len = 0;
+
+  for (i = 0; i < size; i++) {
+    ruint64 carry = ptr[i] & 0x7f;
+
+    for (j = 0; j < n; j++) {
+      carry += (ruint64)digits[j] << 7;
+      digits[j] = (ruint32)(carry % base);
+      carry /= base;
+    }
+    if (carry > 0)
+      digits[n++] = (ruint32)carry;
+  }
+
+  if (first) {
+    const ruint32 v = n > 1 ? 2 : MIN (digits[0] / 40, 2);
+    ruint32 sub = v * 40;
+
+    for (j = 0; sub > 0; j++) {
+      const rboolean borrow = digits[j] < sub;
+
+      digits[j] += borrow ? base - sub : 0 - sub;
+      sub = borrow ? 1 : 0;
+    }
+    if (n > 1 && digits[n - 1] == 0)
+      n--;
+    len = r_sprintf (str, "%u.", v);
+  }
+
+  for (len += r_sprintf (str + len, "%u", digits[--n]); n > 0; )
+    len += r_sprintf (str + len, "%09u", digits[--n]);
+  return len;
+}
+
 RAsn1DecoderStatus
 r_asn1_bin_tlv_parse_oid_to_dot (const RAsn1BinTLV * tlv, rchar ** dot)
 {
-  RAsn1DecoderStatus ret;
-  ruint32 * v;
-  rsize len;
+  RAsn1DecoderStatus ret = R_ASN1_DECODER_OK;
+  const ruint8 * ptr, * end;
+  rchar * str;
+  rsize size, len = 0;
 
   if (R_UNLIKELY (tlv == NULL || dot == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
+  if (R_UNLIKELY (tlv->len == 0))
+    return R_ASN1_DECODER_PARSE_ERROR;
+  if (R_UNLIKELY (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)))
+    return R_ASN1_DECODER_WRONG_TYPE;
 
-  /* The first subidentifier has two components, and each is one octet or more. */
-  len = MAX (tlv->len, 1) + 1;
-  if ((v = r_mem_new_n (ruint32, len)) == NULL)
+  /* An octet gives four characters at most, such as ".127" */
+  if ((str = r_calloc (tlv->len + 1, 4)) == NULL)
     return R_ASN1_DECODER_OOM;
-  if ((ret = r_asn1_bin_tlv_parse_oid (tlv, v, &len)) == R_ASN1_DECODER_OK) {
-    if ((*dot = r_asn1_oid_to_dot (v, len)) == NULL)
-      ret = R_ASN1_DECODER_OOM;
-  }
-  r_free (v);
 
+  for (ptr = tlv->value, end = ptr + tlv->len; ptr < end && ret == R_ASN1_DECODER_OK; ptr += size) {
+    for (size = 1; (ptr[size - 1] & 0x80) != 0 && ptr + size < end; size++);
+
+    /* No padding (X.690 8.19.2), so an OID has one encoding, and an end. */
+    if (*ptr == 0x80 || (ptr[size - 1] & 0x80) != 0) {
+      ret = R_ASN1_DECODER_PARSE_ERROR;
+    } else if (size > R_ASN1_OID_MAX_OCTETS) {
+      ret = R_ASN1_DECODER_OVERFLOW;
+    } else {
+      if (len > 0)
+        str[len++] = '.';
+      len += r_asn1_oid_number_to_str (str + len, ptr, size, ptr == tlv->value);
+    }
+  }
+
+  if (ret == R_ASN1_DECODER_OK)
+    *dot = str;
+  else
+    r_free (str);
   return ret;
 }
 

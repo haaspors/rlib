@@ -71,6 +71,10 @@ struct RAsn1BinEncoder
   rboolean oom;     /* parts of the encoding are missing */
 };
 
+/* How long a number in an OBJECT IDENTIFIER can be, in the octets of its encoding, to be written as
+ * text or read from it. One that is made of a UUID has 19, and the time is quadratic in this. */
+#define R_ASN1_OID_MAX_OCTETS   64
+
 /* An OBJECT IDENTIFIER such as "2.5.4.3", which is all of @dot if @size is -1. */
 R_API_HIDDEN RAsn1EncoderStatus r_asn1_bin_encoder_add_oid_dot (RAsn1BinEncoder * enc,
     const rchar * dot, rssize size);

@@ -144,7 +144,8 @@ R_API rchar * r_asn1_oid_to_dot (const ruint32 * oid, rsize oidlen) R_ATTR_MALLO
  * @param oid     Dotted-decimal source (e.g. @c "1.2.840").
  * @param oidsize Length of @p oid in bytes, or @c -1 for @c strlen.
  * @param outlen  Out-pointer: number of components in the result.
- * @return Newly-allocated component array, or @c NULL on parse error.
+ * @return Newly-allocated component array, or @c NULL on parse error, which a component of more
+ *         than 32 bits is as well.
  */
 R_API ruint32 * r_asn1_oid_from_dot (const rchar * oid, rssize oidsize,
     rsize * outlen) R_ATTR_MALLOC;

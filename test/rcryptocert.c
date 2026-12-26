@@ -1613,6 +1613,7 @@ static const struct { const rchar * hex; rboolean again; } r_test_cert_encoded[]
   { "a316301430120603551d1e0101ff04083006a10430028200", TRUE },
   /* policyMappings */
   { "a325302330210603551d21041a3018300a06032a030406032a0305300a06032a030606032a0307", TRUE },
+  { "a319301730150603551d21040e300c300a06032a800406032a0305", FALSE },
   /* all of them */
   { "a382011e3082011a300b0603551d0e04040402aabb300d0603551d23040630048002ccdd300c0603551d13040530030101ff300e060355"
     "1d0f0101ff040403020204304b0603551d25044430420604551d250006082b0601050507030106082b0601050507030206082b06010505"
@@ -1848,6 +1849,9 @@ static const struct { ruint8 certid, tbsid; ruint part; const rchar * hex; rbool
   { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "83020001", FALSE },
   { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "030200010500", FALSE },
   { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "03020001a30d300b30090603551d1304023000", FALSE },
+  /* an attribute type with a UUID in it, and with a number of more than 64 octets */
+  { 0x30, 0x30, R_TEST_CERT_SUBJECT, "301d311b301906146983ffffffffffffffffffffffffffffffffff7f0c0161", TRUE },
+  { 0x30, 0x30, R_TEST_CERT_SUBJECT, "304b3149304706426981808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080000c0161", FALSE },
 };
 
 static RCryptoCert *
@@ -1895,6 +1899,27 @@ RTEST_LOOP (rcryptocert, x509_parts, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_pa
   r_assert_cmpint (cert != NULL, ==, r_test_cert_parts[__i].loads);
   if (cert != NULL)
     r_crypto_cert_unref (cert);
+}
+RTEST_END;
+
+RTEST (rcryptocert, x509_uuid_oid, RTEST_FAST)
+{
+  static const rchar uuid[] = "2.25.340282366920938463463374607431768211455";
+  RCryptoCert * cert = r_test_cert_new_parts (0x30, 0x30, R_TEST_CERT_SUBJECT,
+      "301d311b301906146983ffffffffffffffffffffffffffffffffff7f0c0161");
+  rchar * expected;
+
+  r_assert_cmpptr (cert, !=, NULL);
+  r_assert_cmpptr ((expected = r_strprintf ("%s=#0c0161", uuid)), !=, NULL);
+  r_assert_cmpstr (r_crypto_x509_cert_subject (cert), ==, expected);
+  r_free (expected);
+  r_crypto_cert_unref (cert);
+
+  /* certificatePolicies */
+  r_assert_cmpptr ((cert = r_test_cert_new_with ("", "", "a325302330210603551d20041a3018301606146983ffffffffffffffffffffffffffffffffff7f")), !=, NULL);
+  r_assert (r_crypto_x509_cert_has_policy (cert, uuid));
+  r_test_cert_assert_export (cert, TRUE);
+  r_crypto_cert_unref (cert);
 }
 RTEST_END;
 

@@ -209,11 +209,21 @@ R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_integer_mpint (const RAsn1BinTLV *
  * @param tlv    TLV to parse.
  * @param varray Caller-provided buffer for the OID components.
  * @param size   In/out: array capacity / actual component count.
+ * @return @c R_ASN1_DECODER_OVERFLOW if there are more components than that, or a number of more
+ *         than 32 bits. The first two components are encoded as one number, so the second can only
+ *         be up to 2^32 - 81. @ref r_asn1_bin_tlv_parse_oid_to_dot can have all of these.
  */
 R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_oid (const RAsn1BinTLV * tlv, ruint32 * varray, rsize * size);
 /**
  * @brief Render an @c OBJECT @c IDENTIFIER as a dotted-decimal
  * string ("1.2.840.113549.1.1.1") in a newly-allocated buffer.
+ *
+ * A number can have up to 448 bits, so there is room for a UUID, as in the OIDs below 2.25. The
+ * first two components are encoded as one number.
+ *
+ * @param tlv TLV to parse.
+ * @param dot Out: the string, which the caller frees with @c r_free. Not set on error.
+ * @return @c R_ASN1_DECODER_OVERFLOW if a number is larger than that.
  */
 R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_oid_to_dot (const RAsn1BinTLV * tlv, rchar ** dot);
 /** @brief Map an @c OBJECT @c IDENTIFIER for a hash algorithm to its @c RMsgDigestType. */
@@ -418,7 +428,8 @@ R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_printable_string (RAsn1BinEncode
  * without attributes.
  *
  * @return @c R_ASN1_ENCODER_INVALID_ARG if the string isn't such a name, or has an attribute
- *         type that is neither known by its name nor an OID. Nothing is added then.
+ *         type that is neither known by its name nor an OID, or an OID with a larger number than
+ *         @ref r_asn1_bin_tlv_parse_oid_to_dot can have. Nothing is added then.
  */
 R_API RAsn1EncoderStatus r_asn1_bin_encoder_add_distinguished_name (RAsn1BinEncoder * enc, const rchar * dn);
 /** @} */

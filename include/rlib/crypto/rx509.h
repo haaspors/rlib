@@ -319,7 +319,8 @@ R_API rsize r_crypto_x509_cert_policy_mapping_count (const RCryptoCert * cert);
  *                                owned by @p cert.
  * @param subject_domain_policy   Out (optional): subject-domain policy OID,
  *                                owned by @p cert.
- * @return @c TRUE if @p idx is in range and the out pointers were set.
+ * @return @c TRUE if @p idx is in range and the out pointers were set. One is @c NULL if
+ *         @ref r_asn1_bin_tlv_parse_oid_to_dot can't write the policy.
  */
 R_API rboolean r_crypto_x509_cert_policy_mapping (const RCryptoCert * cert, rsize idx,
     const rchar ** issuer_domain_policy, const rchar ** subject_domain_policy);
