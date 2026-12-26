@@ -114,6 +114,37 @@ RTEST_LOOP (rhttp, request_host, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_hosts)
 }
 RTEST_END;
 
+static const struct {
+  RHttpMethod method;
+  const rchar * uri, * line;
+} r_test_http_request_lines[] = {
+  { R_HTTP_METHOD_GET, "http://host/a%20b?c=d", "GET /a%20b?c=d HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_HEAD, "http://host/", "HEAD / HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_GET, "http://host", "GET / HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_GET, "http://host:80", "GET / HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_POST, "http://host?q=1", "POST /?q=1 HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_GET, "http://host/a?", "GET /a? HTTP/1.1\r\n" },
+  /* The fragment is for the client alone */
+  { R_HTTP_METHOD_GET, "http://host/a#b?c", "GET /a HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_GET, "http://host/a?b#c", "GET /a?b HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_GET, "http://host#b", "GET / HTTP/1.1\r\n" },
+};
+
+RTEST_LOOP (rhttp, request_line, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_request_lines))
+{
+  const rchar * line = r_test_http_request_lines[__i].line;
+  RHttpRequest * req;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((req = r_http_request_new (r_test_http_request_lines[__i].method,
+          r_test_http_request_lines[__i].uri, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((buf = r_http_request_get_buffer (req)), !=, NULL);
+  r_assert_cmpbufmem (buf, 0, r_strlen (line), ==, line, r_strlen (line));
+  r_buffer_unref (buf);
+  r_http_request_unref (req);
+}
+RTEST_END;
+
 RTEST (rhttp, new_request_from_buffer, RTEST_FAST)
 {
   RHttpRequest * req;

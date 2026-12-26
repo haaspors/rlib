@@ -927,8 +927,8 @@ r_http_create_request_line (RHttpMethod method, RUri * uri,
     const rchar * ver)
 {
   rchar * line;
-  const rchar * pqf;
-  rsize pqfsize;
+  const rchar * path, * query;
+  rsize pathsize, querysize;
 
   switch (method) {
     case R_HTTP_METHOD_OPTIONS:
@@ -942,9 +942,11 @@ r_http_create_request_line (RHttpMethod method, RUri * uri,
     case R_HTTP_METHOD_DELETE:
     case R_HTTP_METHOD_CONNECT:
     case R_HTTP_METHOD_TRACE:
-      pqf = r_uri_get_pqf_ptr (uri, &pqfsize);
-      line = r_strprintf ("%s %.*s HTTP/%s\r\n",
-          r_http_method_supported[method], (int)pqfsize, pqf, ver);
+      /* There is always a path, and never a fragment (RFC 9112 3.2.1). */
+      path = r_uri_get_path_ptr (uri, &pathsize);
+      query = r_uri_get_query_ptr (uri, &querysize);
+      line = r_strprintf ("%s %s%.*s HTTP/%s\r\n", r_http_method_supported[method],
+          pathsize == 0 ? "/" : "", (int)(query + querysize - path), path, ver);
       break;
     default:
       return NULL;
