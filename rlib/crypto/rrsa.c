@@ -285,6 +285,10 @@ r_rsa_key_setup (RRsaPubKey * pub, RRsaPrivKey * priv)
     if (r_mpint_isneg (&priv->p) || r_mpint_isneg (&priv->q) ||
         r_mpint_isneg (&priv->dp) || r_mpint_isneg (&priv->dq) || r_mpint_isneg (&priv->qp))
       return FALSE;
+    /* n is odd, so these are no factors of it, and the backends compute with odd moduli alone. */
+    if ((r_mpint_iseven (&priv->p) && !r_mpint_iszero (&priv->p)) ||
+        (r_mpint_iseven (&priv->q) && !r_mpint_iszero (&priv->q)))
+      return FALSE;
     params.d = &priv->d;
     params.p = &priv->p;
     params.q = &priv->q;
