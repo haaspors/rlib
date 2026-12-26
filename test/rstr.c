@@ -1,6 +1,10 @@
 #include <rlib/rlib.h>
+#include <locale.h>
 
 #include <errno.h>
+#include <stdlib.h>
+
+#include "oomhook.h"
 
 static const rchar foobar[] = "foobar";
 static const rchar FOOBAR[] = "FOOBAR";
@@ -746,6 +750,181 @@ RTEST (rstr, to_double, RTEST_FAST)
   r_assert_cmpint    (res, ==, R_STR_PARSE_OK);
   r_assert_cmpstr    (e, ==, "pi");
   r_assert           (r_double_isnan (v));
+}
+RTEST_END;
+
+RTEST (rstr, to_double_limits, RTEST_FAST)
+{
+  RStrParse res;
+  const rchar * e;
+  static const rchar none[] = "pi", large[] = "1e999,", small[] = "1e-310";
+
+  r_assert_cmpdouble (r_str_to_double (none, &e, &res), ==, .0);
+  r_assert_cmpint    (res, ==, R_STR_PARSE_INVAL);
+  r_assert_cmpptr    (e, ==, none);
+  r_assert_cmpdouble (r_str_to_double (large, &e, &res), ==, RDOUBLE_INFINITY);
+  r_assert_cmpint    (res, ==, R_STR_PARSE_RANGE);
+  r_assert_cmpptr    (e, ==, large + 5);
+  r_assert_cmpdouble (r_str_to_double (small, &e, &res), ==, 1e-310);
+  r_assert_cmpint    (res, ==, R_STR_PARSE_OK);
+  r_assert_cmpfloat  (r_str_to_float ("-1e99", &e, &res), ==, -RFLOAT_INFINITY);
+  r_assert_cmpint    (res, ==, R_STR_PARSE_RANGE);
+  errno = ERANGE;
+  r_assert_cmpdouble (r_str_to_double ("-inf", &e, &res), ==, -RDOUBLE_INFINITY);
+  r_assert_cmpint    (res, ==, R_STR_PARSE_OK);
+  r_assert_cmpdouble (r_str_to_double_size (large, -1, &e, &res), ==, .0);
+  r_assert_cmpint    (res, ==, R_STR_PARSE_INVAL);
+  r_assert_cmpptr    (e, ==, large);
+}
+RTEST_END;
+
+RTEST (rstr, to_number_size_long, RTEST_FAST)
+{
+  /* 55 zeros, and what is after the size given is part of the number too. */
+#define R_TEST_ZEROS "0000000000000000000000000000000000000000000000000000000"
+  static const rchar large[] = "1" R_TEST_ZEROS "0", small[] = "1." R_TEST_ZEROS "e59";
+  static const rchar lead[] = "  -" R_TEST_ZEROS "12.5";
+  RStrParse res;
+  const rchar * e;
+
+  r_assert_cmpdouble (r_str_to_double_size (large, sizeof (large) - 2, &e, &res), ==, 1e55);
+  r_assert_cmpint    (res, ==, R_STR_PARSE_OK);
+  r_assert_cmpptr    (e, ==, large + sizeof (large) - 2);
+  r_assert_cmpdouble (r_str_to_double_size (small, sizeof (small) - 2, &e, &res), ==, 1e5);
+  r_assert_cmpint    (res, ==, R_STR_PARSE_OK);
+  r_assert_cmpptr    (e, ==, small + sizeof (small) - 2);
+  r_assert_cmpdouble (r_str_to_double_size (lead, sizeof (lead) - 1, &e, &res), ==, -12.5);
+  r_assert_cmpptr    (e, ==, lead + sizeof (lead) - 1);
+  r_assert_cmpint    (r_str_to_int32_size (lead, sizeof (lead) - 1, &e, 10, &res), ==, -12);
+  r_assert_cmpint    (res, ==, R_STR_PARSE_OK);
+  r_assert_cmpptr    (e, ==, lead + sizeof (lead) - 3);
+}
+RTEST_END;
+
+RTEST (rstr, to_number_size_out_of_memory, RTEST_FAST)
+{
+  static const rchar large[] = "1" R_TEST_ZEROS "0";
+  RStrParse res;
+  const rchar * e;
+  rdouble d;
+  rint32 i;
+  ruint failed;
+
+  r_test_oom_install ();
+  r_test_oom_arm (0);
+  i = r_str_to_int32_size (large + 1, sizeof (large) - 2, &e, 10, &res);
+  failed = r_test_oom_disarm ();
+  r_assert_cmpuint (failed, ==, 0);
+  r_assert_cmpint (i, ==, 0);
+  r_assert_cmpint (res, ==, R_STR_PARSE_OK);
+  r_assert_cmpptr (e, ==, large + sizeof (large) - 1);
+
+  r_test_oom_arm (0);
+  d = r_str_to_double_size (large, sizeof (large) - 1, &e, &res);
+  failed = r_test_oom_disarm ();
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (failed, >, 0);
+  r_assert_cmpdouble (d, ==, .0);
+  r_assert_cmpint (res, ==, R_STR_PARSE_OOM);
+  r_assert_cmpptr (e, ==, large);
+}
+RTEST_END;
+
+RTEST (rstr, to_int_size_ends_anywhere, RTEST_FAST)
+{
+  static const struct { const rchar * str; rsize size; ruint base; rint32 expected; rsize used; RStrParse res; } cases[] = {
+    { "0x1f",  4, 0,  31,  4, R_STR_PARSE_OK },    { "0x",  2, 0,  0,  1, R_STR_PARSE_OK },
+    { "0x",    2, 16, 0,   1, R_STR_PARSE_OK },    { "0",   1, 0,  0,  1, R_STR_PARSE_OK },
+    { "017",   3, 0,  15,  3, R_STR_PARSE_OK },    { "08",  2, 0,  8,  2, R_STR_PARSE_OK },
+    { "-0x10", 5, 16, -16, 5, R_STR_PARSE_OK },    { "-",   1, 10, 0,  1, R_STR_PARSE_INVAL },
+    { "  ",    2, 10, 0,   2, R_STR_PARSE_INVAL }, { " +7", 3, 10, 7,  3, R_STR_PARSE_OK },
+    { "1\0" "2", 3, 10, 1, 1, R_STR_PARSE_OK },    { "12",  2, 1,  0,  0, R_STR_PARSE_INVAL },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    /* What is after the text can't be read. */
+    rchar * str = r_memdup (cases[i].str, cases[i].size);
+    const rchar * e;
+    RStrParse res;
+
+    r_assert_cmpptr (str, !=, NULL);
+    r_assert_cmpint (r_str_to_int32_size (str, (rssize)cases[i].size, &e, cases[i].base, &res), ==, cases[i].expected);
+    r_assert_cmpint (res, ==, cases[i].res);
+    r_assert_cmpptr (e, ==, str + cases[i].used);
+    if (cases[i].str[0] == '0') {
+      r_assert_cmpuint (r_str_to_uint32_size (str, (rssize)cases[i].size, &e, cases[i].base, &res), ==, (ruint32)cases[i].expected);
+      r_assert_cmpint (res, ==, cases[i].res);
+      r_assert_cmpptr (e, ==, str + cases[i].used);
+    }
+    r_free (str);
+  }
+}
+RTEST_END;
+
+RTEST (rstr, to_double_size_syntax, RTEST_FAST)
+{
+  static const rchar * const strs[] = {
+    "nan(12)", "NAN(a_1)x", "nan(1", "inf)", "INFINITY", "\v\f\t\n\r 1", "1_0", "2(3)", "0x1p3", "-.5.5", "1e+", "+-1",
+  };
+  RStrParse res;
+  const rchar * e;
+  rchar * end;
+  rsize i, j;
+
+  for (i = 0; i < R_N_ELEMENTS (strs); i++) {
+    strtod (strs[i], &end);
+    r_str_to_double_size (strs[i], r_strlen (strs[i]), &e, &res);
+    r_assert_cmpptr (e, ==, end);
+    r_assert_cmpint (res, ==, end != strs[i] ? R_STR_PARSE_OK : R_STR_PARSE_INVAL);
+  }
+
+  /* Around where a number no longer fits on the stack, and not NUL-terminated. */
+  for (i = 40; i < 60; i++) {
+    rchar * num = r_malloc (i);
+
+    r_assert_cmpptr (num, !=, NULL);
+    for (j = 0; j < i; j++)
+      num[j] = j == 1 ? '.' : '1';
+    r_assert_cmpdouble (r_str_to_double_size (num, i, &e, &res), ==, 10.0 / 9);
+    r_assert_cmpint (res, ==, R_STR_PARSE_OK);
+    r_assert_cmpptr (e, ==, num + i);
+    r_assert_cmpint (r_str_to_int32_size (num, i, &e, 10, &res), ==, 1);
+    r_assert_cmpptr (e, ==, num + 1);
+    r_free (num);
+  }
+}
+RTEST_END;
+
+RTEST (rstr, to_double_locale, RTEST_FAST)
+{
+  /* With a decimal point that is a comma, or that takes two bytes. */
+  static const rchar * const locales[] = { "nb_NO.UTF-8", "de_DE.UTF-8", "de-DE", "ps_AF.UTF-8" };
+  static const rchar str[] = " -2.25e1,5", plain[] = "7,5", dot[] = "3.";
+  RStrParse res;
+  const rchar * e;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (locales); i++) {
+    if (setlocale (LC_ALL, locales[i]) == NULL)
+      continue;
+
+    r_assert_cmpdouble (r_str_to_double (str, &e, &res), ==, -22.5);
+    r_assert_cmpint    (res, ==, R_STR_PARSE_OK);
+    r_assert_cmpptr    (e, ==, str + 8);
+    r_assert_cmpdouble (r_str_to_double_size (str, 6, &e, &res), ==, -2.25);
+    r_assert_cmpptr    (e, ==, str + 6);
+    r_assert_cmpfloat  (r_str_to_float (str, &e, &res), ==, -22.5);
+    r_assert_cmpptr    (e, ==, str + 8);
+    r_assert_cmpdouble (r_str_to_double (plain, &e, &res), ==, 7);
+    r_assert_cmpptr    (e, ==, plain + 1);
+    r_assert_cmpdouble (r_str_to_double (dot, &e, &res), ==, 3);
+    r_assert_cmpptr    (e, ==, dot + 2);
+    r_assert_cmpdouble (r_str_to_double (dot + 1, &e, &res), ==, 0);
+    r_assert_cmpint    (res, ==, R_STR_PARSE_INVAL);
+    r_assert_cmpptr    (e, ==, dot + 1);
+  }
+  setlocale (LC_ALL, "C");
 }
 RTEST_END;
 

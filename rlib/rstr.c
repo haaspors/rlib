@@ -614,170 +614,113 @@ r_stpncpy (rchar * dst, const rchar * src, rsize len)
 #endif
 }
 
-static inline RStrParse
-r_str_to_int_parse (const rchar * str, const rchar ** endptr, ruint base,
-    ruint bits, rint64 * val)
+/* The character at i, or 0 at the end of the text. */
+static inline rchar
+r_str_num_at (const rchar * str, rsize size, rsize i)
 {
-  RStrParse ret = R_STR_PARSE_INVAL;
-  const rchar * ptr, * start;
-  rboolean neg = FALSE;
-  ruint64 v = 0, m = RUINT64_MAX >> (sizeof (ruint64) * 8 - (bits - 1));
+  return i < size ? str[i] : 0;
+}
 
-  *val = 0;
-  if (endptr != NULL)
-    *endptr = str;
+/* Reads the digits at pos, and what may be in front of them to tell their base. */
+static RStrParse
+r_str_num_digits (const rchar * str, rsize size, rsize * pos, ruint base, ruint64 max, ruint64 * val)
+{
+  RStrParse ret = R_STR_PARSE_OK;
+  rsize start, i = *pos;
+  ruint64 v = 0;
 
-  if (R_UNLIKELY (str == NULL || *str == 0))
-    return R_STR_PARSE_INVAL;
-  if (R_UNLIKELY (base == 1 || base > 36))
-    return R_STR_PARSE_INVAL;
+  /* A leading zero that is itself a digit isn't skipped. */
+  if ((base == 0 || base == 16) && r_str_num_at (str, size, i) == '0') {
+    rchar c = r_str_num_at (str, size, i + 1);
 
-  ptr = r_str_lwstrip (str);
-  if (R_UNLIKELY (*ptr == 0))
-    goto beach;
-
-  ret = R_STR_PARSE_OK;
-  if ((neg = (*ptr == '-'))) {
-    ptr++;
-    m++;
-  } else if (*ptr == '+') {
-    ptr++;
+    if ((c == 'x' || c == 'X') && r_ascii_isxdigit (r_str_num_at (str, size, i + 2))) {
+      base = 16;
+      i += 2;
+    } else if (base == 0 && c >= '0' && c <= '7') {
+      base = 8;
+      i++;
+    }
   }
-
-  if (base == 0) {
+  if (base == 0)
     base = 10;
-    if (ptr[0] == '0') {
-      if (ptr[1] == 'X' || ptr[1] == 'x') {
-        if (r_ascii_isxdigit (ptr[2])) {
-          base = 16;
-          ptr += 2;
-        }
-      } else if (ptr[1] >= '0' && ptr[1] <= '7') {
-        base = 8;
-        ptr++;
-      }
-    }
-  } else if (base == 16) {
-    if (ptr[0] == '0' && (ptr[1] == 'X' || ptr[1] == 'x') &&
-        r_ascii_isxdigit (ptr[2])) {
-      ptr += 2;
-    }
-  }
 
-  for (start = ptr; *ptr != 0;) {
+  for (start = i; i < size;) {
     rchar c;
     ruint64 nv;
 
-    if (r_ascii_isdigit (*ptr))       c = *ptr - '0';
-    else if (r_ascii_islower (*ptr))  c = 10 + *ptr - 'a';
-    else if (r_ascii_isupper (*ptr))  c = 10 + *ptr - 'A';
+    if (r_ascii_isdigit (str[i]))       c = str[i] - '0';
+    else if (r_ascii_islower (str[i]))  c = 10 + str[i] - 'a';
+    else if (r_ascii_isupper (str[i]))  c = 10 + str[i] - 'A';
     else break;
 
     if ((ruint)c >= base)
       break;
 
-    ptr++;
+    i++;
+    /* nv >= v (not > v) so a still-zero accumulator -- a leading zero -- isn't
+     * mistaken for overflow. */
     nv = v * base + c;
-    if (nv <= m && nv >= v) {
+    if (nv <= max && nv >= v) {
       v = nv;
     } else {
-      v = m;
+      v = max;
       ret = R_STR_PARSE_RANGE;
       break;
     }
   }
 
-  if (start != ptr)
-    /* Negate as unsigned (wraps mod 2^64) before reinterpreting as
-     * signed; negating a signed (rint64)INT64_MIN would overflow. */
-    *val = !neg ? (rint64)v : (rint64)(0 - v);
-  else
-    ret = R_STR_PARSE_INVAL;
+  *pos = i;
+  *val = v;
+  return start != i ? ret : R_STR_PARSE_INVAL;
+}
 
-beach:
+static RStrParse
+r_str_to_int_parse (const rchar * str, rsize size, const rchar ** endptr, ruint base,
+    ruint bits, rint64 * val)
+{
+  RStrParse ret = R_STR_PARSE_INVAL;
+  rsize i = 0;
+
+  *val = 0;
+  if (R_LIKELY (str != NULL && base != 1 && base <= 36)) {
+    while (r_ascii_isspace (r_str_num_at (str, size, i)))
+      i++;
+    if (r_str_num_at (str, size, i) != 0) {
+      ruint64 v, m = RUINT64_MAX >> (sizeof (ruint64) * 8 - (bits - 1));
+      rboolean neg = str[i] == '-';
+
+      if (neg || str[i] == '+')
+        i++;
+      ret = r_str_num_digits (str, size, &i, base, neg ? m + 1 : m, &v);
+      /* Negate as unsigned (wraps mod 2^64) before reinterpreting as
+       * signed; negating a signed (rint64)INT64_MIN would overflow. */
+      *val = !neg ? (rint64)v : (rint64)(0 - v);
+    }
+  }
+
   if (endptr != NULL)
-    *endptr = ptr;
+    *endptr = str != NULL ? str + i : NULL;
 
   return ret;
 }
 
-static inline RStrParse
-r_str_to_uint_parse (const rchar * str, const rchar ** endptr, ruint base,
+static RStrParse
+r_str_to_uint_parse (const rchar * str, rsize size, const rchar ** endptr, ruint base,
     ruint bits, ruint64 * val)
 {
   RStrParse ret = R_STR_PARSE_INVAL;
-  const rchar * ptr, * start;
-  ruint64 v = 0, m = RUINT64_MAX >> (sizeof (ruint64) * 8 - bits);
+  rsize i = 0;
 
   *val = 0;
-  if (endptr != NULL)
-    *endptr = str;
-
-  if (R_UNLIKELY (str == NULL || *str == 0))
-    return R_STR_PARSE_INVAL;
-  if (R_UNLIKELY (base == 1 || base > 36))
-    return R_STR_PARSE_INVAL;
-
-  ptr = r_str_lwstrip (str);
-  if (R_UNLIKELY (*ptr == 0))
-    goto beach;
-
-  ret = R_STR_PARSE_OK;
-  /* Pick the base / skip an optional prefix without consuming a leading zero
-   * that is itself a digit (matches r_str_to_int_parse above). */
-  if (base == 0) {
-    base = 10;
-    if (ptr[0] == '0') {
-      if (ptr[1] == 'X' || ptr[1] == 'x') {
-        if (r_ascii_isxdigit (ptr[2])) {
-          base = 16;
-          ptr += 2;
-        }
-      } else if (ptr[1] >= '0' && ptr[1] <= '7') {
-        base = 8;
-        ptr++;
-      }
-    }
-  } else if (base == 16) {
-    if (ptr[0] == '0' && (ptr[1] == 'X' || ptr[1] == 'x') &&
-        r_ascii_isxdigit (ptr[2])) {
-      ptr += 2;
-    }
+  if (R_LIKELY (str != NULL && base != 1 && base <= 36)) {
+    while (r_ascii_isspace (r_str_num_at (str, size, i)))
+      i++;
+    if (r_str_num_at (str, size, i) != 0)
+      ret = r_str_num_digits (str, size, &i, base, RUINT64_MAX >> (sizeof (ruint64) * 8 - bits), val);
   }
 
-  for (start = ptr; *ptr != 0;) {
-    rchar c;
-    ruint64 nv;
-
-    if (r_ascii_isdigit (*ptr))       c = *ptr - '0';
-    else if (r_ascii_islower (*ptr))  c = 10 + *ptr - 'a';
-    else if (r_ascii_isupper (*ptr))  c = 10 + *ptr - 'A';
-    else break;
-
-    if ((ruint)c >= base)
-      break;
-
-    ptr++;
-    /* nv >= v (not > v) so a still-zero accumulator -- a leading zero -- isn't
-     * mistaken for overflow. */
-    nv = v * base + c;
-    if (nv <= m && nv >= v) {
-      v = nv;
-    } else {
-      v = m;
-      ret = R_STR_PARSE_RANGE;
-      break;
-    }
-  }
-
-  if (start != ptr)
-    *val = v;
-  else
-    ret = R_STR_PARSE_INVAL;
-
-beach:
   if (endptr != NULL)
-    *endptr = ptr;
+    *endptr = str != NULL ? str + i : NULL;
 
   return ret;
 }
@@ -786,7 +729,7 @@ rint8
 r_str_to_int8 (const rchar * str, const rchar ** endptr, ruint base, RStrParse * res)
 {
   rint64 ret;
-  RStrParse r = r_str_to_int_parse (str, endptr, base, 8, &ret);
+  RStrParse r = r_str_to_int_parse (str, RSIZE_MAX, endptr, base, 8, &ret);
   if (res != NULL)
     *res = r;
   return (rint8)ret;
@@ -796,7 +739,7 @@ ruint8
 r_str_to_uint8 (const rchar * str, const rchar ** endptr, ruint base, RStrParse * res)
 {
   ruint64 ret;
-  RStrParse r = r_str_to_uint_parse (str, endptr, base, 8, &ret);
+  RStrParse r = r_str_to_uint_parse (str, RSIZE_MAX, endptr, base, 8, &ret);
   if (res != NULL)
     *res = r;
   return (ruint8)ret;
@@ -806,7 +749,7 @@ rint16
 r_str_to_int16 (const rchar * str, const rchar ** endptr, ruint base, RStrParse * res)
 {
   rint64 ret;
-  RStrParse r = r_str_to_int_parse (str, endptr, base, 16, &ret);
+  RStrParse r = r_str_to_int_parse (str, RSIZE_MAX, endptr, base, 16, &ret);
   if (res != NULL)
     *res = r;
   return (rint16)ret;
@@ -816,7 +759,7 @@ ruint16
 r_str_to_uint16 (const rchar * str, const rchar ** endptr, ruint base, RStrParse * res)
 {
   ruint64 ret;
-  RStrParse r = r_str_to_uint_parse (str, endptr, base, 16, &ret);
+  RStrParse r = r_str_to_uint_parse (str, RSIZE_MAX, endptr, base, 16, &ret);
   if (res != NULL)
     *res = r;
   return (ruint16)ret;
@@ -826,7 +769,7 @@ rint32
 r_str_to_int32 (const rchar * str, const rchar ** endptr, ruint base, RStrParse * res)
 {
   rint64 ret;
-  RStrParse r = r_str_to_int_parse (str, endptr, base, 32, &ret);
+  RStrParse r = r_str_to_int_parse (str, RSIZE_MAX, endptr, base, 32, &ret);
   if (res != NULL)
     *res = r;
   return (rint32)ret;
@@ -836,7 +779,7 @@ ruint32
 r_str_to_uint32 (const rchar * str, const rchar ** endptr, ruint base, RStrParse * res)
 {
   ruint64 ret;
-  RStrParse r = r_str_to_uint_parse (str, endptr, base, 32, &ret);
+  RStrParse r = r_str_to_uint_parse (str, RSIZE_MAX, endptr, base, 32, &ret);
   if (res != NULL)
     *res = r;
   return (ruint32)ret;
@@ -846,7 +789,7 @@ rint64
 r_str_to_int64 (const rchar * str, const rchar ** endptr, ruint base, RStrParse * res)
 {
   rint64 ret;
-  RStrParse r = r_str_to_int_parse (str, endptr, base, 64, &ret);
+  RStrParse r = r_str_to_int_parse (str, RSIZE_MAX, endptr, base, 64, &ret);
   if (res != NULL)
     *res = r;
   return ret;
@@ -856,118 +799,175 @@ ruint64
 r_str_to_uint64 (const rchar * str, const rchar ** endptr, ruint base, RStrParse * res)
 {
   ruint64 ret;
-  RStrParse r = r_str_to_uint_parse (str, endptr, base, 64, &ret);
+  RStrParse r = r_str_to_uint_parse (str, RSIZE_MAX, endptr, base, 64, &ret);
   if (res != NULL)
     *res = r;
   return ret;
 }
 
-rfloat
-r_str_to_float (const rchar * str, const rchar ** endptr, RStrParse * res)
-{
-  rfloat ret;
-  errno = 0;
-  if (str != NULL) {
-    ret = strtof (str, (rchar **)endptr);
-    if (res != NULL)
-      *res = errno == 0 ? R_STR_PARSE_OK : R_STR_PARSE_INVAL;
-  } else {
-    errno = EINVAL;
-    ret = 0.0f;
-    if (res)
-      *res = R_STR_PARSE_INVAL;
-  }
+#define R_STR_NUM_POINT_SIZE    24
 
-  return ret;
-}
-
-rdouble
-r_str_to_double (const rchar * str, const rchar ** endptr, RStrParse * res)
-{
-  rdouble ret;
-  errno = 0;
-  if (str != NULL) {
-    ret = strtod (str, (rchar **)endptr);
-    if (res != NULL)
-      *res = errno == 0 ? R_STR_PARSE_OK : R_STR_PARSE_INVAL;
-  } else {
-    errno = EINVAL;
-    ret = 0.0;
-    if (res)
-      *res = R_STR_PARSE_INVAL;
-  }
-
-  return ret;
-}
-
-/* The r_str_to_* parsers above scan to a NUL. The _size variants take an
- * explicit length so they are safe on a non-NUL-terminated region (e.g.
- * a slice of a mmap'd buffer): copy the bounded token into a small
- * NUL-terminated buffer and delegate. A numeric token longer than the
- * buffer can't be one we'd accept. The end pointer is mapped back into
- * the caller's buffer. */
-#define R_STR_TO_NUM_MAX 47
+/* A NUL-terminated copy of the number that a string starts with. */
+typedef struct {
+  rchar buf[48];
+  rchar * str;        /* buf, unless the number is too long for it */
+  rsize point;        /* where the decimal point is, if there is one */
+  rsize extra;        /* what the one of the locale takes more than '.' */
+} RStrNum;
 
 static rboolean
-r_str_num_copy (rchar dst[R_STR_TO_NUM_MAX + 1], const rchar * str, rssize size)
+r_str_num_init (RStrNum * num, const rchar * str, rsize size, const rchar * point)
 {
-  rsize n;
+  rsize i, n = 0, psize = strlen (point);
 
-  if (R_UNLIKELY (str == NULL || size <= 0))
+  while (n < size && (r_ascii_isspace (str[n]) || str[n] == '\v'))
+    n++;
+  /* The brackets are those of nan(...). */
+  while (n < size && (r_ascii_isalnum (str[n]) || (str[n] != 0 && strchr ("+-.()_", str[n]) != NULL)))
+    n++;
+
+  num->str = num->buf;
+  if (n + psize > sizeof (num->buf) && (num->str = r_malloc (n + psize)) == NULL)
     return FALSE;
-  n = ((rsize) size > R_STR_TO_NUM_MAX) ? R_STR_TO_NUM_MAX : (rsize) size;
-  r_memcpy (dst, str, n);
-  dst[n] = 0;
+
+  for (i = 0; i < n && str[i] != '.'; i++)
+    num->str[i] = str[i];
+  num->point = i;
+  num->extra = 0;
+  if (i < n) {
+    r_memcpy (num->str + i, point, psize);
+    r_memcpy (num->str + i + psize, str + i + 1, n - i - 1);
+    num->extra = psize - 1;
+  }
+  num->str[n + num->extra] = 0;
+
   return TRUE;
 }
 
-#define R_STR_DEFINE_TO_INT_SIZE(name, type)                                  \
-type                                                                          \
-name##_size (const rchar * str, rssize size, const rchar ** endptr,           \
-    ruint base, RStrParse * res)                                              \
-{                                                                             \
-  rchar tmp[R_STR_TO_NUM_MAX + 1];                                            \
-  const rchar * tend;                                                         \
-  type ret;                                                                   \
-  if (!r_str_num_copy (tmp, str, size)) {                                     \
-    if (res != NULL) *res = R_STR_PARSE_INVAL;                                \
-    if (endptr != NULL) *endptr = str;                                        \
-    return 0;                                                                 \
-  }                                                                           \
-  ret = name (tmp, &tend, base, res);                                         \
-  if (endptr != NULL) *endptr = str + (tend - tmp);                           \
-  return ret;                                                                 \
+static void
+r_str_num_clear (RStrNum * num)
+{
+  if (num->str != num->buf)
+    r_free (num->str);
 }
 
-R_STR_DEFINE_TO_INT_SIZE (r_str_to_int8,   rint8)
-R_STR_DEFINE_TO_INT_SIZE (r_str_to_int16,  rint16)
-R_STR_DEFINE_TO_INT_SIZE (r_str_to_int32,  rint32)
-R_STR_DEFINE_TO_INT_SIZE (r_str_to_int64,  rint64)
-R_STR_DEFINE_TO_INT_SIZE (r_str_to_uint8,  ruint8)
-R_STR_DEFINE_TO_INT_SIZE (r_str_to_uint16, ruint16)
-R_STR_DEFINE_TO_INT_SIZE (r_str_to_uint32, ruint32)
-R_STR_DEFINE_TO_INT_SIZE (r_str_to_uint64, ruint64)
+/* What the C library takes for a decimal point, which depends on the locale. It is written
+ * into buf, as localeconv () isn't thread-safe. */
+static const rchar *
+r_str_num_point (rchar buf[R_STR_NUM_POINT_SIZE])
+{
+  int len;
 
-#define R_STR_DEFINE_TO_FLOAT_SIZE(name, type)                                \
+  if (strtod ("0.5", NULL) == 0.5 ||
+      (len = r_snprintf (buf, R_STR_NUM_POINT_SIZE, "%.1f", 0.5)) < 3 || len >= R_STR_NUM_POINT_SIZE)
+    return ".";
+
+  buf[len - 1] = 0;
+  return buf + 1;
+}
+
+/* Another decimal point to read a number with, if the C library stopped at a '.' or before it. */
+static const rchar *
+r_str_num_other_point (const RStrNum * num, rsize used, const rchar * point, rchar buf[R_STR_NUM_POINT_SIZE])
+{
+  if (R_LIKELY (used > num->point || num->str[num->point] != '.' || strcmp (point, ".") != 0))
+    return NULL;
+
+  return strcmp (point = r_str_num_point (buf), ".") != 0 ? point : NULL;
+}
+
+#define R_STR_DEFINE_TO_FLOAT(name, type, func, huge)                         \
+static type                                                                   \
+name##_parse (const rchar * str, const rchar ** endptr, RStrParse * res)      \
+{                                                                             \
+  rchar * end;                                                                \
+  type ret;                                                                   \
+  errno = 0;                                                                  \
+  ret = func (str, &end);                                                     \
+  if (end == str)                                                             \
+    *res = R_STR_PARSE_INVAL;                                                 \
+  else if (errno == ERANGE && (ret == huge || ret == -huge))                  \
+    *res = R_STR_PARSE_RANGE;                                                 \
+  else                                                                        \
+    *res = R_STR_PARSE_OK;                                                    \
+  *endptr = end;                                                              \
+  return ret;                                                                 \
+}                                                                             \
+                                                                              \
+static type                                                                   \
+name##_full (const rchar * str, rsize size, const rchar * point,              \
+    const rchar ** endptr, RStrParse * res)                                   \
+{                                                                             \
+  RStrNum num;                                                                \
+  rchar buf[R_STR_NUM_POINT_SIZE];                                            \
+  const rchar * end = str;                                                    \
+  RStrParse r = R_STR_PARSE_INVAL;                                            \
+  type ret = 0;                                                               \
+  while (str != NULL && size > 0 && point != NULL) {                          \
+    rsize used;                                                               \
+    if (!r_str_num_init (&num, str, size, point)) {                           \
+      end = str; r = R_STR_PARSE_OOM; ret = 0;                                \
+      break;                                                                  \
+    }                                                                         \
+    ret = name##_parse (num.str, &end, &r);                                   \
+    used = RPOINTER_TO_SIZE (end - num.str);                                  \
+    end = str + (used > num.point ? used - num.extra : used);                 \
+    point = r_str_num_other_point (&num, used, point, buf);                   \
+    r_str_num_clear (&num);                                                   \
+  }                                                                           \
+  if (endptr != NULL) *endptr = end;                                          \
+  if (res != NULL) *res = r;                                                  \
+  return ret;                                                                 \
+}                                                                             \
+                                                                              \
+type                                                                          \
+name (const rchar * str, const rchar ** endptr, RStrParse * res)              \
+{                                                                             \
+  rchar buf[R_STR_NUM_POINT_SIZE];                                            \
+  const rchar * end, * point;                                                 \
+  RStrParse r;                                                                \
+  type ret;                                                                   \
+  if (str == NULL)                                                            \
+    return name##_full (NULL, 0, ".", endptr, res);                           \
+  point = r_str_num_point (buf);                                              \
+  if (R_UNLIKELY (strcmp (point, ".") != 0))                                  \
+    return name##_full (str, RSIZE_MAX, point, endptr, res);                  \
+  ret = name##_parse (str, &end, &r);                                         \
+  if (endptr != NULL) *endptr = end;                                          \
+  if (res != NULL) *res = r;                                                  \
+  return ret;                                                                 \
+}                                                                             \
+                                                                              \
 type                                                                          \
 name##_size (const rchar * str, rssize size, const rchar ** endptr,           \
     RStrParse * res)                                                          \
 {                                                                             \
-  rchar tmp[R_STR_TO_NUM_MAX + 1];                                            \
-  const rchar * tend;                                                         \
-  type ret;                                                                   \
-  if (!r_str_num_copy (tmp, str, size)) {                                     \
-    if (res != NULL) *res = R_STR_PARSE_INVAL;                                \
-    if (endptr != NULL) *endptr = str;                                        \
-    return 0;                                                                 \
-  }                                                                           \
-  ret = name (tmp, &tend, res);                                               \
-  if (endptr != NULL) *endptr = str + (tend - tmp);                           \
-  return ret;                                                                 \
+  return name##_full (str, size > 0 ? (rsize)size : 0, ".", endptr, res);     \
 }
 
-R_STR_DEFINE_TO_FLOAT_SIZE (r_str_to_float,  rfloat)
-R_STR_DEFINE_TO_FLOAT_SIZE (r_str_to_double, rdouble)
+R_STR_DEFINE_TO_FLOAT (r_str_to_float,  rfloat,  strtof, RFLOAT_INFINITY)
+R_STR_DEFINE_TO_FLOAT (r_str_to_double, rdouble, strtod, RDOUBLE_INFINITY)
+
+#define R_STR_DEFINE_TO_INT_SIZE(name, type, parse, vtype, bits)              \
+type                                                                          \
+name##_size (const rchar * str, rssize size, const rchar ** endptr,           \
+    ruint base, RStrParse * res)                                              \
+{                                                                             \
+  vtype ret;                                                                  \
+  RStrParse r = parse (str, size > 0 ? (rsize)size : 0, endptr, base, bits,   \
+      &ret);                                                                  \
+  if (res != NULL) *res = r;                                                  \
+  return (type)ret;                                                           \
+}
+
+R_STR_DEFINE_TO_INT_SIZE (r_str_to_int8,   rint8,   r_str_to_int_parse,  rint64,  8)
+R_STR_DEFINE_TO_INT_SIZE (r_str_to_int16,  rint16,  r_str_to_int_parse,  rint64,  16)
+R_STR_DEFINE_TO_INT_SIZE (r_str_to_int32,  rint32,  r_str_to_int_parse,  rint64,  32)
+R_STR_DEFINE_TO_INT_SIZE (r_str_to_int64,  rint64,  r_str_to_int_parse,  rint64,  64)
+R_STR_DEFINE_TO_INT_SIZE (r_str_to_uint8,  ruint8,  r_str_to_uint_parse, ruint64, 8)
+R_STR_DEFINE_TO_INT_SIZE (r_str_to_uint16, ruint16, r_str_to_uint_parse, ruint64, 16)
+R_STR_DEFINE_TO_INT_SIZE (r_str_to_uint32, ruint32, r_str_to_uint_parse, ruint64, 32)
+R_STR_DEFINE_TO_INT_SIZE (r_str_to_uint64, ruint64, r_str_to_uint_parse, ruint64, 64)
 
 static rchar *
 r_str_dup_len (const rchar * str, rsize len)
