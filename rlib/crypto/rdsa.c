@@ -520,7 +520,7 @@ r_dsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     r_mpint_init_secure (&ret->x);
 
     if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE) ||
-        !r_crypto_asn1_read_i32 (tlv, &ret->ver) ||
+        !r_crypto_asn1_read_i32 (tlv, &ret->ver) || ret->ver != 0 ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
         !r_crypto_asn1_read_mpint (tlv, &ret->pub.p) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||

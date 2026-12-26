@@ -2253,6 +2253,42 @@ RTEST_LOOP (rcryptopem, key_identifiers, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem
 }
 RTEST_END;
 
+/* Which versions from 0 to 2 a private key can have, as bits */
+static const struct { const rchar * pem; ruint versions; } r_test_pem_versions[] = {
+  { pem_rsa_privkey, 0x3 }, { pem_dsa_privkey, 0x1 }, { pem_ec_p256_no_public, 0x2 },
+  { pem_rsa_pss_sha256, 0x3 }, { pem_dsa_pkcs8, 0x3 }, { pem_dh_pkcs8, 0x3 }, { pem_dh_x942, 0x3 },
+  { pem_ec_p256_pkcs8, 0x3 }, { pem_ed25519_pkcs8, 0x3 }, { pem_ed448_pkcs8, 0x3 },
+};
+
+RTEST_LOOP (rcryptopem, private_key_versions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_versions))
+{
+  static const ruint8 versions[] = { 0, 1, 2, 0xff /* -1 */ };
+  const rchar * pem = r_test_pem_versions[__i].pem;
+  RPemParser * parser;
+  RPemBlock * block;
+  RCryptoKey * key;
+  ruint8 * der;
+  rsize pos[32], size, i;
+
+  r_assert_cmpptr ((parser = r_pem_parser_new (pem, -1)), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert_cmpptr ((der = r_pem_block_decode_base64 (block, &size)), !=, NULL);
+  r_pem_block_unref (block);
+  r_pem_parser_unref (parser);
+
+  r_assert_cmpuint (r_test_pem_find_identifiers (der, size, pos, R_N_ELEMENTS (pos)), >, 1);
+  r_assert_cmphex (der[pos[1]], ==, R_ASN1_ID_INTEGER);
+  for (i = 0; i < R_N_ELEMENTS (versions); i++) {
+    der[pos[1] + 2] = versions[i];
+    key = r_test_pem_key_of_der (pem, der, size, NULL);
+    r_assert_cmpint (key != NULL, ==, versions[i] < 8 && (r_test_pem_versions[__i].versions & (1u << versions[i])) != 0);
+    if (key != NULL)
+      r_crypto_key_unref (key);
+  }
+  r_free (der);
+}
+RTEST_END;
+
 /* The keys of a SEQUENCE OF them are read one after the other, also past one that rlib has no use for. */
 static const rchar * const r_test_pem_info_keys[] = {
   pem_rsa_pubkey, pem_rsa_pss_sha256, pem_rsa_pss_sha256_pub, pem_dsa_pkcs8, pem_dsa_pkcs8_pub,

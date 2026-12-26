@@ -520,7 +520,7 @@ r_ecc_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
   /* ECPrivateKey SEQUENCE { INTEGER version, OCTET STRING scalar,
    *   [0] OID curve OPTIONAL, [1] BIT STRING pubkey OPTIONAL } */
   if (r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE) &&
-      r_crypto_asn1_read_i32 (tlv, &ec_ver) &&
+      r_crypto_asn1_read_i32 (tlv, &ec_ver) && ec_ver == 1 &&
       r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
       R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OCTET_STRING) &&
       tlv->len > 0) {
@@ -610,6 +610,7 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 {
   RCryptoKey * ret = NULL;
   const RSList * stack;
+  rint32 version;
 
   if (R_UNLIKELY (dec == NULL || tlv == NULL))
     return NULL;
@@ -618,8 +619,8 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return NULL;
 
-  /* Skip version */
-  if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER) &&
+  /* Version 1 is for a public key at the end, which isn't read */
+  if (r_crypto_asn1_read_i32 (tlv, &version) && version >= 0 && version <= 1 &&
       r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
       r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE)) {
     if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {

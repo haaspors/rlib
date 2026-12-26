@@ -574,6 +574,54 @@ RTEST (rdh, pkcs8_priv_key, RTEST_FAST)
 }
 RTEST_END;
 
+/* Of the { version, p, g, x } that is particular to rlib there is version 0 alone. */
+RTEST (rdh, priv_key_version, RTEST_FAST)
+{
+  static const ruint8 versions[] = { 0, 1, 0xff /* -1 */ };
+  RAsn1BinEncoder * enc;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RCryptoKey * key;
+  rmpint p, g, x;
+  ruint8 * der;
+  rsize size, version, i;
+
+  r_mpint_init_str (&p, dh_safe_p, NULL, 16);
+  r_mpint_init_str (&g, "0x05", NULL, 16);
+  r_mpint_init_str (&x, "0x0a0b0c0d0e0f10", NULL, 16);
+  r_assert_cmpptr ((key = dh_pkcs8_import (DH_PKCS8_PARAMS, FALSE, &p, &g, &x)), !=, NULL);
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_crypto_key_to_asn1 (key, enc), ==, R_CRYPTO_OK);
+  r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  r_crypto_key_unref (key);
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmphex (*tlv.start, ==, R_ASN1_ID_INTEGER);
+  version = RPOINTER_TO_SIZE (tlv.value - der);
+  r_asn1_bin_decoder_unref (dec);
+
+  for (i = 0; i < R_N_ELEMENTS (versions); i++) {
+    der[version] = versions[i];
+    r_memset (&tlv, 0, sizeof (tlv));
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    key = r_dh_priv_key_new_from_asn1 (dec, &tlv);
+    r_assert_cmpint (key != NULL, ==, versions[i] == 0);
+    if (key != NULL)
+      r_crypto_key_unref (key);
+    r_asn1_bin_decoder_unref (dec);
+  }
+
+  r_free (der);
+  r_mpint_clear (&p);
+  r_mpint_clear (&g);
+  r_mpint_clear (&x);
+}
+RTEST_END;
+
 RTEST (rdh, pkcs8_priv_key_malformed, RTEST_FAST)
 {
   static const rint32 no_generator[] = { -5, 0, 1 };
