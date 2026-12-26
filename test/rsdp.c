@@ -1031,6 +1031,48 @@ RTEST (rsdp, find_grouping_BUNDLE, RTEST_FAST)
 }
 RTEST_END;
 
+/* A mid is found as a whole, wherever it is in the group. */
+static const struct {
+  const rchar * groups, * mid;
+  const rchar * found;                  /* or NULL */
+} r_test_sdp_groups[] = {
+  { "a=group:BUNDLE 1 2 10\r\n", "0", NULL },
+  { "a=group:BUNDLE 1 2 10\r\n", "1", "1 2 10" },
+  { "a=group:BUNDLE 1 2 10\r\n", "10", "1 2 10" },
+  { "a=group:BUNDLE 1 2 10\r\n", "1 2", NULL },
+  { "a=group:BUNDLE 10 1\r\n", "1", "10 1" },
+  { "a=group:BUNDLE 1\r\na=group:BUNDLE 21 2\r\n", "2", "21 2" },
+  { "a=group:LS 2\r\na=group:BUNDLE 1\r\n", "2", NULL },
+  { "a=group:BUNDLES 2\r\na=group:BUNDLE 1\r\n", "2", NULL },
+  { "a=group:BUNDLE\r\n", "1", NULL },
+  { "a=group\r\n", "1", NULL },
+};
+
+RTEST_LOOP (rsdp, find_grouping_whole_mid, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdp_groups))
+{
+  RBuffer * buf;
+  RSdpBuf sdp;
+  RStrChunk group;
+  rchar * str;
+
+  r_assert_cmpptr ((str = r_strprintf ("v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n%s"
+          "m=audio 9 RTP/AVP 0\r\n", r_test_sdp_groups[__i].groups)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpint (r_sdp_buffer_map (&sdp, buf), ==, R_SDP_OK);
+
+  if (r_test_sdp_groups[__i].found != NULL) {
+    r_assert_cmpint (r_sdp_buf_find_grouping (&sdp, &group, "BUNDLE", -1, r_test_sdp_groups[__i].mid, -1), ==, R_SDP_OK);
+    r_assert_cmpint (r_str_chunk_cmp (&group, r_test_sdp_groups[__i].found, -1), ==, 0);
+  } else {
+    r_assert_cmpint (r_sdp_buf_find_grouping (&sdp, &group, "BUNDLE", -1, r_test_sdp_groups[__i].mid, -1), ==, R_SDP_NOT_FOUND);
+    r_assert_cmpptr (group.str, ==, NULL);
+  }
+
+  r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 RTEST (rsdp, connection_to_socket_address, RTEST_FAST)
 {
   RBuffer * buf;

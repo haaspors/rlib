@@ -2440,6 +2440,19 @@ r_sdp_media_buf_extmap_attrib (const RSdpMediaBuf * media,
   return R_SDP_NOT_FOUND;
 }
 
+static rboolean
+r_sdp_group_has_mid (const RStrChunk * group, const rchar * mid, rssize size)
+{
+  RStrChunk rest = *group, cur;
+
+  while (r_str_chunk_split (&rest, " ", &cur, NULL) > 0) {
+    if (r_str_chunk_cmp (&cur, mid, size) == 0)
+      return TRUE;
+  }
+
+  return FALSE;
+}
+
 RSdpResult
 r_sdp_buf_find_grouping (const RSdpBuf * sdp, RStrChunk * group,
     const rchar * semantics, rssize ssize, const rchar * mid, rssize midsize)
@@ -2455,19 +2468,14 @@ r_sdp_buf_find_grouping (const RSdpBuf * sdp, RStrChunk * group,
   if (ssize < 0) ssize = r_strlen (semantics);
 
   while ((cur = r_sdp_buf_attrib_find (sdp, "group", -1, &i)) != NULL) {
-    if (r_str_chunk_has_prefix (cur, semantics, ssize)) {
-      rssize idx;
+    RStrChunk type;
 
-      r_memcpy (group, cur, sizeof (RStrChunk));
-      group->size -= ssize;
-      group->str += ssize;
+    *group = *cur;
+    if (r_str_chunk_split (group, " ", &type, NULL) > 0 &&
+        r_str_chunk_cmp (&type, semantics, ssize) == 0) {
       r_str_chunk_wstrip (group);
-
-      if ((idx = r_str_chunk_idx_of_str (group, mid, midsize)) >= 0 &&
-          ((rsize)(idx + midsize) == group->size ||
-           group->str[idx + midsize] == ' ')) {
+      if (r_sdp_group_has_mid (group, mid, midsize))
         return R_SDP_OK;
-      }
     }
     i++;
   }
