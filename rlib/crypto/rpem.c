@@ -823,6 +823,22 @@ fail:
   return NULL;
 }
 
+/* What comes after a key was added to it, or is what is left of another one. */
+static rboolean
+r_pem_is_one_element (const ruint8 * data, rsize size)
+{
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  rboolean ret;
+
+  if ((dec = r_asn1_bin_decoder_new (R_ASN1_BER, data, size)) == NULL)
+    return FALSE;
+  ret = r_asn1_bin_decoder_next (dec, &tlv) == R_ASN1_DECODER_OK &&
+    r_asn1_bin_decoder_next (dec, &tlv) == R_ASN1_DECODER_EOS;
+  r_asn1_bin_decoder_unref (dec);
+  return ret;
+}
+
 RCryptoKey *
 r_pem_block_get_key (RPemBlock * block, const rchar * passphrase, rsize ppsize)
 {
@@ -834,7 +850,7 @@ r_pem_block_get_key (RPemBlock * block, const rchar * passphrase, rsize ppsize)
    * return path (the ASN.1 decoder uses a borrowed reference here
    * via the const-data variant). */
   ruint8 * decrypted = NULL;
-  rsize decrypted_size = 0;
+  rsize decrypted_size = 0, size;
 
   if (R_UNLIKELY (block == NULL))
     return NULL;
@@ -843,14 +859,14 @@ r_pem_block_get_key (RPemBlock * block, const rchar * passphrase, rsize ppsize)
 
   if (block->legacy_encrypted) {
     ruint8 * decoded;
-    rsize decoded_size, plain_size;
+    rsize decoded_size;
 
     if (passphrase == NULL || block->legacy_cipher == R_PEM_LEGACY_CIPHER_NONE)
       return NULL;
     if ((decoded = r_pem_block_decode_base64 (block, &decoded_size)) == NULL)
       return NULL;
     if (r_pem_decrypt_legacy (block, (const ruint8 *) passphrase, ppsize,
-            decoded, decoded_size, &plain_size) == NULL) {
+            decoded, decoded_size, &size) == NULL) {
       /* Wrong-passphrase residue: failed AES-CBC output, not the
        * plaintext, but still wipe before release. */
       r_memclear_secure (decoded, decoded_size);
@@ -859,19 +875,18 @@ r_pem_block_get_key (RPemBlock * block, const rchar * passphrase, rsize ppsize)
     }
     decrypted = decoded;
     decrypted_size = decoded_size;
-    if ((dec = r_asn1_bin_decoder_new (R_ASN1_BER, decoded, plain_size)) == NULL)
-      goto out_wipe;
-  } else if (r_pem_block_get_type (block) >= R_PEM_TYPE_RSA_PRIVATE_KEY) {
+  } else {
     /* Unencrypted private-key DER is still secret material; decode it
      * into a buffer we own (so out_wipe scrubs it) and hand the decoder
      * a borrowed reference, as the legacy path above does. */
     if ((decrypted = r_pem_block_decode_base64 (block, &decrypted_size)) == NULL)
       return NULL;
-    if ((dec = r_asn1_bin_decoder_new (R_ASN1_BER, decrypted, decrypted_size)) == NULL)
-      goto out_wipe;
-  } else if ((dec = r_pem_block_get_asn1_decoder (block)) == NULL) {
-    return NULL;
+    size = decrypted_size;
   }
+
+  if (!r_pem_is_one_element (decrypted, size) ||
+      (dec = r_asn1_bin_decoder_new (R_ASN1_BER, decrypted, size)) == NULL)
+    goto out_wipe;
 
   if (r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_OK)
     goto out_unref;
@@ -903,7 +918,8 @@ r_pem_block_get_key (RPemBlock * block, const rchar * passphrase, rsize ppsize)
 
         /* The recovered DER is a PrivateKeyInfo; parse it with a borrowed
          * decoder over our plaintext buffer, then wipe the plaintext. */
-        if ((pdec = r_asn1_bin_decoder_new (R_ASN1_BER, plain, plain_size)) != NULL) {
+        if (r_pem_is_one_element (plain, plain_size) &&
+            (pdec = r_asn1_bin_decoder_new (R_ASN1_BER, plain, plain_size)) != NULL) {
           if (r_asn1_bin_decoder_next (pdec, &ptlv) == R_ASN1_DECODER_OK)
             ret = r_crypto_key_from_asn1_private_key (pdec, &ptlv);
           r_asn1_bin_decoder_unref (pdec);
@@ -920,10 +936,8 @@ r_pem_block_get_key (RPemBlock * block, const rchar * passphrase, rsize ppsize)
 out_unref:
   r_asn1_bin_decoder_unref (dec);
 out_wipe:
-  if (decrypted != NULL) {
-    r_memclear_secure (decrypted, decrypted_size);
-    r_free (decrypted);
-  }
+  r_memclear_secure (decrypted, decrypted_size);
+  r_free (decrypted);
 
   return ret;
 }

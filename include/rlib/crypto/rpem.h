@@ -37,7 +37,8 @@
  *
  * A block with anything but base64 and white space between its two lines
  * isn't decoded, so that one which was damaged isn't taken for whole. RFC
- * 7468 section 2 suggests to ignore other characters instead.
+ * 7468 section 2 suggests to ignore other characters instead. Nor is a key read
+ * that has something after it in its block, or in what was encrypted.
  *
  * Two layers are exposed:
  *
