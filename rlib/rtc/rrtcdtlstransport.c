@@ -25,7 +25,8 @@
 #include <rlib/rstr.h>
 
 
-/* Let go of the session, along with the timer for what it would send again. */
+/* Let go of the session, along with the timer for what it would send again. The peer is told if
+ * there is a session, so ICE has to be there still. */
 static void
 r_rtc_dtls_transport_stop (rpointer rtc, rpointer user)
 {
@@ -36,22 +37,29 @@ r_rtc_dtls_transport_stop (rpointer rtc, rpointer user)
   if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
     RTLSClient * cli = dtls->dtls.cli;
     dtls->dtls.cli = NULL;
-    if (cli != NULL)
+    if (cli != NULL) {
+      r_tls_client_close (cli);
       r_tls_client_unref (cli);
+    }
   } else {
     RTLSServer * srv = dtls->dtls.srv;
     dtls->dtls.srv = NULL;
-    if (srv != NULL)
+    if (srv != NULL) {
+      r_tls_server_close (srv);
       r_tls_server_unref (srv);
+    }
   }
 }
 
 static void
 r_rtc_dtls_transport_free (RRtcDtlsTransport * dtls)
 {
+  /* An answer to what this sends would come too late. */
+  if (dtls->crypto.ice != NULL)
+    r_rtc_ice_transport_clear_cb (dtls->crypto.ice);
+  r_rtc_dtls_transport_stop (dtls, NULL);
   r_rtc_crypto_transport_clear ((RRtcCryptoTransport *)dtls);
 
-  r_rtc_dtls_transport_stop (dtls, NULL);
   if (dtls->srtp != NULL)
     r_srtp_ctx_unref (dtls->srtp);
 

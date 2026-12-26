@@ -723,6 +723,7 @@ typedef struct {
   RQueue in;                    /* what has come for it */
   ruint ready, closed;
   rboolean done;
+  ruint ended;                  /* times it was told that the transport is gone */
 } TestDtls13Peer;
 
 static void
@@ -807,9 +808,16 @@ test_dtls13_peer_setup (TestDtls13Peer * peer, RRtcCryptoRole role, const RRtcRt
   peer->recv = test_dtls13_peer_add_receiver (peer, "audio", cbs);
 }
 
+static void
+test_dtls13_session_closed (rpointer data, rpointer session)
+{
+  (void) session;
+  ((TestDtls13Peer *) data)->ended++;
+}
+
 static const RTLSCallbacks test_dtls13_session_cbs = {
   NULL, test_dtls13_session_done, test_dtls13_session_out,
-  test_dtls13_session_appdata, NULL, NULL, NULL, NULL,
+  test_dtls13_session_appdata, NULL, NULL, test_dtls13_session_closed, NULL,
 };
 
 static void
@@ -827,6 +835,16 @@ test_dtls13_peer_start_server (TestDtls13Peer * peer, RTLSVersion max)
   r_assert_cmpint (r_tls_server_set_version_range (peer->server, R_TLS_VERSION_DTLS_1_2, max), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_set_cert (peer->server, peer->cert, peer->pk), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (peer->server, peer->loop, peer->prng), ==, R_TLS_ERROR_OK);
+}
+
+/* As the opposite of what the transport is. */
+static void
+test_dtls13_peer_start_session (TestDtls13Peer * peer, RRtcCryptoRole role)
+{
+  if (role == R_RTC_CRYPTO_ROLE_SERVER)
+    test_dtls13_peer_start_client (peer);
+  else
+    test_dtls13_peer_start_server (peer, R_TLS_VERSION_DTLS_1_3);
 }
 
 static void
@@ -1004,6 +1022,39 @@ RTEST_LOOP (rrtc, dtls_drop_when_ready, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls13
   test_dtls13_peer_start_client (&peer);
   test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ready, ==, 1);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+static const struct {
+  RRtcCryptoRole role;
+  rboolean close;
+} test_dtls_ends[] = {
+  { R_RTC_CRYPTO_ROLE_SERVER, TRUE },
+  { R_RTC_CRYPTO_ROLE_SERVER, FALSE },
+  { R_RTC_CRYPTO_ROLE_CLIENT, TRUE },
+  { R_RTC_CRYPTO_ROLE_CLIENT, FALSE },
+};
+
+/* The peer is told when the transport is closed, or dropped without that. */
+RTEST_LOOP (rrtc, dtls_close_tells_peer, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_ends))
+{
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_setup (&peer, test_dtls_ends[__i].role, &test_dtls13_peer_cbs);
+  test_dtls13_peer_start_session (&peer, test_dtls_ends[__i].role);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ready, ==, 1);
+  r_assert_cmpuint (peer.ended, ==, 0);
+
+  if (test_dtls_ends[__i].close) {
+    r_assert_cmpint (r_rtc_crypto_transport_close (peer.dtls), ==, R_RTC_OK);
+    r_assert_cmpuint (peer.closed, ==, 1);
+  } else {
+    test_dtls13_peer_drop (&peer);
+  }
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ended, ==, 1);
   test_dtls13_peer_teardown (&peer);
 }
 RTEST_END;
