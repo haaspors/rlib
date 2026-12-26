@@ -160,21 +160,12 @@ r_strcmp (const rchar * a, const rchar * b)
 /* strncasecmp goes by the locale, where even the case of an ASCII letter may
  * be another one, as that of I in Turkish. */
 static int
-r_str_ascii_ncasecmp (const rchar * a, const rchar * b, rsize len)
+r_str_ascii_casecmp_char (rchar a, rchar b)
 {
-  rsize i;
+  int ca = r_ascii_isupper (a) ? a + 0x20 : (ruint8)a;
+  int cb = r_ascii_isupper (b) ? b + 0x20 : (ruint8)b;
 
-  for (i = 0; i < len; i++) {
-    int ca = r_ascii_isupper (a[i]) ? a[i] + 0x20 : (ruint8)a[i];
-    int cb = r_ascii_isupper (b[i]) ? b[i] + 0x20 : (ruint8)b[i];
-
-    if (ca != cb)
-      return ca - cb;
-    if (ca == 0)
-      break;
-  }
-
-  return 0;
+  return ca - cb;
 }
 
 int
@@ -194,9 +185,18 @@ r_strncmp (const rchar * a, const rchar * b, rsize len)
 int
 r_strncasecmp (const rchar * a, const rchar * b, rsize len)
 {
+  rsize i;
+  int ret;
+
   if (R_UNLIKELY (a == NULL)) return -(a != b);
   if (R_UNLIKELY (b == NULL)) return a != b;
-  return r_str_ascii_ncasecmp (a, b, len);
+
+  for (i = 0; i < len; i++) {
+    if ((ret = r_str_ascii_casecmp_char (a[i], b[i])) != 0 || a[i] == 0)
+      return ret;
+  }
+
+  return 0;
 }
 
 int
@@ -206,19 +206,28 @@ r_strcmp_size (const rchar * a, rssize asize, const rchar * b, rssize bsize)
   if (R_UNLIKELY (b == NULL)) return a != b;
   if (asize < 0) asize = r_strlen (a);
   if (bsize < 0) bsize = r_strlen (b);
-  if (asize - bsize != 0) return (int)(asize - bsize);
-  return strncmp (a, b, asize);
+  if (asize != bsize) return asize < bsize ? -1 : 1;
+  return memcmp (a, b, (rsize)asize);
 }
 
 int
 r_strcasecmp_size (const rchar * a, rssize asize, const rchar * b, rssize bsize)
 {
+  rssize i;
+  int ret;
+
   if (R_UNLIKELY (a == NULL)) return -(a != b);
   if (R_UNLIKELY (b == NULL)) return a != b;
   if (asize < 0) asize = r_strlen (a);
   if (bsize < 0) bsize = r_strlen (b);
-  if (asize - bsize != 0) return (int)(asize - bsize);
-  return r_str_ascii_ncasecmp (a, b, (rsize)asize);
+  if (asize != bsize) return asize < bsize ? -1 : 1;
+
+  for (i = 0; i < asize; i++) {
+    if ((ret = r_str_ascii_casecmp_char (a[i], b[i])) != 0)
+      return ret;
+  }
+
+  return 0;
 }
 
 rboolean
@@ -471,7 +480,7 @@ r_str_idx_of_str (const rchar * str, rssize strsize,
     ret += idx;
     if (strsize - ret < subsize) break;
 
-    if (r_strncmp (&str[ret+1], &sub[1], subsize - 1) == 0)
+    if (r_strcmp_size (&str[ret+1], subsize - 1, &sub[1], subsize - 1) == 0)
       return ret;
     ret++;
   }
@@ -498,7 +507,7 @@ r_str_idx_of_str_case (const rchar * str, rssize strsize,
     ret += idx;
     if (strsize - ret < subsize) break;
 
-    if (r_strncasecmp (&str[ret+1], &sub[1], subsize - 1) == 0)
+    if (r_strcasecmp_size (&str[ret+1], subsize - 1, &sub[1], subsize - 1) == 0)
       return ret;
     ret++;
   }
@@ -1464,7 +1473,7 @@ r_str_chunk_casecmp (const RStrChunk * buf, const rchar * str, rssize size)
   if (size < 0) size = (rssize)r_strlen (str);
   if ((rsize)size != buf->size)
     return ((rsize)size < buf->size) ? -1 : 1;
-  return r_strncasecmp (buf->str, str, size);
+  return r_strcasecmp_size (buf->str, size, str, size);
 }
 
 rboolean
@@ -1650,7 +1659,7 @@ r_str_kv_is_key (const RStrKV * kv, const rchar * key, rssize size)
 
   if ((len = size < 0 ? r_strlen (key) : (rsize)size) != kv->key.size)
     return FALSE;
-  return r_strncmp (kv->key.str, key, len) == 0;
+  return r_strcmp_size (kv->key.str, (rssize)len, key, (rssize)len) == 0;
 }
 
 rboolean
@@ -1663,7 +1672,7 @@ r_str_kv_is_value (const RStrKV * kv, const rchar * val, rssize size)
 
   if ((len = size < 0 ? r_strlen (val) : (rsize)size) != kv->val.size)
     return FALSE;
-  return r_strncmp (kv->val.str, val, len) == 0;
+  return r_strcmp_size (kv->val.str, (rssize)len, val, (rssize)len) == 0;
 }
 
 rchar *
