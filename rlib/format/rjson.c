@@ -264,6 +264,11 @@ r_json_append_ctx_object (RJsonAppendCtx * ctx, const RJsonValue * value)
   const RJsonValue * k, * v;
   rsize i;
 
+  if (R_UNLIKELY (ctx->indent >= R_JSON_MAX_DEPTH)) {
+    ctx->res = R_JSON_OUT_OF_RANGE;
+    return;
+  }
+
   ctx->oom |= r_string_append_c (ctx->str, '{') == 0;
   ctx->indent++;
 
@@ -291,6 +296,11 @@ r_json_append_ctx_array (RJsonAppendCtx * ctx, const RJsonValue * value)
 {
   const RJsonArray * a = (const RJsonArray *) value;
   rsize i;
+
+  if (R_UNLIKELY (ctx->indent >= R_JSON_MAX_DEPTH)) {
+    ctx->res = R_JSON_OUT_OF_RANGE;
+    return;
+  }
 
   ctx->oom |= r_string_append_c (ctx->str, '[') == 0;
   ctx->indent++;

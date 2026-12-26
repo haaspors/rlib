@@ -623,6 +623,41 @@ RTEST (rjson, parse_buffer_empty, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson, serialize_nesting, RTEST_FAST)
+{
+  static const RJsonType types[] = { R_JSON_TYPE_ARRAY, R_JSON_TYPE_OBJECT };
+  RJsonValue * key, * v, * outer, * back;
+  RBuffer * buf;
+  RJsonResult res;
+  rsize i, depth;
+
+  r_assert_cmpptr ((key = r_json_string_new_static_unescaped ("a")), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (types); i++) {
+    for (v = NULL, depth = 1; depth <= R_JSON_MAX_DEPTH + 1; depth++) {
+      outer = types[i] == R_JSON_TYPE_ARRAY ? r_json_array_new () : r_json_object_new ();
+      r_assert_cmpptr (outer, !=, NULL);
+      if (v != NULL) {
+        r_assert_cmpint (types[i] == R_JSON_TYPE_ARRAY ? r_json_array_add_value (outer, v) :
+            r_json_object_add_field (outer, key, v), ==, R_JSON_OK);
+        r_json_value_unref (v);
+      }
+      v = outer;
+
+      if (depth == R_JSON_MAX_DEPTH) {
+        r_assert_cmpptr ((buf = r_json_value_to_buffer (v, R_JSON_COMPACT, &res)), !=, NULL);
+        r_assert_cmpptr ((back = r_json_parse_buffer (buf, &res)), !=, NULL);
+        r_json_value_unref (back);
+        r_buffer_unref (buf);
+      }
+    }
+    r_assert_cmpptr (r_json_value_to_buffer (v, R_JSON_COMPACT, &res), ==, NULL);
+    r_assert_cmpint (res, ==, R_JSON_OUT_OF_RANGE);
+    r_json_value_unref (v);
+  }
+  r_json_value_unref (key);
+}
+RTEST_END;
+
 RTEST (rjson, value_new, RTEST_FAST)
 {
   static const struct {
