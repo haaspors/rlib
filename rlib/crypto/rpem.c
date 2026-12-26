@@ -419,66 +419,78 @@ r_pem_parse_legacy_headers (RPemBlock * block, const rchar ** blob,
   *blob = p;
 }
 
+static const rchar *
+r_pem_find_begin (const rchar * p, const rchar * end)
+{
+  return r_str_ptr_of_str (p, end - p, R_PEM_BEGIN_START, sizeof (R_PEM_BEGIN_START) - 1);
+}
+
 RPemBlock *
 r_pem_parser_next_block (RPemParser * parser)
 {
   RPemBlock * ret = NULL;
 
-  const rchar * data, * beg, * lbl, * begend, * body, * end;
-  rsize size;
-  rchar * label, * endstr;
+  const rchar * dataend, * beg, * next, * lbl, * eol, * begend, * body, * end = NULL;
+  rchar * label = NULL, * endstr;
 
   if (parser->offset >= parser->size)
     return NULL;
 
-  data = &parser->data[parser->offset];
-  size = parser->size - parser->offset;
-  if ((beg = r_str_ptr_of_str (data, size,
-          R_PEM_BEGIN_START, sizeof (R_PEM_BEGIN_START) - 1)) == NULL)
-    return NULL;
-  lbl = beg + sizeof (R_PEM_BEGIN_START) - 1;
-  if ((begend = r_str_ptr_of_str (lbl, size - (lbl - data),
-          R_PEM_BEGIN_END, sizeof (R_PEM_BEGIN_END) - 1)) == NULL)
-    return NULL;
+  dataend = parser->data + parser->size;
+  next = r_pem_find_begin (parser->data + parser->offset, dataend);
+  /* A block that has no end doesn't take the next one with it. */
+  do {
+    const rchar * limit = dataend;
 
-  if ((label = r_strndup (lbl, begend - lbl)) == NULL)
-    return NULL;
-  if ((endstr = r_strprintf (R_PEM_END_START"%s"R_PEM_END_END, label)) == NULL) {
-    r_free (label);
-    return NULL;
-  }
-  body = begend + sizeof (R_PEM_BEGIN_END) - 1;
-  end = r_str_ptr_of_str (body, size - (body - data), endstr, -1);
-  r_free (endstr);
+    if ((beg = next) == NULL) {
+      parser->offset = parser->size;
+      return NULL;
+    }
+    lbl = beg + sizeof (R_PEM_BEGIN_START) - 1;
+    /* The next one can begin with the dashes that this one ends with. */
+    if ((next = r_pem_find_begin (lbl, dataend)) != NULL)
+      limit = next + sizeof (R_PEM_END_END) - 1;
 
-  if (end != NULL) {
-    parser->offset = RPOINTER_TO_SIZE (end - parser->data) +
-      sizeof (R_PEM_END_START)-1 + (begend - lbl) + sizeof (R_PEM_END_END)-1;
-    if ((ret = r_mem_new (RPemBlock)) != NULL) {
-      r_ref_init (ret, r_pem_block_free);
-      ret->parser = r_pem_parser_ref (parser);
-      ret->label = label;
-      ret->type = r_pem_type_from_label (label);
-      ret->begline = beg;
-      ret->endline = end;
-      ret->eob = &parser->data[parser->offset];
+    for (eol = lbl; eol < limit && *eol != '\r' && *eol != '\n';) eol++;
+    if ((begend = r_str_ptr_of_str (lbl, eol - lbl,
+            R_PEM_BEGIN_END, sizeof (R_PEM_BEGIN_END) - 1)) == NULL)
+      continue;
 
-      ret->blob = body;
-      while (r_ascii_isspace (*ret->blob)) ret->blob++;
-
-      ret->base64 = ret->blob;
-      r_pem_parse_legacy_headers (ret, &ret->base64, ret->endline);
-    } else {
+    if ((label = r_strndup (lbl, begend - lbl)) == NULL)
+      return NULL;
+    if ((endstr = r_strprintf (R_PEM_END_START"%s"R_PEM_END_END, label)) == NULL) {
       r_free (label);
+      return NULL;
     }
+    body = begend + sizeof (R_PEM_BEGIN_END) - 1;
+    if ((end = r_str_ptr_of_str (body, limit - body, endstr, -1)) == NULL)
+      r_free (label);
+    r_free (endstr);
+  } while (end == NULL);
 
-    while (parser->offset < parser->size &&
-        r_ascii_isspace (parser->data[parser->offset])) {
-      parser->offset++;
-    }
+  parser->offset = RPOINTER_TO_SIZE (end - parser->data) +
+    sizeof (R_PEM_END_START)-1 + (begend - lbl) + sizeof (R_PEM_END_END)-1;
+  if ((ret = r_mem_new (RPemBlock)) != NULL) {
+    r_ref_init (ret, r_pem_block_free);
+    ret->parser = r_pem_parser_ref (parser);
+    ret->label = label;
+    ret->type = r_pem_type_from_label (label);
+    ret->begline = beg;
+    ret->endline = end;
+    ret->eob = &parser->data[parser->offset];
+
+    ret->blob = body;
+    while (r_ascii_isspace (*ret->blob)) ret->blob++;
+
+    ret->base64 = ret->blob;
+    r_pem_parse_legacy_headers (ret, &ret->base64, ret->endline);
   } else {
-    parser->offset = parser->size;
     r_free (label);
+  }
+
+  while (parser->offset < parser->size &&
+      r_ascii_isspace (parser->data[parser->offset])) {
+    parser->offset++;
   }
 
   return ret;

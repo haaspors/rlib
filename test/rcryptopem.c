@@ -114,6 +114,60 @@ RTEST (rcryptopem, parser_block_basics, RTEST_FAST)
 }
 RTEST_END;
 
+/* What comes before and after a whole block */
+static const struct { const rchar * before, * after; } r_test_pem_damaged[] = {
+  { "", "" },
+  { "-----BEGIN CERTIFICATE-----\nQUJD\n", "" },
+  { "-----BEGIN PUBLIC KEY-----\nQUJD\n", "" },
+  { "-----BEGIN PUBLIC KEY-----\nQUJD\n-----END PUBLIC KEY\n", "" },
+  { "-----BEGIN PUBLIC KEY-----\nQUJD\n-----END PRIVATE KEY-----\n", "" },
+  { "-----BEGIN PUBLIC KEY\nQUJD\n-----END PUBLIC KEY-----\n", "" },
+  { "-----BEGIN PUBLIC KEY\r\n", "" },
+  { "-----BEGIN PUBLIC", "" },
+  { "-----BEGIN ", "" },
+  { "-----BEGIN CERTIFICATE-----\nQUJD\n-----BEGIN PUBLIC KEY-----\nQUJD\n", "" },
+  { "", "-----BEGIN PUBLIC KEY-----\nQUJD\n" },
+  { "", "-----BEGIN PUBLIC KEY" },
+};
+
+RTEST_LOOP (rcryptopem, block_beside_damaged_one, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_damaged))
+{
+  RPemParser * parser;
+  RPemBlock * block;
+  RCryptoKey * key;
+  rchar * pem;
+  rsize i;
+
+  r_assert_cmpptr ((pem = r_strprintf ("%s%s%s", r_test_pem_damaged[__i].before, pem_rsa_pubkey,
+          r_test_pem_damaged[__i].after)), !=, NULL);
+  r_assert_cmpptr ((parser = r_pem_parser_new (pem, -1)), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert_cmpptr ((key = r_pem_block_get_key (block, NULL, 0)), !=, NULL);
+  r_crypto_key_unref (key);
+  r_pem_block_unref (block);
+  for (i = 0; i < 2; i++)
+    r_assert_cmpptr (r_pem_parser_next_block (parser), ==, NULL);
+  r_pem_parser_unref (parser);
+  r_free (pem);
+}
+RTEST_END;
+
+/* The dashes of an END line can belong to the BEGIN line after it as well. */
+RTEST (rcryptopem, end_shares_dashes_with_next_begin, RTEST_FAST)
+{
+  static const rchar pem[] = "-----BEGIN A-----\nQUJD\n-----END A-----BEGIN B-----\nQUJD\n-----END B-----\n";
+  RPemParser * parser;
+  RPemBlock * block;
+
+  r_assert_cmpptr ((parser = r_pem_parser_new (R_STR_WITH_SIZE_ARGS (pem))), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert_cmpuint (r_pem_block_get_base64_size (block), ==, 5);
+  r_pem_block_unref (block);
+  r_assert_cmpptr (r_pem_parser_next_block (parser), ==, NULL);
+  r_pem_parser_unref (parser);
+}
+RTEST_END;
+
 static const rchar pem_multiple[] =
   "-----BEGIN PUBLIC KEY-----\n"
   "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCqGKukO1De7zhZj6+H0qtjTkVxwTCpvKe4eCZ0\n"
