@@ -104,6 +104,7 @@ struct REvLoop {
 
   RTaskQueue * tq;
   rauint tqitems;
+  rauint waiting;   /* only for tqitems */
   RCBQueue dcbs;
   RMutex done_mutex;
 
@@ -204,6 +205,7 @@ r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
   loop->tq = tq != NULL ? r_task_queue_ref (tq) :
     r_task_queue_new (1, R_EV_LOOP_DEFAULT_TASK_THREADS);
   r_atomic_uint_store (&loop->tqitems, 0);
+  r_atomic_uint_store (&loop->waiting, 0);
 
 #ifdef USE_WAKEUP
   r_ev_wakeup_init (&loop->evio_wakeup, loop, NULL);
@@ -343,12 +345,14 @@ r_ev_loop_next_deadline (REvLoop * loop, REvLoopRunMode mode)
   if (r_cbqueue_size (&loop->acbs) > 0) return loop->ts;
   if (r_cbqueue_size (&loop->bcbs) > 0) return loop->ts;
   if (r_clock_timeout_count (loop->clock) == 0 &&
-      r_queue_size (&loop->active) == 0 &&
 #ifdef USE_IOCP
       loop->iocp_inflight == 0 &&
 #endif
-      r_atomic_uint_load (&loop->tqitems) == 0)
-    return loop->ts;
+      r_queue_size (&loop->active) == 0) {
+    r_atomic_uint_store (&loop->waiting, 1);
+    if (r_atomic_uint_load (&loop->tqitems) == 0)
+      return loop->ts;
+  }
 
   /* It may be due already, if one of the callbacks just added it. */
   return MAX (r_clock_first_timeout (loop->clock), loop->ts);
@@ -1074,6 +1078,7 @@ r_ev_loop_run (REvLoop * loop, REvLoopRunMode mode)
         break;
       }
     }
+    r_atomic_uint_store (&loop->waiting, 0);
     r_cbqueue_call_pop (&loop->acbs);
 
     r_ev_loop_update_timers (loop);
@@ -1405,12 +1410,16 @@ r_ev_loop_add_task_full_v (REvLoop * loop, ruint taskgroup,
     ctx->done = done;
     ctx->data = data;
     ctx->datanotify = datanotify;
-    if ((ctx->link = r_cblist_alloc (r_ev_loop_task_done, ctx, NULL)) != NULL &&
+    /* The loop may be done with it before it is known here that it was added. */
+    r_atomic_uint_fetch_add (&loop->tqitems, 1);
+    if ((ctx->link = r_cblist_alloc (r_ev_loop_task_done, ctx, NULL)) == NULL ||
         (ret = r_task_queue_add_with_skip_v (loop->tq, taskgroup,
             r_ev_loop_task_proxy, r_ev_loop_task_skipped, ctx,
-            (RDestroyNotify) r_ev_loop_task_ctx_free, args)) != NULL) {
-      r_atomic_uint_fetch_add (&loop->tqitems, 1);
-    } else {
+            (RDestroyNotify) r_ev_loop_task_ctx_free, args)) == NULL) {
+      /* The loop may wait for it by now, if this is another thread. */
+      if (r_atomic_uint_fetch_sub (&loop->tqitems, 1) == 1 &&
+          r_atomic_uint_load (&loop->waiting) != 0 && r_ev_loop_current () != loop)
+        r_ev_loop_wakeup (loop);
       r_ev_loop_unref (loop);
       ctx->datanotify = NULL;   /* the data stays with the caller */
       r_ev_loop_task_ctx_free (ctx);

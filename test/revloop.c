@@ -933,6 +933,176 @@ THREADS_RTEST (revloop, add_in_datanotify_when_freed, RTEST_FAST)
 }
 RTEST_END;
 
+typedef struct {
+  REvLoop * loop;
+  ruint group;
+  ruint added;
+  rauint done, ended;
+} RTestLoopAdder;
+
+static void
+r_test_loop_empty_task (rpointer data, RTaskQueue * queue, RTask * task)
+{
+  (void) data;
+  (void) queue;
+  (void) task;
+}
+
+static void
+r_test_loop_adder_done (rpointer data, REvLoop * loop)
+{
+  (void) loop;
+  r_atomic_uint_fetch_add (&((RTestLoopAdder *)data)->done, 1);
+}
+
+/* One at a time, so that no more than one is ever left. */
+static rpointer
+r_test_loop_adder_thread (rpointer data)
+{
+  RTestLoopAdder * a = data;
+  RClockTime end = r_time_get_ts_monotonic () + R_SECOND / 2;
+  RTask * task;
+  ruint i = 0;
+
+  do {
+    if ((task = r_ev_loop_add_task_with_taskgroup (a->loop, a->group, r_test_loop_empty_task,
+            r_test_loop_adder_done, a, NULL)) != NULL) {
+      r_task_unref (task);
+      a->added++;
+      while (r_atomic_uint_load (&a->done) < a->added)
+        r_thread_yield ();
+    }
+  } while (++i < 1000 && r_time_get_ts_monotonic () < end);
+  r_atomic_uint_store (&a->ended, 1);
+
+  return NULL;
+}
+
+static RThread *
+r_test_loop_adder_start (RTestLoopAdder * a, REvLoop * loop, ruint group, const RBitset * cpuset)
+{
+  RThread * ret;
+
+  a->loop = loop;
+  a->group = group;
+  a->added = 0;
+  r_atomic_uint_store (&a->done, 0);
+  r_atomic_uint_store (&a->ended, 0);
+  r_assert_cmpptr ((ret = r_thread_new_full ("adder", cpuset, r_test_loop_adder_thread, a)), !=, NULL);
+
+  return ret;
+}
+
+/* The loop can be done with a task before the thread that adds it goes on. That is more
+ * likely if this one has to share its CPU with the thread of the queue. */
+THREADS_RTEST (revloop, add_task_in_other_thread, RTEST_FAST)
+{
+  REvLoop * loop;
+  RTaskQueue * tq = NULL;
+  RClockEntry * timer = NULL;
+  RTestLoopAdder a;
+  RThread * thread;
+  RBitset * cpuset;
+  rsize cpu;
+  ruint left;
+
+  r_assert (r_bitset_init_stack (cpuset, r_sys_cpuset_max ()));
+  if (r_sys_cpuset_allowed (cpuset) && (cpu = r_bitset_ctz (cpuset)) < cpuset->bits) {
+    r_bitset_clear (cpuset);
+    r_assert (r_bitset_set_bit (cpuset, cpu, TRUE));
+    tq = r_task_queue_new_pin_on_each_cpu (cpuset, 1);
+  }
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (NULL, tq)), !=, NULL);
+  r_assert (r_ev_loop_add_callback_later (loop, &timer, R_SECOND * 3600, r_test_loop_rounds_cb, NULL, NULL));
+
+  thread = r_test_loop_adder_start (&a, loop, 0, tq != NULL ? cpuset : NULL);
+  while (r_atomic_uint_load (&a.ended) == 0) {
+    left = r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_assert_cmpuint (left, >=, 1);     /* the timer */
+    r_assert_cmpuint (left, <=, 2);
+    r_thread_yield ();
+  }
+  r_thread_join (thread);
+  r_thread_unref (thread);
+  r_assert_cmpuint (a.added, >, 0);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT), ==, 1);
+
+  r_assert (r_ev_loop_cancel_timer (loop, timer));
+  r_ev_loop_unref (loop);
+  if (tq != NULL)
+    r_task_queue_unref (tq);
+}
+RTEST_END;
+
+/* The loop doesn't wait for a task that it was about to get. */
+THREADS_RTEST (revloop, add_task_fails_in_other_thread, RTEST_FAST)
+{
+  REvLoop * loop;
+  RTestLoopAdder a;
+  RThread * thread;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  thread = r_test_loop_adder_start (&a, loop, r_ev_loop_task_group_count (loop), NULL);
+  while (r_atomic_uint_load (&a.ended) == 0)
+    r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_thread_join (thread);
+  r_thread_unref (thread);
+  r_assert_cmpuint (a.added, ==, 0);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+static rpointer
+r_test_loop_failing_adder_thread (rpointer data)
+{
+  REvLoop * loop = data;
+  rsize i, added = 0;
+
+  for (i = 0; i < 10; i++) {
+    r_thread_usleep (1000);
+    if (r_ev_loop_add_task_with_taskgroup (loop, r_ev_loop_task_group_count (loop),
+          r_test_loop_empty_task, increment_rsize, &added, NULL) != NULL)
+      added++;
+  }
+
+  return RSIZE_TO_POINTER (added);
+}
+
+/* If it waits for something else, it goes on waiting for that. */
+THREADS_RTEST (revloop, add_task_fails_during_run_once, RTEST_FAST)
+{
+  REvLoop * loop;
+  RThread * thread;
+  rsize called = 0;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert (r_ev_loop_add_callback_later (loop, NULL, 50 * R_MSECOND, increment_rsize, &called, NULL));
+  r_assert_cmpptr ((thread = r_thread_new ("adder", r_test_loop_failing_adder_thread, loop)), !=, NULL);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (called, ==, 1);
+  r_assert_cmpptr (r_thread_join (thread), ==, NULL);
+  r_thread_unref (thread);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+/* Nor does it come back for that later on, as if something had happened. */
+RTEST (revloop, add_task_fails_before_run_once, RTEST_FAST)
+{
+  REvLoop * loop;
+  rsize called = 0;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert (r_ev_loop_add_callback_later (loop, NULL, 20 * R_MSECOND, increment_rsize, &called, NULL));
+  r_assert_cmpptr (r_ev_loop_add_task_with_taskgroup (loop, r_ev_loop_task_group_count (loop),
+        r_test_loop_empty_task, increment_rsize, &called, NULL), ==, NULL);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE), ==, 0);
+  r_assert_cmpuint (called, ==, 1);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 static const rboolean r_test_loop_shared_queue[] = { FALSE, TRUE };
 
 /* The task has the last reference to the loop, and to the queue if that is the loop's. */
