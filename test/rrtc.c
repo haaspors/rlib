@@ -2377,6 +2377,7 @@ typedef struct {
   RRtcCryptoTransport * crypto;
   RRtcRtpReceiver * recv[2];
   RRtcRtpSender * send;
+  rboolean stop;                /* them first */
   ruint calls;
 } TestRtcDrop;
 
@@ -2388,10 +2389,12 @@ test_rtc_drop_all (TestRtcDrop * drop)
   if (drop->session == NULL)
     return;
   for (i = 0; i < R_N_ELEMENTS (drop->recv); i++) {
-    r_rtc_rtp_receiver_stop (drop->recv[i]);
+    if (drop->stop)
+      r_rtc_rtp_receiver_stop (drop->recv[i]);
     r_rtc_rtp_receiver_unref (drop->recv[i]);
   }
-  r_rtc_rtp_sender_stop (drop->send);
+  if (drop->stop)
+    r_rtc_rtp_sender_stop (drop->send);
   r_rtc_rtp_sender_unref (drop->send);
   r_rtc_crypto_transport_unref (drop->crypto);
   r_rtc_session_unref (drop->session);
@@ -2425,7 +2428,7 @@ static const struct {
 };
 
 /* Whoever is told of a packet first may let go of the others, which aren't told then. */
-RTEST_LOOP (rrtc, drop_all_with_packet, RTEST_FAST, 0, 2 * R_N_ELEMENTS (test_rtc_drop_packets))
+RTEST_LOOP (rrtc, drop_all_with_packet, RTEST_FAST, 0, 4 * R_N_ELEMENTS (test_rtc_drop_packets))
 {
   static const RRtcRtpReceiverCallbacks recv_cbs = {
     test_dtls_peer_noop, test_dtls_peer_noop, test_rtc_drop_packet, test_rtc_drop_packet
@@ -2434,7 +2437,7 @@ RTEST_LOOP (rrtc, drop_all_with_packet, RTEST_FAST, 0, 2 * R_N_ELEMENTS (test_rt
     test_dtls_peer_noop, test_dtls_peer_noop, test_rtc_drop_packet
   };
   static const rchar * mids[] = { "a", "b" };
-  rsize i, pkt = __i / 2;
+  rsize i, pkt = __i / 4;
   rboolean keep = __i % 2;              /* somebody else has the transport as well */
   TestRtcDrop drop;
   RPrng * prng;
@@ -2445,6 +2448,7 @@ RTEST_LOOP (rrtc, drop_all_with_packet, RTEST_FAST, 0, 2 * R_N_ELEMENTS (test_rt
   RBuffer * buf;
 
   r_memset (&drop, 0, sizeof (drop));
+  drop.stop = __i / 2 % 2;
   r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
   r_assert_cmpint (r_rtc_ice_transport_create_fake_pair (&a, &b), ==, R_RTC_OK);
@@ -2467,6 +2471,8 @@ RTEST_LOOP (rrtc, drop_all_with_packet, RTEST_FAST, 0, 2 * R_N_ELEMENTS (test_rt
   r_rtc_rtp_parameters_unref (none);
 
   r_assert_cmpptr ((buf = r_buffer_new_dup (test_rtc_drop_packets[pkt].data, test_rtc_drop_packets[pkt].size)), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_send (peer, buf), ==, R_RTC_OK);
+  r_assert_cmpuint (drop.calls, ==, 1);
   r_assert_cmpint (r_rtc_crypto_transport_send (peer, buf), ==, R_RTC_OK);
   r_assert_cmpuint (drop.calls, ==, 1);
   r_buffer_unref (buf);

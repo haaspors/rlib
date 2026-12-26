@@ -66,7 +66,8 @@ typedef struct RRtcRtpReceiver RRtcRtpReceiver;
 
 /** @brief Take a reference (alias for @ref r_ref_ref). */
 #define r_rtc_rtp_receiver_ref      r_ref_ref
-/** @brief Release a reference (alias for @ref r_ref_unref). */
+/** @brief Release a reference (alias for @ref r_ref_unref); dropping the last one
+ * stops the receiver if @ref r_rtc_rtp_receiver_stop hasn't. */
 #define r_rtc_rtp_receiver_unref    r_ref_unref
 
 /** @brief Return the receiver's unique identifier. */

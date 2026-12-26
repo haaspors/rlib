@@ -188,6 +188,14 @@ r_rtc_rtp_listener_learn_rid_ssrc (RRtcRtpListener * l, const RRTPBuffer * rtp,
   }
 }
 
+/* FALSE for one that is held here, but was removed or let go of by everyone else. */
+static rboolean
+r_rtc_rtp_listener_is_there (RPtrArray * array, rpointer item)
+{
+  return r_ref_refcount (item) > 1 &&
+      r_ptr_array_find (array, item) != R_PTR_ARRAY_INVALID_IDX;
+}
+
 /* A callback may remove any of them, or let go of them all. */
 static void
 r_rtc_rtp_listener_notify (RPtrArray * array, RFunc func, rpointer user)
@@ -198,7 +206,7 @@ r_rtc_rtp_listener_notify (RPtrArray * array, RFunc func, rpointer user)
   for (i = 0; i < c; i++)
     items[i] = r_ref_ref (r_ptr_array_get (array, i));
   for (i = 0; i < c; i++) {
-    if (r_ptr_array_find (array, items[i]) != R_PTR_ARRAY_INVALID_IDX)
+    if (r_rtc_rtp_listener_is_there (array, items[i]))
       func (items[i], user);
     r_ref_unref (items[i]);
   }
@@ -562,7 +570,7 @@ r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
       RRtcRtpReceiver * r = r_ptr_array_get (rtargets, i);
       RBuffer * rbuf = r_ptr_array_get (rbufs, i);
       if (rbuf != NULL) {
-        if (r_ptr_array_find (l->recv, r) != R_PTR_ARRAY_INVALID_IDX)
+        if (r_rtc_rtp_listener_is_there (l->recv, r))
           r->cbs.rtcp (r->data, rbuf, r);
         r_buffer_unref (rbuf);
       }
@@ -571,7 +579,7 @@ r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
       RRtcRtpSender * s = r_ptr_array_get (targets, i);
       RBuffer * sbuf = r_ptr_array_get (sbufs, i);
       if (sbuf != NULL) {
-        if (r_ptr_array_find (l->send, s) != R_PTR_ARRAY_INVALID_IDX)
+        if (r_rtc_rtp_listener_is_there (l->send, s))
           s->cbs.rtcp (s->data, sbuf, s);
         r_buffer_unref (sbuf);
       }
