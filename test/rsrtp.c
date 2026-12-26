@@ -1167,6 +1167,27 @@ RTEST (rsrtcp, replay_behind_window, RTEST_FAST)
 }
 RTEST_END;
 
+/* The index is then not where a 32-bit word can be read. */
+RTEST (rsrtcp, decrypt_odd_size, RTEST_FAST)
+{
+  RSRTPCtx * ctx;
+  RBuffer * buf;
+  RSRTPError err;
+  ruint8 pkt[sizeof (pkt_srtcp_aes_128_cm) + 1];
+
+  r_memcpy (pkt, pkt_srtcp_aes_128_cm, sizeof (pkt_srtcp_aes_128_cm));
+  pkt[sizeof (pkt_srtcp_aes_128_cm)] = 0;
+  r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (ctx, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt, sizeof (pkt))), !=, NULL);
+  r_assert_cmpptr (r_srtp_decrypt_rtcp (ctx, buf, &err), ==, NULL);
+  r_assert_cmpint (err, !=, R_SRTP_ERROR_OK);
+  r_buffer_unref (buf);
+  r_srtp_ctx_unref (ctx);
+}
+RTEST_END;
+
 /* SRTCP needs the sender SSRC, which some packet types can be without. */
 RTEST (rsrtcp, encrypt_without_ssrc, RTEST_FAST)
 {

@@ -1075,7 +1075,7 @@ r_srtp_hdrext_id_encrypted (const RSRTPCtx * ctx, ruint8 id)
 static inline rboolean
 r_srtp_hdrext_profile_supported (const ruint8 * ext, ruint16 * profile)
 {
-  ruint16 p = RUINT16_FROM_BE (*(const ruint16 *)ext);
+  ruint16 p = r_load_be16 (ext);
   *profile = p;
   return p == 0xbede || (p & 0xfff0) == 0x1000;
 }
@@ -1844,9 +1844,9 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           ptr += rtcp.info.size - R_SRTCP_HDR_SIZE;
 
           if (stream->rtcp.cipher->info->type > R_CRYPTO_CIPHER_ALGO_NULL)
-            *(ruint32 *)ptr = RUINT32_TO_BE ((ruint32)idx | R_SRTCP_E_BIT);
+            r_store_be32 (ptr, (ruint32)idx | R_SRTCP_E_BIT);
           else
-            *(ruint32 *)ptr = RUINT32_TO_BE ((ruint32)idx);
+            r_store_be32 (ptr, (ruint32)idx);
           ptr += sizeof (ruint32);
 
           /* MKI (RFC 3711 3.4): after the SRTCP index, before the auth tag,
@@ -1995,7 +1995,7 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         }
       }
 
-      idx = RUINT32_TO_BE (*(const ruint32 *)srtpidx);
+      idx = r_load_be32 (srtpidx);
       ebit = (idx & R_SRTCP_E_BIT) != 0;
       idx &= ~R_SRTCP_E_BIT;
 
