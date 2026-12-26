@@ -250,7 +250,7 @@ typedef struct {
   rchar * conn_addr;    /**< @brief Connection address. */
   ruint   conn_ttl;     /**< @brief Connection TTL (IPv4 multicast), or 0. */
   ruint   conn_addrcount; /**< @brief Connection address count: 1 unless multicast, or 0 without a @c conn_addr. */
-  ruint64 tstart, tstop; /**< @brief Session start / stop times (SDP @c t= line). */
+  ruint64 tstart, tstop; /**< @brief Session start / stop times (first SDP @c t= line). An answer has those of the offer (RFC 3264 section 6). */
 
   RHashTable * transport; /**< @brief @ref RRtcTransportInfo entries keyed by id. */
   RPtrArray mline;      /**< @brief @ref RRtcMediaLineInfo media lines. */
