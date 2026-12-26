@@ -40,6 +40,7 @@
 
 #include <rlib/data/rhashtable.h>
 #include <rlib/data/rptrarray.h>
+#include <rlib/data/rqueue.h>
 
 #include <rlib/rlog.h>
 
@@ -200,6 +201,7 @@ typedef struct  {
     RTLSClient * cli;
   } dtls;
   rboolean started;
+  RQueue early;                 /* what came for the server before it could answer */
   RRtcCryptoState result;       /* what the handshake came to, or NEW until it's done */
   RPrng * prng;
 

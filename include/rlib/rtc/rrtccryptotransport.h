@@ -110,7 +110,8 @@ R_API RRtcError r_rtc_crypto_transport_add_remote_fingerprint (RRtcCryptoTranspo
  * @brief Start the crypto transport on @p loop, along with its ICE transport if
  * that isn't started.
  *
- * A DTLS client begins the handshake once ICE is connected.
+ * A DTLS client begins the handshake once ICE is connected, and a server doesn't
+ * answer before that.
  *
  * A DTLS transport needs a fingerprint of the peer first, see
  * @ref r_rtc_crypto_transport_add_remote_fingerprint. Whoever makes the offer has

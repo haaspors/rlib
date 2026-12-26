@@ -1761,10 +1761,21 @@ test_ice_pair_candidate (const TestIcePair * pair, RSocketAddress * addr, rboole
   return cand;
 }
 
+static const rchar * const test_ice_pair_ufrag[] = { "ufrag0", "ufrag1" };
+static const rchar * const test_ice_pair_pwd[] = { "password01234567", "password76543210" };
+
 static void
-test_ice_pair_setup_full (TestIcePair * pair, RRtcIceRole role, RRtcIceProtocol proto)
+test_ice_pair_set_credentials (TestIcePair * pair, ruint i)
 {
-  static const rchar * ufrag[] = { "ufrag0", "ufrag1" }, * pwd[] = { "password01234567", "password76543210" };
+  r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (pair->ice[i],
+        test_ice_pair_ufrag[1 - i], -1, test_ice_pair_pwd[1 - i], -1), ==, R_RTC_OK);
+}
+
+/* When it is @late the first one doesn't have the credentials of the second one yet, so it can't
+ * send checks, but it responds to them. */
+static void
+test_ice_pair_setup_full (TestIcePair * pair, RRtcIceRole role, RRtcIceProtocol proto, rboolean late)
+{
   RSocketAddress * addr;
   RRtcIceCandidate * cand;
   ruint i;
@@ -1781,9 +1792,9 @@ test_ice_pair_setup_full (TestIcePair * pair, RRtcIceRole role, RRtcIceProtocol 
 
   for (i = 0; i < R_N_ELEMENTS (pair->ice); i++) {
     r_assert_cmpptr ((pair->ice[i] = r_rtc_session_create_ice_transport (pair->session,
-            ufrag[i], -1, pwd[i], -1)), !=, NULL);
-    r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (pair->ice[i],
-          ufrag[1 - i], -1, pwd[1 - i], -1), ==, R_RTC_OK);
+            test_ice_pair_ufrag[i], -1, test_ice_pair_pwd[i], -1)), !=, NULL);
+    if (i > 0 || !late)
+      test_ice_pair_set_credentials (pair, i);
     cand = test_ice_pair_candidate (pair, addr, i == 0);
     r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (pair->ice[i], cand), ==, R_RTC_OK);
     r_rtc_ice_candidate_unref (cand);
@@ -1798,7 +1809,7 @@ test_ice_pair_setup_full (TestIcePair * pair, RRtcIceRole role, RRtcIceProtocol 
 static void
 test_ice_pair_setup (TestIcePair * pair, RRtcIceRole role)
 {
-  test_ice_pair_setup_full (pair, role, R_RTC_ICE_PROTO_UDP);
+  test_ice_pair_setup_full (pair, role, R_RTC_ICE_PROTO_UDP, FALSE);
 }
 
 static void
@@ -1915,6 +1926,153 @@ SOCKETS_RTEST_LOOP (rrtc, dtls_client_waits_for_ice, RTEST_FAST | RTEST_SYSTEM, 
 }
 RTEST_END;
 
+typedef struct {
+  TestIcePair pair;
+  TestDtls13Peer peer;          /* the client, on top of the raw transport */
+  RRtcRtpReceiver * recv;
+  ruint ready, closed;
+} TestDtlsEarly;
+
+static void
+test_dtls_early_ready (rpointer data, rpointer ctx)
+{
+  (void) ctx;
+  ((TestDtlsEarly *) data)->ready++;
+}
+
+static void
+test_dtls_early_ready_close (rpointer data, rpointer ctx)
+{
+  TestDtlsEarly * early = data;
+
+  test_dtls_early_ready (data, ctx);
+  r_assert_cmpint (r_rtc_crypto_transport_close (early->pair.crypto[0]), ==, R_RTC_OK);
+}
+
+static void
+test_dtls_early_drop (TestDtlsEarly * early)
+{
+  r_rtc_rtp_receiver_unref (early->recv);
+  r_rtc_crypto_transport_unref (early->pair.crypto[0]);
+  early->recv = NULL;
+  early->pair.crypto[0] = NULL;
+}
+
+static void
+test_dtls_early_ready_drop (rpointer data, rpointer ctx)
+{
+  test_dtls_early_ready (data, ctx);
+  test_dtls_early_drop (data);
+}
+
+static void
+test_dtls_early_closed (rpointer data, rpointer ctx)
+{
+  (void) ctx;
+  ((TestDtlsEarly *) data)->closed++;
+}
+
+/* The client has a path to the server, which has none to the client, and has sent its first
+ * flight. The server doesn't try to answer. */
+static void
+test_dtls_early_setup (TestDtlsEarly * early, RTLSVersion version, const RRtcRtpReceiverCallbacks * cbs)
+{
+  TestIcePair * pair = &early->pair;
+  RRtcRtpParameters * params;
+  ruint i;
+
+  r_memset (early, 0, sizeof (*early));
+  test_ice_pair_setup_full (pair, R_RTC_ICE_ROLE_CONTROLLED, R_RTC_ICE_PROTO_UDP, TRUE);
+  test_ice_pair_add_dtls (pair, 0, R_RTC_CRYPTO_ROLE_SERVER);
+  test_ice_pair_add_raw (pair, 1);
+  r_assert_cmpptr ((early->recv = r_rtc_session_create_rtp_receiver (pair->session, "audio", -1,
+          cbs, early, NULL, pair->crypto[0], pair->crypto[0])), !=, NULL);
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new ("audio", -1)), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (early->recv, params, pair->loop), ==, R_RTC_OK);
+  r_rtc_rtp_parameters_unref (params);
+  r_assert_cmpint (r_rtc_crypto_transport_start (pair->crypto[1], pair->loop), ==, R_RTC_OK);
+  test_ice_pair_exchange_candidates (pair);
+  for (i = 0; i < 1000 && r_rtc_crypto_transport_get_state (pair->crypto[1]) != R_RTC_CRYPTO_STATE_CONNECTED; i++)
+    r_ev_loop_run (pair->loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (pair->crypto[1]), ==, R_RTC_CRYPTO_STATE_CONNECTED);
+
+  early->peer.raw = pair->crypto[1];
+  early->peer.prng = pair->prng;
+  early->peer.loop = pair->loop;
+  early->peer.cert = pair->cert;
+  early->peer.pk = pair->pk;
+  r_queue_init (&early->peer.in);
+  r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (pair->crypto[1],
+        test_dtls13_session_packet, &early->peer, NULL), ==, R_RTC_OK);
+  test_dtls13_peer_start_client (&early->peer, version, TRUE);
+  test_ice_run_hops (pair->loop, 4);
+  r_assert_cmpuint (early->peer.sent, >, 0);
+  r_assert_cmpuint (r_queue_size (&early->peer.in), ==, 0);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (pair->ice[0]), ==, R_RTC_ICE_STATE_CHECKING);
+}
+
+static void
+test_dtls_early_teardown (TestDtlsEarly * early)
+{
+  if (early->recv != NULL)
+    r_rtc_rtp_receiver_unref (early->recv);
+  r_tls_client_unref (early->peer.client);
+  r_queue_clear (&early->peer.in, r_buffer_unref);
+  test_ice_pair_teardown (&early->pair);
+}
+
+static const RRtcRtpReceiverCallbacks test_dtls_early_cbs[] = {
+  { test_dtls_early_ready, test_dtls_early_closed, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf },
+  { test_dtls_early_ready_close, test_dtls_early_closed, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf },
+  { test_dtls_early_ready_drop, test_dtls_early_closed, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf },
+};
+
+/* What the server gets before it has a path is answered as soon as it has one, and not only when
+ * it's sent again. */
+SOCKETS_RTEST_LOOP (rrtc, dtls_server_waits_for_ice, RTEST_FAST | RTEST_SYSTEM,
+    0, R_N_ELEMENTS (test_dtls_versions) * R_N_ELEMENTS (test_dtls_early_cbs))
+{
+  static const ruint8 first[8] = { 0 };       /* epoch and sequence number */
+  TestDtlsEarly early;
+  rsize how = __i / R_N_ELEMENTS (test_dtls_versions);
+  ruint8 hdr[3 + sizeof (first)];
+  ruint i;
+
+  test_dtls_early_setup (&early, test_dtls_versions[__i % R_N_ELEMENTS (test_dtls_versions)], &test_dtls_early_cbs[how]);
+  test_ice_pair_set_credentials (&early.pair, 0);
+  for (i = 0; i < 1000 && r_queue_size (&early.peer.in) == 0; i++)
+    r_ev_loop_run (early.pair.loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (r_buffer_extract (r_queue_peek (&early.peer.in), 0, hdr, sizeof (hdr)), ==, sizeof (hdr));
+  r_assert_cmphex (hdr[0], ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
+  r_assert_cmpmem (&hdr[3], ==, first, sizeof (first));
+
+  for (i = 0; i < 1000 && early.ready == 0; i++) {
+    test_dtls13_peer_pump (&early.peer);
+    r_ev_loop_run (early.pair.loop, R_EV_LOOP_RUN_ONCE);
+  }
+  r_assert_cmpuint (early.ready, ==, 1);
+  r_assert_cmpuint (early.closed, ==, how == 1 ? 1 : 0);
+  test_dtls_early_teardown (&early);
+}
+RTEST_END;
+
+static const rboolean test_dtls_early_drops[] = { FALSE, TRUE };
+
+/* Nothing is left of it if there is never a path. */
+SOCKETS_RTEST_LOOP (rrtc, dtls_server_early_close, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_dtls_early_drops))
+{
+  TestDtlsEarly early;
+
+  test_dtls_early_setup (&early, R_TLS_VERSION_DTLS_1_3, &test_dtls_early_cbs[0]);
+  if (test_dtls_early_drops[__i])
+    test_dtls_early_drop (&early);
+  else
+    r_assert_cmpint (r_rtc_crypto_transport_close (early.pair.crypto[0]), ==, R_RTC_OK);
+  r_assert_cmpuint (early.ready, ==, 0);
+  test_dtls_early_teardown (&early);
+}
+RTEST_END;
+
 /* ICE can be connected before there is anything on top of it that was started. What comes from
  * the peer until then is no answer to the client. */
 SOCKETS_RTEST (rrtc, dtls_client_after_ice, RTEST_FAST | RTEST_SYSTEM)
@@ -2016,7 +2174,7 @@ SOCKETS_RTEST_LOOP (rrtc, dtls_over_ice, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEME
   rsize i, closer = test_ice_ends[__i].closer, other = 1 - closer;
 
   r_memset (peers, 0, sizeof (peers));
-  test_ice_pair_setup_full (&pair, test_ice_ends[__i].role, test_ice_ends[__i].proto);
+  test_ice_pair_setup_full (&pair, test_ice_ends[__i].role, test_ice_ends[__i].proto, FALSE);
   r_assert_cmpptr ((params = r_rtc_rtp_parameters_new ("audio", -1)), !=, NULL);
   for (i = 0; i < R_N_ELEMENTS (roles); i++) {
     test_ice_pair_add_dtls (&pair, (ruint) i, roles[i]);
