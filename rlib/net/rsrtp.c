@@ -89,6 +89,7 @@ typedef struct {
 
 typedef struct {
   ruint64 index;
+  rboolean roconly;                 /* index is the ROC of a key from EKT, nothing came yet */
   RBitset * window;
   RCryptoCipher * cipher;
   RHmac * mac;
@@ -1036,6 +1037,7 @@ r_srtp_stream_replay_check (RSRTPState * s, ruint64 idx, ruint32 ssrc)
 static RSRTPError
 r_srtp_stream_rtp_replay_add (RSRTPState * s, ruint64 idx)
 {
+  s->roconly = FALSE;
   if (idx > s->index) {
     r_bitset_shl (s->window, (ruint)(idx - s->index));
     r_bitset_set_bit (s->window, 0, TRUE);
@@ -1281,6 +1283,7 @@ r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
     return R_SRTP_ERROR_OOM;
   }
   stream->rtp.index = ((ruint64) roc) << 16;
+  stream->rtp.roconly = TRUE;
 
   R_LOG_TRACE ("ctx: %p ekt installed key for ssrc 0x%.8x roc %u", ctx, ssrc, roc);
   return R_SRTP_ERROR_OK;
@@ -1298,6 +1301,7 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
   const ruint8 * field;
   const RSRTPEktKey * k;
   RSRTPEktRx * rxhead, * rxnode;
+  RSRTPStream * stream = NULL;
   ruint8 pt[64];
   rsize flen, ctlen, ptlen, mklen;
   ruint16 spi, epoch;
@@ -1344,8 +1348,11 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
       break;
   }
   if (rxnode != NULL && rxnode->keyed && epoch <= rxnode->epoch) {
-    *fieldlen = flen;
-    return R_SRTP_ERROR_OK;
+    stream = r_hash_table_lookup (ctx->streams, RUINT_TO_POINTER (ssrc));
+    if (epoch < rxnode->epoch || stream == NULL || !stream->rtp.roconly) {
+      *fieldlen = flen;
+      return R_SRTP_ERROR_OK;
+    }
   }
 
   if (R_UNLIKELY (!r_cipher_aes_key_unwrap_pad (k->kek, pt, &ptlen, field, ctlen)))
@@ -1364,6 +1371,15 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
     /* RFC 8870 4.3.2: the EKTPlaintext SSRC must match the packet. */
     r_memclear (pt, sizeof (pt));
     return R_SRTP_ERROR_AUTH;
+  }
+
+  if (stream != NULL) {
+    /* No packet came since the key did, so only the field can tell of a rollover. */
+    if (roc > (ruint32)(stream->rtp.index >> 16))
+      stream->rtp.index = ((ruint64) roc) << 16;
+    r_memclear (pt, sizeof (pt));
+    *fieldlen = flen;
+    return R_SRTP_ERROR_OK;
   }
 
   /* Have a node to record the epoch in before installing, as an older key could be
@@ -1629,7 +1645,8 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         }
       }
 
-      idx = r_rtp_buffer_estimate_seq_idx (&rtp, stream->rtp.index);
+      idx = stream->rtp.roconly ? stream->rtp.index | r_rtp_buffer_get_seq (&rtp) :
+          r_rtp_buffer_estimate_seq_idx (&rtp, stream->rtp.index);
       if ((err = r_srtp_stream_replay_check (&stream->rtp, idx, stream->ssrc)) == R_SRTP_ERROR_OK) {
         rsize tagsize = stream->cctx->csinfo->srtp_tagbits / 8;
         ruint16 profile = 0;

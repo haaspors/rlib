@@ -863,6 +863,78 @@ RTEST (rsrtp, ekt_periodic, RTEST_FAST)
 }
 RTEST_END;
 
+/* The ROC in the field is that of the packet, whatever its sequence number is. */
+RTEST (rsrtp, ekt_join_after_rollover, RTEST_FAST)
+{
+  static const ruint16 seqs[] = { 0xf000, 0x3000, 0x9000 };
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)];
+  rsize i, first;
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  for (first = 0; first < R_N_ELEMENTS (seqs); first++) {
+    r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+    r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+    ekt_setup (enc, dec);
+    for (i = 0; i < R_N_ELEMENTS (seqs); i++) {
+      r_store_be16 (raw + 2, seqs[i]);
+      r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+      r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+      if (i >= first) {
+        r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+        r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+        r_buffer_unref (out);
+        r_assert_cmpptr (r_srtp_decrypt_rtp (dec, res, &err), ==, NULL);
+        r_assert_cmpint (err, ==, R_SRTP_ERROR_REPLAYED);
+      }
+      r_buffer_unref (res);
+      r_buffer_unref (buf);
+    }
+    r_srtp_ctx_unref (enc);
+    r_srtp_ctx_unref (dec);
+  }
+}
+RTEST_END;
+
+/* The key can come with RTCP, before a rollover that the first packet of RTP is behind. */
+RTEST (rsrtp, ekt_rollover_before_first_packet, RTEST_FAST)
+{
+  static const ruint16 seqs[] = { 0xffff, 0x0000, 0x0001 };
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)];
+  rsize i;
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  for (i = 0; i < R_N_ELEMENTS (seqs); i++) {
+    r_store_be16 (raw + 2, seqs[i]);
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    r_buffer_unref (buf);
+    if (i == 0) {       /* it is lost */
+      r_buffer_unref (res);
+      r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes))), !=, NULL);
+      r_assert_cmpptr ((res = r_srtp_encrypt_rtcp (enc, buf, &err)), !=, NULL);
+      r_buffer_unref (buf);
+      r_assert_cmpptr ((out = r_srtp_decrypt_rtcp (dec, res, &err)), !=, NULL);
+    } else {
+      r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+      r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+    }
+    r_buffer_unref (out);
+    r_buffer_unref (res);
+  }
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
 RTEST (rsrtp, ekt_rekey, RTEST_FAST)
 {
   RSRTPCtx * enc, * dec;
