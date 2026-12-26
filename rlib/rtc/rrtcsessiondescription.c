@@ -844,6 +844,8 @@ r_rtc_session_description_parse_sdp (RRtcSessionDescription * sd, RSdpBuf * sdp,
   sd->conn_nettype = r_rtc_str_chunk_dup (&sdp->conn.nettype, oom);
   sd->conn_addrtype = r_rtc_str_chunk_dup (&sdp->conn.addrtype, oom);
   sd->conn_addr = r_rtc_str_chunk_dup (&sdp->conn.addr, oom);
+  sd->conn_ttl = sdp->conn.ttl;
+  sd->conn_addrcount = sdp->conn.addrcount;
 
   for (i = 0; i < r_sdp_buf_media_count (sdp) && !*oom; i++)
     r_rtc_session_description_parse_sdp_mline (sd, &sdp->media[i], sdp, oom);
@@ -988,7 +990,12 @@ r_rtc_session_description_set_connection_full (RRtcSessionDescription * sd,
     { &sd->conn_addr,     addr,     asize  },
   };
 
-  return r_str_replace_all (strs, R_N_ELEMENTS (strs)) ? R_RTC_OK : R_RTC_OOM;
+  if (R_UNLIKELY (!r_str_replace_all (strs, R_N_ELEMENTS (strs))))
+    return R_RTC_OOM;
+
+  sd->conn_ttl = 0;
+  sd->conn_addrcount = addr != NULL ? 1 : 0;
+  return R_RTC_OK;
 }
 
 RRtcError
@@ -1324,6 +1331,8 @@ r_rtc_session_description_to_sdp (RRtcSessionDescription * sd, RRtcError * err)
   if (R_UNLIKELY (sd->username == NULL || sd->session_id == NULL ||
         sd->session_name == NULL || sd->orig_nettype == NULL ||
         sd->orig_addrtype == NULL || sd->orig_addr == NULL ||
+        (sd->conn_addr != NULL && (sd->conn_nettype == NULL || sd->conn_addrtype == NULL ||
+            sd->conn_addrcount == 0)) ||
         r_rtc_session_description_media_line_count (sd) == 0 ||
         r_rtc_session_description_transport_count (sd) == 0)) {
     reterr = R_RTC_INCOMPLETE;

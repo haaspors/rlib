@@ -1149,6 +1149,103 @@ RTEST (rrtcsessiondescription, set_originator_and_connection_ipv6, RTEST_FAST)
 }
 RTEST_END;
 
+#define R_TEST_RTC_SDP_HEAD   "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\n%st=0 0\r\n"
+#define R_TEST_RTC_SDP_MEDIA  "m=audio 9 UDP/TLS/RTP/SAVPF 0\r\nc=IN IP4 0.0.0.0\r\na=mid:audio\r\na=rtcp-mux\r\n"
+
+static RRtcSessionDescription *
+r_test_rtc_session_description_new_with_connection (const rchar * conn)
+{
+  RRtcSessionDescription * sd;
+  RRtcError err;
+  RBuffer * buf;
+  rchar * str;
+
+  r_assert_cmpptr ((str = r_strprintf (R_TEST_RTC_SDP_HEAD R_TEST_RTC_SDP_MEDIA, conn)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_buffer_unref (buf);
+  return sd;
+}
+
+static void
+r_test_rtc_session_description_assert_connection (RRtcSessionDescription * sd, const rchar * conn)
+{
+  RRtcError err;
+  RBuffer * out;
+  rchar * head;
+
+  r_assert_cmpptr ((head = r_strprintf (R_TEST_RTC_SDP_HEAD, conn)), !=, NULL);
+  r_assert_cmpptr ((out = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_assert_cmpbufmem (out, 0, r_strlen (head), ==, head, r_strlen (head));
+  r_buffer_unref (out);
+  r_free (head);
+}
+
+static const rchar * const r_test_rtc_connections[] = {
+  "",
+  "c=IN IP4 192.0.2.1\r\n",
+  "c=IN IP4 host.example.com\r\n",
+  "c=IN IP4 233.252.0.1/127\r\n",
+  "c=IN IP4 233.252.0.1/127/3\r\n",
+  "c=IN IP6 2001:db8::1\r\n",
+  "c=IN IP6 ff00::db8:0:101/3\r\n",
+};
+
+RTEST_LOOP (rrtcsessiondescription, connection_from_sdp_to_sdp, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_connections))
+{
+  RRtcSessionDescription * sd;
+
+  sd = r_test_rtc_session_description_new_with_connection (r_test_rtc_connections[__i]);
+  r_test_rtc_session_description_assert_connection (sd, r_test_rtc_connections[__i]);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
+RTEST (rrtcsessiondescription, set_connection, RTEST_FAST)
+{
+  RRtcSessionDescription * sd;
+  RSocketAddress * addr;
+  RRtcError err;
+
+  /* What was there before is replaced, also the TTL and the count */
+  sd = r_test_rtc_session_description_new_with_connection ("c=IN IP4 233.252.0.1/127/3\r\n");
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_from_string ("192.0.2.77", 4242)), !=, NULL);
+  r_assert_cmpint (r_rtc_session_description_set_connection_addr (sd, addr), ==, R_RTC_OK);
+  r_socket_address_unref (addr);
+  r_test_rtc_session_description_assert_connection (sd, "c=IN IP4 192.0.2.77\r\n");
+
+  r_assert_cmpint (r_rtc_session_description_set_connection_full (sd,
+        "IN", -1, "IP4", -1, "233.252.0.9", -1), ==, R_RTC_OK);
+  sd->conn_ttl = 63;
+  sd->conn_addrcount = 2;
+  r_test_rtc_session_description_assert_connection (sd, "c=IN IP4 233.252.0.9/63/2\r\n");
+
+  /* An address of no known type */
+  r_assert_cmpint (r_rtc_session_description_set_connection_full (sd,
+        "IN", -1, NULL, 0, "192.0.2.77", -1), ==, R_RTC_OK);
+  r_assert_cmpptr (r_rtc_session_description_to_sdp (sd, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_RTC_INCOMPLETE);
+  r_assert_cmpint (r_rtc_session_description_set_connection_full (sd,
+        NULL, 0, "IP4", -1, "192.0.2.77", -1), ==, R_RTC_OK);
+  r_assert_cmpptr (r_rtc_session_description_to_sdp (sd, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_RTC_INCOMPLETE);
+
+  /* And one of which there are none */
+  r_assert_cmpint (r_rtc_session_description_set_connection_full (sd,
+        "IN", -1, "IP4", -1, "192.0.2.77", -1), ==, R_RTC_OK);
+  sd->conn_addrcount = 0;
+  r_assert_cmpptr (r_rtc_session_description_to_sdp (sd, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_RTC_INCOMPLETE);
+
+  r_assert_cmpint (r_rtc_session_description_set_connection_full (sd, NULL, 0, NULL, 0, NULL, 0), ==, R_RTC_OK);
+  r_assert_cmpuint (sd->conn_addrcount, ==, 0);
+  r_test_rtc_session_description_assert_connection (sd, "");
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
 RTEST (rrtcsessiondescription, new_from_sdp_to_sdp_symetric, RTEST_FAST)
 {
   RRtcSessionDescription * sd;
@@ -1506,6 +1603,10 @@ RTEST_LOOP (rrtcsessiondescription, set_out_of_memory, RTEST_FAST, 0, R_N_ELEMEN
   r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (sdp_other_lines))), !=, NULL);
   r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
   r_assert_cmpptr ((trans = r_rtc_session_description_get_transport (sd, "video")), !=, NULL);
+  r_assert_cmpint (r_rtc_session_description_set_connection_full (sd,
+        "IN", -1, "IP4", -1, "233.252.0.1", -1), ==, R_RTC_OK);
+  sd->conn_ttl = 127;
+  sd->conn_addrcount = 3;
   r_assert_cmpptr ((before = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
   conn = sd->conn_addr;
 

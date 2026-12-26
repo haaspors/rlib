@@ -224,8 +224,8 @@ typedef struct {
   rchar * conn_nettype; /**< @brief Connection network type. */
   rchar * conn_addrtype; /**< @brief Connection address type. */
   rchar * conn_addr;    /**< @brief Connection address. */
-  ruint   conn_ttl;     /**< @brief Connection TTL (multicast). */
-  ruint   conn_addrcount; /**< @brief Connection address count (multicast). */
+  ruint   conn_ttl;     /**< @brief Connection TTL (IPv4 multicast), or 0. */
+  ruint   conn_addrcount; /**< @brief Connection address count: 1 unless multicast, or 0 without a @c conn_addr. */
   ruint64 tstart, tstop; /**< @brief Session start / stop times (SDP @c t= line). */
 
   RHashTable * transport; /**< @brief @ref RRtcTransportInfo entries keyed by id. */
@@ -297,13 +297,17 @@ R_API RRtcError r_rtc_session_description_set_session_name (RRtcSessionDescripti
  * @brief Set the connection (SDP @c c= line) of @p sd from string parts
  * @p nettype / @p addrtype / @p addr (of @p ntsize / @p atsize /
  * @p asize bytes).
+ *
+ * That is one address without a TTL. For multicast, set @c conn_ttl and
+ * @c conn_addrcount afterwards.
  * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p sd unchanged.
  */
 R_API RRtcError r_rtc_session_description_set_connection_full (RRtcSessionDescription * sd,
     const rchar * nettype, rssize ntsize,
     const rchar * addrtype, rssize atsize, const rchar * addr, rssize asize);
 /**
- * @brief Set the connection of @p sd from socket @p addr.
+ * @brief Set the connection of @p sd from socket @p addr, as
+ * @ref r_rtc_session_description_set_connection_full does.
  * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p sd unchanged.
  */
 R_API RRtcError r_rtc_session_description_set_connection_addr (RRtcSessionDescription * sd,
@@ -324,7 +328,14 @@ R_API RRtcError r_rtc_session_description_take_transport (RRtcSessionDescription
 R_API RRtcError r_rtc_session_description_take_media_line (RRtcSessionDescription * sd,
     RRtcMediaLineInfo * mline);
 
-/** @brief Serialise @p sd to SDP in a new @ref RBuffer, reporting failures via @p err. */
+/**
+ * @brief Serialise @p sd to SDP in a new @ref RBuffer, reporting failures via @p err.
+ *
+ * It needs an originator, a session name, a media line and a transport. There doesn't have to be
+ * a connection, but one with an address needs its network and address type and a count as well.
+ * @return The SDP, or @c NULL with @ref R_RTC_INCOMPLETE if any of these is missing, or
+ *   @ref R_RTC_OOM.
+ */
 R_API RBuffer * r_rtc_session_description_to_sdp (RRtcSessionDescription * sd, RRtcError * err);
 
 R_END_DECLS
