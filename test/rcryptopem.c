@@ -2253,6 +2253,50 @@ RTEST_LOOP (rcryptopem, key_identifiers, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem
 }
 RTEST_END;
 
+static const rchar * const r_test_pem_eddsa[] = {
+  pem_ed25519_pkcs8, pem_ed25519_spki, pem_ed448_pkcs8, pem_ed448_spki,
+};
+
+/* The algorithm is of an OID alone (RFC 8410 section 3). */
+RTEST_LOOP (rcryptopem, eddsa_parameters, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_eddsa))
+{
+  /* nothing, a NULL, a SEQUENCE, and an element that is cut short */
+  static const struct { ruint8 bytes[2]; rsize size; rboolean loads; } cases[] = {
+    { { 0 }, 0, TRUE }, { { 0x05, 0x00 }, 2, FALSE }, { { 0x30, 0x00 }, 2, FALSE }, { { 0x05 }, 1, FALSE },
+  };
+  const rchar * pem = r_test_pem_eddsa[__i];
+  RPemParser * parser;
+  RPemBlock * block;
+  RCryptoKey * key;
+  ruint8 * der, with[128];
+  rsize pos[32], size, algo, end, i;
+
+  r_assert_cmpptr ((parser = r_pem_parser_new (pem, -1)), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert_cmpptr ((der = r_pem_block_decode_base64 (block, &size)), !=, NULL);
+  r_pem_block_unref (block);
+  r_pem_parser_unref (parser);
+
+  r_assert_cmpuint (r_test_pem_find_identifiers (der, size, pos, R_N_ELEMENTS (pos)), >, 3);
+  algo = der[pos[1]] == R_ASN1_ID_INTEGER ? pos[2] : pos[1];
+  r_assert_cmphex (der[algo], ==, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE);
+  end = algo + 2 + der[algo + 1];
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    r_assert_cmpuint (size + cases[i].size, <=, sizeof (with));
+    r_memcpy (with, der, end);
+    r_memcpy (with + end, cases[i].bytes, cases[i].size);
+    r_memcpy (with + end + cases[i].size, der + end, size - end);
+    with[1] = (ruint8) (with[1] + cases[i].size);
+    with[algo + 1] = (ruint8) (with[algo + 1] + cases[i].size);
+    key = r_test_pem_key_of_der (pem, with, size + cases[i].size, NULL);
+    r_assert_cmpint (key != NULL, ==, cases[i].loads);
+    if (key != NULL)
+      r_crypto_key_unref (key);
+  }
+  r_free (der);
+}
+RTEST_END;
+
 /* Which versions from 0 to 2 a private key can have, as bits */
 static const struct { const rchar * pem; ruint versions; } r_test_pem_versions[] = {
   { pem_rsa_privkey, 0x3 }, { pem_dsa_privkey, 0x1 }, { pem_ec_p256_no_public, 0x2 },

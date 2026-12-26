@@ -358,6 +358,16 @@ r_dh_pub_key_new_from_spki (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean x
   return ret;
 }
 
+/* Whether the algorithm is of the OID that the decoder is at and no more. */
+static rboolean
+r_crypto_key_algo_has_no_params (RAsn1BinDecoder * dec, const RAsn1BinTLV * tlv)
+{
+  RAsn1BinTLV next = *tlv;
+
+  return r_asn1_bin_decoder_next (dec, &next) == R_ASN1_DECODER_EOC ||
+      R_ASN1_BIN_TLV_IS_ID (&next, R_ASN1_ID_EOC);
+}
+
 /* Dss-Parms { p, q, g } and y. The parameters are left out altogether when they
  * are inherited from the issuer (RFC 3279 section 2.3.2). */
 static RCryptoKey *
@@ -366,7 +376,6 @@ r_dsa_pub_key_new_from_spki (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   RCryptoKey * ret = NULL;
   rmpint p, q, g, y;
   rmpint * const param[] = { &p, &q, &g };
-  RAsn1BinTLV next = *tlv;
   rboolean ok;
 
   r_mpint_init (&p);
@@ -374,8 +383,7 @@ r_dsa_pub_key_new_from_spki (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   r_mpint_init (&g);
   r_mpint_init (&y);
 
-  if (r_asn1_bin_decoder_next (dec, &next) == R_ASN1_DECODER_EOC ||
-      R_ASN1_BIN_TLV_IS_ID (&next, R_ASN1_ID_EOC))
+  if (r_crypto_key_algo_has_no_params (dec, tlv))
     ok = r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK;
   else
     ok = r_crypto_key_read_algo_params (dec, tlv, param, R_N_ELEMENTS (param));
@@ -482,19 +490,19 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
             ret = r_ecdh_pub_key_new (curve, tlv->value + 1, tlv->len - 1);
         }
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RFC8410_OID_ED25519)) {
-        /* RFC 8410: the AlgorithmIdentifier has no parameters, so the
-         * subjectPublicKey BIT STRING is the OID's next sibling -- one octet
-         * of unused-bits padding then the 32-byte public key. */
-        r_asn1_bin_decoder_out (dec, tlv);
-        if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING) &&
+        /* RFC 8410: the AlgorithmIdentifier has no parameters. The subjectPublicKey
+         * BIT STRING has one octet of unused-bits padding then the 32-byte public key. */
+        if (r_crypto_key_algo_has_no_params (dec, tlv) &&
+            r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
+            R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING) &&
             tlv->len == R_ED25519_PUB_KEY_SIZE + 1 && tlv->value[0] == 0)
           ret = r_ed25519_pub_key_new (tlv->value + 1, tlv->len - 1);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RFC8410_OID_ED448)) {
-        /* RFC 8410: the AlgorithmIdentifier has no parameters, so the
-         * subjectPublicKey BIT STRING is the OID's next sibling -- one octet
-         * of unused-bits padding then the 57-byte public key. */
-        r_asn1_bin_decoder_out (dec, tlv);
-        if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING) &&
+        /* RFC 8410: the AlgorithmIdentifier has no parameters. The subjectPublicKey
+         * BIT STRING has one octet of unused-bits padding then the 57-byte public key. */
+        if (r_crypto_key_algo_has_no_params (dec, tlv) &&
+            r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
+            R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING) &&
             tlv->len == R_ED448_PUB_KEY_SIZE + 1 && tlv->value[0] == 0)
           ret = r_ed448_pub_key_new (tlv->value + 1, tlv->len - 1);
       }
@@ -673,7 +681,8 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RFC8410_OID_ED25519)) {
         /* RFC 8410 / RFC 5958: the privateKey OCTET STRING wraps a nested
          * OCTET STRING holding the 32-byte seed. */
-        if (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
+        if (r_crypto_key_algo_has_no_params (dec, tlv) &&
+            r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
             r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_OCTET_STRING)) {
           if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OCTET_STRING) &&
               tlv->len == R_ED25519_SEED_SIZE)
@@ -683,7 +692,8 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RFC8410_OID_ED448)) {
         /* RFC 8410 / RFC 5958: the privateKey OCTET STRING wraps a nested
          * OCTET STRING holding the 57-byte seed. */
-        if (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
+        if (r_crypto_key_algo_has_no_params (dec, tlv) &&
+            r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
             r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_OCTET_STRING)) {
           if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OCTET_STRING) &&
               tlv->len == R_ED448_SEED_SIZE)
