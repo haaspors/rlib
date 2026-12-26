@@ -157,18 +157,30 @@ r_strcmp (const rchar * a, const rchar * b)
   return strcmp (a, b);
 }
 
+/* strncasecmp goes by the locale, where even the case of an ASCII letter may
+ * be another one, as that of I in Turkish. */
+static int
+r_str_ascii_ncasecmp (const rchar * a, const rchar * b, rsize len)
+{
+  rsize i;
+
+  for (i = 0; i < len; i++) {
+    int ca = r_ascii_isupper (a[i]) ? a[i] + 0x20 : (ruint8)a[i];
+    int cb = r_ascii_isupper (b[i]) ? b[i] + 0x20 : (ruint8)b[i];
+
+    if (ca != cb)
+      return ca - cb;
+    if (ca == 0)
+      break;
+  }
+
+  return 0;
+}
+
 int
 r_strcasecmp (const rchar * a, const rchar * b)
 {
-  if (R_UNLIKELY (a == NULL)) return -(a != b);
-  if (R_UNLIKELY (b == NULL)) return a != b;
-#if defined (HAVE__STRICMP)
-  return _stricmp (a, b);
-#elif defined (HAVE_STRCASECMP)
-  return strcasecmp (a, b);
-#else
-#error "no case insensitive string compare function"
-#endif
+  return r_strncasecmp (a, b, RSIZE_MAX);
 }
 
 int
@@ -184,13 +196,7 @@ r_strncasecmp (const rchar * a, const rchar * b, rsize len)
 {
   if (R_UNLIKELY (a == NULL)) return -(a != b);
   if (R_UNLIKELY (b == NULL)) return a != b;
-#if defined (HAVE__STRNICMP)
-  return _strnicmp (a, b, MIN (len, RINT_MAX));     /* it takes no more */
-#elif defined (HAVE_STRNCASECMP)
-  return strncasecmp (a, b, len);
-#else
-#error "no case insensitive string compare function"
-#endif
+  return r_str_ascii_ncasecmp (a, b, len);
 }
 
 int
@@ -212,13 +218,7 @@ r_strcasecmp_size (const rchar * a, rssize asize, const rchar * b, rssize bsize)
   if (asize < 0) asize = r_strlen (a);
   if (bsize < 0) bsize = r_strlen (b);
   if (asize - bsize != 0) return (int)(asize - bsize);
-#if defined (HAVE__STRNICMP)
-  return _strnicmp (a, b, asize);
-#elif defined (HAVE_STRNCASECMP)
-  return strncasecmp (a, b, asize);
-#else
-#error "no case insensitive string compare function"
-#endif
+  return r_str_ascii_ncasecmp (a, b, (rsize)asize);
 }
 
 rboolean

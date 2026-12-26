@@ -80,6 +80,30 @@ RTEST (rstr, cmp, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rstr, casecmp_locale, RTEST_FAST)
+{
+  /* I isn't i in the first ones, and the last has letters above ASCII in single bytes. */
+  static const rchar * const locales[] = { "tr_TR.UTF-8", "tr-TR", "tr_TR", "en_US.ISO-8859-1", "C" };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (locales); i++) {
+    if (setlocale (LC_ALL, locales[i]) == NULL)
+      continue;
+
+    r_assert_cmpint (r_strcasecmp ("TRANSFER-ENCODING", "transfer-encoding"), ==, 0);
+    r_assert_cmpint (r_strncasecmp ("Transfer-Encoding", "tRANSFERi", 8), ==, 0);
+    r_assert_cmpint (r_strcasecmp_size ("CHUNKED, I", -1, "chunked, i", -1), ==, 0);
+    r_assert_cmpint (r_strcasecmp ("[", "{"), <, 0);
+    r_assert_cmpint (r_strcasecmp ("@", "`"), <, 0);
+    r_assert_cmpint (r_strcasecmp ("\xc9", "\xe9"), <, 0);
+    r_assert_cmpint (r_strcasecmp ("\xe9", "\xe9"), ==, 0);
+    r_assert_cmpint (r_strcasecmp ("z", "\xe9"), <, 0);
+    r_assert_cmpint (r_strcasecmp ("A", "_"), >, 0);
+  }
+  setlocale (LC_ALL, "C");
+}
+RTEST_END;
+
 RTEST (rstr, casecmp, RTEST_FAST)
 {
   r_assert_cmpint (r_strcasecmp (NULL, NULL), ==, 0);

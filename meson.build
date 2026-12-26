@@ -403,8 +403,6 @@ check_funcs = [
   # string
   [ 'stpcpy', 'string.h' ],
   [ 'stpncpy', 'string.h' ],
-  [ 'strcasecmp', 'string.h' ],
-  [ 'strncasecmp', 'string.h' ],
   [ 'strnstr', 'string.h' ],
   [ 'memrchr', 'string.h' ],
   [ 'strerror_r', 'string.h' ],
@@ -445,8 +443,6 @@ check_funcs = [
 ]
 if host_machine.system() == 'windows'
   check_funcs += [
-    [ '_stricmp', 'string.h' ],
-    [ '_strnicmp', 'string.h' ],
     # CRT extension to suppress the abort() dialog; present on UCRT and modern
     # mingw, absent on the older msvcrt-based mingw runtime.
     [ '_set_abort_behavior', 'stdlib.h' ],
