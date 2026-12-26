@@ -181,7 +181,7 @@ typedef struct {
   ruint32 maxmessagesize;       /**< @brief Max SCTP message size ("a=max-message-size"), 0 if unset. */
 
   rchar * typestr;              /**< @brief Media type as it was given, or @c NULL. Written if @c type is @ref R_RTC_MEDIA_UNKNOWN. */
-  rchar * protostr;             /**< @brief Protocol as it was given, or @c NULL. Written if @c proto is @ref R_RTC_PROTO_NONE. */
+  rchar * protostr;             /**< @brief Protocol as it was given, or @c NULL. Written as long as it stands for @c proto and @c protoflags, as an answer needs the one of the offer. An offer of one's own needs the current one instead, which is written without this (RFC 9429 section 5.1.2). */
   RPtrArray fmt;                /**< @brief Formats as text, such as @c "t38": those of the SDP this is parsed from. RTP is written with the codecs of @c params instead, if there are any, and a data channel without a format gets @c "webrtc-datachannel". */
 } RRtcMediaLineInfo;
 

@@ -1463,6 +1463,84 @@ RTEST_LOOP (rrtcsessiondescription, unknown_media, RTEST_FAST, 0, R_N_ELEMENTS (
 }
 RTEST_END;
 
+/* The protocol is written as it was given. */
+static const struct {
+  const rchar * media, * proto, * fmt;
+  const rchar * plain;                  /* without what was given */
+} r_test_rtc_protocols[] = {
+  { "audio", "RTP/AVP", "0",            "RTP/AVP" },
+  { "audio", "RTP/AVPF", "0",           "RTP/AVPF" },
+  { "audio", "RTP/SAVP", "0",           "UDP/TLS/RTP/SAVP" },
+  { "audio", "RTP/SAVPF", "0",          "UDP/TLS/RTP/SAVPF" },
+  { "audio", "TCP/DTLS/RTP/SAVP", "0",  "UDP/TLS/RTP/SAVP" },
+  { "audio", "TCP/DTLS/RTP/SAVPF", "0", "UDP/TLS/RTP/SAVPF" },
+  { "audio", "UDP/TLS/RTP/SAVPF", "0",  "UDP/TLS/RTP/SAVPF" },
+  { "application", "UDP/DTLS/SCTP", "webrtc-datachannel", "UDP/DTLS/SCTP" },
+  { "application", "TCP/DTLS/SCTP", "webrtc-datachannel", "UDP/DTLS/SCTP" },
+  { "application", "DTLS/SCTP", "webrtc-datachannel",     "UDP/DTLS/SCTP" },
+  { "application", "DTLS/SCTP", "5000",                   "UDP/DTLS/SCTP" },
+};
+
+static void
+r_test_rtc_session_description_assert_mline (RRtcSessionDescription * sd,
+    const rchar * media, const rchar * proto, const rchar * fmt)
+{
+  RRtcError err;
+  RBuffer * out;
+  rchar * str;
+
+  r_assert_cmpptr ((str = r_strprintf (R_TEST_RTC_SDP_HEAD "m=%s 9 %s %s\r\n", "", media, proto, fmt)), !=, NULL);
+  r_assert_cmpptr ((out = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_assert_cmpbufmem (out, 0, r_strlen (str), ==, str, r_strlen (str));
+  r_buffer_unref (out);
+  r_free (str);
+}
+
+RTEST_LOOP (rrtcsessiondescription, protocol_as_given, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_protocols))
+{
+  const rchar * media = r_test_rtc_protocols[__i].media;
+  const rchar * fmt = r_test_rtc_protocols[__i].fmt;
+  RRtcSessionDescription * sd;
+  RRtcMediaLineInfo * mline;
+  RRtcError err;
+  RBuffer * buf;
+  rchar * str;
+
+  r_assert_cmpptr ((str = r_strprintf (R_TEST_RTC_SDP_HEAD "m=%s 9 %s %s\r\na=mid:a\r\n", "",
+          media, r_test_rtc_protocols[__i].proto, fmt)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_buffer_unref (buf);
+  r_test_rtc_session_description_assert_mline (sd, media, r_test_rtc_protocols[__i].proto, fmt);
+
+  r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line (sd, "a", -1)), !=, NULL);
+  r_free (mline->protostr);
+  mline->protostr = NULL;
+  r_test_rtc_session_description_assert_mline (sd, media, r_test_rtc_protocols[__i].plain, fmt);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
+RTEST (rrtcsessiondescription, protocol_changed, RTEST_FAST)
+{
+  RRtcSessionDescription * sd;
+  RRtcMediaLineInfo * mline;
+
+  sd = r_test_rtc_session_description_new_with_connection ("");
+  r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line (sd, "audio", -1)), !=, NULL);
+  r_test_rtc_session_description_assert_mline (sd, "audio", "UDP/TLS/RTP/SAVPF", "0");
+  mline->protoflags = R_RTC_PROTO_FLAGS_AVPF;
+  r_test_rtc_session_description_assert_mline (sd, "audio", "RTP/AVPF", "0");
+  mline->proto = R_RTC_PROTO_SCTP;
+  mline->protoflags = R_RTC_PROTO_FLAG_NONE;
+  r_ptr_array_clear (&mline->fmt);
+  r_test_rtc_session_description_assert_mline (sd, "audio", "UDP/DTLS/SCTP", "webrtc-datachannel");
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
 /* An answer has a media line for each one of the offer, with port 0 where it isn't wanted. */
 RTEST (rrtcsessiondescription, refuse_media, RTEST_FAST)
 {
