@@ -34,8 +34,6 @@ struct REvResolve {
   rpointer data;
   RDestroyNotify datanotify;
 
-  RTask * task;
-
   RResolvedAddr * resolved;
   RResolveResult result;
 };
@@ -61,7 +59,6 @@ r_ev_resolve_done_clear (REvResolve * resolve)
   resolve->func = NULL;
   resolve->data = NULL;
   resolve->datanotify = NULL;
-  resolve->task = NULL;
 }
 
 static void
@@ -71,8 +68,6 @@ r_ev_resolve_done (rpointer data, REvLoop * loop)
 
   (void) loop;
 
-  r_task_unref (resolve->task);
-  resolve->task = NULL;
   resolve->func (resolve->data, resolve->resolved, resolve->result);
   r_ev_resolve_done_clear (resolve);
 }
@@ -80,10 +75,6 @@ r_ev_resolve_done (rpointer data, REvLoop * loop)
 static void
 r_ev_resolve_free (REvResolve * resolve)
 {
-  if (R_UNLIKELY (resolve->task != NULL)) {
-    r_task_wait (resolve->task);
-    r_task_unref (resolve->task);
-  }
   if (resolve->datanotify != NULL)
     resolve->datanotify (resolve->data);
 
@@ -100,6 +91,7 @@ r_ev_resolve_addr_new (const rchar * host, const rchar * service,
     REvLoop * loop, REvResolveFunc func, rpointer data, RDestroyNotify datanotify)
 {
   REvResolve * ret;
+  RTask * task;
 
   if (R_UNLIKELY (host == NULL && service == NULL)) return NULL;
   if (R_UNLIKELY (loop == NULL)) return NULL;
@@ -118,9 +110,11 @@ r_ev_resolve_addr_new (const rchar * host, const rchar * service,
     ret->datanotify = datanotify;
     ret->result = R_RESOLVE_IN_PROGRESS;
     if ((host == NULL || ret->host != NULL) && (service == NULL || ret->service != NULL) &&
-        (ret->task = r_ev_loop_add_task (loop, r_ev_resolve_addr,
+        (task = r_ev_loop_add_task (loop, r_ev_resolve_addr,
             r_ev_resolve_done, ret, r_ev_resolve_unref)) != NULL) {
       r_ev_resolve_ref (ret);
+      /* Not kept, as the task keeps the resolve. */
+      r_task_unref (task);
     } else {
       ret->datanotify = NULL;   /* the data stays with the caller */
       r_ev_resolve_unref (ret);

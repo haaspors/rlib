@@ -59,6 +59,9 @@ typedef void (*REvResolveFunc) (rpointer data, RResolvedAddr * addr, RResolveRes
  * @brief Begin resolving @p host / @p service on @p loop; @p flags
  * (@ref RResolveAddrFlags) and the optional @p hints constrain
  * resolution, and @p func is fired with the result.
+ *
+ * There is no way to stop it. If @p loop has no other reference left when it is done,
+ * only @p datanotify is called, and by another thread.
  * @return The request, or @c NULL if it couldn't be started. @p func and
  *         @p datanotify aren't called then.
  */

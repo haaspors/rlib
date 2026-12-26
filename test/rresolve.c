@@ -131,6 +131,67 @@ r_test_resolve_outcome_notify (rpointer data)
   ((RTestResolveOutcome *)data)->notified++;
 }
 
+typedef struct {
+  rauint go;
+  rauint called;
+  rauint notified;
+} RTestResolveGone;
+
+static void
+r_test_resolve_wait_task (rpointer data, RTaskQueue * queue, RTask * task)
+{
+  (void) queue;
+  (void) task;
+  while (r_atomic_uint_load (&((RTestResolveGone *)data)->go) == 0)
+    r_thread_yield ();
+}
+
+static void
+r_test_resolve_gone_cb (rpointer data, RResolvedAddr * addr, RResolveResult res)
+{
+  (void) addr;
+  (void) res;
+  r_atomic_uint_fetch_add (&((RTestResolveGone *)data)->called, 1);
+}
+
+static void
+r_test_resolve_gone_notify (rpointer data)
+{
+  r_atomic_uint_fetch_add (&((RTestResolveGone *)data)->notified, 1);
+}
+
+/* The resolver lets go of the data also if nobody is there any more for the result. */
+THREADS_RTEST (revresolve, loop_gone, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTaskQueue * tq;
+  RTask * task;
+  REvLoop * loop;
+  REvResolve * resolve;
+  RTestResolveGone g;
+  ruint i;
+
+  r_atomic_uint_store (&g.go, 0);
+  r_atomic_uint_store (&g.called, 0);
+  r_atomic_uint_store (&g.notified, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_add (tq, r_test_resolve_wait_task, &g, NULL)), !=, NULL);
+  r_task_unref (task);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (NULL, tq)), !=, NULL);
+  r_assert_cmpptr ((resolve = r_ev_resolve_addr_new ("127.0.0.1", "80", 0, NULL,
+          loop, r_test_resolve_gone_cb, &g, r_test_resolve_gone_notify)), !=, NULL);
+  r_ev_resolve_unref (resolve);
+  r_ev_loop_unref (loop);
+  r_assert_cmpuint (r_atomic_uint_load (&g.notified), ==, 0);
+
+  r_atomic_uint_store (&g.go, 1);
+  for (i = 0; i < 2000 && r_atomic_uint_load (&g.notified) == 0; i++)
+    r_thread_usleep (1000);
+  r_assert_cmpuint (r_atomic_uint_load (&g.notified), ==, 1);
+  r_assert_cmpuint (r_atomic_uint_load (&g.called), ==, 0);
+  r_task_queue_unref (tq);
+}
+RTEST_END;
+
 /* The data of a request that can't be started stays with the caller. */
 THREADS_RTEST (revresolve, out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 {
