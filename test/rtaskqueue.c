@@ -560,6 +560,110 @@ r_test_tq_set (rpointer data)
   r_atomic_uint_store ((rauint *)data, 1);
 }
 
+typedef struct {
+  RTaskQueue * tq;
+  ruint group, threads;
+  rauint added, refused, counter;
+} RTestTQNotify;
+
+static void
+r_test_tq_notify_init (RTestTQNotify * notify, RTaskQueue * tq, ruint group)
+{
+  notify->tq = tq;
+  notify->group = group;
+  notify->threads = RUINT_MAX;
+  r_atomic_uint_store (&notify->added, 0);
+  r_atomic_uint_store (&notify->refused, 0);
+  r_atomic_uint_store (&notify->counter, 0);
+}
+
+static void
+r_test_tq_notify_add (rpointer data)
+{
+  RTestTQNotify * notify = data;
+  RTask * t;
+
+  notify->threads = r_task_queue_thread_count (notify->tq);
+  if ((t = r_task_queue_add_full (notify->tq, notify->group, simple_adder,
+          (rpointer)&notify->counter, NULL, NULL)) != NULL) {
+    r_task_unref (t);
+    r_atomic_uint_store (&notify->added, 1);
+  } else {
+    r_atomic_uint_store (&notify->refused, 1);
+  }
+}
+
+static const struct {
+  ruint group;
+  rboolean cancel;
+} r_test_tq_notify[] = {
+  { 0, FALSE },
+  { 0, TRUE },
+  { 1, FALSE },
+  { 1, TRUE },
+};
+
+/* The data of a task is let go of by the queue, and that adds another task to it. */
+RTEST_LOOP (rtaskqueue, add_in_datanotify, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tq_notify))
+{
+  RTaskQueue * tq;
+  RTask * first, * task;
+  RTestTQNotify notify;
+  rauint go;
+
+  r_atomic_uint_store (&go, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (2, 1)), !=, NULL);
+  r_test_tq_notify_init (&notify, tq, r_test_tq_notify[__i].group);
+  r_assert_cmpptr ((first = r_task_queue_add_full (tq, 0, r_test_tq_wait_task, (rpointer) &go, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_add_full (tq, 0, r_test_tq_nothing, &notify,
+          r_test_tq_notify_add, NULL)), !=, NULL);
+  if (r_test_tq_notify[__i].cancel)
+    r_assert (r_task_cancel (task, FALSE));
+  r_task_unref (task);
+  r_task_unref (first);
+  r_atomic_uint_store (&go, 1);
+
+  r_test_tq_wait_for (&notify.counter);
+  r_task_queue_unref (tq);
+  r_assert_cmpuint (notify.threads, ==, 2);
+  r_assert_cmpuint (r_atomic_uint_load (&notify.added), ==, 1);
+  r_assert_cmpuint (r_atomic_uint_load (&notify.counter), ==, 1);
+}
+RTEST_END;
+
+static const ruint r_test_tq_notify_groups[] = { 0, 1 };
+
+/* The same for a task that is still there when the queue is freed: nothing would run the other. */
+RTEST_LOOP (rtaskqueue, add_in_datanotify_when_freed, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tq_notify_groups))
+{
+  RTaskQueue * tq;
+  RTask * first, * task, * last;
+  RTestTQNotify notify;
+  rauint go;
+
+  r_atomic_uint_store (&go, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (2, 1)), !=, NULL);
+  r_test_tq_notify_init (&notify, tq, r_test_tq_notify_groups[__i]);
+  r_assert_cmpptr ((first = r_task_queue_add_full (tq, 1, r_test_tq_wait_task, (rpointer) &go, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_add_full (tq, 1, r_test_tq_nothing, &notify,
+          r_test_tq_notify_add, NULL)), !=, NULL);
+  r_assert_cmpptr ((last = r_task_queue_add_full (tq, 1, r_test_tq_nothing, NULL, NULL, NULL)), !=, NULL);
+  /* It is never run, as it waits for the one behind it. */
+  r_assert (r_task_add_dep (task, last, NULL));
+  r_atomic_uint_store (&go, 1);
+  r_assert (r_task_wait (first));
+  r_task_unref (last);
+  r_task_unref (task);
+  r_task_unref (first);
+
+  r_task_queue_unref (tq);
+  r_assert_cmpuint (notify.threads, ==, 0);
+  r_assert_cmpuint (r_atomic_uint_load (&notify.refused), ==, 1);
+  r_assert_cmpuint (r_atomic_uint_load (&notify.added), ==, 0);
+  r_assert_cmpuint (r_atomic_uint_load (&notify.counter), ==, 0);
+}
+RTEST_END;
+
 /* The end of a long chain keeps all of it, which is too much to free on the stack at once. */
 RTEST (rtaskqueue, free_long_chain, RTEST_FAST)
 {

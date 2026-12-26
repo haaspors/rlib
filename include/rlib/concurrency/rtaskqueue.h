@@ -173,7 +173,8 @@ R_API RTaskQueue * r_task_queue_current (void);
  * @param func       Task entry point.
  * @param data       Payload forwarded to @p func.
  * @param datanotify Destructor called on @p data when the task is
- *                   freed; may be @c NULL.
+ *                   freed; may be @c NULL. It can add tasks to @p queue,
+ *                   unless the task was kept until that was freed.
  */
 R_API RTask * r_task_queue_allocate (RTaskQueue * queue, RTaskFunc func,
     rpointer data, RDestroyNotify datanotify);
@@ -190,8 +191,8 @@ R_API RTask * r_task_queue_allocate (RTaskQueue * queue, RTaskFunc func,
  * @param queue Queue the task is bound to.
  * @param task  Task to dispatch.
  * @param group Group index, or @c RUINT_MAX to let the queue pick.
- * @return @c TRUE on success, @c FALSE if the group is invalid or
- *         there is no memory.
+ * @return @c TRUE on success, @c FALSE if the group is invalid,
+ *         there is no memory or the queue is being freed.
  */
 R_API rboolean r_task_queue_add_task_with_group (RTaskQueue * queue,
     RTask * task, ruint group);
@@ -214,8 +215,9 @@ R_API rboolean r_task_queue_add_task_with_group (RTaskQueue * queue,
  * @param datanotify  Destructor for @p data; may be @c NULL.
  * @param ...         @c NULL-terminated list of @ref RTask dependencies.
  * @return Refcounted handle to the newly-queued task, or @c NULL if there
- *         is no such group or no memory, or if a dependency can't be used;
- *         see @ref r_task_add_dep. @p datanotify isn't called then.
+ *         is no such group or no memory, if the queue is being freed, or if
+ *         a dependency can't be used; see @ref r_task_add_dep.
+ *         @p datanotify isn't called then.
  */
 R_API RTask * r_task_queue_add_full (RTaskQueue * queue, ruint group,
     RTaskFunc func, rpointer data, RDestroyNotify datanotify,
