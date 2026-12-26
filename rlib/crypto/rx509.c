@@ -855,6 +855,14 @@ r_crypto_x509_cert_read_unique_id (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rui
 }
 
 static rboolean
+r_x509_read_time (const RAsn1BinTLV * tlv, ruint64 * time)
+{
+  return (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_UTC_TIME) ||
+      R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_GENERALIZED_TIME)) &&
+      r_asn1_bin_tlv_parse_time (tlv, time) == R_ASN1_DECODER_OK;
+}
+
+static rboolean
 r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * size)
 {
   RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
@@ -902,9 +910,9 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
         goto beach;
       /* validity */
       if (!r_crypto_asn1_enter (dec, &tlv, R_X509_SEQUENCE_ID) ||
-          r_asn1_bin_tlv_parse_time (&tlv, &cert->cert.valid_from) != R_ASN1_DECODER_OK ||
+          !r_x509_read_time (&tlv, &cert->cert.valid_from) ||
           r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_OK ||
-          r_asn1_bin_tlv_parse_time (&tlv, &cert->cert.valid_to) != R_ASN1_DECODER_OK ||
+          !r_x509_read_time (&tlv, &cert->cert.valid_to) ||
           r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_EOC || !r_x509_leave (dec, &tlv))
         goto beach;
       /* subject */
@@ -935,7 +943,8 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
     /* signatureAlgorithm, which isn't signed itself, but it has to be the same as the
      * signature field that is (RFC 5280 section 4.1.1.2). */
     if (tlv.len != algosize || r_memcmp (tlv.value, algo, algosize) != 0 ||
-        !r_crypto_asn1_enter (dec, &tlv, R_X509_SEQUENCE_ID))
+        !r_crypto_asn1_enter (dec, &tlv, R_X509_SEQUENCE_ID) ||
+        !R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
       goto beach;
     /* PureEdDSA (Ed25519 / Ed448) signs the TBSCertificate directly; there is
      * no digest OID and no pre-hash, so keep a copy of the raw TBS for
