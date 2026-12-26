@@ -3897,6 +3897,9 @@ r_test_http_tls_server_appdata (rpointer data, RBuffer * buf, rpointer session)
   RBuffer * res;
   (void) buf;
 
+  s->answered = TRUE;
+  if (s->response == NULL)
+    return TRUE;
   r_assert_cmpptr ((res = r_buffer_new_dup (s->response, r_strlen (s->response))), !=, NULL);
   r_assert (r_tls_server_send_appdata (session, res));
   if (s->twice)
@@ -3909,7 +3912,6 @@ r_test_http_tls_server_appdata (rpointer data, RBuffer * buf, rpointer session)
   }
   if (s->close)
     r_assert (r_tls_server_close (session));
-  s->answered = TRUE;
   return TRUE;
 }
 
@@ -4244,6 +4246,99 @@ RTEST (rhttpclient, https_close_notify_without_loop, RTEST_FAST | RTEST_SYSTEM)
     r_ev_loop_run (srvloop, R_EV_LOOP_RUN_ONCE);
   r_assert (s.closed);
 
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (loop);
+  r_test_http_tls_server_clear (&s);
+  r_ev_loop_run (srvloop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (srvloop);
+}
+RTEST_END;
+
+typedef enum {
+  R_TEST_HTTP_END_IN_LOOP,
+  R_TEST_HTTP_END_OUTSIDE,
+  R_TEST_HTTP_END_STOPPED,
+  R_TEST_HTTP_END_IN_LAST_ROUND,
+  R_TEST_HTTP_END_UNSENT,     /* outside, before the loop has sent the request */
+} RTestHttpEnd;
+
+static const RTestHttpEnd r_test_https_cancel[] = {
+  R_TEST_HTTP_END_IN_LOOP, R_TEST_HTTP_END_OUTSIDE, R_TEST_HTTP_END_STOPPED,
+  R_TEST_HTTP_END_IN_LAST_ROUND, R_TEST_HTTP_END_UNSENT,
+};
+
+static void
+r_test_http_cancel_all_and_stop (rpointer data, REvLoop * loop)
+{
+  r_test_http_cancel_all (data, loop);
+  r_ev_loop_stop (loop);
+}
+
+/* A request that is cancelled ends the session, too. If it was still to be sent, there can't be
+ * a close_notify after it, as the server would take that for a broken record. */
+RTEST_LOOP (rhttpclient, https_close_notify_canceled, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_cancel))
+{
+  const RTestHttpEnd end = r_test_https_cancel[__i];
+  RTestHttpTLSServer s;
+  RTestHttpSyncState st = { NULL, R_HTTP_CLIENT_CONNECT_FAILED, FALSE };
+  RTestHttpOutcome o = { R_HTTP_CLIENT_OK, 0, 0 };
+  REvLoop * loop, * srvloop;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RSocketAddress * addr;
+  ruint i;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srvloop = r_ev_loop_new ()), !=, NULL);
+  addr = r_test_http_tls_server_start (&s, srvloop, R_TEST_HTTP_RESPONSE ("keep-alive"), FALSE);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "https://127.0.0.1/", NULL, NULL)), !=, NULL);
+  r_assert (r_http_client_request_to_addr (client, req, addr, r_test_http_send_cb, &st, NULL));
+  while (!st.done) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_ev_loop_run (srvloop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_assert_cmpint (st.result, ==, R_HTTP_CLIENT_OK);
+  r_http_response_unref (st.res);
+
+  /* The second one gets no answer. */
+  s.response = NULL;
+  s.answered = FALSE;
+  r_assert (r_http_client_request_to_addr (client, req, addr, r_test_http_outcome_cb, &o, r_test_http_outcome_notify));
+  while (end != R_TEST_HTTP_END_UNSENT && !s.answered) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_ev_loop_run (srvloop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  /* On Windows it is the loop that hears when something is sent. */
+  for (i = 0; end != R_TEST_HTTP_END_UNSENT && i < 20; i++) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_thread_usleep (1000);
+  }
+  if (end == R_TEST_HTTP_END_IN_LOOP) {
+    r_assert (r_ev_loop_add_callback (loop, FALSE, r_test_http_cancel_all, client, NULL));
+  } else if (end == R_TEST_HTTP_END_IN_LAST_ROUND) {
+    r_assert (r_ev_loop_add_callback (loop, FALSE, r_test_http_cancel_all_and_stop, client, NULL));
+  } else if (end == R_TEST_HTTP_END_STOPPED) {
+    r_ev_loop_stop (loop);
+  } else {
+    r_assert (r_http_client_cancel (client, NULL));
+    r_assert_cmpuint (o.notified, ==, 1);
+  }
+  while (!s.closed && !s.eos && !s.failed) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_ev_loop_run (srvloop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_assert_cmpint (o.result, ==, R_HTTP_CLIENT_CANCELED);
+  r_assert_cmpuint (o.notified, ==, 1);
+  r_assert (!s.failed);
+  if (end != R_TEST_HTTP_END_UNSENT)
+    r_assert (s.closed);
+  r_assert_cmpuint (s.connections, ==, 1);
+
+  r_http_request_unref (req);
+  r_socket_address_unref (addr);
+  r_http_client_unref (client);
   r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
   r_ev_loop_unref (loop);
   r_test_http_tls_server_clear (&s);

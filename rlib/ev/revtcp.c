@@ -1608,6 +1608,26 @@ r_ev_tcp_get_taken (REvTCP * evtcp)
 }
 
 void
+r_ev_tcp_send_now (REvTCP * evtcp, RBuffer * buf)
+{
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  rsize queued = r_queue_size (&evtcp->qsend), sent;
+
+#if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
+  /* The loop may not have got to the completion of one that is sent. */
+  if (queued == 1 && evtcp->iocp_send_ctx != NULL &&
+      r_ev_loop_iocp_is_done (evtcp->evio.loop, &evtcp->iocp_send) &&
+      r_ev_tcp_iocp_result (evtcp, &evtcp->iocp_send, &sent) == 0 &&
+      evtcp->iocp_send_ctx->sent + sent == evtcp->iocp_send_map.size)
+    queued = 0;
+#endif
+  if (queued == 0 && r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
+    r_socket_send (evtcp->socket, info.data, info.size, &sent);
+    r_buffer_unmap (buf, &info);
+  }
+}
+
+void
 r_ev_tcp_set_error_handler (REvTCP * evtcp, REvTCPErrorFunc error,
     rpointer data, RDestroyNotify datanotify)
 {

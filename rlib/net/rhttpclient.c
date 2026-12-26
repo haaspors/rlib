@@ -118,7 +118,7 @@ struct RHttpClientConn {
   RCBList * close_link;       /* so that a deferred close can't fail */
   rboolean recving;           /* recv watch armed */
   rboolean closing;
-  rboolean dropped;           /* being freed while open */
+  rboolean dropped;           /* ends without the loop */
 };
 
 #define r_http_client_conn_ref   r_ref_ref
@@ -177,6 +177,15 @@ r_http_client_req_ctx_free (RHttpClientReqCtx * ctx)
 
 /* --- connection lifecycle ------------------------------------------------- */
 
+/* End it at once, without the loop. */
+static void
+r_http_client_conn_drop (RHttpClientConn * conn)
+{
+  conn->dropped = TRUE;
+  r_tls_client_close (conn->tls);
+  r_ev_tcp_abort (conn->evtcp, NULL, NULL, NULL);
+}
+
 static void
 r_http_client_conn_free (RHttpClientConn * conn)
 {
@@ -186,11 +195,8 @@ r_http_client_conn_free (RHttpClientConn * conn)
     /* When closed via conn_close the close is already done/scheduled
      * (closing == TRUE); otherwise (pool torn down with the client) close it
      * here, synchronously -- we are not inside an io callback. */
-    if (!conn->closing) {
-      conn->dropped = TRUE;
-      r_tls_client_close (conn->tls);
-      r_ev_tcp_abort (conn->evtcp, NULL, NULL, NULL);
-    }
+    if (!conn->closing)
+      r_http_client_conn_drop (conn);
     r_ev_tcp_unref (conn->evtcp);
   }
   if (conn->tls != NULL)
@@ -219,6 +225,11 @@ static void
 r_http_client_conn_do_close (rpointer data, REvLoop * loop)
 {
   RHttpClientConn * conn = data;
+
+  if (r_ev_loop_has_ended (loop)) {
+    r_http_client_conn_drop (conn);
+    return;
+  }
 
   /* A session that failed can't be closed, but its alert is still to be sent. */
   r_tls_client_close (conn->tls);
@@ -251,7 +262,7 @@ r_http_client_conn_close (RHttpClientConn * conn, rboolean defer)
           (RFunc)r_http_client_conn_do_close, r_http_client_conn_ref (conn),
           r_http_client_conn_unref, conn->loop, NULL);
     else
-      r_ev_tcp_abort (conn->evtcp, NULL, NULL, NULL);
+      r_http_client_conn_drop (conn);
   }
 }
 
@@ -395,14 +406,7 @@ r_http_client_tls_out (rpointer data, RBuffer * buf, rpointer session)
   (void) session;
 
   if (conn->dropped) {
-    /* The loop may never run again. What a full socket doesn't take is lost. */
-    RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-    rsize sent;
-
-    if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
-      r_socket_send (r_ev_tcp_get_socket (conn->evtcp), info.data, info.size, &sent);
-      r_buffer_unmap (buf, &info);
-    }
+    r_ev_tcp_send_now (conn->evtcp, buf);
     return TRUE;
   }
 
