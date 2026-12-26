@@ -183,6 +183,11 @@ typedef struct RAsn1BinTLV {
  * Each helper returns @c R_ASN1_DECODER_OK on success, or a
  * @c R_ASN1_DECODER_WRONG_TYPE / @c R_ASN1_DECODER_PARSE_ERROR
  * variant if the tag or contents don't match.
+ *
+ * A constructed element is @c R_ASN1_DECODER_WRONG_TYPE for all of them, also an empty one.
+ * Only the number of the tag is looked at and not its class: where that matters, check the TLV
+ * with @c R_ASN1_BIN_TLV_IS_ID first. An implicit tag has a number of its own too, so @c start
+ * has to be at the identifier of the type to read such an element.
  *  @{ */
 /** @brief Parse a @c BOOLEAN value (@c R_ASN1_ID_BOOLEAN). */
 R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_boolean (const RAsn1BinTLV * tlv, rboolean * value);

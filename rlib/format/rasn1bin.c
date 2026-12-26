@@ -27,13 +27,19 @@
 #include <rlib/data/rstring.h>
 #include <rlib/rtime.h>
 
+/* What a constructed element has in it is other elements, not a value. The class is left to the
+ * caller, who knows if there is an implicit tag. */
+#define R_ASN1_BIN_TLV_IS_PRIMITIVE(tlv, tag)                                 \
+  ((tlv)->start != NULL &&                                                    \
+   (*(tlv)->start & (R_ASN1_ID_PC_MASK | R_ASN1_ID_TAG_MASK)) == (tag))
+
 RAsn1DecoderStatus
 r_asn1_bin_tlv_parse_boolean (const RAsn1BinTLV * tlv, rboolean * value)
 {
   if (R_UNLIKELY (tlv == NULL || value == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
 
-  if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_BOOLEAN)) {
+  if (R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_BOOLEAN)) {
     if (tlv->len == 1) {
       *value = *tlv->value != 0;
       return R_ASN1_DECODER_OK;
@@ -51,10 +57,10 @@ r_asn1_bin_tlv_parse_integer_bits (const RAsn1BinTLV * tlv,
 {
   if (R_UNLIKELY (tlv == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
+  if (R_UNLIKELY (!R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_INTEGER)))
+    return R_ASN1_DECODER_WRONG_TYPE;
   if (R_UNLIKELY (tlv->len == 0))
     return R_ASN1_DECODER_PARSE_ERROR;
-  if (R_UNLIKELY (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER)))
-    return R_ASN1_DECODER_WRONG_TYPE;
 
   if (unsign != NULL)
     *unsign = (tlv->value[0] & 0x80) == 0;
@@ -73,14 +79,15 @@ r_asn1_bin_tlv_parse_integer_i32 (const RAsn1BinTLV * tlv, rint32 * value)
 {
   if (R_UNLIKELY (tlv == NULL || value == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
-  if (R_UNLIKELY (tlv->len == 0))
-    return R_ASN1_DECODER_PARSE_ERROR;
-  if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER) ||
-      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_ENUMERATED)) {
+  if (R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_INTEGER) ||
+      R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_ENUMERATED)) {
     ruint32 u = 0;
     const ruint8 * ptr = tlv->value;
     const ruint8 * end = tlv->value + tlv->len;
     rsize bits = tlv->len * 8;
+
+    if (R_UNLIKELY (tlv->len == 0))
+      return R_ASN1_DECODER_PARSE_ERROR;
     if (tlv->value[0] == 0) {
       bits -= 8;
       ptr++;
@@ -116,14 +123,15 @@ r_asn1_bin_tlv_parse_integer_u32 (const RAsn1BinTLV * tlv, ruint32 * value)
 {
   if (R_UNLIKELY (tlv == NULL || value == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
-  if (R_UNLIKELY (tlv->len == 0))
-    return R_ASN1_DECODER_PARSE_ERROR;
-  if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER) ||
-      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_ENUMERATED)) {
+  if (R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_INTEGER) ||
+      R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_ENUMERATED)) {
     ruint32 u = 0;
     const ruint8 * ptr = tlv->value;
     const ruint8 * end = tlv->value + tlv->len;
     rsize bits = tlv->len * 8;
+
+    if (R_UNLIKELY (tlv->len == 0))
+      return R_ASN1_DECODER_PARSE_ERROR;
     if (tlv->value[0] == 0) {
       bits -= 8;
       ptr++;
@@ -148,13 +156,14 @@ r_asn1_bin_tlv_parse_integer_i64 (const RAsn1BinTLV * tlv, rint64 * value)
 {
   if (R_UNLIKELY (tlv == NULL || value == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
-  if (R_UNLIKELY (tlv->len == 0))
-    return R_ASN1_DECODER_PARSE_ERROR;
-  if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER)) {
+  if (R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_INTEGER)) {
     ruint64 u = 0;
     const ruint8 * ptr = tlv->value;
     const ruint8 * end = tlv->value + tlv->len;
     rsize bits = tlv->len * 8;
+
+    if (R_UNLIKELY (tlv->len == 0))
+      return R_ASN1_DECODER_PARSE_ERROR;
     if (tlv->value[0] == 0) {
       bits -= 8;
       ptr++;
@@ -190,13 +199,14 @@ r_asn1_bin_tlv_parse_integer_u64 (const RAsn1BinTLV * tlv, ruint64 * value)
 {
   if (R_UNLIKELY (tlv == NULL || value == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
-  if (R_UNLIKELY (tlv->len == 0))
-    return R_ASN1_DECODER_PARSE_ERROR;
-  if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER)) {
+  if (R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_INTEGER)) {
     ruint64 u = 0;
     const ruint8 * ptr = tlv->value;
     const ruint8 * end = tlv->value + tlv->len;
     rsize bits = tlv->len * 8;
+
+    if (R_UNLIKELY (tlv->len == 0))
+      return R_ASN1_DECODER_PARSE_ERROR;
     if (tlv->value[0] == 0) {
       bits -= 8;
       ptr++;
@@ -221,9 +231,9 @@ r_asn1_bin_tlv_parse_integer_mpint (const RAsn1BinTLV * tlv, rmpint * value)
 {
   if (R_UNLIKELY (tlv == NULL || value == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
-  if (R_UNLIKELY (tlv->len == 0))
-    return R_ASN1_DECODER_PARSE_ERROR;
-  if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER)) {
+  if (R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_INTEGER)) {
+    if (R_UNLIKELY (tlv->len == 0))
+      return R_ASN1_DECODER_PARSE_ERROR;
     /* One digit of headroom, for the 2^(8 * len) below. */
     if (R_UNLIKELY (tlv->len > (RMPINT_MAX_DIGITS - 1) * sizeof (rmpint_digit)))
       return R_ASN1_DECODER_OVERFLOW;
@@ -249,13 +259,14 @@ r_asn1_bin_tlv_parse_oid (const RAsn1BinTLV * tlv, ruint32 * varray, rsize * len
 {
   if (R_UNLIKELY (tlv == NULL || varray == NULL || len == NULL || *len < 2))
     return R_ASN1_DECODER_INVALID_ARG;
-  if (R_UNLIKELY (tlv->len == 0))
-    return R_ASN1_DECODER_PARSE_ERROR;
 
-  if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
+  if (R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
     rsize idx = 0;
     ruint64 cur;
     const ruint8 * ptr, * end = tlv->value + tlv->len;
+
+    if (R_UNLIKELY (tlv->len == 0))
+      return R_ASN1_DECODER_PARSE_ERROR;
 
     /* The last octet of an OID encoding must terminate a subidentifier,
      * so its continuation bit must be clear. */
@@ -456,10 +467,10 @@ r_asn1_bin_tlv_parse_oid_to_dot (const RAsn1BinTLV * tlv, rchar ** dot)
 
   if (R_UNLIKELY (tlv == NULL || dot == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
+  if (R_UNLIKELY (!R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)))
+    return R_ASN1_DECODER_WRONG_TYPE;
   if (R_UNLIKELY (tlv->len == 0))
     return R_ASN1_DECODER_PARSE_ERROR;
-  if (R_UNLIKELY (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)))
-    return R_ASN1_DECODER_WRONG_TYPE;
 
   /* An octet gives four characters at most, such as ".127" */
   if ((str = r_calloc (tlv->len + 1, 4)) == NULL)
@@ -492,7 +503,7 @@ r_asn1_bin_tlv_parse_oid_to_msg_digest_type (const RAsn1BinTLV * tlv, RMsgDigest
 {
   if (R_UNLIKELY (tlv == NULL || mdtype == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
-  if (R_UNLIKELY (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)))
+  if (R_UNLIKELY (!R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)))
     return R_ASN1_DECODER_WRONG_TYPE;
 
   if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_MD5_WITH_RSA))
@@ -571,7 +582,7 @@ r_asn1_bin_tlv_parse_time (const RAsn1BinTLV * tlv, ruint64 * time)
 
   ptr = tlv->value;
   end = ptr + tlv->len;
-  if (R_ASN1_BIN_TLV_ID_TAG (tlv) == R_ASN1_ID_UTC_TIME) {
+  if (R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_UTC_TIME)) {
     /* YYMMDDhhmm[ss] */
     if (!r_asn1_time_field (&ptr, end, &yy) || !r_asn1_time_field (&ptr, end, &m) ||
         !r_asn1_time_field (&ptr, end, &d) || !r_asn1_time_field (&ptr, end, &hh) ||
@@ -579,7 +590,7 @@ r_asn1_bin_tlv_parse_time (const RAsn1BinTLV * tlv, ruint64 * time)
       return R_ASN1_DECODER_OVERFLOW;
     r_asn1_time_field (&ptr, end, &ss);
     y = (ruint16)yy + ((yy < 50) ? 2000 : 1900);  /* RFC 5280 section 4.1.2.5.1 */
-  } else if (R_ASN1_BIN_TLV_ID_TAG (tlv) == R_ASN1_ID_GENERALIZED_TIME) {
+  } else if (R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_GENERALIZED_TIME)) {
     /* YYYYMMDDhh[mm[ss[.f...]]] */
     if (!r_asn1_time_field (&ptr, end, &cc) || !r_asn1_time_field (&ptr, end, &yy) ||
         !r_asn1_time_field (&ptr, end, &m) || !r_asn1_time_field (&ptr, end, &d) ||
@@ -641,10 +652,10 @@ r_asn1_bin_tlv_parse_bit_string (const RAsn1BinTLV * tlv, RBitset ** bitset)
 {
   if (R_UNLIKELY (tlv == NULL || bitset == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
+  if (R_UNLIKELY (!R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_BIT_STRING)))
+    return R_ASN1_DECODER_WRONG_TYPE;
   if (R_UNLIKELY (tlv->len == 0))
     return R_ASN1_DECODER_PARSE_ERROR;
-  if (R_UNLIKELY (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_BIT_STRING)))
-    return R_ASN1_DECODER_WRONG_TYPE;
   if (R_UNLIKELY (tlv->value[0] > 7))
     return R_ASN1_DECODER_PARSE_ERROR;
   if (R_UNLIKELY (tlv->len == 1 && tlv->value[0] != 0))
@@ -664,10 +675,10 @@ r_asn1_bin_tlv_parse_bit_string_bits (const RAsn1BinTLV * tlv, rsize * bits)
 {
   if (R_UNLIKELY (tlv == NULL || bits == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
+  if (R_UNLIKELY (!R_ASN1_BIN_TLV_IS_PRIMITIVE (tlv, R_ASN1_ID_BIT_STRING)))
+    return R_ASN1_DECODER_WRONG_TYPE;
   if (R_UNLIKELY (tlv->len == 0))
     return R_ASN1_DECODER_PARSE_ERROR;
-  if (R_UNLIKELY (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_BIT_STRING)))
-    return R_ASN1_DECODER_WRONG_TYPE;
   if (R_UNLIKELY (tlv->value[0] > 7))
     return R_ASN1_DECODER_PARSE_ERROR;
   if (R_UNLIKELY (tlv->len == 1 && tlv->value[0] != 0))
