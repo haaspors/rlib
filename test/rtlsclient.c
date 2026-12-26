@@ -1405,6 +1405,42 @@ RTEST_LOOP_F (rtlsclient, tls12_unsupported_suite_not_offered, RTEST_FAST, 0, R_
 }
 RTEST_END;
 
+/* Neither end picks static RSA by default if the other can do with ECDHE. */
+RTEST_LOOP_F (rtlsclient, tls12_prefers_forward_secrecy, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
+{
+  RTLSVersion version = r_test_tls12_versions[__i];
+  const RTLSCipherSuiteInfo * info;
+  RTestTlsOffer offer;
+  RTLSClient * client;
+  rboolean rsa = FALSE;
+  ruint i;
+
+  r_assert_cmpptr ((client = r_tls_client_new (&clicbs, fixture, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_client_start (client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_test_tls_client_offer (fixture, &offer);
+  r_tls_client_unref (client);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  for (i = 0; i < offer.ncs; i++) {
+    r_assert_cmpptr ((info = r_tls_cipher_suite_get_info (offer.cs[i])), !=, NULL);
+    if (info->key_exchange == R_KEY_EXCHANGE_RSA)
+      rsa = TRUE;
+    else
+      r_assert (!rsa);
+  }
+  r_assert (rsa);
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  fixture->force_suite = R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256;
+  fixture->second_suite = R_TLS_CS_ECDHE_RSA_WITH_AES_128_CBC_SHA;
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  fixture->force_suite = R_TLS_CS_NONE;     /* the server has its defaults */
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpptr ((info = r_tls_client_get_cipher_suite (fixture->client)), !=, NULL);
+  r_assert_cmphex (info->suite, ==, R_TLS_CS_ECDHE_RSA_WITH_AES_128_CBC_SHA);
+}
+RTEST_END;
+
 #ifdef R_CRYPTO_BACKEND_OPENSSL
 /* What the FIPS provider lacks, and what it has instead of the NIST curves. */
 static const rchar * const r_test_not_in_fips[] = {

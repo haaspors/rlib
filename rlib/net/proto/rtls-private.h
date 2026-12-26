@@ -294,18 +294,16 @@ R_API_HIDDEN void r_dtls13_write_hs_hdr (ruint8 * p, ruint8 type, ruint32 len,
     ruint16 msgseq, ruint32 foff, ruint32 flen);
 
 /* Default cipher-suite preference shared by the client and server, most
- * preferred first: AEAD (AES-GCM then ChaCha20-Poly1305) over CBC, ECDHE
- * (forward secrecy) over static RSA, ECDSA over RSA authentication within a
- * tier, AES-128 over AES-256, SHA-256 MAC over SHA-1. The server keeps only the
- * suites its certificate can authenticate; the client offers all and lets the
- * server choose. */
+ * preferred first: ECDHE (forward secrecy) over static RSA, as RFC 8827 6.5
+ * requires, then AEAD (AES-GCM then ChaCha20-Poly1305) over CBC, ECDSA over RSA
+ * authentication within a tier, AES-128 over AES-256, SHA-256 MAC over SHA-1.
+ * The server keeps only the suites its certificate can authenticate; the client
+ * offers all and lets the server choose. */
 #define R_TLS_DEFAULT_CIPHER_SUITES                                            \
     R_TLS_CS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,                              \
     R_TLS_CS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,                             \
     R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,                                \
     R_TLS_CS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,                                \
-    R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256,                                      \
-    R_TLS_CS_RSA_WITH_AES_256_GCM_SHA384,                                      \
     R_TLS_CS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,                        \
     R_TLS_CS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,                          \
     R_TLS_CS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256,                             \
@@ -314,6 +312,8 @@ R_API_HIDDEN void r_dtls13_write_hs_hdr (ruint8 * p, ruint8 type, ruint32 len,
     R_TLS_CS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,                                \
     R_TLS_CS_ECDHE_RSA_WITH_AES_128_CBC_SHA,                                   \
     R_TLS_CS_ECDHE_RSA_WITH_AES_256_CBC_SHA,                                   \
+    R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256,                                      \
+    R_TLS_CS_RSA_WITH_AES_256_GCM_SHA384,                                      \
     R_TLS_CS_RSA_WITH_AES_128_CBC_SHA256,                                      \
     R_TLS_CS_RSA_WITH_AES_256_CBC_SHA256,                                      \
     R_TLS_CS_RSA_WITH_AES_128_CBC_SHA,                                         \
