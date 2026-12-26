@@ -952,7 +952,7 @@ RTEST (rhttpserver, reset_after_request, RTEST_FAST | RTEST_SYSTEM)
   REvLoop * loop;
   RHttpServer * srv;
   RSocketAddress * addr;
-  RSocket * client;
+  RSocket * client, * next;
   rsize size;
   ruint i, handled = 0;
 
@@ -972,9 +972,15 @@ RTEST (rhttpserver, reset_after_request, RTEST_FAST | RTEST_SYSTEM)
   r_assert (r_socket_set_linger (client, TRUE, 0));
   r_socket_unref (client);
 
+  /* When there is another connection, all of that has arrived. */
+  r_assert_cmpptr ((next = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert (r_socket_set_blocking (next, TRUE));
+  r_assert_cmpint (r_socket_connect (next, addr), ==, R_SOCKET_OK);
   for (i = 0; i < 10; i++)
     r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
   r_assert_cmpuint (handled, ==, 0);
+  r_socket_unref (next);
 
   r_http_server_stop (srv, NULL, NULL, NULL);
   r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
