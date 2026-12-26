@@ -730,6 +730,10 @@ RTEST (rrtc, secrets_are_not_logged, RTEST_FAST)
 RTEST_END;
 
 /* A DTLS transport, and a DTLS session of our own at the other end of ICE. */
+static const ruint8 test_rtc_rtp[] = {
+  0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x00
+};
+
 typedef struct {
   RPrng * prng;
   RClock * clock;
@@ -745,6 +749,8 @@ typedef struct {
   RTLSServer * server;
   RQueue in;                    /* what has come for it */
   rboolean sync;                /* it doesn't wait to be pumped */
+  rboolean media;               /* RTP has come, which isn't in the queue */
+  ruint late;                   /* what came after that */
   ruint ready, closed;
   RRtcCryptoState state;        /* when it was told last */
   rboolean done;
@@ -811,8 +817,16 @@ static void
 test_dtls13_session_packet (rpointer data, RBuffer * buf, rpointer ctx)
 {
   TestDtls13Peer * peer = data;
+  ruint8 first;
   (void) ctx;
 
+  r_assert_cmpuint (r_buffer_extract (buf, 0, &first, 1), ==, 1);
+  if (first == test_rtc_rtp[0]) {
+    peer->media = TRUE;
+    return;
+  }
+  if (peer->media)
+    peer->late++;
   r_assert_cmpptr (r_queue_push (&peer->in, r_buffer_ref (buf)), !=, NULL);
   if (peer->sync)
     test_dtls13_peer_pump (peer);
@@ -1123,6 +1137,39 @@ RTEST_LOOP (rrtc, dtls_drop_when_starting, RTEST_FAST, 0, 2 * R_N_ELEMENTS (test
   }
   r_rtc_rtp_parameters_unref (params);
   r_assert_cmpuint (peer.ready, ==, 1);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+static void
+test_dtls13_peer_ready_send (rpointer data, rpointer ctx)
+{
+  RBuffer * buf;
+
+  test_dtls13_peer_ready (data, ctx);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (test_rtc_rtp, sizeof (test_rtc_rtp))), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_send (((TestDtls13Peer *) data)->dtls, buf), ==, R_RTC_OK);
+  r_buffer_unref (buf);
+}
+
+/* What is sent as soon as it's ready comes after the end of the handshake, or the peer couldn't
+ * decrypt it. */
+RTEST_LOOP (rrtc, dtls_send_when_ready, RTEST_FAST,
+    0, R_N_ELEMENTS (test_dtls_roles) * R_N_ELEMENTS (test_dtls_versions))
+{
+  static const RRtcRtpReceiverCallbacks cbs = {
+    test_dtls13_peer_ready_send, test_dtls13_peer_closed, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf,
+  };
+  RRtcCryptoRole role = test_dtls_roles[__i % R_N_ELEMENTS (test_dtls_roles)];
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_setup (&peer, role, &cbs);
+  test_dtls13_peer_start_session (&peer, role, test_dtls_versions[__i / R_N_ELEMENTS (test_dtls_roles)]);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ready, ==, 1);
+  r_assert (peer.done);
+  r_assert (peer.media);
+  r_assert_cmpuint (peer.late, ==, 0);
   test_dtls13_peer_teardown (&peer);
 }
 RTEST_END;
@@ -2613,9 +2660,6 @@ test_rtc_drop_packet (rpointer data, RBuffer * buf, rpointer ctx)
   test_rtc_drop_all (data);
 }
 
-static const ruint8 test_rtc_drop_rtp[] = {
-  0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x00
-};
 /* A report for the sender, and a BYE for the receivers */
 static const ruint8 test_rtc_drop_rtcp[] = {
   0x81, 0xc9, 0x00, 0x07, 0xb0, 0xb0, 0xb0, 0xb0, 0xde, 0xad, 0xbe, 0xef,
@@ -2627,7 +2671,7 @@ static const struct {
   const ruint8 * data;
   rsize size;
 } test_rtc_drop_packets[] = {
-  { test_rtc_drop_rtp, sizeof (test_rtc_drop_rtp) },
+  { test_rtc_rtp, sizeof (test_rtc_rtp) },
   { test_rtc_drop_rtcp, sizeof (test_rtc_drop_rtcp) },
 };
 

@@ -99,11 +99,20 @@ r_rtc_dtls_install_srtp (RRtcDtlsTransport * dtls, RSRTPCipherSuite cs,
   if ((srtperr = r_srtp_add_crypto_context_with_filter_dual (dtls->srtp,
           R_SRTP_FILTER_ANY, cs, recvkey, sendkey)) == R_SRTP_ERROR_OK) {
     R_LOG_INFO ("Added crypto context %s for DTLS-SRTP", csinfo->str);
-    r_rtc_crypto_transport_ready (&dtls->crypto);
+    dtls->result = R_RTC_CRYPTO_STATE_CONNECTED;
   } else {
     R_LOG_WARNING ("Couldn't add crypto context for SRTP err %d",
         (ruint)srtperr);
   }
+}
+
+/* When it's known that the handshake is done, the last flight is yet to be sent, and the peer can't
+ * decrypt what comes ahead of it. */
+static void
+r_rtc_dtls_finish_handshake (RRtcDtlsTransport * dtls)
+{
+  if (dtls->result != R_RTC_CRYPTO_STATE_NEW && dtls->crypto.state == R_RTC_CRYPTO_STATE_CONNECTING)
+    r_rtc_crypto_transport_ready (&dtls->crypto);
 }
 
 static void
@@ -273,6 +282,7 @@ r_rtc_dtls_transport_ice_packet (rpointer data, RBuffer * buf, rpointer ctx)
         if (!r_tls_server_incoming_data (dtls->dtls.srv, buf))
           R_LOG_WARNING ("r_tls_server_incoming_data failed!");
       }
+      r_rtc_dtls_finish_handshake (dtls);
     } else {
       R_LOG_WARNING ("Unknown packet received");
       r_buffer_unmap (buf, &info);
