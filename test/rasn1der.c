@@ -1124,6 +1124,179 @@ RTEST_LOOP (rasn1der, parse_string_constructed, RTEST_FAST, 0, R_N_ELEMENTS (r_t
 }
 RTEST_END;
 
+static RAsn1DecoderStatus
+r_test_asn1_read_boolean (const RAsn1BinTLV * tlv)
+{
+  rboolean v;
+  return r_asn1_bin_tlv_parse_boolean (tlv, &v);
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_integer_bits (const RAsn1BinTLV * tlv)
+{
+  ruint bits;
+  rboolean unsign;
+  return r_asn1_bin_tlv_parse_integer_bits (tlv, &bits, &unsign);
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_i32 (const RAsn1BinTLV * tlv)
+{
+  rint32 v;
+  return r_asn1_bin_tlv_parse_integer_i32 (tlv, &v);
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_u32 (const RAsn1BinTLV * tlv)
+{
+  ruint32 v;
+  return r_asn1_bin_tlv_parse_integer_u32 (tlv, &v);
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_i64 (const RAsn1BinTLV * tlv)
+{
+  rint64 v;
+  return r_asn1_bin_tlv_parse_integer_i64 (tlv, &v);
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_u64 (const RAsn1BinTLV * tlv)
+{
+  ruint64 v;
+  return r_asn1_bin_tlv_parse_integer_u64 (tlv, &v);
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_mpint (const RAsn1BinTLV * tlv)
+{
+  RAsn1DecoderStatus ret;
+  rmpint v;
+
+  r_mpint_init (&v);
+  ret = r_asn1_bin_tlv_parse_integer_mpint (tlv, &v);
+  r_mpint_clear (&v);
+  return ret;
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_oid (const RAsn1BinTLV * tlv)
+{
+  ruint32 v[8];
+  rsize n = R_N_ELEMENTS (v);
+  return r_asn1_bin_tlv_parse_oid (tlv, v, &n);
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_oid_to_dot (const RAsn1BinTLV * tlv)
+{
+  rchar * dot = NULL;
+  RAsn1DecoderStatus ret = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &dot);
+  r_free (dot);
+  return ret;
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_oid_to_msg_digest_type (const RAsn1BinTLV * tlv)
+{
+  RMsgDigestType md;
+  return r_asn1_bin_tlv_parse_oid_to_msg_digest_type (tlv, &md);
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_time (const RAsn1BinTLV * tlv)
+{
+  ruint64 t;
+  return r_asn1_bin_tlv_parse_time (tlv, &t);
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_bit_string (const RAsn1BinTLV * tlv)
+{
+  RBitset * bitset = NULL;
+  RAsn1DecoderStatus ret = r_asn1_bin_tlv_parse_bit_string (tlv, &bitset);
+  r_free (bitset);
+  return ret;
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_bit_string_bits (const RAsn1BinTLV * tlv)
+{
+  rsize bits;
+  return r_asn1_bin_tlv_parse_bit_string_bits (tlv, &bits);
+}
+
+static RAsn1DecoderStatus
+r_test_asn1_read_string (const RAsn1BinTLV * tlv)
+{
+  rchar * str = NULL;
+  RAsn1DecoderStatus ret = r_asn1_bin_tlv_parse_string (tlv, &str);
+  r_free (str);
+  return ret;
+}
+
+static const struct {
+  RAsn1DecoderStatus (* read) (const RAsn1BinTLV *);
+  ruint8 tag;
+  const rchar * value;
+  rsize size;
+} r_test_asn1_readers[] = {
+  { r_test_asn1_read_boolean, R_ASN1_ID_BOOLEAN, R_STR_WITH_SIZE_ARGS ("\xff") },
+  { r_test_asn1_read_integer_bits, R_ASN1_ID_INTEGER, R_STR_WITH_SIZE_ARGS ("\x2a") },
+  { r_test_asn1_read_i32, R_ASN1_ID_INTEGER, R_STR_WITH_SIZE_ARGS ("\x2a") },
+  { r_test_asn1_read_i32, R_ASN1_ID_ENUMERATED, R_STR_WITH_SIZE_ARGS ("\x2a") },
+  { r_test_asn1_read_u32, R_ASN1_ID_INTEGER, R_STR_WITH_SIZE_ARGS ("\x2a") },
+  { r_test_asn1_read_u32, R_ASN1_ID_ENUMERATED, R_STR_WITH_SIZE_ARGS ("\x2a") },
+  { r_test_asn1_read_i64, R_ASN1_ID_INTEGER, R_STR_WITH_SIZE_ARGS ("\x2a") },
+  { r_test_asn1_read_u64, R_ASN1_ID_INTEGER, R_STR_WITH_SIZE_ARGS ("\x2a") },
+  { r_test_asn1_read_mpint, R_ASN1_ID_INTEGER, R_STR_WITH_SIZE_ARGS ("\x2a") },
+  { r_test_asn1_read_oid, R_ASN1_ID_OBJECT_IDENTIFIER, R_STR_WITH_SIZE_ARGS ("\x2a\x03") },
+  { r_test_asn1_read_oid_to_dot, R_ASN1_ID_OBJECT_IDENTIFIER, R_STR_WITH_SIZE_ARGS ("\x2a\x03") },
+  { r_test_asn1_read_oid_to_msg_digest_type, R_ASN1_ID_OBJECT_IDENTIFIER, R_STR_WITH_SIZE_ARGS ("\x2a\x03") },
+  { r_test_asn1_read_time, R_ASN1_ID_UTC_TIME, R_STR_WITH_SIZE_ARGS ("260101000000Z") },
+  { r_test_asn1_read_time, R_ASN1_ID_GENERALIZED_TIME, R_STR_WITH_SIZE_ARGS ("20260101000000Z") },
+  { r_test_asn1_read_bit_string, R_ASN1_ID_BIT_STRING, R_STR_WITH_SIZE_ARGS ("\x01\xfe") },
+  { r_test_asn1_read_bit_string_bits, R_ASN1_ID_BIT_STRING, R_STR_WITH_SIZE_ARGS ("\x01\xfe") },
+  { r_test_asn1_read_string, R_ASN1_ID_UTF8_STRING, R_STR_WITH_SIZE_ARGS ("abc") },
+};
+
+RTEST_LOOP (rasn1der, parse_end_of_data, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_readers))
+{
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+  r_assert_cmpint (r_test_asn1_readers[__i].read (&tlv), ==, R_ASN1_DECODER_WRONG_TYPE);
+}
+RTEST_END;
+
+/* A value is only read from a primitive element, and its class is left to the caller. */
+RTEST_LOOP (rasn1der, parse_constructed, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_readers))
+{
+  static const struct { ruint8 id; RAsn1DecoderStatus ret; } cases[] = {
+    { R_ASN1_ID_UNIVERSAL | R_ASN1_ID_PRIMITIVE,    R_ASN1_DECODER_OK },
+    { R_ASN1_ID_CONTEXT | R_ASN1_ID_PRIMITIVE,      R_ASN1_DECODER_OK },
+    { R_ASN1_ID_UNIVERSAL | R_ASN1_ID_CONSTRUCTED,  R_ASN1_DECODER_WRONG_TYPE },
+    { R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED,    R_ASN1_DECODER_WRONG_TYPE },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    const ruint8 id = (ruint8)(cases[i].id | r_test_asn1_readers[__i].tag);
+    RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+
+    tlv.start = &id;
+    tlv.len = r_test_asn1_readers[__i].size;
+    tlv.value = (const ruint8 *)r_test_asn1_readers[__i].value;
+    r_assert_cmpint (r_test_asn1_readers[__i].read (&tlv), ==, cases[i].ret);
+
+    /* As it is for one that is empty or of indefinite length */
+    if (cases[i].ret != R_ASN1_DECODER_OK) {
+      tlv.len = 0;
+      r_assert_cmpint (r_test_asn1_readers[__i].read (&tlv), ==, cases[i].ret);
+    }
+  }
+}
+RTEST_END;
+
 RTEST (rasn1der, parse_string_out_of_memory, RTEST_FAST)
 {
   static const struct { ruint8 der[6]; rsize len; } cases[] = {
