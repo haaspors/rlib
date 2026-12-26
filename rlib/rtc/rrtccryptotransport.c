@@ -48,7 +48,6 @@ r_rtc_crypto_transport_ice_close (rpointer data, rpointer ctx)
 
   r_assert_cmpptr (ice, ==, crypto->ice);
 
-  r_rtc_ice_transport_clear_cb (crypto->ice);
   r_rtc_crypto_transport_end (crypto, R_RTC_CRYPTO_STATE_CLOSED);
 }
 
@@ -76,8 +75,8 @@ void
 r_rtc_crypto_transport_clear (RRtcCryptoTransport * crypto)
 {
   if (crypto->ice != NULL) {
-    r_rtc_ice_transport_close (crypto->ice);
     r_rtc_ice_transport_clear_cb (crypto->ice);
+    r_rtc_ice_transport_close (crypto->ice);
     r_rtc_ice_transport_unref (crypto->ice);
   }
 
@@ -184,8 +183,8 @@ r_rtc_crypto_transport_end (RRtcCryptoTransport * crypto, RRtcCryptoState state)
   r_rtc_crypto_transport_ref (crypto);    /* a callback may drop the last one */
   if (crypto->stop != NULL)
     crypto->stop (crypto, NULL);
-  if (crypto->ice != NULL)
-    r_rtc_ice_transport_close (crypto->ice);
+  r_rtc_ice_transport_clear_cb (crypto->ice);
+  r_rtc_ice_transport_close (crypto->ice);
   /* Only once, as what is told may well close the transport. */
   if (!ended)
     r_rtc_rtp_listener_notify_close (crypto->listener);
