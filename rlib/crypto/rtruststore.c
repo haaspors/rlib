@@ -46,8 +46,15 @@
 #endif
 
 /* A path no longer than this many certificates can be built; TLS chains are
- * tiny and this also caps the index bitmask used during path-building. */
+ * tiny and this also caps the index bitmasks used during path-building. */
 #define R_TRUST_MAX_CHAIN  16
+
+/* How many ways to get from the leaf to a certificate of the chain are followed. It's enough for
+ * seven CAs above each other with two certificates each, and the peer chooses how many there are. */
+#define R_TRUST_MAX_REACHED  256
+
+/* How many signatures are verified, which takes most of the time. Those CAs need less than half. */
+#define R_TRUST_MAX_SIGNATURES  64
 
 /* How much of the names in a chain is compared to nameConstraints, in bytes. The peer chooses
  * how many there are of both. */
@@ -83,13 +90,33 @@ r_trust_cert_time_valid (const RCryptoCert * cert, ruint64 now)
       now <= r_crypto_cert_get_valid_to (cert);
 }
 
-/* TRUE if @issuer's subject matches @cert's issuer DN and signed @cert. */
 static rboolean
-r_trust_issued_by (const RCryptoCert * cert, const RCryptoCert * issuer)
+r_trust_has_issuer_name (const RCryptoCert * cert, const RCryptoCert * issuer)
 {
-  return r_strcmp (r_crypto_x509_cert_subject (issuer),
-          r_crypto_x509_cert_issuer (cert)) == 0 &&
-      r_crypto_x509_cert_verify_signature (cert, issuer) == R_CRYPTO_OK;
+  return r_strcmp (r_crypto_x509_cert_subject (issuer), r_crypto_x509_cert_issuer (cert)) == 0;
+}
+
+/* What is known of the signature of a certificate: a bit for each issuer in the chain, and from
+ * R_TRUST_MAX_CHAIN on for the anchors that have the right name. */
+typedef struct { ruint32 verified, good; } RTrustSignature;
+
+/* TRUE if @issuer signed @cert. It's verified once for each @bit that isn't 0, as many paths can
+ * lead over the same two certificates, and only if there is something @left. */
+static rboolean
+r_trust_signed_by (RTrustSignature * sig, ruint32 bit, const RCryptoCert * cert,
+    const RCryptoCert * issuer, ruint * left)
+{
+  if ((sig->verified & bit) != 0)
+    return (sig->good & bit) != 0;
+  if (*left == 0)
+    return FALSE;
+
+  (*left)--;
+  sig->verified |= bit;
+  if (r_crypto_x509_cert_verify_signature (cert, issuer) != R_CRYPTO_OK)
+    return FALSE;
+  sig->good |= bit;
+  return TRUE;
 }
 
 static rboolean
@@ -195,6 +222,8 @@ r_trust_check_issuer (const RTrustCerts * store, const RCryptoCert * cert,
 /* A certificate that a path from the leaf leads to, by way of the one at index below. */
 typedef struct {
   const RCryptoCert * cert;
+  ruint idx;                /* of cert in the chain */
+  ruint32 used;             /* bits of those in the path, cert included */
   ruint below;
   ruint ncabelow;
   ruint purposes;           /* that all of the path is good for, of those that are asked for */
@@ -219,9 +248,9 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
     ruint count, ruint64 now, RX509ExtKeyUsage required_eku)
 {
   RTrustCerts * store = (RTrustCerts *) base;
-  RTrustPathCert reached[R_TRUST_MAX_CHAIN];
-  ruint32 used = 1u;                /* chain[0] (leaf) consumed */
-  ruint i, j, n = 0;
+  RTrustPathCert reached[R_TRUST_MAX_REACHED];
+  RTrustSignature signatures[R_TRUST_MAX_CHAIN] = { { 0, 0 } };
+  ruint i, j, n = 0, left = R_TRUST_MAX_SIGNATURES;
   rsize na, ai, budget = R_TRUST_NAMES_BUDGET;
   RTrustResult ret = R_TRUST_UNTRUSTED;
 
@@ -240,23 +269,26 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
 
   na = r_ptr_array_size (store->anchors);
 
-  /* A CA can have certificates of several issuers, so one that is no good or leads nowhere
-   * doesn't rule out the others. Go through all that a path from the leaf leads to, the nearest
-   * first: each one is then reached with the fewest CAs below it. */
+  /* A CA can have certificates of several issuers, and with other names in them, so one that is no
+   * good or leads nowhere doesn't rule out the others, nor what is above it. Go through all paths
+   * from the leaf, the shortest first. */
   reached[n].cert = chain[0];
+  reached[n].idx = 0;
+  reached[n].used = 1u;
   reached[n].below = 0;
   reached[n++].ncabelow = 0;
   for (i = 0; i < n; i++) {
     const RCryptoCert * cur = reached[i].cert;
+    RTrustSignature * sig = &signatures[reached[i].idx];
     RTrustResult res;
     rboolean self;
-    ruint purposes;
+    ruint purposes, bit = R_TRUST_MAX_CHAIN;
 
     /* A trust anchor that issued cur ends the path. */
     for (ai = 0; ai < na; ai++) {
       const RCryptoCert * a = r_ptr_array_get (store->anchors, ai);
 
-      if (!r_trust_issued_by (cur, a))
+      if (!r_trust_has_issuer_name (cur, a) || !r_trust_signed_by (sig, bit < 32 ? 1u << bit++ : 0, cur, a, &left))
         continue;
       /* The anchor is trusted by inclusion, so a missing CA flag / keyUsage
        * on it is not fatal -- only the length of its key, its validity,
@@ -280,8 +312,9 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
     }
 
     /* Otherwise an intermediate from the peer chain must have issued cur. */
-    for (j = 1; j < count; j++) {
-      if ((used & (1u << j)) != 0 || !r_trust_issued_by (cur, chain[j]))
+    for (j = 1; j < count && n < R_TRUST_MAX_REACHED; j++) {
+      if ((reached[i].used & (1u << j)) != 0 || !r_trust_has_issuer_name (cur, chain[j]) ||
+          !r_trust_signed_by (sig, 1u << j, cur, chain[j], &left))
         continue;
 
       res = r_trust_check_issuer (store, cur, chain[j], now, reached[i].ncabelow);
@@ -290,12 +323,10 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
         res = R_TRUST_BAD_USAGE;
       if (res == R_TRUST_OK && !r_trust_names_allowed (reached, i, chain[j], &budget))
         res = R_TRUST_NAME_CONSTRAINT;
-      /* A weak signature and a name that isn't allowed are the fault of cur, or of what is below
-       * it, and the issuer may be fine for another one. */
-      if (res != R_TRUST_WEAK_SIGNATURE && res != R_TRUST_NAME_CONSTRAINT)
-        used |= 1u << j;
       if (res == R_TRUST_OK) {
         reached[n].cert = chain[j];
+        reached[n].idx = j;
+        reached[n].used = reached[i].used | (1u << j);
         reached[n].below = i;
         reached[n].purposes = purposes;
         /* What a CA issues to itself doesn't count (RFC 5280 section 4.2.1.9). */
