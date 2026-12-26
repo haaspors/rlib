@@ -1219,7 +1219,8 @@ RTEST (rtruststore, name_constraints_other_path, RTEST_FAST)
 {
   static const RTestTrustCert leaf = { "CN=x", NULL, "dns:c", NULL, 0 }, ca = { "CN=ca", NULL, NULL, NULL, 0 },
     ca_named = { "CN=ca", NULL, "dns:d", NULL, 0 }, ca_constrained = { "CN=ca", NULL, NULL, "+dns:a.b", 0 },
-    above = { "CN=above", NULL, NULL, "+dns:c", 0 }, root = { "CN=root", NULL, NULL, NULL, 0 };
+    above = { "CN=above", NULL, NULL, "+dns:c", 0 }, between = { "CN=between", NULL, NULL, NULL, 0 },
+    root = { "CN=root", NULL, NULL, NULL, 0 };
   RCryptoCert * chain[5];
   ruint i;
 
@@ -1241,6 +1242,56 @@ RTEST (rtruststore, name_constraints_other_path, RTEST_FAST)
     chain[4] = r_test_trust_cert_new (&root, &root, TRUE);
     r_assert_cmpint (r_test_trust_verify_and_unref (chain, 5), ==, R_TRUST_OK);
   }
+
+  /* As before, but it's the CA above that one. */
+  for (i = 0; i < 2; i++) {
+    chain[0] = r_test_trust_cert_new (&leaf, &ca, FALSE);
+    chain[1 + i] = r_test_trust_cert_new (&ca_named, &between, TRUE);
+    chain[2 - i] = r_test_trust_cert_new (&ca, &between, TRUE);
+    chain[3] = r_test_trust_cert_new (&between, &above, TRUE);
+    chain[4] = r_test_trust_cert_new (&above, &above, TRUE);
+    r_assert_cmpint (r_test_trust_verify_and_unref (chain, 5), ==, R_TRUST_OK);
+  }
+}
+RTEST_END;
+
+/* CAs above each other that have two certificates each, of which only the second is good. */
+RTEST (rtruststore, name_constraints_many_paths, RTEST_FAST)
+{
+  static const rchar * const names[] = { "CN=1", "CN=2", "CN=3", "CN=4", "CN=5", "CN=6", "CN=7" };
+  const RTestTrustCert root = { "CN=root", NULL, NULL, "+dns:c", 0 };
+  RTestTrustCert spec = { "CN=x", NULL, "dns:c", NULL, 0 }, issuer = { NULL, NULL, NULL, NULL, 0 };
+  RCryptoCert * chain[2 * R_N_ELEMENTS (names) + 2];
+  rsize i;
+
+  issuer.subject = names[0];
+  chain[0] = r_test_trust_cert_new (&spec, &issuer, FALSE);
+  for (i = 0; i < R_N_ELEMENTS (names); i++) {
+    issuer.subject = i + 1 < R_N_ELEMENTS (names) ? names[i + 1] : root.subject;
+    spec.subject = names[i];
+    spec.names = "dns:d";
+    chain[2 * i + 1] = r_test_trust_cert_new (&spec, &issuer, TRUE);
+    spec.names = NULL;
+    chain[2 * i + 2] = r_test_trust_cert_new (&spec, &issuer, TRUE);
+  }
+  chain[2 * i + 1] = r_test_trust_cert_new (&root, &root, TRUE);
+  r_assert_cmpint (r_test_trust_verify_and_unref (chain, R_N_ELEMENTS (chain)), ==, R_TRUST_OK);
+}
+RTEST_END;
+
+/* CAs that all issued each other have more paths than there is time for. */
+RTEST (rtruststore, endless_paths, RTEST_FAST)
+{
+  static const RTestTrustCert leaf = { "CN=x", NULL, NULL, NULL, 0 }, ca = { "CN=ca", NULL, NULL, NULL, 0 },
+    root = { "CN=ca", NULL, NULL, NULL, 1 };
+  RCryptoCert * chain[17];
+  rsize i;
+
+  chain[0] = r_test_trust_cert_new (&leaf, &ca, FALSE);
+  for (i = 1; i < R_N_ELEMENTS (chain) - 1; i++)
+    chain[i] = r_test_trust_cert_new (&ca, &ca, TRUE);
+  chain[i] = r_test_trust_cert_new (&root, &root, TRUE);
+  r_assert_cmpint (r_test_trust_verify_and_unref (chain, R_N_ELEMENTS (chain)), ==, R_TRUST_UNTRUSTED);
 }
 RTEST_END;
 

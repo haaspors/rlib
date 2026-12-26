@@ -58,8 +58,9 @@
  *   one that isn't critical has no effect. The matched anchor is trusted by
  *   inclusion (only its validity, critical extensions, pathLen, name constraints,
  *   purposes and key length bound the path). One good path is enough: if a CA has
- *   certificates of several issuers, all that are in the chain are tried.
- *   Certificates after the 16th of a chain are ignored.
+ *   several certificates, be it of other issuers or with other names, all that are
+ *   in the chain are tried. Certificates after the 16th of a chain are ignored, and
+ *   there is a limit to how many ways to combine the others are tried.
  * - @ref r_trust_store_new_pinned_spki — certificate pinning: trusted only when
  *   the leaf's SubjectPublicKeyInfo matches a registered SHA-256 pin.
  *
