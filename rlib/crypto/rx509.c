@@ -84,8 +84,25 @@ typedef struct {
   RPtrArray * policyMappings;       /* RX509PolicyMapping * */
 } RCryptoX509Cert;
 
+#define R_X509_SEQUENCE_ID  R_ASN1_UNIVERSAL_ID (R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE)
+
 typedef rboolean (*RCertX509ExtFunc) (RCryptoX509Cert * cert,
     RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean critical);
+
+/* Go into the element at @tlv, which has to be an @id with something in it. */
+static rboolean
+r_x509_enter (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, ruint8 id)
+{
+  return R_ASN1_BIN_TLV_IS_ID (tlv, id) && r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK;
+}
+
+/* Go to what comes after the element that the decoder is in, which has to be at the end of it. If
+ * something is skipped, the certificate may be good for more than it says. */
+static rboolean
+r_x509_leave (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
+{
+  return tlv->start == NULL && R_ASN1_DECODER_STATUS_SUCCESS (r_asn1_bin_decoder_out (dec, tlv));
+}
 
 static void
 r_x509_general_name_free (RX509GeneralName * gn)
@@ -164,6 +181,25 @@ oom:
   return NULL;
 }
 
+/* Whether @p tlv is an alternative of GeneralName, of which some are in an element of their own. */
+static rboolean
+r_x509_is_general_name (const RAsn1BinTLV * tlv)
+{
+  static const ruint8 ids[] = {
+    R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | R_X509_GENERAL_NAME_OTHER,
+    R_ASN1_ID_CONTEXT | R_X509_GENERAL_NAME_RFC822,
+    R_ASN1_ID_CONTEXT | R_X509_GENERAL_NAME_DNS,
+    R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | R_X509_GENERAL_NAME_X400,
+    R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | R_X509_GENERAL_NAME_DIRECTORY,
+    R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | R_X509_GENERAL_NAME_EDI_PARTY,
+    R_ASN1_ID_CONTEXT | R_X509_GENERAL_NAME_URI,
+    R_ASN1_ID_CONTEXT | R_X509_GENERAL_NAME_IP,
+    R_ASN1_ID_CONTEXT | R_X509_GENERAL_NAME_REGISTERED_ID,
+  };
+
+  return r_mem_scan_byte (ids, sizeof (ids), *tlv->start) != NULL;
+}
+
 /* Append the GeneralName at @p tlv to @p arr. One that is left out for lack of
  * memory must fail, as a certificate may be good for more without it. */
 static rboolean
@@ -171,6 +207,8 @@ r_x509_add_general_name (RPtrArray * arr, const RAsn1BinTLV * tlv)
 {
   RX509GeneralName * gn;
 
+  if (!r_x509_is_general_name (tlv))
+    return FALSE;
   if ((gn = r_x509_general_name_new_from_tlv (tlv)) == NULL)
     return FALSE;
   if (r_ptr_array_add (arr, gn, (RDestroyNotify) r_x509_general_name_free) == R_PTR_ARRAY_INVALID_IDX) {
@@ -259,12 +297,11 @@ r_x509_parse_general_names (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
     return FALSE;
 
   do {
-    if (tlv->start != NULL && !r_x509_add_general_name (*arr, tlv))
+    if (!r_x509_add_general_name (*arr, tlv))
       return FALSE;
   } while (r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK);
 
-  r_asn1_bin_decoder_out (dec, tlv);
-  return TRUE;
+  return r_x509_leave (dec, tlv);
 }
 
 static rboolean
@@ -304,7 +341,7 @@ static rboolean
 r_crypto_x509_subject_key_id (RCryptoX509Cert * cert,
     RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean critical)
 {
-  if (R_UNLIKELY (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OCTET_STRING)))
+  if (R_UNLIKELY (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OCTET_STRING)))
     return FALSE;
 
   (void) dec;
@@ -321,26 +358,25 @@ r_crypto_x509_basic_constraints (RCryptoX509Cert * cert,
 
   (void) critical;
 
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_X509_SEQUENCE_ID))
     return FALSE;
   if ((st = r_asn1_bin_decoder_into (dec, tlv)) != R_ASN1_DECODER_OK)
     return st == R_ASN1_DECODER_EOC;
-  if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_BOOLEAN)) {
+  if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BOOLEAN)) {
     if (r_asn1_bin_tlv_parse_boolean (tlv, &cert->ca) != R_ASN1_DECODER_OK)
       return FALSE;
     r_asn1_bin_decoder_next (dec, tlv);
   }
 
-  if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER)) {
+  if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER)) {
     if (r_asn1_bin_tlv_parse_integer_i32 (tlv, &cert->pathLen) != R_ASN1_DECODER_OK ||
         cert->pathLen < 0)
       return FALSE;
     cert->haspathLen = TRUE;
     r_asn1_bin_decoder_next (dec, tlv);
   }
-  r_asn1_bin_decoder_out (dec, tlv);
 
-  return TRUE;
+  return r_x509_leave (dec, tlv);
 }
 
 /* The content of a SkipCerts, INTEGER (0..MAX). A value that doesn't fit is more certificates
@@ -386,15 +422,14 @@ r_crypto_x509_policy_constraints (RCryptoX509Cert * cert,
 
   /* PolicyConstraints ::= SEQUENCE { requireExplicitPolicy [0] SkipCerts OPTIONAL,
    * inhibitPolicyMapping [1] SkipCerts OPTIONAL } */
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_X509_SEQUENCE_ID))
     return FALSE;
   if ((st = r_asn1_bin_decoder_into (dec, tlv)) != R_ASN1_DECODER_OK)
     return st == R_ASN1_DECODER_EOC;
   if (!r_crypto_x509_read_skip_certs (dec, tlv, 0, &cert->requireExplicitPolicy) ||
       !r_crypto_x509_read_skip_certs (dec, tlv, 1, &cert->inhibitPolicyMapping) ||
-      tlv->start != NULL)
+      !r_x509_leave (dec, tlv))
     return FALSE;
-  r_asn1_bin_decoder_out (dec, tlv);
 
   /* No path is checked for the policies this asks for. The other policy extensions make no
    * difference when none asks. */
@@ -426,7 +461,7 @@ r_crypto_x509_key_usage (RCryptoX509Cert * cert,
   (void) dec;
   (void) critical;
 
-  if (R_UNLIKELY (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_BIT_STRING)))
+  if (R_UNLIKELY (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING)))
     return FALSE;
   /* Need at least the unused-bits byte + one content byte, and the
    * unused-bits value must be 0..7 per the BIT STRING spec. */
@@ -462,33 +497,30 @@ r_crypto_x509_ext_key_usage (RCryptoX509Cert * cert,
 {
   (void) critical;
 
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
-    return FALSE;
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID))
     return FALSE;
 
   /* ExtKeyUsageSyntax ::= SEQUENCE OF KeyPurposeId; visit every OID. */
   do {
-    if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
-      if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_CE_OID_EXT_KEY_USAGE"\x00"))
-        cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_ANY;
-      else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_SERVER_AUTH))
-        cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_SERVER_AUTH;
-      else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_CLIENT_AUTH))
-        cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_CLIENT_AUTH;
-      else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_CODE_SIGNING))
-        cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_CODE_SIGNING;
-      else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_EMAIL_PROTECTION))
-        cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_EMAIL_PROTECTION;
-      else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_TIME_STAMPING))
-        cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_TIME_STAMPING;
-      else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_OCSP_SIGNING))
-        cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_OCSP_SIGNING;
-    }
+    if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+      return FALSE;
+    if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_CE_OID_EXT_KEY_USAGE"\x00"))
+      cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_ANY;
+    else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_SERVER_AUTH))
+      cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_SERVER_AUTH;
+    else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_CLIENT_AUTH))
+      cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_CLIENT_AUTH;
+    else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_CODE_SIGNING))
+      cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_CODE_SIGNING;
+    else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_EMAIL_PROTECTION))
+      cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_EMAIL_PROTECTION;
+    else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_TIME_STAMPING))
+      cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_TIME_STAMPING;
+    else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_KP_OID_OCSP_SIGNING))
+      cert->extKeyUsage |= R_X509_EXT_KEY_USAGE_OCSP_SIGNING;
   } while (r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK);
-  r_asn1_bin_decoder_out (dec, tlv);
 
-  return TRUE;
+  return r_x509_leave (dec, tlv);
 }
 
 /* policyQualifiers ::= SEQUENCE OF SEQUENCE { policyQualifierId OID, qualifier ANY }. Whether these
@@ -499,12 +531,10 @@ r_crypto_x509_known_qualifiers (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   RAsn1DecoderStatus st;
   rboolean ret = TRUE;
 
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
-      r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID))
     return FALSE;
   do {
-    if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
-        (st = r_asn1_bin_decoder_into (dec, tlv)) != R_ASN1_DECODER_OK) {
+    if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID)) {
       st = R_ASN1_DECODER_PARSE_ERROR;
       break;
     }
@@ -522,41 +552,33 @@ static rboolean
 r_crypto_x509_certificate_policies (RCryptoX509Cert * cert,
     RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean critical)
 {
-  RSList * reversed, * cur;
+  RSList * reversed, * cur, * lst;
+  RAsn1DecoderStatus st;
+  rchar * oid;
 
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
+  /* certificatePolicies ::= SEQUENCE OF PolicyInformation, each a SEQUENCE of a policyIdentifier
+   * OID and optional policyQualifiers. */
+  if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID))
     return FALSE;
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
-    return FALSE;
-
-  /* certificatePolicies ::= SEQUENCE OF PolicyInformation, each a
-   * SEQUENCE whose first element is the policyIdentifier OID. Descend
-   * into every PolicyInformation; r_asn1_bin_decoder_out advances to
-   * the next sibling. */
   do {
-    if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
-        r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+    if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID) || !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
       return FALSE;
-    if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
-      rchar * oid;
-      RAsn1DecoderStatus st;
-      if ((st = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &oid)) == R_ASN1_DECODER_OK) {
-        RSList * lst;
-        if ((lst = r_slist_prepend (cert->policies, oid)) == cert->policies) {
-          r_free (oid);
-          return FALSE;
-        }
-        cert->policies = lst;
-      } else if (st == R_ASN1_DECODER_OOM) {
+    if ((st = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &oid)) == R_ASN1_DECODER_OK) {
+      if ((lst = r_slist_prepend (cert->policies, oid)) == cert->policies) {
+        r_free (oid);
         return FALSE;
       }
+      cert->policies = lst;
+    } else if (st == R_ASN1_DECODER_OOM) {
+      return FALSE;
     }
     /* Critical takes in the qualifiers (RFC 5280 section 4.2.1.4). */
     if (critical && r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_EOC &&
         !r_crypto_x509_known_qualifiers (dec, tlv))
       cert->unprocessed = TRUE;
   } while (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK);
-  r_asn1_bin_decoder_out (dec, tlv);
+  if (!r_x509_leave (dec, tlv))
+    return FALSE;
 
   for (reversed = cert->policies, cert->policies = NULL; (cur = reversed) != NULL; ) {
     reversed = cur->next;
@@ -573,7 +595,7 @@ r_crypto_x509_subject_alt_name (RCryptoX509Cert * cert,
 {
   (void) critical;
 
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_X509_SEQUENCE_ID))
     return FALSE;
   return r_x509_parse_general_names (dec, tlv, &cert->sans);
 }
@@ -589,7 +611,7 @@ r_crypto_x509_name_constraints (RCryptoX509Cert * cert,
   /* NameConstraints ::= SEQUENCE { permittedSubtrees [0] OPTIONAL,
    * excludedSubtrees [1] OPTIONAL }, each GeneralSubtrees ::= SEQUENCE
    * OF GeneralSubtree ::= SEQUENCE { base GeneralName, ... }. */
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_X509_SEQUENCE_ID))
     return FALSE;
   if ((st = r_asn1_bin_decoder_into (dec, tlv)) != R_ASN1_DECODER_OK)
     return st == R_ASN1_DECODER_EOC;
@@ -619,9 +641,7 @@ r_crypto_x509_name_constraints (RCryptoX509Cert * cert,
       /* This [0]/[1] is the GeneralSubtrees SEQUENCE OF; descend into
        * each GeneralSubtree to reach its base GeneralName. */
       do {
-        if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
-            r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
-            !r_x509_add_general_name (*arr, tlv))
+        if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID) || !r_x509_add_general_name (*arr, tlv))
           return FALSE;
         /* minimum [0] DEFAULT 0, maximum [1] OPTIONAL. Others aren't used (RFC 5280). */
         if ((st = r_asn1_bin_decoder_next (dec, tlv)) == R_ASN1_DECODER_OK) {
@@ -642,10 +662,16 @@ r_crypto_x509_name_constraints (RCryptoX509Cert * cert,
   return st == R_ASN1_DECODER_EOC;
 }
 
+/* One of the two policies of a mapping, which @oid is NULL for if it can't be written as a string. */
 static rboolean
-r_crypto_x509_is_any_policy (const RAsn1BinTLV * tlv)
+r_crypto_x509_policy_mapping_side (RCryptoX509Cert * cert, const RAsn1BinTLV * tlv, rchar ** oid)
 {
-  return r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_CE_OID_CERTIFICATE_POLICIES"\x00");
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+    return FALSE;
+  /* There is no path with a mapping of anyPolicy (RFC 5280 section 6.1.4). */
+  if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_ID_CE_OID_CERTIFICATE_POLICIES"\x00"))
+    cert->unprocessed = TRUE;
+  return r_asn1_bin_tlv_parse_oid_to_dot (tlv, oid) != R_ASN1_DECODER_OOM;
 }
 
 static rboolean
@@ -656,9 +682,7 @@ r_crypto_x509_policy_mappings (RCryptoX509Cert * cert,
 
   /* PolicyMappings ::= SEQUENCE OF SEQUENCE { issuerDomainPolicy OID,
    * subjectDomainPolicy OID }. */
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
-    return FALSE;
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID))
     return FALSE;
 
   if (cert->policyMappings == NULL &&
@@ -667,35 +691,24 @@ r_crypto_x509_policy_mappings (RCryptoX509Cert * cert,
 
   do {
     RX509PolicyMapping * pm;
-    RAsn1DecoderStatus st = R_ASN1_DECODER_OK;
-    rboolean any = FALSE;
+    RAsn1DecoderStatus st = R_ASN1_DECODER_PARSE_ERROR;
 
-    if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
-        r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
+    if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID) ||
         (pm = r_mem_new0 (RX509PolicyMapping)) == NULL)
       return FALSE;
 
-    if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
-      any = r_crypto_x509_is_any_policy (tlv);
-      st = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &pm->issuer);
-    }
-    if (st != R_ASN1_DECODER_OOM && r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
-        R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
-      any = any || r_crypto_x509_is_any_policy (tlv);
-      st = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &pm->subject);
-    }
-    /* There is no path with a mapping of anyPolicy (RFC 5280 section 6.1.4). */
-    if (any)
-      cert->unprocessed = TRUE;
-    if (st == R_ASN1_DECODER_OOM || r_ptr_array_add (cert->policyMappings, pm,
+    if (r_crypto_x509_policy_mapping_side (cert, tlv, &pm->issuer) &&
+        r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
+        r_crypto_x509_policy_mapping_side (cert, tlv, &pm->subject))
+      st = r_asn1_bin_decoder_next (dec, tlv);
+    if (st != R_ASN1_DECODER_EOC || r_ptr_array_add (cert->policyMappings, pm,
           (RDestroyNotify) r_x509_policy_mapping_free) == R_PTR_ARRAY_INVALID_IDX) {
       r_x509_policy_mapping_free (pm);
       return FALSE;
     }
   } while (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK);
 
-  r_asn1_bin_decoder_out (dec, tlv);
-  return TRUE;
+  return r_x509_leave (dec, tlv);
 }
 
 static rboolean
@@ -724,49 +737,54 @@ r_crypto_x509_cert_v3_parse_extensions (RCryptoX509Cert * cert,
 
   /* Extensions ::= SEQUENCE SIZE (1..MAX) OF SEQUENCE { extnID OID, critical BOOLEAN DEFAULT
    * FALSE, extnValue OCTET STRING }. FALSE may leave the decoder anywhere. */
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_X509_SEQUENCE_ID))
     return FALSE;
-  if ((res = r_asn1_bin_decoder_into (dec, tlv)) != R_ASN1_DECODER_OK)
-    return res == R_ASN1_DECODER_EOC;
+  if ((res = r_asn1_bin_decoder_into (dec, tlv)) == R_ASN1_DECODER_EOC)
+    return R_ASN1_DECODER_STATUS_SUCCESS (r_asn1_bin_decoder_next (dec, tlv));
+  if (res != R_ASN1_DECODER_OK)
+    return FALSE;
 
   do {
-    const ruint8 * oidp;
+    const ruint8 * oidp, * end;
     rsize oidsize;
     rboolean critical = FALSE;
     ruint i;
 
-    if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
-        r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
-        !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+    if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID) || !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
       return FALSE;
     oidp = tlv->value;
     oidsize = tlv->len;
     if (r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK)
       return FALSE;
-    if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_BOOLEAN) &&
+    if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BOOLEAN) &&
         (r_asn1_bin_tlv_parse_boolean (tlv, &critical) != R_ASN1_DECODER_OK ||
          r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK))
       return FALSE;
-    if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OCTET_STRING))
+    if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OCTET_STRING))
       return FALSE;
+    end = R_ASN1_BIN_TLV_NEXT (tlv);
 
     for (i = 0; i < R_N_ELEMENTS (exttbl); i++) {
       if (!r_asn1_oid_bin_equals_full (oidp, oidsize, exttbl[i].oid, exttbl[i].oidsize))
         continue;
       if ((seen & (1u << i)) != 0 ||
-          r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
+          r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK || R_ASN1_BIN_TLV_NEXT (tlv) != end ||
           !exttbl[i].func (cert, dec, tlv, critical))
         return FALSE;
       seen |= 1u << i;
       r_asn1_bin_decoder_out (dec, tlv);
       break;
     }
-    if (critical && i == R_N_ELEMENTS (exttbl))
-      cert->unprocessed = TRUE;
-  } while ((res = r_asn1_bin_decoder_out (dec, tlv)) == R_ASN1_DECODER_OK);
+    if (i == R_N_ELEMENTS (exttbl)) {
+      if (critical)
+        cert->unprocessed = TRUE;
+      r_asn1_bin_decoder_next (dec, tlv);
+    }
+    if (!r_x509_leave (dec, tlv))
+      return FALSE;
+  } while (tlv->start != NULL);
 
-  r_asn1_bin_decoder_out (dec, tlv);
-  return res == R_ASN1_DECODER_EOC;
+  return r_x509_leave (dec, tlv);
 }
 
 /* Store a serialNumber INTEGER's raw magnitude (DER leading-zero sign byte
@@ -849,32 +867,36 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
   *size = RPOINTER_TO_SIZE (tlv.value - tlv.start) + tlv.len;
 
   /* X.509 Certificate */
-  if (r_asn1_bin_decoder_into (dec, &tlv) == R_ASN1_DECODER_OK) {
+  if (r_x509_enter (dec, &tlv, R_X509_SEQUENCE_ID)) {
     const ruint8 * tbs = tlv.start, * algo;
     rsize tbssize = RPOINTER_TO_SIZE (tlv.value - tlv.start) + tlv.len, algosize;
     RMsgDigest * md;
 
     /* TBSCertificate */
-    if (r_asn1_bin_decoder_into (dec, &tlv) == R_ASN1_DECODER_OK) {
+    if (r_x509_enter (dec, &tlv, R_X509_SEQUENCE_ID)) {
       /* version - Optional */
-      if (r_asn1_bin_decoder_into (dec, &tlv) == R_ASN1_DECODER_OK) {
+      if (R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 0)) {
         rint32 ver;
-        if (r_asn1_bin_tlv_parse_integer_i32 (&tlv, &ver) != R_ASN1_DECODER_OK ||
+        if (r_asn1_bin_decoder_into (dec, &tlv) != R_ASN1_DECODER_OK ||
+            !R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_INTEGER) ||
+            r_asn1_bin_tlv_parse_integer_i32 (&tlv, &ver) != R_ASN1_DECODER_OK ||
             ver < R_X509_VERSION_V1 || ver > R_X509_VERSION_SUPPORTED)
           goto beach;
         cert->version = ver;
-        if (r_asn1_bin_decoder_out (dec, &tlv) != R_ASN1_DECODER_OK)
+        if (r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_EOC || !r_x509_leave (dec, &tlv))
           goto beach;
       } else {
         cert->version = R_X509_VERSION_V1; /* Default value*/
       }
       /* serialNumber */
-      if (!R_ASN1_BIN_TLV_ID_IS_TAG (&tlv, R_ASN1_ID_INTEGER))
+      if (!R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_INTEGER))
         goto beach;
       r_crypto_x509_cert_store_serial (cert, &tlv);
       if (r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_OK)
         goto beach;
       /* signature */
+      if (!R_ASN1_BIN_TLV_IS_ID (&tlv, R_X509_SEQUENCE_ID))
+        goto beach;
       algo = tlv.value;
       algosize = tlv.len;
       if (r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_OK)
@@ -883,11 +905,11 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
       if (r_asn1_bin_tlv_parse_distinguished_name (dec, &tlv, &cert->issuer) != R_ASN1_DECODER_OK)
         goto beach;
       /* validity */
-      if (r_asn1_bin_decoder_into (dec, &tlv) != R_ASN1_DECODER_OK ||
+      if (!r_x509_enter (dec, &tlv, R_X509_SEQUENCE_ID) ||
           r_asn1_bin_tlv_parse_time (&tlv, &cert->cert.valid_from) != R_ASN1_DECODER_OK ||
           r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_OK ||
           r_asn1_bin_tlv_parse_time (&tlv, &cert->cert.valid_to) != R_ASN1_DECODER_OK ||
-          r_asn1_bin_decoder_out (dec, &tlv) != R_ASN1_DECODER_OK)
+          r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_EOC || !r_x509_leave (dec, &tlv))
         goto beach;
       /* subject */
       cert->subjectName.size = RPOINTER_TO_SIZE (tlv.value - tlv.start) + tlv.len;
@@ -906,22 +928,18 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
         if (cert->version > R_X509_VERSION_V2 &&
             R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 3)) {
           if (r_asn1_bin_decoder_into (dec, &tlv) != R_ASN1_DECODER_OK ||
-              !r_crypto_x509_cert_v3_parse_extensions (cert, dec, &tlv))
+              !r_crypto_x509_cert_v3_parse_extensions (cert, dec, &tlv) || !r_x509_leave (dec, &tlv))
             goto beach;
-          r_asn1_bin_decoder_out (dec, &tlv);
         }
       }
-      /* If something in here is skipped, the certificate may be good for more than it says. */
-      if (tlv.start != NULL)
+      if (!r_x509_leave (dec, &tlv))
         goto beach;
-
-      r_asn1_bin_decoder_out (dec, &tlv);
     } else goto beach;
 
     /* signatureAlgorithm, which isn't signed itself, but it has to be the same as the
      * signature field that is (RFC 5280 section 4.1.1.2). */
     if (tlv.len != algosize || r_memcmp (tlv.value, algo, algosize) != 0 ||
-        r_asn1_bin_decoder_into (dec, &tlv) != R_ASN1_DECODER_OK)
+        !r_x509_enter (dec, &tlv, R_X509_SEQUENCE_ID))
       goto beach;
     /* PureEdDSA (Ed25519 / Ed448) signs the TBSCertificate directly; there is
      * no digest OID and no pre-hash, so keep a copy of the raw TBS for
@@ -955,14 +973,15 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
     } else goto beach;
 
     /* signature */
-    if (R_ASN1_BIN_TLV_ID_IS_TAG (&tlv, R_ASN1_ID_BIT_STRING) &&
+    if (R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_BIT_STRING) &&
         r_asn1_bin_tlv_parse_bit_string_bits (&tlv, &cert->cert.signbits) == R_ASN1_DECODER_OK &&
         cert->cert.signbits >= 8) {
       cert->cert.sign = r_memdup (r_asn1_bin_tlv_bit_string_value (&tlv), cert->cert.signbits / 8);
       if (R_UNLIKELY (cert->cert.sign == NULL)) goto beach;
     } else goto beach;
 
-    return TRUE;
+    r_asn1_bin_decoder_next (dec, &tlv);
+    return tlv.start == NULL;
   }
 
 beach:
