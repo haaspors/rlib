@@ -1050,17 +1050,27 @@ r_rtc_session_description_take_media_line (RRtcSessionDescription * sd,
   return r_rtc_array_take (&sd->mline, mline, r_rtc_media_line_info_unref);
 }
 
+static RRtcError
+r_rtc_session_description_check_media_line (const RRtcSessionDescription * sd,
+    const RRtcMediaLineInfo * mline)
+{
+  if (R_UNLIKELY (r_rtc_media_type_to_string (mline->type) == NULL ||
+        r_rtc_protocol_to_string (mline->proto, mline->protoflags) == NULL))
+    return R_RTC_INVALID_MEDIA;
+  if (R_UNLIKELY (r_rtc_session_description_get_media_line_transport (sd, mline) == NULL))
+    return R_RTC_INCOMPLETE;
+
+  return R_RTC_OK;
+}
+
+/* For a media line that r_rtc_session_description_check_media_line () is fine with. */
 static RSdpMedia *
 r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
     RRtcMediaLineInfo * mline, rboolean * oom)
 {
-  RRtcTransportInfo * trans;
+  RRtcTransportInfo * trans = r_rtc_session_description_get_media_line_transport (sd, mline);
   RSdpMedia * media;
   ruint port, portcount;
-
-  if (R_UNLIKELY ((trans = r_rtc_session_description_get_transport (sd,
-            mline->trans)) == NULL))
-    return NULL;
 
   /* FIXME: non-unicast? */
   portcount = 1;
@@ -1368,6 +1378,8 @@ r_rtc_session_description_to_sdp (RRtcSessionDescription * sd, RRtcError * err)
     RRtcMediaLineInfo * mline;
     RSdpMedia * media;
     mline = r_rtc_session_description_get_media_line_by_idx (sd, i);
+    if (R_UNLIKELY ((reterr = r_rtc_session_description_check_media_line (sd, mline)) != R_RTC_OK))
+      goto beach;
     if ((media = r_rtc_session_description_mline_to_sdp_media (sd, mline, &ctx.oom)) != NULL) {
       ctx.oom |= r_sdp_msg_add_media (ctx.msg, media) == R_SDP_OOM;
       r_sdp_media_unref (media);
