@@ -26,6 +26,9 @@
 #ifdef HAVE_SYS_MMAN_H
 #include <sys/mman.h>
 #endif
+#ifdef HAVE_SYS_STAT_H
+#include <sys/stat.h>
+#endif
 
 #if defined (HAVE_WINDOWS_H)
 #include <windows.h>
@@ -123,11 +126,23 @@ r_mem_file_new_from_handle (RIOHandle handle, RMemProt prot, rboolean writeback)
       ret = NULL;
     }
 #elif defined (HAVE_MMAP)
-    if (ret->size > 0) {
-      ret->mem = mmap (NULL, ret->size, prot,
-          writeback ? MAP_SHARED : MAP_PRIVATE, handle, 0);
-    } else {
+    if (ret->size == 0) {
       ret->mem = NULL;
+#ifdef HAVE_FSTAT
+      {
+        struct stat st;
+
+        /* It is also what a pipe has, and what there is without a file at all. */
+        if (fstat (handle, &st) != 0 || !S_ISREG (st.st_mode)) {
+          r_free (ret);
+          ret = NULL;
+        }
+      }
+#endif
+    } else if ((ret->mem = mmap (NULL, ret->size, prot,
+            writeback ? MAP_SHARED : MAP_PRIVATE, handle, 0)) == MAP_FAILED) {
+      r_free (ret);
+      ret = NULL;
     }
 #else
     (void) prot;

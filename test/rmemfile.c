@@ -2,6 +2,9 @@
 #include "needs.h"
 
 #include <stdio.h>
+#ifdef R_OS_UNIX
+#include <unistd.h>
+#endif
 
 FILES_RTEST (rmemfile, read, RTEST_FAST | RTEST_SYSTEM)
 {
@@ -62,3 +65,44 @@ FILES_RTEST (rmemfile, write_private, RTEST_FAST | RTEST_SYSTEM)
   r_free (tmpfile);
 }
 RTEST_END;
+
+/* There is something in both of them, but it can't be mapped. */
+FILES_RTEST (rmemfile, not_mappable, RTEST_FAST | RTEST_SYSTEM)
+{
+  RIOHandle handle;
+  rchar * tmpfile = NULL;
+
+  r_assert ((handle = r_io_open_tmp (NULL, NULL, &tmpfile)) != R_IO_HANDLE_INVALID);
+  r_assert_cmpint (r_io_write (handle, "foobar", 6), ==, 6);
+  r_assert (r_io_close (handle));
+
+  r_assert_cmpptr (r_mem_file_new (r_fs_get_tmp_dir (), R_MEM_PROT_READ, FALSE), ==, NULL);
+
+  r_assert ((handle = r_io_open_file (tmpfile, R_FILE_OPEN_EXISTING, R_FILE_WRITE,
+          R_FILE_SHARE_EXCLUSIVE, R_FILE_FLAG_NONE, NULL)) != R_IO_HANDLE_INVALID);
+  r_assert_cmpptr (r_mem_file_new_from_handle (handle, R_MEM_PROT_READ, FALSE), ==, NULL);
+  r_assert (r_io_close (handle));
+
+  r_assert_cmpptr (r_mem_file_new_from_handle (R_IO_HANDLE_INVALID, R_MEM_PROT_READ, FALSE), ==, NULL);
+
+  r_assert_cmpint (remove (tmpfile), ==, 0);
+  r_free (tmpfile);
+}
+RTEST_END;
+
+#ifdef R_OS_UNIX
+/* What these have isn't in a file, and they say that they have nothing. */
+FILES_RTEST (rmemfile, not_a_file, RTEST_FAST | RTEST_SYSTEM)
+{
+  int fds[2];
+
+  r_assert_cmpptr (r_mem_file_new ("/dev/zero", R_MEM_PROT_READ, FALSE), ==, NULL);
+
+  r_assert_cmpint (pipe (fds), ==, 0);
+  r_assert_cmpint (r_io_write (fds[1], "foobar", 6), ==, 6);
+  r_assert_cmpptr (r_mem_file_new_from_handle (fds[0], R_MEM_PROT_READ, FALSE), ==, NULL);
+  r_assert (r_io_close (fds[0]));
+  r_assert (r_io_close (fds[1]));
+}
+RTEST_END;
+#endif
