@@ -59,7 +59,7 @@
 #endif
 
 #if defined (R_OS_WIN32)
-static RSList * g__r_tss_win32_dtors = NULL;
+static raptr g__r_tss_win32_dtors; /* (RSList *) */
 #endif
 
 static RTss g__r_thread_self = R_TSS_INIT ((RDestroyNotify)r_thread_unref);
@@ -139,8 +139,7 @@ r_thread_deinit (void)
   }
 
 #if defined (R_OS_WIN32)
-  r_slist_destroy (g__r_tss_win32_dtors);
-  g__r_tss_win32_dtors = NULL;
+  r_slist_destroy (r_atomic_ptr_exchange (&g__r_tss_win32_dtors, NULL));
 #endif
 }
 
@@ -153,7 +152,7 @@ r_thread_win32_dll_thread_detach (void)
 
   do {
     cont = FALSE;
-    for (it = g__r_tss_win32_dtors; it != NULL; it = it->next) {
+    for (it = r_atomic_ptr_load (&g__r_tss_win32_dtors); it != NULL; it = it->next) {
       RTss * tss = it->data;
       rpointer v = r_tss_get (tss);
       if (v != NULL) {
@@ -211,15 +210,19 @@ r_tss_ensure_allocated (RTss * tss)
     if ((tls = TlsAlloc ()) == TLS_OUT_OF_INDEXES)
       abort ();
 
-    if (!r_atomic_uint_cmp_xchg_strong (&tss->impl.u32, &old, tls)) {
-      TlsFree (tls);
-    } else if (tss->notify != NULL) {
+    /* Before others can store a value. It may be listed twice, but is called once. */
+    if (tss->notify != NULL) {
       RSList * dtor;
+      rpointer head = r_atomic_ptr_load (&g__r_tss_win32_dtors);
 
       if (R_UNLIKELY ((dtor = r_slist_alloc_copy (tss)) == NULL))
         abort ();
-      dtor->next = r_atomic_ptr_exchange (&g__r_tss_win32_dtors, dtor);
+      do {
+        dtor->next = head;
+      } while (!r_atomic_ptr_cmp_xchg_weak (&g__r_tss_win32_dtors, &head, dtor));
     }
+    if (!r_atomic_uint_cmp_xchg_strong (&tss->impl.u32, &old, tls))
+      TlsFree (tls);
   }
 #elif defined (HAVE_PTHREAD_H)
   if (R_UNLIKELY (r_atomic_ptr_load (&tss->impl.aptr) == NULL)) {
