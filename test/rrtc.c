@@ -749,6 +749,8 @@ typedef struct {
   RTLSServer * server;
   RQueue in;                    /* what has come for it */
   rboolean sync;                /* it doesn't wait to be pumped */
+  ruint sent, last;             /* datagrams, and how many it took to be ready */
+  ruint oomat, oom, oomed;      /* the one that memory runs out for, where, and how often */
   rboolean media;               /* RTP has come, which isn't in the queue */
   ruint late;                   /* what came after that */
   ruint ready, closed;
@@ -764,6 +766,7 @@ test_dtls13_peer_ready (rpointer data, rpointer ctx)
   TestDtls13Peer * peer = data;
   (void) ctx;
   peer->ready++;
+  peer->last = peer->sent;
   peer->state = r_rtc_crypto_transport_get_state (peer->dtls);
 }
 
@@ -790,8 +793,16 @@ test_dtls13_session_done (rpointer data, rpointer session)
 static rboolean
 test_dtls13_session_out (rpointer data, RBuffer * buf, rpointer session)
 {
+  TestDtls13Peer * peer = data;
+  rboolean ret, oom = ++peer->sent == peer->oomat;
   (void) session;
-  return r_rtc_crypto_transport_send (((TestDtls13Peer *) data)->raw, buf) == R_RTC_OK;
+
+  if (oom)
+    r_test_oom_arm (peer->oom);
+  ret = r_rtc_crypto_transport_send (peer->raw, buf) == R_RTC_OK;
+  if (oom)
+    peer->oomed = r_test_oom_disarm ();
+  return ret;
 }
 
 static rboolean
@@ -827,7 +838,10 @@ test_dtls13_session_packet (rpointer data, RBuffer * buf, rpointer ctx)
   }
   if (peer->media)
     peer->late++;
-  r_assert_cmpptr (r_queue_push (&peer->in, r_buffer_ref (buf)), !=, NULL);
+  if (r_queue_push (&peer->in, r_buffer_ref (buf)) == NULL) {
+    r_assert_cmpuint (peer->oomat, >, 0);     /* it's lost then */
+    r_buffer_unref (buf);
+  }
   if (peer->sync)
     test_dtls13_peer_pump (peer);
 }
@@ -1171,6 +1185,47 @@ RTEST_LOOP (rrtc, dtls_send_when_ready, RTEST_FAST,
   r_assert (peer.media);
   r_assert_cmpuint (peer.late, ==, 0);
   test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+#define TEST_DTLS_OOM_PARTS   4       /* as one test would take long */
+
+/* Without memory for the keys of SRTP the session is up, but it's of no use. */
+RTEST_LOOP (rrtc, dtls_done_out_of_memory, RTEST_FAST, 0, TEST_DTLS_OOM_PARTS * R_N_ELEMENTS (test_dtls_roles))
+{
+  RRtcCryptoRole role = test_dtls_roles[__i % R_N_ELEMENTS (test_dtls_roles)];
+  TestDtls13Peer peer;
+  RClockTime next;
+  ruint n = (ruint) (__i / R_N_ELEMENTS (test_dtls_roles)), last, failed = 0, oomed;
+
+  test_dtls13_peer_setup (&peer, role, &test_dtls13_peer_cbs);
+  test_dtls13_peer_start_session (&peer, role, R_TLS_VERSION_DTLS_1_3);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint ((last = peer.last), >, 0);
+  test_dtls13_peer_teardown (&peer);
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    test_dtls13_peer_setup (&peer, role, &test_dtls13_peer_cbs);
+    peer.oomat = last;
+    peer.oom = n;
+    n += TEST_DTLS_OOM_PARTS;
+    test_dtls13_peer_start_session (&peer, role, R_TLS_VERSION_DTLS_1_3);
+    test_dtls13_peer_pump (&peer);
+    while (peer.ready == 0 && peer.closed == 0 && (next = r_clock_first_timeout (peer.clock)) != R_CLOCK_TIME_INFINITE) {
+      r_assert (r_test_clock_update_time (peer.clock, next));
+      r_ev_loop_run (peer.loop, R_EV_LOOP_RUN_NOWAIT);
+      test_dtls13_peer_pump (&peer);
+    }
+    r_assert_cmpuint (peer.ready + peer.closed, ==, 1);
+    r_assert_cmpint (peer.state, ==, peer.ready > 0 ? R_RTC_CRYPTO_STATE_CONNECTED : R_RTC_CRYPTO_STATE_FAILED);
+    failed += peer.closed;
+    oomed = peer.oomed;
+    test_dtls13_peer_teardown (&peer);
+  } while (oomed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (failed, >, 0);
 }
 RTEST_END;
 

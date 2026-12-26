@@ -71,7 +71,7 @@ typedef enum {
   R_RTC_CRYPTO_STATE_CONNECTING,  /**< Started: ICE or the DTLS handshake isn't done. */
   R_RTC_CRYPTO_STATE_CONNECTED,   /**< Media can be sent and received. */
   R_RTC_CRYPTO_STATE_CLOSED,      /**< Closed, by either side. */
-  R_RTC_CRYPTO_STATE_FAILED,      /**< Closed because DTLS failed: the peer isn't the one its fingerprint says, didn't answer, or gave up. */
+  R_RTC_CRYPTO_STATE_FAILED,      /**< Closed because DTLS failed: the peer isn't the one its fingerprint says, didn't answer, gave up, or has no SRTP. */
 } RRtcCryptoState;
 
 /** @brief Opaque, reference-counted DTLS / crypto transport. */
