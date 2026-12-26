@@ -2019,6 +2019,127 @@ RTEST_LOOP (rhttpserver, stop_with_stalled_client, RTEST_FAST | RTEST_SYSTEM, 0,
 }
 RTEST_END;
 
+typedef struct {
+  RTestTLSClient c;
+  rsize received;
+  rboolean closed, failed;
+} RTestTLSStopped;
+
+static rboolean
+r_test_tls_stopped_appdata (rpointer data, RBuffer * buf, rpointer session)
+{
+  (void) session;
+  ((RTestTLSStopped *) data)->received += r_buffer_get_size (buf);
+  return TRUE;
+}
+
+static void
+r_test_tls_stopped_error (rpointer data, RTLSAlertType alert, rpointer session)
+{
+  (void) alert;
+  (void) session;
+  ((RTestTLSStopped *) data)->failed = TRUE;
+}
+
+static void
+r_test_tls_stopped_closed (rpointer data, rpointer session)
+{
+  (void) session;
+  ((RTestTLSStopped *) data)->closed = TRUE;
+}
+
+static const struct {
+  rboolean in_loop;     /* or else outside of it */
+  rboolean loop_ended;
+  rsize mib;            /* in a response that the client hasn't read, 0 if it has */
+} r_test_https_stop[] = {
+  { FALSE, FALSE, 0 },
+  { TRUE, FALSE, 0 },
+  { FALSE, TRUE, 0 },
+  { FALSE, FALSE, 16 },
+};
+
+/* A server that stops ends the TLS sessions, but not one that has a part of a response: that
+ * would look complete. */
+RTEST_LOOP (rhttpserver, https_stop_close_notify, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_https_stop))
+{
+  static const RTLSCallbacks cbs = {
+    NULL, r_test_tls_client_hs_done, r_test_tls_client_out, r_test_tls_stopped_appdata,
+    r_test_tls_stopped_error, NULL, r_test_tls_stopped_closed, NULL,
+  };
+  const rsize mib = r_test_https_stop[__i].mib;
+  REvLoop * loop;
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RTestTLSStopped s;
+  ruint i;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+  if (mib > 0)
+    r_assert (r_http_server_set_handler (srv, "/", -1, r_test_http_large_handler, RSIZE_TO_POINTER (mib), NULL));
+  else
+    r_assert (r_http_server_set_handler (srv, "/", -1,
+          r_test_http_simple_status_handler, RUINT_TO_POINTER (R_HTTP_STATUS_OK), NULL));
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_http_server_add_tls_listen_addr (srv, addr, cert, pk));
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_http_server_get_local_address (srv)), !=, NULL);
+
+  r_memclear (&s, sizeof (s));
+  s.c.req = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+  r_assert_cmpptr ((s.c.loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((s.c.prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((s.c.tls = r_tls_client_new (&cbs, &s, NULL)), !=, NULL);
+  r_assert_cmpptr ((s.c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, s.c.loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (s.c.tcp, addr, r_test_tls_client_connected, &s, NULL), >=, R_SOCKET_OK);
+  while (s.received == 0) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_ev_loop_run (s.c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  for (i = 0; i < 20; i++) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_thread_usleep (1000);
+  }
+
+  if (r_test_https_stop[__i].loop_ended) {
+    r_ev_loop_stop (loop);
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  }
+  if (r_test_https_stop[__i].in_loop)
+    r_assert (r_ev_loop_add_callback (loop, FALSE, r_test_http_server_stop, srv, NULL));
+  else
+    r_assert_cmpuint (r_http_server_stop (srv, NULL, NULL, NULL), ==, 1);
+  while (!s.c.eos && !s.closed && !s.failed) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_ev_loop_run (s.c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_assert (!s.failed);
+  /* Some systems take all of a response at once, and then it is complete. */
+  if (mib == 0)
+    r_assert (s.closed);
+  else if (s.closed)
+    r_assert_cmpuint (s.received, >, mib << 20);
+
+  r_ev_tcp_close (s.c.tcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (s.c.tcp);
+  r_tls_client_unref (s.c.tls);
+  r_prng_unref (s.c.prng);
+  r_ev_loop_run (s.c.loop, R_EV_LOOP_RUN_LOOP);
+  r_ev_loop_unref (s.c.loop);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_http_server_unref (srv);
+  r_socket_address_unref (addr);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* A server, and a client that sends it bytes as they are, on one loop. The clock
  * only moves when a test moves it. */
 RTEST_FIXTURE_STRUCT (rhttpserverconn)

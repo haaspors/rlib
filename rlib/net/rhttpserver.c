@@ -117,6 +117,7 @@ struct RHttpClientCtx {
   RTLSServer * tls;     /* per-connection TLS engine; NULL for plaintext */
   RHttpVhost * vhost;   /* SNI-selected vhost for this connection, or NULL */
   rboolean tls_eos;     /* the client has closed its side of the session */
+  rboolean dropped;     /* ends without the loop */
 
   RHttpClientCtxState state;
   RHttpRequest * req;   /* waits for its body */
@@ -1180,6 +1181,11 @@ r_http_client_ctx_tls_out (rpointer data, RBuffer * buf, rpointer session)
   RHttpClientCtx * ctx = data;
   (void) session;
 
+  if (ctx->dropped) {
+    r_ev_tcp_send_now (ctx->evtcp, buf);
+    return TRUE;
+  }
+
   /* Borrowed buffer: the send path queues its own reference. */
   return r_http_client_ctx_send (ctx, buf);
 }
@@ -1702,6 +1708,8 @@ r_http_server_close_client_ctx (rpointer data, rpointer user)
    * r_http_client_ctx_close here would remove the entry mid-walk and drop the
    * reference twice. A forced stop aborts -- it must not block on a slow or
    * stalled peer the way a graceful flush could. */
+  cli->dropped = TRUE;
+  r_tls_server_close (cli->tls);
   r_ev_tcp_abort (cli->evtcp, NULL, r_ref_ref (ctx), r_ref_unref);
 }
 

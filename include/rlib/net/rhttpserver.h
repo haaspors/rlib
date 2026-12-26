@@ -372,6 +372,9 @@ R_API RSocketAddress * r_http_server_get_local_address (RHttpServer * server);
 /**
  * @brief Stop the server; @p func fires once shutdown completes.
  *
+ * Connections are closed at once, also one with a response that is still on its way. With
+ * HTTPS the client can tell, as it gets a @c close_notify only if that isn't so.
+ *
  * It can be stopped without memory, except for a second time before the first shutdown
  * completes: that does nothing then, and only @p notify is called.
  *
