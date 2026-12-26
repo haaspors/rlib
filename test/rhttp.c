@@ -91,6 +91,29 @@ RTEST (rhttp, new_GET_request, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  const rchar * uri, * host;
+} r_test_http_hosts[] = {
+  { "http://me@host:8080/", "host:8080" },
+  { "https://[::1]:8443/x", "[::1]:8443" },
+  { "https://[::1]/", "[::1]" },
+  { "https://[fe80::1%25eth0]:8443/", "[fe80::1]:8443" },
+  { "https://[fe80::1%25eth0]", "[fe80::1]" },
+};
+
+RTEST_LOOP (rhttp, request_host, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_hosts))
+{
+  RHttpRequest * req;
+  rchar * host;
+
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
+          r_test_http_hosts[__i].uri, NULL, NULL)), !=, NULL);
+  r_assert_cmpstr ((host = r_http_request_get_header (req, "Host", -1)), ==, r_test_http_hosts[__i].host);
+  r_free (host);
+  r_http_request_unref (req);
+}
+RTEST_END;
+
 RTEST (rhttp, new_request_from_buffer, RTEST_FAST)
 {
   RHttpRequest * req;
