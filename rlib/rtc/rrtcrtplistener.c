@@ -188,6 +188,29 @@ r_rtc_rtp_listener_learn_rid_ssrc (RRtcRtpListener * l, const RRTPBuffer * rtp,
   }
 }
 
+/* A callback may remove any of them, or let go of them all. */
+static void
+r_rtc_rtp_listener_notify (RPtrArray * array, RFunc func, rpointer user)
+{
+  rsize i, c = r_ptr_array_size (array);
+  rpointer * items = r_alloca (c * sizeof (rpointer));
+
+  for (i = 0; i < c; i++)
+    items[i] = r_ref_ref (r_ptr_array_get (array, i));
+  for (i = 0; i < c; i++) {
+    if (r_ptr_array_find (array, items[i]) != R_PTR_ARRAY_INVALID_IDX)
+      func (items[i], user);
+    r_ref_unref (items[i]);
+  }
+}
+
+static void
+r_rtc_rtp_listener_receiver_rtp (rpointer data, rpointer user)
+{
+  RRtcRtpReceiver * r = data;
+  r->cbs.rtp (r->data, user, r);
+}
+
 RRtcError
 r_rtc_rtp_listener_handle_rtp (RRtcRtpListener * l,
     RBuffer * buf, RRtcCryptoTransport * t)
@@ -202,12 +225,8 @@ r_rtc_rtp_listener_handle_rtp (RRtcRtpListener * l,
       r_hash_table_size (l->recv_extmap) == 0 &&
       r_hash_table_size (l->recv_ridmap) == 0 &&
       r_hash_table_size (l->recv_ptmap) == 0) {
-    rsize i, c;
-    if ((c = r_ptr_array_size (l->recv)) > 0) {
-      for (i = 0; i < c; i++) {
-        r = r_ptr_array_get (l->recv, i);
-        r->cbs.rtp (r->data, buf, r);
-      }
+    if (r_ptr_array_size (l->recv) > 0) {
+      r_rtc_rtp_listener_notify (l->recv, r_rtc_rtp_listener_receiver_rtp, buf);
       return R_RTC_OK;
     }
   }
@@ -273,6 +292,17 @@ r_rtc_rtp_listener_handle_rtp (RRtcRtpListener * l,
   return R_RTC_NO_HANDLER;
 }
 
+/* Keeps @target, as the callback of the one before it may let go of it. */
+static rboolean
+r_rtc_rtp_listener_hold_target (RPtrArray * targets, rpointer target)
+{
+  if (R_LIKELY (r_ptr_array_add (targets, r_ref_ref (target), r_ref_unref) != R_PTR_ARRAY_INVALID_IDX))
+    return TRUE;
+
+  r_ref_unref (target);
+  return FALSE;
+}
+
 /* A report block (SR/RR) or feedback packet (RTPFB/PSFB) names the sending
  * SSRC it concerns; resolve its owning sender and remember it so we dispatch
  * the compound to that sender once, even when several sub-packets name it. */
@@ -290,7 +320,7 @@ r_rtc_rtp_listener_collect_sender (RRtcRtpListener * l, ruint32 ssrc,
     return;
   if (r_ptr_array_find (targets, s) != R_PTR_ARRAY_INVALID_IDX)
     return;
-  r_ptr_array_add (targets, s, NULL);
+  r_rtc_rtp_listener_hold_target (targets, s);
 }
 
 /* TRUE if @ssrc is a non-zero SSRC owned by sender @s. */
@@ -422,7 +452,7 @@ static rboolean
 r_rtc_rtp_listener_add_target (RPtrArray * targets, RPtrArray * bufs,
     rpointer target, RBuffer * buf)
 {
-  if ((targets == NULL || r_ptr_array_add (targets, target, NULL) != R_PTR_ARRAY_INVALID_IDX) &&
+  if ((targets == NULL || r_rtc_rtp_listener_hold_target (targets, target)) &&
       r_ptr_array_add (bufs, buf, NULL) != R_PTR_ARRAY_INVALID_IDX)
     return TRUE;
 
@@ -464,7 +494,8 @@ r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
      * which the owning receiver already registered in recv_ssrcmap, so route
      * each SR to that receiver instead of broadcasting it. SDES, BYE and the
      * rest still fan out to every receiver. Snapshot the receivers so a
-     * dispatched callback that mutates l->recv cannot misalign the buffers. */
+     * dispatched callback that mutates l->recv cannot misalign the buffers.
+     * One that is removed by then isn't called. */
     for (i = 0, c = have_recv ? r_ptr_array_size (l->recv) : 0; i < c; i++) {
       RRtcRtpReceiver * r = r_ptr_array_get (l->recv, i);
       if (R_UNLIKELY (!r_rtc_rtp_listener_add_target (rtargets, rbufs, r,
@@ -531,7 +562,8 @@ r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
       RRtcRtpReceiver * r = r_ptr_array_get (rtargets, i);
       RBuffer * rbuf = r_ptr_array_get (rbufs, i);
       if (rbuf != NULL) {
-        r->cbs.rtcp (r->data, rbuf, r);
+        if (r_ptr_array_find (l->recv, r) != R_PTR_ARRAY_INVALID_IDX)
+          r->cbs.rtcp (r->data, rbuf, r);
         r_buffer_unref (rbuf);
       }
     }
@@ -539,7 +571,8 @@ r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
       RRtcRtpSender * s = r_ptr_array_get (targets, i);
       RBuffer * sbuf = r_ptr_array_get (sbufs, i);
       if (sbuf != NULL) {
-        s->cbs.rtcp (s->data, sbuf, s);
+        if (r_ptr_array_find (l->send, s) != R_PTR_ARRAY_INVALID_IDX)
+          s->cbs.rtcp (s->data, sbuf, s);
         r_buffer_unref (sbuf);
       }
     }
@@ -551,22 +584,6 @@ r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
   }
 
   return R_RTC_OK;
-}
-
-/* A callback may remove any of them, or let go of them all. */
-static void
-r_rtc_rtp_listener_notify (RPtrArray * array, RFunc func)
-{
-  rsize i, c = r_ptr_array_size (array);
-  rpointer * items = r_alloca (c * sizeof (rpointer));
-
-  for (i = 0; i < c; i++)
-    items[i] = r_ref_ref (r_ptr_array_get (array, i));
-  for (i = 0; i < c; i++) {
-    if (r_ptr_array_find (array, items[i]) != R_PTR_ARRAY_INVALID_IDX)
-      func (items[i], NULL);
-    r_ref_unref (items[i]);
-  }
 }
 
 static void
@@ -606,8 +623,8 @@ r_rtc_rtp_listener_notify_ready (RRtcRtpListener * l, RRtcCryptoTransport * t)
 {
   (void) t;
 
-  r_rtc_rtp_listener_notify (l->recv, r_rtc_rtp_listener_receiver_ready);
-  r_rtc_rtp_listener_notify (l->send, r_rtc_rtp_listener_sender_ready);
+  r_rtc_rtp_listener_notify (l->recv, r_rtc_rtp_listener_receiver_ready, NULL);
+  r_rtc_rtp_listener_notify (l->send, r_rtc_rtp_listener_sender_ready, NULL);
   return R_RTC_OK;
 }
 
@@ -616,8 +633,8 @@ r_rtc_rtp_listener_notify_close (RRtcRtpListener * l, RRtcCryptoTransport * t)
 {
   (void) t;
 
-  r_rtc_rtp_listener_notify (l->recv, r_rtc_rtp_listener_receiver_close);
-  r_rtc_rtp_listener_notify (l->send, r_rtc_rtp_listener_sender_close);
+  r_rtc_rtp_listener_notify (l->recv, r_rtc_rtp_listener_receiver_close, NULL);
+  r_rtc_rtp_listener_notify (l->send, r_rtc_rtp_listener_sender_close, NULL);
   return R_RTC_OK;
 }
 

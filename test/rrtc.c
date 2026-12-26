@@ -2371,6 +2371,117 @@ RTEST_F (rrtc, sender_receives_rtcp, RTEST_FAST)
 }
 RTEST_END;
 
+/* A receiver or a sender whose callback lets go of all there is. */
+typedef struct {
+  RRtcSession * session;
+  RRtcCryptoTransport * crypto;
+  RRtcRtpReceiver * recv[2];
+  RRtcRtpSender * send;
+  ruint calls;
+} TestRtcDrop;
+
+static void
+test_rtc_drop_all (TestRtcDrop * drop)
+{
+  rsize i;
+
+  if (drop->session == NULL)
+    return;
+  for (i = 0; i < R_N_ELEMENTS (drop->recv); i++) {
+    r_rtc_rtp_receiver_stop (drop->recv[i]);
+    r_rtc_rtp_receiver_unref (drop->recv[i]);
+  }
+  r_rtc_rtp_sender_stop (drop->send);
+  r_rtc_rtp_sender_unref (drop->send);
+  r_rtc_crypto_transport_unref (drop->crypto);
+  r_rtc_session_unref (drop->session);
+  drop->session = NULL;
+}
+
+static void
+test_rtc_drop_packet (rpointer data, RBuffer * buf, rpointer ctx)
+{
+  (void) buf; (void) ctx;
+  ((TestRtcDrop *) data)->calls++;
+  test_rtc_drop_all (data);
+}
+
+static const ruint8 test_rtc_drop_rtp[] = {
+  0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x00
+};
+/* A report for the sender, and a BYE for the receivers */
+static const ruint8 test_rtc_drop_rtcp[] = {
+  0x81, 0xc9, 0x00, 0x07, 0xb0, 0xb0, 0xb0, 0xb0, 0xde, 0xad, 0xbe, 0xef,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x81, 0xcb, 0x00, 0x01, 0xb0, 0xb0, 0xb0, 0xb0
+};
+static const struct {
+  const ruint8 * data;
+  rsize size;
+} test_rtc_drop_packets[] = {
+  { test_rtc_drop_rtp, sizeof (test_rtc_drop_rtp) },
+  { test_rtc_drop_rtcp, sizeof (test_rtc_drop_rtcp) },
+};
+
+/* Whoever is told of a packet first may let go of the others, which aren't told then. */
+RTEST_LOOP (rrtc, drop_all_with_packet, RTEST_FAST, 0, 2 * R_N_ELEMENTS (test_rtc_drop_packets))
+{
+  static const RRtcRtpReceiverCallbacks recv_cbs = {
+    test_dtls_peer_noop, test_dtls_peer_noop, test_rtc_drop_packet, test_rtc_drop_packet
+  };
+  static const RRtcRtpSenderCallbacks send_cbs = {
+    test_dtls_peer_noop, test_dtls_peer_noop, test_rtc_drop_packet
+  };
+  static const rchar * mids[] = { "a", "b" };
+  rsize i, pkt = __i / 2;
+  rboolean keep = __i % 2;              /* somebody else has the transport as well */
+  TestRtcDrop drop;
+  RPrng * prng;
+  REvLoop * loop;
+  RRtcIceTransport * a, * b;
+  RRtcCryptoTransport * peer, * kept;
+  RRtcRtpParameters * params, * none;
+  RBuffer * buf;
+
+  r_memset (&drop, 0, sizeof (drop));
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpint (r_rtc_ice_transport_create_fake_pair (&a, &b), ==, R_RTC_OK);
+  r_assert_cmpptr ((drop.session = r_rtc_session_new (prng)), !=, NULL);
+  r_assert_cmpptr ((peer = r_rtc_session_create_raw_transport (drop.session, b)), !=, NULL);
+  r_assert_cmpptr ((drop.crypto = r_rtc_session_create_raw_transport (drop.session, a)), !=, NULL);
+  kept = keep ? r_rtc_crypto_transport_ref (drop.crypto) : NULL;
+  r_assert_cmpptr ((none = r_rtc_rtp_parameters_new ("a", -1)), !=, NULL);
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new ("a", -1)), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_parameters_add_encoding_simple (params, 0xdeadbeef, R_RTP_PT_PCMU), ==, R_RTC_OK);
+  for (i = 0; i < R_N_ELEMENTS (drop.recv); i++) {
+    r_assert_cmpptr ((drop.recv[i] = r_rtc_session_create_rtp_receiver (drop.session, mids[i], -1,
+            &recv_cbs, &drop, NULL, drop.crypto, drop.crypto)), !=, NULL);
+    r_assert_cmpint (r_rtc_rtp_receiver_start (drop.recv[i], none, loop), ==, R_RTC_OK);
+  }
+  r_assert_cmpptr ((drop.send = r_rtc_session_create_rtp_sender (drop.session, "a", -1,
+          &send_cbs, &drop, NULL, drop.crypto, drop.crypto)), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_sender_start (drop.send, params, loop), ==, R_RTC_OK);
+  r_rtc_rtp_parameters_unref (params);
+  r_rtc_rtp_parameters_unref (none);
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (test_rtc_drop_packets[pkt].data, test_rtc_drop_packets[pkt].size)), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_send (peer, buf), ==, R_RTC_OK);
+  r_assert_cmpuint (drop.calls, ==, 1);
+  r_buffer_unref (buf);
+
+  test_rtc_drop_all (&drop);
+  if (kept != NULL)
+    r_rtc_crypto_transport_unref (kept);
+  r_rtc_crypto_transport_unref (peer);
+  r_rtc_ice_transport_unref (a);
+  r_rtc_ice_transport_unref (b);
+  r_ev_loop_unref (loop);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 RTEST_F (rrtc, sender_receives_xr, RTEST_FAST)
 {
   /* An Extended Report (RFC 3611) names a sending SSRC in its per-source
