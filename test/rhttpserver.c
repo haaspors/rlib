@@ -7,6 +7,10 @@
 #include "rsa1024cert.h"
 #include "oomhook.h"
 
+#ifdef R_OS_LINUX
+#include <sys/socket.h>
+#endif
+
 static const rchar testcertpem[] =
   "-----BEGIN CERTIFICATE-----\r\n"
   "MIIC8TCCAdmgAwIBAgIJALoi/+XOQDHjMA0GCSqGSIb3DQEBCwUAMA8xDTALBgNV\r\n"
@@ -2931,6 +2935,10 @@ RTEST_F (rhttpserverconn, slow_client, RTEST_FAST | RTEST_SYSTEM)
   r_assert (r_http_server_set_handler (fixture->srv, "/huge", -1, r_test_http_large_handler,
         RSIZE_TO_POINTER (16), NULL));
   r_assert_cmpptr ((data = r_malloc (64 * 1024)), !=, NULL);
+#ifdef R_OS_LINUX
+  /* Out of a large buffer it can read this much without the server getting to know. */
+  r_assert (r_socket_set_option (fixture->s, SOL_SOCKET, SO_RCVBUF, 128 * 1024));
+#endif
   r_test_http_conn_send (fixture, r_test_http_unread[1].request);
   while ((res = r_socket_receive (fixture->s, data, 64 * 1024, &n)) != R_SOCKET_OK || n > 0) {
     if (res == R_SOCKET_OK)
