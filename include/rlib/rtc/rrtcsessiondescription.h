@@ -216,7 +216,7 @@ typedef struct {
   RRtcSignalType type;  /**< @brief Signalling type (@ref RRtcSignalType). */
 
   /* Details */
-  RRtcDirection dir;    /**< @brief Default media direction (@ref RRtcDirection). */
+  RRtcDirection dir;    /**< @brief Direction of the media that say none in the SDP this is parsed from: @ref R_RTC_DIR_SEND_RECV unless the session has one (RFC 8866 section 6.7). Not written, as each media line has its own. */
   rchar * username;     /**< @brief Originator username (SDP @c o= line). */
   rchar * session_id;   /**< @brief Session identifier. */
   ruint64 session_ver;  /**< @brief Session version. */
