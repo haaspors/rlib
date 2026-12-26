@@ -122,7 +122,8 @@ R_API RRtcError r_rtc_crypto_transport_add_remote_fingerprint (RRtcCryptoTranspo
  *         @ref R_RTC_INCOMPLETE for a DTLS transport without a fingerprint, which
  *         can be started once it has one, @ref R_RTC_INVAL if an argument is
  *         missing, or @ref R_RTC_WRONG_STATE if it is started already, if it or its
- *         ICE transport is closed, or if DTLS can't begin.
+ *         ICE transport is closed, if ICE has failed after it was connected, or if
+ *         DTLS can't begin.
  */
 R_API RRtcError r_rtc_crypto_transport_start (RRtcCryptoTransport * crypto, REvLoop * loop);
 /**
@@ -144,7 +145,9 @@ R_API RRtcError r_rtc_crypto_transport_close (RRtcCryptoTransport * crypto);
  * can use it to tell a failure from a close.
  *
  * ICE that finds no path isn't seen here, as a new candidate can still bring one:
- * the transport is connecting then. See @c r_rtc_ice_transport_set_on_state_change.
+ * the transport is connecting then. Nor is it when ICE loses the path or the peer
+ * is gone: the transport is still connected then, but can't send. See
+ * @c r_rtc_ice_transport_set_on_state_change.
  */
 R_API RRtcCryptoState r_rtc_crypto_transport_get_state (const RRtcCryptoTransport * crypto);
 
@@ -154,7 +157,8 @@ R_API RRtcCryptoState r_rtc_crypto_transport_get_state (const RRtcCryptoTranspor
  *
  * For a raw transport (@ref r_rtc_session_create_raw_transport) @p buf is a
  * plaintext datagram carried over ICE. Returns @c R_RTC_WRONG_STATE before a
- * candidate pair has been selected.
+ * candidate pair has been selected, while ICE is disconnected or after it has
+ * failed, and when the transport is closed.
  */
 R_API RRtcError r_rtc_crypto_transport_send (RRtcCryptoTransport * crypto, RBuffer * buf);
 

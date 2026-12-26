@@ -2092,7 +2092,7 @@ typedef struct {
   rsize every, phase;
   rsize draws, failed;
   ruint32 count;            /* values handed out */
-  ruint32 crc[512];         /* by number: the message using it as its id */
+  ruint32 crc[8192];        /* by number: the message using it as its id */
 } TestIdPrng;
 
 static rboolean
@@ -2425,16 +2425,482 @@ RTEST_LOOP (rrtcicetransport, check_failing_prng, RTEST_FAST | RTEST_SYSTEM, 0, 
 }
 RTEST_END;
 
+typedef struct {
+  RRtcIceState states[8];
+  ruint count;
+} TestIceStates;
+
+static void
+test_ice_state_changed (rpointer data, RRtcIceTransport * ice, RRtcIceState state)
+{
+  TestIceStates * told = data;
+
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ice), ==, state);
+  r_assert_cmpuint (told->count, <, R_N_ELEMENTS (told->states));
+  told->states[told->count++] = state;
+}
+
+typedef enum {
+  TEST_CONSENT_GIVEN,
+  TEST_CONSENT_LATE,        /* responds to each request when the next one comes */
+  TEST_CONSENT_SILENT,
+  TEST_CONSENT_REPLAYED,    /* the response to the first request is all that comes */
+  TEST_CONSENT_STRANGER,    /* responds from another port */
+  TEST_CONSENT_FORGED,      /* doesn't have the password */
+} TestConsentPeer;
+
+typedef struct {
+  TestIceIdCtx ctx;
+  TestConsentPeer peer;
+  ruint error;              /* what it responds with, if not 0 */
+  rboolean connected;       /* all requests are for its consent from now on */
+  REvUDP * other;
+  ruint requests;
+  ruint responses;
+  ruint media;
+  rboolean controlling;     /* the transport said so in the last request */
+  RClockTime asked, shortest, longest;
+  ruint8 tid[R_STUN_TRANSACTION_ID_SIZE];
+  ruint8 first[256];
+  rsize size;               /* of the first response */
+} TestConsentState;
+
+static rsize
+test_consent_build (TestConsentState * st, ruint8 * dst, rsize size, const ruint8 * tid)
+{
+  RStunMsgCtx msg;
+
+  r_stun_msg_begin (&msg, dst, size, st->error != 0 ? R_STUN_CLASS_ERROR_RESPONSE :
+      R_STUN_CLASS_SUCCESS_RESPONSE, R_STUN_METHOD_BINDING, tid);
+  if (st->error != 0)
+    r_stun_msg_add_error_code (&msg, st->error, NULL);
+  else
+    r_stun_msg_add_xor_address (&msg, R_STUN_ATTR_TYPE_XOR_MAPPED_ADDRESS, st->ctx.addr);
+  if (st->peer == TEST_CONSENT_FORGED)
+    r_stun_msg_add_message_integrity_short_cred (&msg, R_STR_WITH_SIZE_ARGS ("wrong"));
+  else
+    r_stun_msg_add_message_integrity_short_cred (&msg, R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD));
+  return r_stun_msg_end (&msg, TRUE);
+}
+
+static void
+test_consent_respond (TestConsentState * st, const ruint8 * msg)
+{
+  const ruint8 * tid = r_stun_msg_transaction_id (msg);
+  ruint8 resp[256];
+  rsize size;
+
+  if (st->peer == TEST_CONSENT_SILENT)
+    return;
+  if (st->peer == TEST_CONSENT_LATE) {
+    if (st->requests == 1)
+      return;
+    tid = st->tid;
+  }
+  size = test_consent_build (st, resp, sizeof (resp), tid);
+  if (st->requests == 1) {
+    r_memcpy (st->first, resp, size);
+    st->size = size;
+  } else if (st->peer == TEST_CONSENT_REPLAYED) {
+    test_ice_send (st->ctx.udp, st->ctx.addr, st->first, st->size);
+    return;
+  }
+  test_ice_send (st->peer == TEST_CONSENT_STRANGER ? st->other : st->ctx.udp, st->ctx.addr, resp, size);
+}
+
+static void
+test_consent_responder (rpointer data, RBuffer * buf, RSocketAddress * addr, REvUDP * udp)
+{
+  TestConsentState * st = data;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
+  RClockTime now = r_clock_get_time (st->ctx.clock);
+  ruint8 resp[256];
+
+  if (!test_ice_id_accept (&st->ctx, addr))
+    return;
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+  if (!r_stun_is_valid_msg (info.data, info.size)) {
+    st->media++;
+  } else if (!r_stun_msg_is_request (info.data)) {
+    st->responses++;
+  } else if (!st->connected) {
+    test_ice_send (udp, addr, resp, test_build_binding_success (resp, sizeof (resp),
+          r_stun_msg_transaction_id (info.data), addr));
+  } else {
+    test_id_check (&st->ctx.ids, info.data);
+    r_assert_cmpmem (r_stun_msg_transaction_id (info.data), !=, st->tid, sizeof (st->tid));
+    r_assert (r_stun_attr_tlv_first (info.data, &tlv));
+    do {
+      r_assert_cmpuint (tlv.type, !=, R_STUN_ATTR_TYPE_USE_CANDIDATE);
+      if (tlv.type == R_STUN_ATTR_TYPE_ICE_CONTROLLING || tlv.type == R_STUN_ATTR_TYPE_ICE_CONTROLLED)
+        st->controlling = tlv.type == R_STUN_ATTR_TYPE_ICE_CONTROLLING;
+    } while (r_stun_attr_tlv_next (info.data, &tlv));
+    st->shortest = MIN (st->shortest, now - st->asked);
+    st->longest = MAX (st->longest, now - st->asked);
+    st->asked = now;
+    st->requests++;
+    test_consent_respond (st, info.data);
+    r_memcpy (st->tid, r_stun_msg_transaction_id (info.data), sizeof (st->tid));
+  }
+  r_buffer_unmap (buf, &info);
+}
+
+static void
+test_consent_connect_full (TestConsentState * st, REvUDPBufferFunc recv, rboolean raw)
+{
+  TestIceIdCtx * ctx = &st->ctx;
+  RSocketAddress * lo;
+  ruint i;
+
+  test_ice_id_setup_full (ctx, recv, st, raw);
+  r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((st->other = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, ctx->loop)), !=, NULL);
+  r_assert (r_ev_udp_bind (st->other, lo, FALSE));
+  r_socket_address_unref (lo);
+
+  test_ice_id_add_remote (ctx, ctx->udpaddr);
+  for (i = 0; i < 8 &&
+      r_rtc_ice_transport_get_state (ctx->ice) != R_RTC_ICE_STATE_CONNECTED; i++)
+    test_ice_id_step (ctx);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+  st->connected = TRUE;
+  st->asked = r_clock_get_time (ctx->clock);
+  st->shortest = R_CLOCK_TIME_INFINITE;
+}
+
+static void
+test_consent_connect (TestConsentState * st, REvUDPBufferFunc recv)
+{
+  test_consent_connect_full (st, recv, TRUE);
+}
+
+static void
+test_consent_step (TestConsentState * st)
+{
+  r_assert_cmpuint (r_clock_timeout_count (st->ctx.clock), >, 0);
+  test_ice_id_step (&st->ctx);
+}
+
+static void
+test_consent_send_media (TestConsentState * st, RRtcError res)
+{
+  RBuffer * buf;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup ("media", 5)), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_send (st->ctx.raw, buf), ==, res);
+  r_buffer_unref (buf);
+}
+
+static void
+test_consent_teardown (TestConsentState * st)
+{
+  r_ev_udp_unref (st->other);
+  test_ice_id_teardown (&st->ctx);
+}
+
+/* From what it is lost: when the pair was selected, or the first request. */
+static const struct {
+  TestConsentPeer peer;
+  ruint error;
+  rboolean lost, first;
+  RClockTime after;
+} test_consents[] = {
+  { TEST_CONSENT_GIVEN,     0,    FALSE,  FALSE,  0 },
+  { TEST_CONSENT_LATE,      0,    FALSE,  FALSE,  0 },
+  { TEST_CONSENT_SILENT,    0,    TRUE,   FALSE,  30 * R_SECOND },
+  { TEST_CONSENT_REPLAYED,  0,    TRUE,   TRUE,   30 * R_SECOND },
+  { TEST_CONSENT_STRANGER,  0,    TRUE,   FALSE,  30 * R_SECOND },
+  { TEST_CONSENT_FORGED,    0,    TRUE,   FALSE,  30 * R_SECOND },
+  { TEST_CONSENT_GIVEN,     400,  TRUE,   FALSE,  30 * R_SECOND },
+  { TEST_CONSENT_GIVEN,     403,  TRUE,   TRUE,   0 },
+  { TEST_CONSENT_FORGED,    403,  TRUE,   FALSE,  30 * R_SECOND },
+};
+
+/* The peer has to respond at least every 30 seconds for the transport to go on sending to it
+ * (RFC 7675 5.1), and can say that it has to stop (5.2). */
+RTEST_LOOP (rrtcicetransport, consent, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_consents))
+{
+  TestConsentState st = { .peer = test_consents[__i].peer, .error = test_consents[__i].error };
+  TestIceIdCtx * ctx = &st.ctx;
+  TestIceStates told = { 0 };
+  RClockTime start, first = 0;
+  ruint8 msg[256];
+  ruint requests, media;
+
+  test_consent_connect (&st, test_consent_responder);
+  r_assert_cmpint (r_rtc_ice_transport_set_on_state_change (ctx->ice, test_ice_state_changed, &told), ==, R_RTC_OK);
+  start = r_clock_get_time (ctx->clock);
+  while (r_rtc_ice_transport_get_state (ctx->ice) == R_RTC_ICE_STATE_CONNECTED &&
+      r_clock_get_time (ctx->clock) - start < 300 * R_SECOND) {
+    test_consent_send_media (&st, R_RTC_OK);
+    test_consent_step (&st);
+    if (st.requests == 1)
+      first = st.asked;
+  }
+  r_assert_cmpuint (st.shortest, >=, 4 * R_SECOND);
+  r_assert_cmpuint (st.longest, <=, 6 * R_SECOND);
+
+  if (!test_consents[__i].lost) {
+    r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+    r_assert_cmpuint (st.shortest, <, st.longest);
+    r_assert_cmpuint (told.count, ==, 0);
+    r_assert_cmpuint (st.media, ==, st.requests);
+  } else {
+    r_assert_cmpuint (r_clock_get_time (ctx->clock) - (test_consents[__i].first ? first : start), ==,
+        test_consents[__i].after);
+    test_ice_id_run (ctx);
+    r_assert_cmpuint (told.count, ==, 1);
+    r_assert_cmpint (told.states[0], ==, R_RTC_ICE_STATE_FAILED);
+    r_assert_cmpuint (r_clock_timeout_count (ctx->clock), ==, 0);
+    test_consent_send_media (&st, R_RTC_WRONG_STATE);
+
+    /* Neither a response that comes too late nor a check brings it back, but the latter has
+     * its response. */
+    requests = st.requests;
+    media = st.media;
+    st.peer = TEST_CONSENT_GIVEN;
+    st.error = 0;
+    test_ice_send (ctx->udp, ctx->addr, msg, test_consent_build (&st, msg, sizeof (msg), st.tid));
+    test_send_check (ctx->udp, ctx->addr, "uf:peer", "password01234567");
+    test_ice_id_run (ctx);
+    r_assert_cmpuint (st.responses, ==, 1);
+    r_assert_cmpuint (st.requests, ==, requests);
+    r_assert_cmpuint (r_clock_timeout_count (ctx->clock), ==, 0);
+    r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_FAILED);
+    test_consent_send_media (&st, R_RTC_WRONG_STATE);
+    r_assert_cmpuint (st.media, ==, media);
+  }
+
+  test_consent_teardown (&st);
+}
+RTEST_END;
+
+/* What is started when the peer is gone already would never be able to send. */
+RTEST (rrtcicetransport, start_without_consent, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestConsentState st = { .peer = TEST_CONSENT_SILENT };
+  TestIceIdCtx * ctx = &st.ctx;
+
+  test_consent_connect_full (&st, test_consent_responder, FALSE);
+  while (r_rtc_ice_transport_get_state (ctx->ice) == R_RTC_ICE_STATE_CONNECTED)
+    test_consent_step (&st);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_FAILED);
+
+  r_assert_cmpptr ((ctx->raw = r_rtc_session_create_raw_transport (ctx->s, ctx->ice)), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_start (ctx->raw, ctx->loop), ==, R_RTC_WRONG_STATE);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (ctx->raw), ==, R_RTC_CRYPTO_STATE_NEW);
+
+  test_consent_teardown (&st);
+}
+RTEST_END;
+
+static rboolean
+test_ice_only_address (const RNetInterface * iface, const RSocketAddress * addr, rpointer user)
+{
+  (void) iface;
+  return r_socket_address_is_equal (addr, user);
+}
+
+/* One with its scope that can be used, or NULL if there is none. */
+static RSocketAddress *
+test_ice_link_local_address (void)
+{
+  RPtrArray * ifaces;
+  RSocketAddress * ret = NULL;
+  RSocket * sock;
+  ruint8 ip[16];
+  rsize i, j;
+
+  r_assert_cmpptr ((ifaces = r_net_query_interfaces ()), !=, NULL);
+  for (i = 0; i < r_ptr_array_size (ifaces); i++) {
+    RNetInterface * iface = r_ptr_array_get (ifaces, i);
+    for (j = 0; j < r_ptr_array_size (iface->addrs) && ret == NULL; j++) {
+      RNetInterfaceAddr * ia = r_ptr_array_get (iface->addrs, j);
+      if ((iface->flags & R_NET_IFACE_UP) == 0 || !r_socket_address_ipv6_get_ip_bytes (ia->addr, ip) ||
+          ip[0] != 0xfe || (ip[1] & 0xc0) != 0x80)
+        continue;
+      if ((sock = r_socket_new (R_SOCKET_FAMILY_IPV6, R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)) == NULL)
+        continue;
+      if (r_socket_bind (sock, ia->addr, TRUE) == R_SOCKET_OK)
+        ret = r_socket_address_ref (ia->addr);
+      r_socket_unref (sock);
+    }
+  }
+  r_ptr_array_unref (ifaces);
+  return ret;
+}
+
+static const rboolean test_ice_link_local[] = {
+  FALSE,
+#ifdef R_OS_LINUX   /* elsewhere it can't be sent to without its scope */
+  TRUE,
+#endif
+};
+
+/* Two transports give each other their consent, until one of them is gone. The scope of a
+ * link-local address isn't signalled, but it is there when a packet comes from it. */
+RTEST_LOOP (rrtcicetransport, consent_of_each_other, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_link_local))
+{
+  static const rchar * const ufrag[] = { "ufa", "ufb" };
+  static const rchar * const pwd[] = { "password0123456a", "password0123456b" };
+  static const RRtcIceState states[] = {
+    R_RTC_ICE_STATE_CHECKING, R_RTC_ICE_STATE_CONNECTED, R_RTC_ICE_STATE_FAILED
+  };
+  RPrng * prng;
+  RClock * clock;
+  REvLoop * loop;
+  RRtcSession * s;
+  RRtcIceTransport * ice[2];
+  RRtcCryptoTransport * raw[2];
+  TestDatagramObs obs[2] = { { 0 } };
+  TestIceStates told[2] = { { .count = 0 } };
+  RRtcIceCandidate * cand;
+  RSocketAddress * local = NULL, * addr;
+  RBuffer * buf;
+  RClockTime start;
+  ruint8 ip[16];
+  rsize i;
+
+  if (test_ice_link_local[__i] && (local = test_ice_link_local_address ()) == NULL)
+    return;
+  if (local == NULL)
+    r_assert_cmpptr ((local = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((s = r_rtc_session_new (prng)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (ice); i++) {
+    r_assert_cmpptr ((ice[i] = r_rtc_session_create_ice_transport (s, ufrag[i], -1, pwd[i], -1)), !=, NULL);
+    r_assert_cmpint (r_rtc_ice_transport_set_role (ice[i],
+          i == 0 ? R_RTC_ICE_ROLE_CONTROLLING : R_RTC_ICE_ROLE_CONTROLLED), ==, R_RTC_OK);
+    r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (ice[i], ufrag[1 - i], -1, pwd[1 - i], -1), ==, R_RTC_OK);
+    r_assert_cmpint (r_rtc_ice_transport_gather_host_candidates (ice[i], test_ice_only_address, local), ==, R_RTC_OK);
+    r_assert_cmpptr ((raw[i] = r_rtc_session_create_raw_transport (s, ice[i])), !=, NULL);
+    r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (raw[i], test_datagram_recv, &obs[i], NULL), ==, R_RTC_OK);
+    r_assert_cmpint (r_rtc_ice_transport_set_on_state_change (ice[i], test_ice_state_changed, &told[i]), ==, R_RTC_OK);
+    r_assert_cmpint (r_rtc_crypto_transport_start (raw[i], loop), ==, R_RTC_OK);
+  }
+  r_socket_address_unref (local);
+  for (i = 0; i < R_N_ELEMENTS (ice); i++) {
+    r_assert_cmpptr ((addr = r_rtc_ice_transport_get_local_address (ice[1 - i])), !=, NULL);
+    if (r_socket_address_ipv6_get_ip_bytes (addr, ip)) {
+      local = addr;
+      r_assert_cmpptr ((addr = r_socket_address_ipv6_new_from_bytes (ip,
+              r_socket_address_ipv6_get_port (local))), !=, NULL);
+      r_assert (!r_socket_address_is_equal (addr, local));
+      r_socket_address_unref (local);
+    }
+    r_assert_cmpptr ((cand = test_ice_host_candidate ("2", addr)), !=, NULL);
+    r_assert_cmpint (r_rtc_ice_transport_add_remote_candidate (ice[i], cand), ==, R_RTC_OK);
+    r_rtc_ice_candidate_unref (cand);
+    r_socket_address_unref (addr);
+  }
+
+  while (r_clock_get_time (clock) < 300 * R_SECOND) {
+    r_test_clock_update_time (clock, r_clock_first_timeout (clock));
+    test_ice_run_hops (loop, 4);
+  }
+  r_assert_cmpptr ((buf = r_buffer_new_dup ("media", 5)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (ice); i++) {
+    r_assert_cmpint (r_rtc_ice_transport_get_state (ice[i]), ==, R_RTC_ICE_STATE_CONNECTED);
+    r_assert_cmpint (r_rtc_crypto_transport_send (raw[i], buf), ==, R_RTC_OK);
+  }
+  r_buffer_unref (buf);
+  test_ice_run_hops (loop, 4);
+  for (i = 0; i < R_N_ELEMENTS (ice); i++)
+    r_assert_cmpuint (obs[i].count, ==, 1);
+
+  r_rtc_ice_transport_close (ice[0]);
+  start = r_clock_get_time (clock);
+  while (r_clock_timeout_count (clock) > 0) {
+    r_test_clock_update_time (clock, r_clock_first_timeout (clock));
+    test_ice_run_hops (loop, 4);
+  }
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ice[1]), ==, R_RTC_ICE_STATE_FAILED);
+  r_assert_cmpuint (r_clock_get_time (clock) - start, <=, 30 * R_SECOND);
+  test_ice_run_hops (loop, 4);
+  r_assert_cmpuint (told[0].count, ==, R_N_ELEMENTS (states) - 1);    /* that it's closed isn't told */
+  r_assert_cmpuint (told[1].count, ==, R_N_ELEMENTS (states));
+  for (i = 0; i < R_N_ELEMENTS (states); i++) {
+    r_assert_cmpint (told[1].states[i], ==, states[i]);
+    if (i < told[0].count)
+      r_assert_cmpint (told[0].states[i], ==, states[i]);
+  }
+
+  r_rtc_ice_transport_close (ice[1]);
+  test_ice_run_hops (loop, 4);
+  for (i = 0; i < R_N_ELEMENTS (ice); i++) {
+    r_rtc_crypto_transport_unref (raw[i]);
+    r_rtc_ice_transport_unref (ice[i]);
+  }
+  r_rtc_session_unref (s);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+/* A peer that has the same role by now says so, and gives its consent to the next request. */
+RTEST (rrtcicetransport, consent_role_conflict, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestConsentState st = { .error = 487 };
+  TestIceIdCtx * ctx = &st.ctx;
+
+  test_consent_connect (&st, test_consent_responder);
+  while (st.requests == 0)
+    test_consent_step (&st);
+  r_assert (st.controlling);
+  st.error = 0;
+  while (st.requests == 1)
+    test_consent_step (&st);
+  r_assert (!st.controlling);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+
+  test_consent_teardown (&st);
+}
+RTEST_END;
+
+/* Without an id there is no request, but the next one is on time. */
+RTEST (rrtcicetransport, consent_failing_prng, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestConsentState st = { .peer = TEST_CONSENT_GIVEN };
+  TestIceIdCtx * ctx = &st.ctx;
+  RClockTime start;
+
+  test_consent_connect (&st, test_consent_responder);
+  start = r_clock_get_time (ctx->clock);
+  ctx->ids.every = 1;
+  while (r_clock_get_time (ctx->clock) - start < 20 * R_SECOND)
+    test_consent_step (&st);
+  r_assert_cmpuint (ctx->ids.failed, >, 0);
+  r_assert_cmpuint (st.requests, ==, 0);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+
+  ctx->ids.every = 0;
+  test_consent_step (&st);
+  r_assert_cmpuint (st.requests, ==, 1);
+  while (r_clock_get_time (ctx->clock) - start < 40 * R_SECOND)
+    test_consent_step (&st);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+
+  test_consent_teardown (&st);
+}
+RTEST_END;
+
 #define TEST_STALE_PERMISSION   0x01
 #define TEST_STALE_CHANNEL      0x02
 #define TEST_STALE_REFRESH      0x04
 #define TEST_STALE_ALL          0x07
+/* The transport does so every 240 s, as the permissions last for this long. */
+#define TEST_TURN_REFRESH       (300 * R_SECOND)
 
 typedef struct {
   TestTurnChannelState chan;
   TestIceIdCtx ctx;
   ruint stale;              /* requests to answer with a 438, once each */
   rboolean unbound;         /* refuses to bind a channel */
+  rboolean silent;          /* its peer doesn't respond to checks */
   rboolean twice;           /* adds a second, wrong attribute of each kind */
   ruint forged;             /* responses with another key to send before the real one */
   ruint wrong;              /* requests using a wrong attribute */
@@ -2443,6 +2909,7 @@ typedef struct {
   ruint permissions;
   ruint indications;
   ruint media;
+  ruint checks;
   ruint refreshes;
   rboolean released;
 } TestTurnIdState;
@@ -2480,10 +2947,12 @@ test_turn_id_reply (TestTurnIdState * st, RSocketAddress * addr, const ruint8 * 
 static void
 test_turn_id_payload (TestTurnIdState * st, const ruint8 * data, rsize size)
 {
-  if (r_stun_is_valid_msg (data, size))
+  if (r_stun_is_valid_msg (data, size)) {
     test_id_check (&st->ctx.ids, data);
-  else
+    st->checks++;
+  } else {
     st->media++;
+  }
 }
 
 /* The response to an Allocate request, with everything in it twice or not signed with the
@@ -2584,7 +3053,7 @@ test_turn_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
   }
   r_buffer_unmap (buf, &info);
 
-  if (relay)
+  if (relay && !st->silent)
     test_turn_channel_responder (&st->chan, buf, addr, udp);
 }
 
@@ -2629,6 +3098,17 @@ test_turn_id_send_media (TestTurnIdState * st)
   r_buffer_unref (buf);
 }
 
+/* Until the allocation has been refreshed. The peer is asked for its consent many times before
+ * that. */
+static void
+test_turn_id_step (TestTurnIdState * st)
+{
+  RClockTime end = r_clock_get_time (st->ctx.clock) + TEST_TURN_REFRESH;
+
+  while (r_clock_get_time (st->ctx.clock) < end)
+    test_ice_id_step (&st->ctx);
+}
+
 static void
 test_turn_id_teardown (TestTurnIdState * st)
 {
@@ -2638,9 +3118,12 @@ test_turn_id_teardown (TestTurnIdState * st)
     r_socket_address_unref (st->chan.chanpeer);
 }
 
+/* It takes up to 7 values to ask for the consent of the peer and send a packet. With as many
+ * from one failure to the next it would always be the same one that fails. */
 static const struct { ruint every, phase; } test_turn_failures[] = {
-  { 7, 0 }, { 7, 1 }, { 7, 2 }, { 7, 3 }, { 7, 4 }, { 7, 5 }, { 7, 6 },
-  { 9, 0 }, { 9, 1 }, { 9, 2 }, { 9, 3 }, { 9, 4 }, { 9, 5 }, { 9, 6 }, { 9, 7 }, { 9, 8 },
+  { 11, 0 }, { 11, 1 }, { 11, 2 }, { 11, 3 }, { 11, 4 }, { 11, 5 }, { 11, 6 }, { 11, 7 },
+  { 11, 8 }, { 11, 9 }, { 11, 10 }, { 13, 0 }, { 13, 1 }, { 13, 2 }, { 13, 3 }, { 13, 4 },
+  { 13, 5 }, { 13, 6 }, { 13, 7 }, { 13, 8 }, { 13, 9 }, { 13, 10 }, { 13, 11 }, { 13, 12 },
 };
 
 /* Now and then an id can't be made, from the first request to the last refresh.
@@ -2649,7 +3132,7 @@ RTEST_LOOP (rrtcicetransport, turn_failing_prng, RTEST_FAST | RTEST_SYSTEM, 0, R
 {
   TestTurnIdState st = { .requests = 0 };
   TestIceIdCtx * ctx = &st.ctx;
-  ruint i, refreshes, binds, rx, media;
+  ruint i, refreshes, binds, rx, media, checks;
 
   test_turn_id_setup (&st);
 
@@ -2670,10 +3153,10 @@ RTEST_LOOP (rrtcicetransport, turn_failing_prng, RTEST_FAST | RTEST_SYSTEM, 0, R
     test_ice_id_step (ctx);
   r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
 
-  for (i = 0; i < 12; i++) {
+  for (i = 0; i < 6; i++) {
     st.stale = TEST_STALE_ALL;
     test_turn_id_send_media (&st);
-    test_ice_id_step (ctx);
+    test_turn_id_step (&st);
   }
   r_assert_cmpuint (ctx->ids.failed, >, 10);
 
@@ -2682,20 +3165,21 @@ RTEST_LOOP (rrtcicetransport, turn_failing_prng, RTEST_FAST | RTEST_SYSTEM, 0, R
   st.stale = 0;
   for (i = 0; i < 3; i++) {
     test_turn_id_send_media (&st);
-    test_ice_id_step (ctx);
+    test_turn_id_step (&st);
   }
   refreshes = st.refreshes;
   binds = st.chan.channel_binds;
   rx = st.chan.channel_data_rx;
   media = st.media;
+  checks = st.checks;
   test_turn_id_send_media (&st);
   for (i = 0; i < 5 && (st.refreshes == refreshes ||
         st.chan.channel_binds == binds || st.media == media); i++)
-    test_ice_id_step (ctx);
+    test_turn_id_step (&st);
   r_assert_cmpuint (st.refreshes, >, refreshes);
   r_assert_cmpuint (st.chan.channel_binds, >, binds);
   r_assert_cmpuint (st.media, >, media);
-  r_assert_cmpuint (st.chan.channel_data_rx - rx, ==, st.media - media);
+  r_assert_cmpuint (st.chan.channel_data_rx - rx, ==, st.media - media + st.checks - checks);
 
   r_assert (!st.released);
   r_rtc_ice_transport_close (ctx->ice);
@@ -3023,12 +3507,40 @@ RTEST (rrtcicetransport, turn_attributes_twice, RTEST_FAST | RTEST_SYSTEM)
   st.stale = TEST_STALE_ALL;
   for (i = 0; i < 12 && st.stale != 0; i++) {
     test_turn_id_send_media (&st);
-    test_ice_id_step (ctx);
+    test_turn_id_step (&st);
   }
   r_assert_cmpuint (st.stale, ==, 0);
-  test_ice_id_step (ctx);
+  test_turn_id_step (&st);
   r_assert_cmpuint (st.nonces, >, 3);
   r_assert_cmpuint (st.wrong, ==, 0);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
+/* The relay keeps responding, but the peer doesn't. */
+RTEST (rrtcicetransport, relayed_consent, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestTurnIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+  RClockTime start;
+  ruint checks;
+
+  test_turn_id_setup (&st);
+  test_ice_relay_connect (&st);
+  test_turn_id_step (&st);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+
+  st.silent = TRUE;
+  checks = st.checks;
+  start = r_clock_get_time (ctx->clock);
+  while (r_rtc_ice_transport_get_state (ctx->ice) == R_RTC_ICE_STATE_CONNECTED &&
+      r_clock_get_time (ctx->clock) - start < 60 * R_SECOND)
+    test_ice_id_step (ctx);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_FAILED);
+  r_assert_cmpuint (r_clock_get_time (ctx->clock) - start, <=, 30 * R_SECOND);
+  r_assert_cmpuint (r_clock_get_time (ctx->clock) - start, >, 20 * R_SECOND);
+  r_assert_cmpuint (st.checks - checks, >=, 4);
 
   test_turn_id_teardown (&st);
 }
@@ -3179,6 +3691,41 @@ RTEST_LOOP (rrtcicetransport, srflx_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0,
   } while (failed > 0);
   r_test_oom_uninstall ();
   r_assert_cmpuint (n, >, 10);
+}
+RTEST_END;
+
+static void
+test_consent_oom_responder (rpointer data, RBuffer * buf, RSocketAddress * addr, REvUDP * udp)
+{
+  rpointer thread = test_ice_oom_suspend ();
+
+  test_consent_responder (data, buf, addr, udp);
+  r_tss_set (&r_test_oom_armed, thread);
+}
+
+/* A request that there is no memory for is like one that is lost. */
+RTEST (rrtcicetransport, consent_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestConsentState st = { .peer = TEST_CONSENT_GIVEN };
+  TestIceIdCtx * ctx = &st.ctx;
+  ruint requests, n = 0, failed;
+
+  test_consent_connect (&st, test_consent_oom_responder);
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_test_oom_arm (n++);
+    test_consent_step (&st);
+    failed = r_test_oom_disarm ();
+    requests = st.requests;
+    while (st.requests == requests)
+      test_consent_step (&st);
+    r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 3);
+
+  test_consent_teardown (&st);
 }
 RTEST_END;
 
@@ -3840,6 +4387,9 @@ typedef struct {
   ruint8 rx[1024];
 } TestIceTcpCtx;
 
+/* A connected transport has one for the next request, and one for when the consent expires. */
+#define TEST_ICE_CONSENT_TIMERS   2
+
 /* Runs the loop until @cond. How many rounds that takes depends on the backend and how
  * long on the machine, so the only limit is the timeout of the test. */
 #define test_ice_tcp_run_until(ctx, cond)                                     \
@@ -3981,6 +4531,16 @@ test_ice_tcp_settle (TestIceTcpCtx * ctx)
 
   for (i = 0; i < 16 || r_time_get_ts_monotonic () - start < 10 * R_MSECOND; i++)
     r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
+}
+
+/* Skips from timer to timer until there is none but those for the consent of the peer. */
+static void
+test_ice_tcp_wait_checks (TestIceTcpCtx * ctx)
+{
+  while (r_clock_timeout_count (ctx->clock) > TEST_ICE_CONSENT_TIMERS) {
+    test_ice_tcp_skip (ctx);
+    test_ice_tcp_settle (ctx);
+  }
 }
 
 /* Resets a connection, so that another one can be made between the same
@@ -4346,16 +4906,18 @@ static const struct { RRtcIceState state; rboolean keep; } test_ice_tcp_redials[
   { R_RTC_ICE_STATE_DISCONNECTED, FALSE },
   { R_RTC_ICE_STATE_DISCONNECTED, TRUE },
   { R_RTC_ICE_STATE_CONNECTED, TRUE },
+  { R_RTC_ICE_STATE_FAILED, FALSE },
 };
 
 /* A peer dials again after it lost its connection before it has responded to a check or
- * after the pair was selected, from another port, or without the transport noticing the
- * loss. */
+ * after the pair was selected, from another port, without the transport noticing the
+ * loss, or so late that the transport has failed. */
 RTEST_LOOP (rrtcicetransport, tcp_peer_dials_again, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_redials))
 {
   TestIceTcpCtx ctx;
   REvTCP * old = NULL;
   RRtcIceState state = test_ice_tcp_redials[__i].state;
+  RClockTime start;
 
   test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
   if (state == R_RTC_ICE_STATE_CHECKING) {
@@ -4368,8 +4930,14 @@ RTEST_LOOP (rrtcicetransport, tcp_peer_dials_again, RTEST_FAST | RTEST_SYSTEM, 0
 
   if (state != R_RTC_ICE_STATE_CONNECTED) {
     test_ice_tcp_hangup (&ctx);
+    if (state == R_RTC_ICE_STATE_FAILED) {
+      test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_DISCONNECTED));
+      start = r_clock_get_time (ctx.clock);
+      test_ice_tcp_skip (&ctx);
+      r_assert_cmpuint (r_clock_get_time (ctx.clock) - start, ==, 30 * R_SECOND);
+    }
     test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, state));
-    r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 0);
+    r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, state == R_RTC_ICE_STATE_DISCONNECTED ? 1 : 0);
   }
   if (test_ice_tcp_redials[__i].keep)
     old = test_ice_tcp_keep (&ctx);
@@ -4482,10 +5050,7 @@ RTEST (rrtcicetransport, tcp_peer_dials_twice, RTEST_FAST | RTEST_SYSTEM)
   first = test_ice_tcp_keep (&ctx);
   test_ice_tcp_connect (&ctx);
 
-  while (r_clock_timeout_count (ctx.clock) > 0) {
-    test_ice_tcp_skip (&ctx);
-    test_ice_tcp_settle (&ctx);
-  }
+  test_ice_tcp_wait_checks (&ctx);
   r_assert (!ctx.closed);
   test_ice_tcp_exchange (&ctx);
 
@@ -4835,6 +5400,60 @@ test_ice_tcp_shutdown_write (TestIceTcpCtx * ctx)
 
 static const rboolean test_ice_tcp_active[] = { FALSE, TRUE };
 
+/* A connection over which the peer doesn't give its consent any longer is dropped. The peer can
+ * give it over another one. */
+RTEST_LOOP (rrtcicetransport, tcp_consent, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_active))
+{
+  TestIceTcpCtx ctx;
+  RClockTime start;
+  ruint checks;
+
+  if (test_ice_tcp_active[__i]) {
+    test_ice_tcp_connect_active (&ctx, TRUE);
+  } else {
+    test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+    test_ice_tcp_connect (&ctx);
+  }
+
+  test_ice_tcp_wait_checks (&ctx);
+  start = r_clock_get_time (ctx.clock);
+  while (r_clock_get_time (ctx.clock) - start < 60 * R_SECOND) {
+    checks = ctx.checks;
+    test_ice_tcp_skip (&ctx);
+    test_ice_tcp_run_until (&ctx, ctx.checks > checks);
+    /* The packet of the peer comes after its response. */
+    test_ice_tcp_exchange (&ctx);
+  }
+
+  ctx.answer = FALSE;
+  ctx.checks = 0;
+  start = r_clock_get_time (ctx.clock);
+  while (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED)) {
+    checks = ctx.checks;
+    test_ice_tcp_skip (&ctx);
+    test_ice_tcp_run_until (&ctx, ctx.checks > checks || !test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED));
+  }
+  r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_DISCONNECTED));
+  r_assert_cmpuint (r_clock_get_time (ctx.clock) - start, <=, 30 * R_SECOND);
+  r_assert_cmpuint (r_clock_get_time (ctx.clock) - start, >, 20 * R_SECOND);
+  r_assert_cmpuint (ctx.checks, >=, 4);
+  test_ice_tcp_send_media (&ctx, R_RTC_WRONG_STATE);
+  test_ice_tcp_run_until (&ctx, ctx.closed);
+
+  test_ice_tcp_hangup (&ctx);
+  if (test_ice_tcp_active[__i]) {
+    ctx.answer = TRUE;
+    test_ice_tcp_skip (&ctx);
+    test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED));
+    test_ice_tcp_exchange (&ctx);
+  } else {
+    r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 1);    /* until it fails */
+    test_ice_tcp_connect (&ctx);
+  }
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
 /* A small packet doesn't wait for the one before it to be acknowledged. */
 RTEST_LOOP (rrtcicetransport, tcp_sends_at_once, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_active))
 {
@@ -5058,10 +5677,7 @@ RTEST (rrtcicetransport, tcp_redial_once, RTEST_FAST | RTEST_SYSTEM)
   test_ice_tcp_add_remote (&ctx, test_ice_host_candidate ("3", ctx.addr));
   test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED));
   tcp = ctx.tcp;
-  while (r_clock_timeout_count (ctx.clock) > 0) {
-    test_ice_tcp_skip (&ctx);
-    test_ice_tcp_settle (&ctx);
-  }
+  test_ice_tcp_wait_checks (&ctx);
   r_assert_cmpptr (ctx.tcp, ==, tcp);
   test_ice_tcp_exchange (&ctx);
 
@@ -5070,21 +5686,6 @@ RTEST (rrtcicetransport, tcp_redial_once, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 #ifndef R_OS_WIN32    /* takes seconds to find out that nobody listens */
-typedef struct {
-  RRtcIceState states[8];
-  ruint count;
-} TestIceStates;
-
-static void
-test_ice_state_changed (rpointer data, RRtcIceTransport * ice, RRtcIceState state)
-{
-  TestIceStates * told = data;
-
-  r_assert_cmpint (r_rtc_ice_transport_get_state (ice), ==, state);
-  r_assert_cmpuint (told->count, <, R_N_ELEMENTS (told->states));
-  told->states[told->count++] = state;
-}
-
 RTEST (rrtcicetransport, tcp_redial_gives_up, RTEST_FAST | RTEST_SYSTEM)
 {
   static const RRtcIceState states[] = {

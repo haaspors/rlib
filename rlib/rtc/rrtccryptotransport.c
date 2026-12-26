@@ -121,6 +121,7 @@ r_rtc_crypto_transport_start (RRtcCryptoTransport * crypto, REvLoop * loop)
   if (R_UNLIKELY (loop == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (crypto->state != R_RTC_CRYPTO_STATE_NEW)) return R_RTC_WRONG_STATE;
   if (R_UNLIKELY (crypto->ice->state == R_RTC_ICE_STATE_CLOSED)) return R_RTC_WRONG_STATE;
+  if (R_UNLIKELY (r_rtc_ice_transport_is_lost (crypto->ice))) return R_RTC_WRONG_STATE;
 
   r_rtc_crypto_transport_ref (crypto);    /* a callback may drop the last one */
   crypto->loop = r_ev_loop_ref (loop);

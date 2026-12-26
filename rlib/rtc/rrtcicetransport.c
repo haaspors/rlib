@@ -46,6 +46,12 @@
 /* What is queued on the selected TCP connection has this long to get out after the close. */
 #define R_RTC_ICE_TCP_LINGER      R_SECOND
 
+/* RFC 7675 section 5.1: the consent to send that the peer gives with a response expires, so it
+ * is asked for again at random intervals, which are 5 s on average. */
+#define R_RTC_ICE_CONSENT_EXPIRY  (30 * R_SECOND)
+#define R_RTC_ICE_CONSENT_MIN     (4 * R_SECOND)
+#define R_RTC_ICE_CONSENT_SPREAD  (2 * R_SECOND)
+
 /* A STUN message / media packet over TCP is framed with a 2-byte
  * big-endian length prefix (RFC 4571, as ICE-TCP mandates in RFC 6544). */
 #define R_RTC_ICE_TCP_FRAME_HDR   2
@@ -285,6 +291,15 @@ r_rtc_ice_tcp_conn_linger (RRtcIceTcpConn * conn)
   conn->tcp = NULL;
 }
 
+static void
+r_rtc_ice_consent_stop (RRtcIceTransport * ice)
+{
+  r_rtc_ice_timer_cancel (&ice->consent_timer, ice->loop);
+  r_rtc_ice_timer_cancel (&ice->expiry_timer, ice->loop);
+  ice->consent_open = 0;
+}
+
+static RRtcIceTcpType r_rtc_ice_candidate_tcptype (RRtcIceCandidate * cand);
 static void r_rtc_ice_schedule_redial (RRtcIceTransport * ice);
 static rboolean r_rtc_ice_nominate_next (RRtcIceTransport * ice);
 static void r_rtc_ice_maybe_failed (RRtcIceTransport * ice);
@@ -301,8 +316,13 @@ r_rtc_ice_drop_conn (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
   if (ice->selected_conn == conn) {
     ice->selected_conn = NULL;
     ice->send = NULL;
-    if (ice->state == R_RTC_ICE_STATE_CONNECTED)
+    r_rtc_ice_consent_stop (ice);
+    if (ice->state == R_RTC_ICE_STATE_CONNECTED) {
       r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_DISCONNECTED);
+      /* A peer that is gone doesn't dial again. */
+      if (r_rtc_ice_candidate_tcptype (ice->selected.local) != R_RTC_ICE_TCP_ACTIVE)
+        r_rtc_ice_timer_arm (&ice->expiry_timer, ice->loop, R_RTC_ICE_CONSENT_EXPIRY);
+    }
   }
   for (i = r_ptr_array_size (ice->checks); i > 0; i--) {
     RRtcIceCheckPair * pair = r_ptr_array_get (ice->checks, i - 1);
@@ -340,6 +360,8 @@ r_rtc_ice_transport_free (RRtcIceTransport * ice)
   r_rtc_ice_timer_clear (&ice->ta_timer, ice->loop);
   r_rtc_ice_timer_clear (&ice->redial_timer, ice->loop);
   r_rtc_ice_timer_clear (&ice->state_timer, ice->loop);
+  r_rtc_ice_timer_clear (&ice->consent_timer, ice->loop);
+  r_rtc_ice_timer_clear (&ice->expiry_timer, ice->loop);
   if (ice->checks != NULL)    r_ptr_array_unref (ice->checks);
   if (ice->srflx != NULL)     r_ptr_array_unref (ice->srflx);
   if (ice->turn != NULL)      r_ptr_array_unref (ice->turn);
@@ -373,6 +395,8 @@ r_rtc_ice_transport_free (RRtcIceTransport * ice)
 
 static void r_rtc_ice_ta_tick (rpointer data, REvLoop * loop);
 static void r_rtc_ice_redial (rpointer data, REvLoop * loop);
+static void r_rtc_ice_consent_ask (rpointer data, REvLoop * loop);
+static void r_rtc_ice_consent_expired (rpointer data, REvLoop * loop);
 
 RRtcIceTransport *
 r_rtc_ice_transport_new (RPrng * prng,
@@ -399,6 +423,8 @@ r_rtc_ice_transport_new (RPrng * prng,
     if (R_UNLIKELY (!r_rtc_ice_timer_init (&ret->ta_timer, r_rtc_ice_ta_tick, ret) ||
           !r_rtc_ice_timer_init (&ret->redial_timer, r_rtc_ice_redial, ret) ||
           !r_rtc_ice_timer_init (&ret->state_timer, r_rtc_ice_tell_state, ret) ||
+          !r_rtc_ice_timer_init (&ret->consent_timer, r_rtc_ice_consent_ask, ret) ||
+          !r_rtc_ice_timer_init (&ret->expiry_timer, r_rtc_ice_consent_expired, ret) ||
           (ufrag != NULL && ret->ufrag == NULL) || (pwd != NULL && ret->pwd == NULL) ||
           ret->candidateSockets == NULL || ret->bindAddrs == NULL ||
           ret->remote == NULL || ret->checks == NULL || ret->srflx == NULL ||
@@ -726,7 +752,8 @@ r_rtc_ice_add_pair (RRtcIceTransport * ice, RRtcIceCandidate * local,
 }
 
 static RBuffer *
-r_rtc_ice_build_check (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
+r_rtc_ice_build_check (RRtcIceTransport * ice, const RRtcIceCandidate * local,
+    const ruint8 * tid, rboolean nominate)
 {
   RBuffer * ret;
   rchar * user;
@@ -742,11 +769,11 @@ r_rtc_ice_build_check (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
       RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
       ruint8 prio[4], tb[8];
 
-      r_store_be32 (prio, (ruint32) pair->local->pri);
+      r_store_be32 (prio, (ruint32) local->pri);
       r_store_be64 (tb, ice->tiebreaker);
 
       r_stun_msg_begin (&ctx, info.data, info.size,
-          R_STUN_CLASS_REQUEST, R_STUN_METHOD_BINDING, pair->tid);
+          R_STUN_CLASS_REQUEST, R_STUN_METHOD_BINDING, tid);
 
       tlv.type = R_STUN_ATTR_TYPE_USERNAME;
       tlv.len = (ruint16) r_strlen (user);
@@ -764,7 +791,7 @@ r_rtc_ice_build_check (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
       tlv.value = tb;
       r_stun_msg_add_attribute (&ctx, &tlv);
 
-      if (pair->nominating) {
+      if (nominate) {
         tlv.type = R_STUN_ATTR_TYPE_USE_CANDIDATE;
         tlv.len = 0;
         tlv.value = NULL;
@@ -867,7 +894,8 @@ r_rtc_ice_transmit_check (RRtcIceTransport * ice, RRtcIceCheckPair * pair,
   if (!pair->has_tid)
     pair->has_tid = r_rtc_ice_new_tid (ice, pair->tid);
 
-  if (pair->has_tid && (buf = r_rtc_ice_build_check (ice, pair)) != NULL) {
+  if (pair->has_tid &&
+      (buf = r_rtc_ice_build_check (ice, pair->local, pair->tid, pair->nominating)) != NULL) {
     if (pair->conn != NULL)
       r_rtc_ice_tcp_send (pair->conn, buf);
     else if (pair->alloc != NULL)
@@ -1986,6 +2014,74 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
 }
 
 static void
+r_rtc_ice_consent_schedule (RRtcIceTransport * ice)
+{
+  ruint64 rnd;
+
+  if (R_UNLIKELY (!r_prng_fill (ice->prng, (ruint8 *) &rnd, sizeof (rnd))))
+    rnd = R_RTC_ICE_CONSENT_SPREAD / 2;
+  r_rtc_ice_timer_arm (&ice->consent_timer, ice->loop,
+      (RClockTimeDiff) (R_RTC_ICE_CONSENT_MIN + rnd % (R_RTC_ICE_CONSENT_SPREAD + 1)));
+}
+
+/* Each request is sent only once, with an id of its own. */
+static void
+r_rtc_ice_consent_ask (rpointer data, REvLoop * loop)
+{
+  RRtcIceTransport * ice = data;
+  const ruint i = ice->consent_next;
+  RBuffer * buf;
+  (void) loop;
+
+  ice->consent_timer.armed = FALSE;
+  r_rtc_ice_consent_schedule (ice);
+
+  ice->consent_open &= ~(1u << i);
+  if (R_UNLIKELY (!r_rtc_ice_new_tid (ice, ice->consent_tids[i])))
+    return;
+  if ((buf = r_rtc_ice_build_check (ice, ice->selected.local, ice->consent_tids[i], FALSE)) != NULL) {
+    ice->consent_open |= 1u << i;
+    ice->consent_next = (i + 1) % R_RTC_ICE_CONSENT_REQUESTS;
+    r_rtc_ice_transport_send (ice, buf);
+    r_buffer_unref (buf);
+  }
+}
+
+/* The selected pair can't be used again, so it is over unless that is a connection: another one
+ * can get the consent of the peer. */
+static void
+r_rtc_ice_consent_lost (RRtcIceTransport * ice)
+{
+  R_LOG_INFO ("RtcIceTransport %p has no consent to send any longer", ice);
+
+  if (ice->selected_conn != NULL) {
+    r_rtc_ice_drop_conn (ice, ice->selected_conn);
+  } else {
+    r_rtc_ice_consent_stop (ice);
+    ice->send = NULL;
+    r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_FAILED);
+  }
+}
+
+static void
+r_rtc_ice_consent_expired (rpointer data, REvLoop * loop)
+{
+  RRtcIceTransport * ice = data;
+  (void) loop;
+
+  ice->expiry_timer.armed = FALSE;
+  r_rtc_ice_consent_lost (ice);
+}
+
+static void
+r_rtc_ice_consent_start (RRtcIceTransport * ice)
+{
+  ice->consent_open = 0;
+  r_rtc_ice_timer_arm (&ice->expiry_timer, ice->loop, R_RTC_ICE_CONSENT_EXPIRY);
+  r_rtc_ice_consent_schedule (ice);
+}
+
+static void
 r_rtc_ice_use_pair (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
 {
   r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_CONNECTED);
@@ -1999,6 +2095,7 @@ r_rtc_ice_use_pair (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
   ice->selected_conn = pair->conn;   /* NULL for a UDP pair */
   ice->selected_alloc = pair->alloc; /* non-NULL for a relay pair */
   ice->send = r_rtc_ice_transport_send_udp;
+  r_rtc_ice_consent_start (ice);
 
   R_LOG_INFO ("RtcIceTransport %p connected (%s)", ice,
       pair->conn != NULL ? "TCP" : pair->alloc != NULL ? "relay" : "UDP");
@@ -2187,6 +2284,68 @@ r_rtc_ice_pair_has_src (const RRtcIceCheckPair * pair, const RRtcIceSrc * src)
       r_rtc_ice_addr_is_equal (pair->remote->addr, src->addr);
 }
 
+static ruint
+r_rtc_ice_get_error_code (rconstpointer msg)
+{
+  RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
+  ruint code = 0;
+
+  if (r_stun_attr_tlv_first (msg, &tlv)) {
+    do {
+      if (tlv.type == R_STUN_ATTR_TYPE_ERROR_CODE)
+        code = r_stun_attr_tlv_parse_error_code (msg, &tlv);
+    } while (r_rtc_ice_next_signed_attr (msg, &tlv));
+  }
+  return code;
+}
+
+/* A 487 Role Conflict: the peer kept the role we tried (RFC 8445 7.2.5.1). */
+static void
+r_rtc_ice_switch_role (RRtcIceTransport * ice)
+{
+  ice->role = ice->role == R_RTC_ICE_ROLE_CONTROLLING ?
+      R_RTC_ICE_ROLE_CONTROLLED : R_RTC_ICE_ROLE_CONTROLLING;
+  R_LOG_INFO ("RtcIceTransport %p got 487, switched role", ice);
+  r_rtc_ice_recompute_priorities (ice);
+}
+
+/* TRUE if @src is where what we send goes. */
+static rboolean
+r_rtc_ice_is_selected (RRtcIceTransport * ice, const RRtcIceSrc * src)
+{
+  return src->conn == ice->selected_conn && src->alloc == ice->selected_alloc &&
+      (src->conn != NULL || src->alloc != NULL ||
+       src->udp == r_hash_table_lookup (ice->candidateSockets, ice->selected.local)) &&
+      r_rtc_ice_addr_is_equal (src->addr, ice->selected.remote->addr);
+}
+
+/* TRUE if @msg, which is from the peer, is for one of our requests for its consent. */
+static rboolean
+r_rtc_ice_consent_response (RRtcIceTransport * ice, rconstpointer msg, const RRtcIceSrc * src)
+{
+  ruint i, code;
+
+  for (i = 0; i < R_RTC_ICE_CONSENT_REQUESTS; i++) {
+    if ((ice->consent_open & (1u << i)) != 0 && r_memcmp_ct (ice->consent_tids[i],
+          r_stun_msg_transaction_id (msg), R_STUN_TRANSACTION_ID_SIZE) == 0)
+      break;
+  }
+  if (i == R_RTC_ICE_CONSENT_REQUESTS)
+    return FALSE;
+  if (!r_rtc_ice_is_selected (ice, src))
+    return TRUE;
+
+  /* Only once, or whoever has seen it could send it again when the peer is gone. */
+  ice->consent_open &= ~(1u << i);
+  if (!r_stun_msg_is_err_resp (msg))
+    r_rtc_ice_timer_arm (&ice->expiry_timer, ice->loop, R_RTC_ICE_CONSENT_EXPIRY);
+  else if ((code = r_rtc_ice_get_error_code (msg)) == 403)
+    r_rtc_ice_consent_lost (ice);
+  else if (code == 487)
+    r_rtc_ice_switch_role (ice);
+  return TRUE;
+}
+
 static void
 r_rtc_ice_handle_binding_response (RRtcIceTransport * ice, rconstpointer msg,
     const RRtcIceSrc * src)
@@ -2205,6 +2364,8 @@ r_rtc_ice_handle_binding_response (RRtcIceTransport * ice, rconstpointer msg,
     R_LOG_WARNING ("RtcIceTransport %p check response failed integrity", ice);
     return;
   }
+  if (r_rtc_ice_consent_response (ice, msg, src))
+    return;
 
   for (i = 0, c = r_ptr_array_size (ice->checks); i < c; i++) {
     RRtcIceCheckPair * pair = r_ptr_array_get (ice->checks, i);
@@ -2222,22 +2383,9 @@ r_rtc_ice_handle_binding_response (RRtcIceTransport * ice, rconstpointer msg,
       return;
     }
 
-    /* A 487 Role Conflict: the peer kept the role we tried; switch and
-     * re-check (RFC 8445 7.2.5.1). */
     if (err) {
-      RStunAttrTLV etlv = R_STUN_ATTR_TLV_INIT;
-      ruint code = 0;
-      if (r_stun_attr_tlv_first (msg, &etlv)) {
-        do {
-          if (etlv.type == R_STUN_ATTR_TYPE_ERROR_CODE)
-            code = r_stun_attr_tlv_parse_error_code (msg, &etlv);
-        } while (r_rtc_ice_next_signed_attr (msg, &etlv));
-      }
-      if (code == 487) {
-        ice->role = ice->role == R_RTC_ICE_ROLE_CONTROLLING ?
-            R_RTC_ICE_ROLE_CONTROLLED : R_RTC_ICE_ROLE_CONTROLLING;
-        R_LOG_INFO ("RtcIceTransport %p got 487, switched role", ice);
-        r_rtc_ice_recompute_priorities (ice);
+      if (r_rtc_ice_get_error_code (msg) == 487) {
+        r_rtc_ice_switch_role (ice);
         pair->nominating = FALSE;
         r_rtc_ice_transmit_check (ice, pair, TRUE);
       } else {
@@ -2952,6 +3100,7 @@ r_rtc_ice_transport_close (RRtcIceTransport * ice)
   r_rtc_ice_timer_cancel (&ice->ta_timer, ice->loop);
   r_rtc_ice_timer_cancel (&ice->redial_timer, ice->loop);
   r_rtc_ice_timer_cancel (&ice->state_timer, ice->loop);
+  r_rtc_ice_consent_stop (ice);
   r_ptr_array_clear (ice->checks);
   r_ptr_array_clear (ice->srflx);
   r_ptr_array_clear (ice->turn);
