@@ -85,7 +85,9 @@ typedef enum {
  *                  (@c MAP_SHARED on POSIX). If @c FALSE writes go to
  *                  a private copy (@c MAP_PRIVATE).
  * @return A new @c RMemFile reference, or @c NULL on open / map
- *         failure.
+ *         failure. Only a regular file is sure to be one that can be
+ *         mapped. An empty one can't on Windows, but has a size of 0
+ *         elsewhere.
  */
 R_API RMemFile * r_mem_file_new (const rchar * file, RMemProt prot, rboolean writeback) R_ATTR_MALLOC;
 
@@ -101,7 +103,8 @@ R_API RMemFile * r_mem_file_new (const rchar * file, RMemProt prot, rboolean wri
  * @param handle    An open file handle (rlib's @c RIOHandle type).
  * @param prot      Page-protection flags.
  * @param writeback Write-back behaviour (see @c r_mem_file_new).
- * @return A new @c RMemFile reference, or @c NULL on map failure.
+ * @return A new @c RMemFile reference, or @c NULL on map failure; see
+ *         @ref r_mem_file_new.
  */
 R_API RMemFile * r_mem_file_new_from_handle (RIOHandle handle, RMemProt prot, rboolean writeback) R_ATTR_MALLOC;
 
