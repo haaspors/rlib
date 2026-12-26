@@ -38,7 +38,7 @@ r_rtc_raw_transport_start (rpointer rtc, REvLoop * loop)
   (void) loop;
 
   if (r_rtc_ice_transport_is_connected (crypto->ice))
-    crypto->state = R_RTC_CRYPTO_STATE_CONNECTED;
+    r_rtc_crypto_transport_ready (crypto);
   return R_RTC_OK;
 }
 

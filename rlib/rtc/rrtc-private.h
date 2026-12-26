@@ -99,6 +99,7 @@ struct RRtcRtpReceiver {
   RRtcRtpReceiverCallbacks cbs;
   rpointer data;
   RDestroyNotify notify;
+  rboolean told_ready, told_close;
 
   RRtcRtpParameters * params;
   RRtcCryptoTransport * rtp;
@@ -112,6 +113,9 @@ R_API_HIDDEN RRtcRtpReceiver * r_rtc_rtp_receiver_new (RPrng * prng,
     const rchar * mid, rssize size,
     const RRtcRtpReceiverCallbacks * cbs, rpointer data, RDestroyNotify notify,
     RRtcCryptoTransport * rtp, RRtcCryptoTransport * rtcp) R_ATTR_MALLOC;
+/* For either transport: only the last one that connects counts, and the first that closes. */
+R_API_HIDDEN void r_rtc_rtp_receiver_notify_ready (RRtcRtpReceiver * r);
+R_API_HIDDEN void r_rtc_rtp_receiver_notify_close (RRtcRtpReceiver * r);
 
 
 struct RRtcRtpSender {
@@ -121,6 +125,7 @@ struct RRtcRtpSender {
   RRtcRtpSenderCallbacks cbs;
   rpointer data;
   RDestroyNotify notify;
+  rboolean told_ready, told_close;
 
   RRtcRtpParameters * params;
   RRtcCryptoTransport * rtp;
@@ -134,6 +139,8 @@ R_API_HIDDEN RRtcRtpSender * r_rtc_rtp_sender_new (RPrng * prng,
     const rchar * mid, rssize size,
     const RRtcRtpSenderCallbacks * cbs, rpointer data, RDestroyNotify notify,
     RRtcCryptoTransport * rtp, RRtcCryptoTransport * rtcp) R_ATTR_MALLOC;
+R_API_HIDDEN void r_rtc_rtp_sender_notify_ready (RRtcRtpSender * s);
+R_API_HIDDEN void r_rtc_rtp_sender_notify_close (RRtcRtpSender * s);
 
 struct RRtcRtpListener {
   RRef ref;
@@ -157,10 +164,8 @@ R_API_HIDDEN RRtcError r_rtc_rtp_listener_handle_rtp (RRtcRtpListener * l,
     RBuffer * buf, RRtcCryptoTransport * t);
 R_API_HIDDEN RRtcError r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
     RBuffer * buf, RRtcCryptoTransport * t);
-R_API_HIDDEN RRtcError r_rtc_rtp_listener_notify_ready (RRtcRtpListener * l,
-    RRtcCryptoTransport * t);
-R_API_HIDDEN RRtcError r_rtc_rtp_listener_notify_close (RRtcRtpListener * l,
-    RRtcCryptoTransport * t);
+R_API_HIDDEN void r_rtc_rtp_listener_notify_ready (RRtcRtpListener * l);
+R_API_HIDDEN void r_rtc_rtp_listener_notify_close (RRtcRtpListener * l);
 
 
 /* RFC 8122 section 5: MD2 and MD5 must not be used. What is left goes from the weakest up. */
@@ -205,6 +210,8 @@ typedef struct  {
 R_API_HIDDEN rboolean r_rtc_crypto_transport_init (rpointer rtc, RRtcIceTransport * ice,
     RRtcStart start, RRtcBufferCb recv, RRtcBufferSend send);
 R_API_HIDDEN void r_rtc_crypto_transport_clear (RRtcCryptoTransport * crypto);
+/* It is connected from now on. */
+R_API_HIDDEN void r_rtc_crypto_transport_ready (RRtcCryptoTransport * crypto);
 /* Closes it, and has @state say why. */
 R_API_HIDDEN void r_rtc_crypto_transport_end (RRtcCryptoTransport * crypto, RRtcCryptoState state);
 #define r_rtc_crypto_transport_has_ended(t) ((t)->state >= R_RTC_CRYPTO_STATE_CLOSED)

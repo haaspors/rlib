@@ -597,53 +597,43 @@ r_rtc_rtp_listener_handle_rtcp (RRtcRtpListener * l,
 static void
 r_rtc_rtp_listener_receiver_ready (rpointer data, rpointer user)
 {
-  RRtcRtpReceiver * r = data;
   (void) user;
-  r->cbs.ready (r->data, r);
+  r_rtc_rtp_receiver_notify_ready (data);
 }
 
 static void
 r_rtc_rtp_listener_receiver_close (rpointer data, rpointer user)
 {
-  RRtcRtpReceiver * r = data;
   (void) user;
-  r->cbs.close (r->data, r);
+  r_rtc_rtp_receiver_notify_close (data);
 }
 
 static void
 r_rtc_rtp_listener_sender_ready (rpointer data, rpointer user)
 {
-  RRtcRtpSender * s = data;
   (void) user;
-  s->cbs.ready (s->data, s);
+  r_rtc_rtp_sender_notify_ready (data);
 }
 
 static void
 r_rtc_rtp_listener_sender_close (rpointer data, rpointer user)
 {
-  RRtcRtpSender * s = data;
   (void) user;
-  s->cbs.close (s->data, s);
+  r_rtc_rtp_sender_notify_close (data);
 }
 
-RRtcError
-r_rtc_rtp_listener_notify_ready (RRtcRtpListener * l, RRtcCryptoTransport * t)
+void
+r_rtc_rtp_listener_notify_ready (RRtcRtpListener * l)
 {
-  (void) t;
-
   r_rtc_rtp_listener_notify (l->recv, r_rtc_rtp_listener_receiver_ready, NULL);
   r_rtc_rtp_listener_notify (l->send, r_rtc_rtp_listener_sender_ready, NULL);
-  return R_RTC_OK;
 }
 
-RRtcError
-r_rtc_rtp_listener_notify_close (RRtcRtpListener * l, RRtcCryptoTransport * t)
+void
+r_rtc_rtp_listener_notify_close (RRtcRtpListener * l)
 {
-  (void) t;
-
   r_rtc_rtp_listener_notify (l->recv, r_rtc_rtp_listener_receiver_close, NULL);
   r_rtc_rtp_listener_notify (l->send, r_rtc_rtp_listener_sender_close, NULL);
-  return R_RTC_OK;
 }
 
 RRtcError
