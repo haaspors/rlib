@@ -78,6 +78,10 @@ R_API RRtcError r_rtc_crypto_transport_start (RRtcCryptoTransport * crypto, REvL
  *
  * A DTLS peer is told with a close_notify once the handshake is done, also when
  * the last reference is dropped without closing it first.
+ *
+ * A DTLS transport is closed without this call when the peer closes the session,
+ * and when DTLS fails. The @c close callback of its receivers and senders is
+ * called in each case, but only once.
  */
 R_API RRtcError r_rtc_crypto_transport_close (RRtcCryptoTransport * crypto);
 

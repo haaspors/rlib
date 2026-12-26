@@ -56,7 +56,7 @@ R_BEGIN_DECLS
 /** @brief Lifecycle and feedback callbacks for an @ref RRtcRtpSender. */
 typedef struct {
   RRtcEventCb       ready; /**< Handshake done; the sender is ready for data. */
-  RRtcEventCb       close; /**< The sender has closed. */
+  RRtcEventCb       close; /**< The transport was closed, by either side or because DTLS failed. */
   RRtcBufferCb      rtcp;  /**< Optional: incoming RTCP feedback about the sent stream. */
 } RRtcRtpSenderCallbacks;
 

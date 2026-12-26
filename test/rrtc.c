@@ -1008,6 +1008,19 @@ test_dtls13_peer_closed_drop (rpointer data, rpointer ctx)
   test_dtls13_peer_drop (data);
 }
 
+static void
+test_dtls13_peer_closed_close (rpointer data, rpointer ctx)
+{
+  test_dtls13_peer_closed (data, ctx);
+  r_assert_cmpint (r_rtc_crypto_transport_close (((TestDtls13Peer *) data)->dtls), ==, R_RTC_OK);
+}
+
+static const RRtcRtpReceiverCallbacks test_dtls13_closed_cbs[] = {
+  { test_dtls13_peer_ready, test_dtls13_peer_closed, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf },
+  { test_dtls13_peer_ready, test_dtls13_peer_closed_drop, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf },
+  { test_dtls13_peer_ready, test_dtls13_peer_closed_close, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf },
+};
+
 static const RRtcRtpReceiverCallbacks test_dtls13_ready_cbs[] = {
   { test_dtls13_peer_ready_drop, test_dtls_peer_noop, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf },
   { test_dtls13_peer_ready_close, test_dtls_peer_noop, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf },
@@ -1050,11 +1063,62 @@ RTEST_LOOP (rrtc, dtls_close_tells_peer, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_
   if (test_dtls_ends[__i].close) {
     r_assert_cmpint (r_rtc_crypto_transport_close (peer.dtls), ==, R_RTC_OK);
     r_assert_cmpuint (peer.closed, ==, 1);
+    r_assert_cmpint (r_rtc_crypto_transport_close (peer.dtls), ==, R_RTC_OK);
+    r_assert_cmpuint (peer.closed, ==, 1);
   } else {
     test_dtls13_peer_drop (&peer);
   }
   test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ended, ==, 1);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* The transport is closed when the peer closes the session, whatever is done about it. */
+RTEST_LOOP (rrtc, dtls_closed_by_peer, RTEST_FAST,
+    0, R_N_ELEMENTS (test_dtls_roles) * R_N_ELEMENTS (test_dtls13_closed_cbs))
+{
+  RRtcCryptoRole role = test_dtls_roles[__i % R_N_ELEMENTS (test_dtls_roles)];
+  TestDtls13Peer peer;
+  RRtcIceTransport * ice;
+
+  test_dtls13_peer_setup (&peer, role, &test_dtls13_closed_cbs[__i / R_N_ELEMENTS (test_dtls_roles)]);
+  ice = r_rtc_ice_transport_ref (peer.a);
+  test_dtls13_peer_start_session (&peer, role);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ready, ==, 1);
+  r_assert_cmpuint (peer.closed, ==, 0);
+
+  r_assert (peer.client != NULL ? r_tls_client_close (peer.client) : r_tls_server_close (peer.server));
+  r_assert_cmpuint (peer.closed, ==, 1);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ice), ==, R_RTC_ICE_STATE_CLOSED);
+  test_dtls13_peer_teardown (&peer);
+  r_rtc_ice_transport_unref (ice);
+}
+RTEST_END;
+
+/* So it is when the handshake fails, which here is for want of an answer. */
+RTEST_LOOP (rrtc, dtls_peer_never_answers, RTEST_FAST,
+    0, R_N_ELEMENTS (test_dtls_roles) * R_N_ELEMENTS (test_dtls13_closed_cbs))
+{
+  RRtcCryptoRole role = test_dtls_roles[__i % R_N_ELEMENTS (test_dtls_roles)];
+  TestDtls13Peer peer;
+  RClockTime next;
+
+  test_dtls13_peer_setup (&peer, role, &test_dtls13_closed_cbs[__i / R_N_ELEMENTS (test_dtls_roles)]);
+  if (role == R_RTC_CRYPTO_ROLE_SERVER) {
+    test_dtls13_peer_start_client (&peer);
+    r_tls_client_unref (peer.client);
+    peer.client = NULL;
+  }
+
+  while ((next = r_clock_first_timeout (peer.clock)) != R_CLOCK_TIME_INFINITE) {
+    r_assert_cmpuint (peer.closed, ==, 0);
+    r_assert (r_test_clock_update_time (peer.clock, next));
+    r_ev_loop_run (peer.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_assert_cmpuint (peer.ready, ==, 0);
+  r_assert_cmpuint (peer.closed, ==, 1);
   test_dtls13_peer_teardown (&peer);
 }
 RTEST_END;

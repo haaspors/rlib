@@ -56,7 +56,7 @@ R_BEGIN_DECLS
 /** @brief Lifecycle and media callbacks for an @ref RRtcRtpReceiver. */
 typedef struct {
   RRtcEventCb       ready; /**< Handshake done; the receiver is ready for data. */
-  RRtcEventCb       close; /**< The receiver has closed. */
+  RRtcEventCb       close; /**< The transport was closed, by either side or because DTLS failed. */
   RRtcBufferCb      rtp;   /**< Delivers an incoming RTP packet. */
   RRtcBufferCb      rtcp;  /**< Delivers incoming RTCP for the received stream. */
 } RRtcRtpReceiverCallbacks;
