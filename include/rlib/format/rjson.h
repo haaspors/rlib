@@ -163,9 +163,9 @@ typedef struct RJsonObject RJsonObject;  /**< Opaque object value. */
 typedef struct RJsonArray  RJsonArray;   /**< Opaque array value. */
 typedef struct RJsonNumber RJsonNumber;  /**< Opaque number value. */
 typedef struct RJsonString RJsonString;  /**< Opaque string value. */
-typedef struct RJsonTrue   RJsonTrue;    /**< Opaque @c true singleton. */
-typedef struct RJsonFalse  RJsonFalse;   /**< Opaque @c false singleton. */
-typedef struct RJsonNull   RJsonNull;    /**< Opaque @c null singleton. */
+typedef struct RJsonTrue   RJsonTrue;    /**< Opaque @c true value. */
+typedef struct RJsonFalse  RJsonFalse;   /**< Opaque @c false value. */
+typedef struct RJsonNull   RJsonNull;    /**< Opaque @c null value. */
 /** @} */
 
 /** @name Constructors
@@ -191,13 +191,14 @@ R_API RJsonValue * r_json_string_new (const rchar * value, rssize size, RJsonRes
 R_API RJsonValue * r_json_string_new_unescaped (const rchar * value, rssize size);
 /** @brief Construct a string that borrows a static, NUL-terminated, plain UTF-8 text. */
 R_API RJsonValue * r_json_string_new_static_unescaped (const rchar * value);
-/** @brief Generic constructor; used by the singleton helpers below. */
+/** @brief Construct a value that is all in its type: @c true, @c false or
+ *  @c null. @c NULL for any other type. */
 R_API RJsonValue * r_json_value_new (RJsonType type);
-/** @brief Construct the @c true singleton. */
+/** @brief Construct a @c true. */
 #define r_json_true_new() r_json_value_new (R_JSON_TYPE_TRUE)
-/** @brief Construct the @c false singleton. */
+/** @brief Construct a @c false. */
 #define r_json_false_new() r_json_value_new (R_JSON_TYPE_FALSE)
-/** @brief Construct the @c null singleton. */
+/** @brief Construct a @c null. */
 #define r_json_null_new() r_json_value_new (R_JSON_TYPE_NULL)
 /** @} */
 
@@ -263,11 +264,11 @@ R_API rsize r_json_value_get_string_size (const RJsonValue * value);
  *  or @c NULL if @p value isn't a string or isn't valid UTF-8, or when out
  *  of memory. */
 R_API rchar * r_json_value_get_string_quoted (const RJsonValue * value);
-/** @brief @c TRUE if @p value is the @c true singleton. */
+/** @brief @c TRUE if @p value is @c true. */
 R_API rboolean r_json_value_is_true (const RJsonValue * value);
-/** @brief @c TRUE if @p value is the @c false singleton. */
+/** @brief @c TRUE if @p value is @c false. */
 R_API rboolean r_json_value_is_false (const RJsonValue * value);
-/** @brief @c TRUE if @p value is the @c null singleton. */
+/** @brief @c TRUE if @p value is @c null. */
 R_API rboolean r_json_value_is_null (const RJsonValue * value);
 /** @} */
 
