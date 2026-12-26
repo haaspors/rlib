@@ -75,12 +75,14 @@ r_json_str_unescape (rchar * dst, const rchar * src, rssize size, rsize * dstsiz
             r_ascii_isxdigit (next[0]) && r_ascii_isxdigit (next[1]) &&
             r_ascii_isxdigit (next[2]) && r_ascii_isxdigit (next[3])) {
           rsize s;
+          runichar4 uc;
           runichar2 uc2 = ((r_ascii_xdigit_value (next[0]) & 0xf) << 12) |
             ((r_ascii_xdigit_value (next[1]) & 0xf) << 8) |
             ((r_ascii_xdigit_value (next[2]) & 0xf) << 4) |
              (r_ascii_xdigit_value (next[3]) & 0xf);
 
-          if (r_utf16_to_utf8 (dstptr, 6, &uc2, 1, &s, NULL) != R_UNICODE_OK)
+          if (r_utf16_decode_codepoint (&uc2, 1, &uc, NULL) != R_UNICODE_OK ||
+              r_utf8_encode_codepoint (uc, dstptr, 4, &s) != R_UNICODE_OK)
             return R_JSON_FAILED_TO_UNESCAPE_STRING;
 
           dstptr += s;
@@ -120,7 +122,7 @@ r_json_str_escape (RString * dst, const rchar * src, rssize size)
   if (size < 0)
     size = r_strlen (src);
 
-  for (i = 0; i < size && src[i] != 0; i++) {
+  for (i = 0; i < size; i++) {
     switch (src[i]) {
       case '\"': oom |= r_string_append (dst, "\\\"") == 0;   break;
       case '\\': oom |= r_string_append (dst, "\\\\") == 0;   break;
@@ -466,7 +468,9 @@ r_json_value_equal (rconstpointer a, rconstpointer b)
     case R_JSON_TYPE_NUMBER:
       return ((const RJsonNumber *)va)->v == ((const RJsonNumber *)vb)->v;
     case R_JSON_TYPE_STRING:
-      return r_str_equals (((const RJsonString *)va)->v, ((const RJsonString *)vb)->v);
+      return ((const RJsonString *)va)->len == ((const RJsonString *)vb)->len &&
+        r_memcmp (((const RJsonString *)va)->v, ((const RJsonString *)vb)->v,
+            ((const RJsonString *)va)->len) == 0;
     case R_JSON_TYPE_TRUE:
     case R_JSON_TYPE_FALSE:
     case R_JSON_TYPE_NULL:
@@ -787,6 +791,17 @@ r_json_value_get_string (const RJsonValue * value)
   }
 
   return NULL;
+}
+
+rsize
+r_json_value_get_string_size (const RJsonValue * value)
+{
+  if (value != NULL && value->type == R_JSON_TYPE_STRING) {
+    const RJsonString * string = (const RJsonString *)value;
+    return string->len;
+  }
+
+  return 0;
 }
 
 rchar *
