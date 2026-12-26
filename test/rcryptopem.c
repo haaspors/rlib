@@ -152,6 +152,25 @@ RTEST_LOOP (rcryptopem, block_beside_damaged_one, RTEST_FAST, 0, R_N_ELEMENTS (r
 }
 RTEST_END;
 
+RTEST (rcryptopem, get_base64_with_nul, RTEST_FAST)
+{
+  static const rchar pem[] = "-----BEGIN PUBLIC KEY-----\nQU\0JD\n-----END PUBLIC KEY-----\n";
+  RPemParser * parser;
+  RPemBlock * block;
+  rchar * b64;
+  rsize size = 0;
+
+  r_assert_cmpptr ((parser = r_pem_parser_new (pem, sizeof (pem) - 1)), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert_cmpptr ((b64 = r_pem_block_get_base64 (block, &size)), !=, NULL);
+  r_assert_cmpmemsize (b64, size, ==, "QU\0JD\n", 6);
+  r_assert_cmpint (b64[size], ==, 0);
+  r_free (b64);
+  r_pem_block_unref (block);
+  r_pem_parser_unref (parser);
+}
+RTEST_END;
+
 /* The dashes of an END line can belong to the BEGIN line after it as well. */
 RTEST (rcryptopem, end_shares_dashes_with_next_begin, RTEST_FAST)
 {

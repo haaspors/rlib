@@ -178,12 +178,15 @@ R_API rboolean r_pem_block_is_encrypted (RPemBlock * block);
  */
 R_API rboolean r_pem_block_is_key (RPemBlock * block);
 
-/** @brief Byte length of the decoded (binary) blob. */
+/** @brief Byte length of the text between BEGIN and END, with the headers of RFC 1421. */
 R_API rsize r_pem_block_get_blob_size (RPemBlock * block);
-/** @brief Byte length of the base64 payload between BEGIN and END. */
+/** @brief Byte length of the base64 payload between BEGIN and END, as text. */
 R_API rsize r_pem_block_get_base64_size (RPemBlock * block);
 /**
  * @brief Return the base64 payload as a freshly-allocated string.
+ *
+ * It is as it was found, whether it is valid or not, see @ref r_pem_block_decode_base64.
+ *
  * @param block  The PEM block.
  * @param size   Out: length of the returned string (excluding NUL).
  */

@@ -532,10 +532,16 @@ rchar *
 r_pem_block_get_base64 (RPemBlock * block, rsize * size)
 {
   rsize s = r_pem_block_get_base64_size (block);
+  rchar * ret;
 
-  if (size != NULL)
-    *size = s;
-  return r_strndup (block->base64, s);
+  /* There can be a NUL in it. */
+  if ((ret = r_malloc (s + 1)) != NULL) {
+    r_memcpy (ret, block->base64, s);
+    ret[s] = 0;
+    if (size != NULL)
+      *size = s;
+  }
+  return ret;
 }
 
 ruint8 *
