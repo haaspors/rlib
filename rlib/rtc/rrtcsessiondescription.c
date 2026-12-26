@@ -900,6 +900,10 @@ r_rtc_session_description_parse_sdp (RRtcSessionDescription * sd, RSdpBuf * sdp,
   sd->conn_addr = r_rtc_str_chunk_dup (&sdp->conn.addr, oom);
   sd->conn_ttl = sdp->conn.ttl;
   sd->conn_addrcount = sdp->conn.addrcount;
+  if (sdp->tcount > 0) {
+    sd->tstart = r_str_to_uint64_size (sdp->time[0].start.str, (rssize)sdp->time[0].start.size, NULL, 10, NULL);
+    sd->tstop = r_str_to_uint64_size (sdp->time[0].stop.str, (rssize)sdp->time[0].stop.size, NULL, 10, NULL);
+  }
   sd->dir = r_rtc_sdp_attrib_direction (sdp->attrib, sdp->acount, sd->dir);
 
   for (i = 0; i < r_sdp_buf_media_count (sdp) && !*oom; i++)

@@ -1424,6 +1424,8 @@ static const struct {
   { "t=0 0\r\nm=audio 9 RTP/AVP 0\r\na=mid:a\r\nm=audio 9 RTP/AVP 8\r\na=mid:b\r\na=ice-lite\r\n",
     "t=0 0\r\na=ice-lite\r\nm=audio 9 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n"
     "m=audio 9 RTP/AVP 8\r\nc=IN IP4 0.0.0.0\r\na=mid:b\r\na=sendrecv\r\n" },
+  { "t=3034423619 3042462419\r\nm=audio 9 RTP/AVP 0\r\na=mid:a\r\n",
+    "t=3034423619 3042462419\r\nm=audio 9 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n" },
 };
 
 RTEST_LOOP (rrtcsessiondescription, rewritten, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_rewritten))
