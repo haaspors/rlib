@@ -985,7 +985,7 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
     /* signature */
     if (R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_BIT_STRING) &&
         r_asn1_bin_tlv_parse_bit_string_bits (&tlv, &cert->cert.signbits) == R_ASN1_DECODER_OK &&
-        cert->cert.signbits >= 8) {
+        cert->cert.signbits >= 8 && cert->cert.signbits % 8 == 0) {
       cert->cert.sign = r_memdup (r_asn1_bin_tlv_bit_string_value (&tlv), cert->cert.signbits / 8);
       if (R_UNLIKELY (cert->cert.sign == NULL)) goto beach;
     } else goto beach;
