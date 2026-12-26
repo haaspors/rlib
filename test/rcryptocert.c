@@ -1755,6 +1755,41 @@ static const struct {
   /* something in front, and after */
   { "8400a3133011300f0603551d130101ff040530030101ff", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
   { "a3133011300f0603551d130101ff040530030101ff8400", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* something after the Extensions */
+  { "a32c3011300f0603551d130101ff040530030101ff301730150603551d1e0101ff040b3009a10730058203612e62", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* critical after extnValue, and something else */
+  { "a320301e300f0603551d130101ff040530030101ff300b06022a03040205000101ff", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a3233021300f0603551d130101ff040530030101ff300e0603551d0f0404030202040101ff", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* something after what is in extnValue: an empty basicConstraints and one with cA, and the other way around */
+  { "a3123010300e0603551d130407300030030101ff", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a3123010300e0603551d13040730030101ff3000", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a321301f300f0603551d130101ff040530030101ff300c0603551d0f04050302020400", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* basicConstraints: something after pathLen, a pathLen in front of cA, and one that is [2] */
+  { "a315301330110603551d13040a30080101ff0201000500", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a3133011300f0603551d13040830060201000101ff", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a3133011300f0603551d13040830060101ff820100", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* keyUsage that is a [3] */
+  { "a320301e300f0603551d130101ff040530030101ff300b0603551d0f040483020204", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* extKeyUsage: something that is no OID, and an element that is cut short */
+  { "a32a3028300f0603551d130101ff040530030101ff30150603551d25040e300c06082b060105050703010500", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a3283026300f0603551d130101ff040530030101ff30130603551d25040c300a86082b06010505070301", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a32c302a300f0603551d130101ff040530030101ff30170603551d250410300e06082b0601050507030106082b06", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* subjectAltName: a name that is cut short, one that is no GeneralName, and one of the wrong form */
+  { "a3273025300f0603551d130101ff040530030101ff30120603551d11040b30098203612e628205612e", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a3283026300f0603551d130101ff040530030101ff30130603551d11040c300a8203612e620203612e62", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a3233021300f0603551d130101ff040530030101ff300e0603551d1104073005a203612e62", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a3233021300f0603551d130101ff040530030101ff300e0603551d11040730058903612e62", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* nameConstraints: a name that is no GeneralName */
+  { "a32a3028300f0603551d130101ff040530030101ff30150603551d1e0101ff040b3009a10730050203612e62", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* certificatePolicies: one without a policyIdentifier, and one that is cut short */
+  { "a3223020300f0603551d130101ff040530030101ff300d0603551d200406300430020500", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a3283026300f0603551d130101ff040530030101ff30130603551d20040c300a300406022a0330050602", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* policyMappings: one policy, three, and one that is no OID */
+  { "a3243022300f0603551d130101ff040530030101ff300f0603551d2104083006300406022a03", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a32c302a300f0603551d130101ff040530030101ff30170603551d210410300e300c06022a0306022a0406022a05", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  { "a3263024300f0603551d130101ff040530030101ff30110603551d21040a3008300606022a030500", FALSE, FALSE, 0, R_X509_KEY_USAGE_NONE, 0 },
+  /* policies of an OID that has no string */
+  { "a3323030300f0603551d130101ff040530030101ff301d0603551d200416301430080606690102030405300806062a8fffffff7f", TRUE, TRUE, -1, R_X509_KEY_USAGE_NONE, 0 },
 };
 
 RTEST_LOOP (rcryptocert, x509_extensions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_extensions))
@@ -1771,6 +1806,95 @@ RTEST_LOOP (rcryptocert, x509_extensions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_ce
         r_test_cert_extensions[__i].excluded);
     r_crypto_cert_unref (cert);
   }
+}
+RTEST_END;
+
+enum {
+  R_TEST_CERT_VERSION,
+  R_TEST_CERT_SERIAL,
+  R_TEST_CERT_ALGORITHM,
+  R_TEST_CERT_ISSUER,
+  R_TEST_CERT_VALIDITY,
+  R_TEST_CERT_SUBJECT,
+  R_TEST_CERT_KEY,
+  R_TEST_CERT_EXTENSIONS,
+  R_TEST_CERT_TBS_PARTS,
+  R_TEST_CERT_SIGNATURE_ALGORITHM = R_TEST_CERT_TBS_PARTS,
+  R_TEST_CERT_SIGNATURE,
+  R_TEST_CERT_PARTS
+};
+
+/* A certificate with something else in place of one of its parts. */
+static const struct { ruint8 certid, tbsid; ruint part; const rchar * hex; rboolean loads; } r_test_cert_parts[] = {
+  { 0x30, 0x30, R_TEST_CERT_PARTS, "", TRUE },
+  { 0x31, 0x30, R_TEST_CERT_PARTS, "", FALSE },
+  { 0xa0, 0x30, R_TEST_CERT_PARTS, "", FALSE },
+  { 0x30, 0x31, R_TEST_CERT_PARTS, "", FALSE },
+  { 0x30, 0xa5, R_TEST_CERT_PARTS, "", FALSE },
+  /* a version in a SEQUENCE, in a [1], two of them, none, and one that is a [2] */
+  { 0x30, 0x30, R_TEST_CERT_VERSION, "3003020102", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_VERSION, "a103020102", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_VERSION, "a006020102020100", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_VERSION, "a000", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_VERSION, "a003820102", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_SERIAL, "820101", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_ALGORITHM, "310506032b6570", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_SIGNATURE_ALGORITHM, "310506032b6570", FALSE },
+  /* a validity that is a SET, has a third time, and is of one */
+  { 0x30, 0x30, R_TEST_CERT_VALIDITY, "311e170d3235303130313030303030305a170d3335303130313030303030305a", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_VALIDITY, "302d170d3235303130313030303030305a170d3335303130313030303030305a170d3236303130313030303030305a", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_VALIDITY, "300f170d3235303130313030303030305a", FALSE },
+  /* a signature that is a [3], and something after it */
+  { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "83020001", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "030200010500", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "03020001a30d300b30090603551d1304023000", FALSE },
+};
+
+static RCryptoCert *
+r_test_cert_new_parts (ruint8 certid, ruint8 tbsid, ruint part, const rchar * with)
+{
+  static const rchar * const parts[R_TEST_CERT_PARTS] = {
+    "a003020102", "020101", "300506032b6570", "300c310a300806035504030c0161",
+    "301e170d3235303130313030303030305a170d3335303130313030303030305a", "300c310a300806035504030c0162",
+    "302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "a310300e300c0603551d13040530030101ff", "300506032b6570", "03020001",
+  };
+  RString * str[2];
+  rchar * tbs, * hex, * content[2];
+  RCryptoCert * cert;
+  ruint8 * der;
+  rsize size;
+  ruint i;
+
+  for (i = 0; i < R_N_ELEMENTS (str); i++)
+    r_assert_cmpptr ((str[i] = r_string_new ("")), !=, NULL);
+  for (i = 0; i < R_TEST_CERT_PARTS; i++)
+    r_string_append (str[i < R_TEST_CERT_TBS_PARTS ? 0 : 1], i == part ? with : parts[i]);
+  for (i = 0; i < R_N_ELEMENTS (str); i++)
+    content[i] = r_string_free_keep (str[i]);
+  tbs = r_test_cert_hex_element (tbsid, content[0]);
+  r_assert_cmpptr ((hex = r_strprintf ("%s%s", tbs, content[1])), !=, NULL);
+  r_free (tbs);
+  tbs = r_test_cert_hex_element (certid, hex);
+  r_free (hex);
+  for (i = 0; i < R_N_ELEMENTS (content); i++)
+    r_free (content[i]);
+
+  r_assert_cmpptr ((der = r_str_hex_mem (tbs, &size)), !=, NULL);
+  r_free (tbs);
+  cert = r_crypto_x509_cert_new (der, size);
+  r_free (der);
+  return cert;
+}
+
+RTEST_LOOP (rcryptocert, x509_parts, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_parts))
+{
+  RCryptoCert * cert = r_test_cert_new_parts (r_test_cert_parts[__i].certid, r_test_cert_parts[__i].tbsid,
+      r_test_cert_parts[__i].part, r_test_cert_parts[__i].hex);
+
+  r_assert_cmpint (cert != NULL, ==, r_test_cert_parts[__i].loads);
+  if (cert != NULL)
+    r_crypto_cert_unref (cert);
 }
 RTEST_END;
 
