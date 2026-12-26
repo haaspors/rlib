@@ -204,7 +204,11 @@ R_API RCryptoResult r_crypto_key_verify (const RCryptoKey * key, RMsgDigestType 
  * | ECDSA, ECDH | @c PrivateKeyInfo (RFC 5208) with an @c ECPrivateKey |
  * | Ed25519, Ed448 | the same with a @c CurvePrivateKey (RFC 8410) |
  *
- * @return @c R_CRYPTO_NOT_AVAILABLE for a key that has no such form in rlib, like X25519 and X448.
+ * The primes and CRT values that an RSA key was made without are computed from its other values.
+ *
+ * @return @c R_CRYPTO_NOT_AVAILABLE for a key that has no such form in rlib, like X25519 and X448,
+ * or an RSA key without its primes that has more than two of them, that has a private exponent
+ * which doesn't belong to it, or that is too large to use.
  */
 R_API RCryptoResult r_crypto_key_to_asn1 (const RCryptoKey * key, RAsn1BinEncoder * enc);
 /** @brief Shorthand alias for @c r_crypto_key_to_asn1. */

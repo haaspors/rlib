@@ -486,9 +486,107 @@ r_ossl_rsa_generate (rsize bits, const rmpint * e, RPrng * prng,
   return ok;
 }
 
+/* A factor of n, from m = e * d - 1, by SP 800-56B appendix C.1. m is 2^t * r, and a multiple of
+ * the order of g. So squaring g^r ends at 1, and what came before is a square root of 1. If it
+ * isn't n - 1 it is 1 modulo one of the primes. */
+static rboolean
+r_ossl_rsa_find_factor (BIGNUM * p, const BIGNUM * n, const BIGNUM * m, BN_CTX * ctx)
+{
+  BIGNUM * r, * g, * x, * y, * n_1;
+  rboolean ok, found = FALSE;
+  rsize i;
+  int j, t = 0;
+
+  BN_CTX_start (ctx);
+  r = BN_CTX_get (ctx);
+  g = BN_CTX_get (ctx);
+  x = BN_CTX_get (ctx);
+  y = BN_CTX_get (ctx);
+  if ((ok = (n_1 = BN_CTX_get (ctx)) != NULL &&
+        BN_copy (n_1, n) != NULL && BN_sub_word (n_1, 1) == 1)) {
+    while (!BN_is_bit_set (m, t)) t++;
+    ok = BN_rshift (r, m, t) == 1;
+  }
+
+  for (i = 0; ok && !found && i < R_RSA_FIND_PRIMES_TRIES; i++) {
+    ok = BN_rand_range (g, n) == 1 && BN_mod_exp_mont_consttime (y, g, r, n, ctx, NULL) == 1;
+    for (j = 0; ok && j < t && !BN_is_one (y) && BN_cmp (y, n_1) != 0; j++)
+      ok = BN_copy (x, y) != NULL && BN_mod_sqr (y, y, n, ctx) == 1;
+    if (ok && BN_is_one (y))
+      found = j > 0;
+    else if (ok && BN_cmp (y, n_1) != 0) /* d is wrong, or n and the base share a factor. */
+      ok = BN_gcd (g, g, n, ctx) == 1 && !BN_is_one (g);
+  }
+
+  ok = ok && found && BN_sub_word (x, 1) == 1 && BN_gcd (p, x, n, ctx) == 1;
+  BN_CTX_end (ctx);
+  return ok;
+}
+
+static rboolean
+r_ossl_rsa_compute_primes (const BIGNUM * n, const BIGNUM * e, const BIGNUM * d,
+    const RRsaKeyGen * k, BN_CTX * ctx)
+{
+  BIGNUM * m, * p, * q, * p_1, * q_1, * v;
+  rboolean ok;
+
+  BN_CTX_start (ctx);
+  m = BN_CTX_get (ctx);
+  p = BN_CTX_get (ctx);
+  q = BN_CTX_get (ctx);
+  p_1 = BN_CTX_get (ctx);
+  q_1 = BN_CTX_get (ctx);
+  ok = (v = BN_CTX_get (ctx)) != NULL &&
+    BN_mul (m, e, d, ctx) == 1 && BN_sub_word (m, 1) == 1 &&
+    r_ossl_rsa_find_factor (p, n, m, ctx) && BN_div (q, NULL, n, p, ctx) == 1;
+  if (ok) {
+    if (BN_cmp (p, q) < 0)
+      BN_swap (p, q);
+    BN_set_flags (p, BN_FLG_CONSTTIME);
+    BN_set_flags (q, BN_FLG_CONSTTIME);
+  }
+
+  /* RFC 8017 section 3.2: e * dp is 1 modulo p - 1, and so for q. Not if there are more primes. */
+  ok = ok && BN_copy (p_1, p) != NULL && BN_sub_word (p_1, 1) == 1 &&
+    BN_copy (q_1, q) != NULL && BN_sub_word (q_1, 1) == 1 &&
+    BN_mod (v, m, p_1, ctx) == 1 && BN_is_zero (v) &&
+    BN_mod (v, m, q_1, ctx) == 1 && BN_is_zero (v) &&
+    r_ossl_bn_to_mpint (p, k->p) && r_ossl_bn_to_mpint (q, k->q) &&
+    BN_mod (v, d, p_1, ctx) == 1 && r_ossl_bn_to_mpint (v, k->dp) &&
+    BN_mod (v, d, q_1, ctx) == 1 && r_ossl_bn_to_mpint (v, k->dq) &&
+    BN_mod_inverse (v, q, p, ctx) != NULL && r_ossl_bn_to_mpint (v, k->qp);
+  BN_CTX_end (ctx);
+  return ok;
+}
+
+/* No operation of a provider gives the primes. */
+static RCryptoResult
+r_ossl_rsa_find_primes (const rmpint * n, const rmpint * e, const rmpint * d,
+    const RRsaKeyGen * k)
+{
+  BIGNUM * bn, * be, * bd;
+  BN_CTX * ctx = NULL;
+  RCryptoResult ret;
+
+  ERR_set_mark ();
+  bn = r_ossl_bn_from_mpint (n, FALSE);
+  be = r_ossl_bn_from_mpint (e, FALSE);
+  bd = r_ossl_bn_from_mpint (d, TRUE);
+  ret = bn != NULL && be != NULL && bd != NULL && (ctx = BN_CTX_secure_new ()) != NULL &&
+    r_ossl_rsa_compute_primes (bn, be, bd, k, ctx) ? R_CRYPTO_OK : R_CRYPTO_NOT_AVAILABLE;
+  ret = r_ossl_err_result (ret);
+
+  BN_CTX_free (ctx);
+  BN_clear_free (bd);
+  BN_free (be);
+  BN_free (bn);
+  return ret;
+}
+
 static const RRsaOps r_ossl_rsa = {
   { sizeof (ROsslRsa), r_ossl_rsa_clear },
   r_ossl_rsa_generate,
+  r_ossl_rsa_find_primes,
   r_ossl_rsa_setup,
   r_ossl_rsa_public_op,
   r_ossl_rsa_private_op,

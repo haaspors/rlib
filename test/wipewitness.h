@@ -73,12 +73,14 @@ r_wipe_witness_realloc (rpointer p, rsize sz)
 static void
 r_wipe_witness_free (rpointer p)
 {
-  rsize i;
+  rsize i, j;
   if (p == NULL) { free (p); return; }
   for (i = 0; i < r_wipe_witness_live_count; i++) {
     if (r_wipe_witness_live[i].ptr == p) {
       rsize sz = r_wipe_witness_live[i].size;
-      if (r_wipe_witness_freed_used + sz <= R_WIPE_WITNESS_MAX_FREED) {
+      /* There is no room for all that was wiped, and nothing to find in it. */
+      for (j = 0; j < sz && ((const ruint8 *)p)[j] == 0; j++);
+      if (j < sz && r_wipe_witness_freed_used + sz <= R_WIPE_WITNESS_MAX_FREED) {
         memcpy (r_wipe_witness_freed + r_wipe_witness_freed_used, p, sz);
         r_wipe_witness_freed_used += sz;
       }
