@@ -144,7 +144,8 @@ R_API RJsonValue * r_json_parse_buffer (RBuffer * buf, RJsonResult * res);
  * @param res   Optional out-pointer for the @ref RJsonResult.
  * @return New @c RBuffer, or @c NULL on failure. A string or field name
  *         that isn't valid UTF-8 fails the whole tree, with
- *         @ref R_JSON_FAILED_TO_UNESCAPE_STRING.
+ *         @ref R_JSON_FAILED_TO_UNESCAPE_STRING. So does an infinity or a
+ *         NaN, which JSON has no text for, with @ref R_JSON_OUT_OF_RANGE.
  */
 R_API RBuffer * r_json_value_to_buffer (const RJsonValue * value,
     RJsonFlags flags, RJsonResult * res);
