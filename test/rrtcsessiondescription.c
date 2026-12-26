@@ -1430,6 +1430,37 @@ static const struct {
   { "t=0 0\r\nm=audio 4242 RTP/AVP 0\r\nc=IN IP4 192.0.2.1\r\nm=audio 4242 RTP/AVP 0\r\nc=IN IP4 192.0.2.2\r\n",
     "t=0 0\r\nm=audio 4242 RTP/AVP 0\r\nc=IN IP4 192.0.2.1\r\na=sendrecv\r\n"
     "m=audio 4242 RTP/AVP 0\r\nc=IN IP4 192.0.2.2\r\na=sendrecv\r\n" },
+  /* Media only within a bundle has no transport attributes and is not the first of the group */
+  { "t=0 0\r\na=group:BUNDLE b a\r\n"
+    "m=audio 0 RTP/AVP 0\r\na=mid:a\r\na=bundle-only\r\n"
+    "m=audio 4242 RTP/AVP 8\r\na=mid:b\r\na=ice-ufrag:u\r\na=ice-pwd:p\r\n",
+    "t=0 0\r\na=group:BUNDLE b a\r\n"
+    "m=audio 0 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=bundle-only\r\na=sendrecv\r\n"
+    "m=audio 4242 RTP/AVP 8\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:u\r\na=ice-pwd:p\r\na=mid:b\r\na=sendrecv\r\n" },
+  /* The first of the group is disabled */
+  { "t=0 0\r\na=group:BUNDLE a b c\r\n"
+    "m=audio 0 RTP/AVP 0\r\na=mid:a\r\n"
+    "m=audio 4242 RTP/AVP 8\r\na=mid:b\r\n"
+    "m=audio 4242 RTP/AVP 9\r\na=mid:c\r\n",
+    "t=0 0\r\na=group:BUNDLE b c\r\n"
+    "m=audio 0 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n"
+    "m=audio 4242 RTP/AVP 8\r\nc=IN IP4 0.0.0.0\r\na=mid:b\r\na=sendrecv\r\n"
+    "m=audio 4242 RTP/AVP 9\r\nc=IN IP4 0.0.0.0\r\na=mid:c\r\na=sendrecv\r\n" },
+  /* And all of it, or none has a port */
+  { "t=0 0\r\na=group:BUNDLE a b\r\n"
+    "m=audio 0 RTP/AVP 0\r\na=mid:a\r\n"
+    "m=audio 0 RTP/AVP 8\r\na=mid:b\r\na=bundle-only\r\n",
+    "t=0 0\r\n"
+    "m=audio 0 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n"
+    "m=audio 0 RTP/AVP 8\r\nc=IN IP4 0.0.0.0\r\na=mid:b\r\na=sendrecv\r\n" },
+  /* The first of the group isn't the first in the description, or there is none such */
+  { "t=0 0\r\na=group:BUNDLE b a\r\n"
+    "m=audio 4242 RTP/AVP 0\r\na=mid:a\r\nm=audio 4242 RTP/AVP 8\r\na=mid:b\r\n",
+    "t=0 0\r\na=group:BUNDLE b a\r\n"
+    "m=audio 4242 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n"
+    "m=audio 4242 RTP/AVP 8\r\nc=IN IP4 0.0.0.0\r\na=mid:b\r\na=sendrecv\r\n" },
+  { "t=0 0\r\na=group:BUNDLE x a\r\nm=audio 4242 RTP/AVP 0\r\na=mid:a\r\n",
+    "t=0 0\r\na=group:BUNDLE a\r\nm=audio 4242 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n" },
 };
 
 RTEST_LOOP (rrtcsessiondescription, rewritten, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_rewritten))
@@ -1681,6 +1712,48 @@ RTEST (rrtcsessiondescription, unknown_media_without_string, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrtcsessiondescription, media_without_transport, RTEST_FAST)
+{
+  RRtcSessionDescription * sd;
+  RRtcMediaLineInfo * mline;
+  RRtcError err;
+
+  sd = r_test_rtc_session_description_new_with_connection ("");
+  r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line (sd, "audio", -1)), !=, NULL);
+  r_free (mline->trans);
+  r_assert_cmpptr ((mline->trans = r_strdup ("x")), !=, NULL);
+  r_assert_cmpptr (r_rtc_session_description_to_sdp (sd, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_RTC_INCOMPLETE);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
+/* A bundle that is refused as a whole is none. */
+RTEST (rrtcsessiondescription, bundle_refused, RTEST_FAST)
+{
+  static const rchar sdp[] =
+    "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE a b\r\n"
+    "m=audio 9 RTP/AVP 0\r\na=mid:a\r\nm=audio 9 RTP/AVP 8\r\na=mid:b\r\n";
+  RRtcSessionDescription * sd;
+  RRtcTransportInfo * trans;
+  RRtcError err;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (sdp))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_buffer_unref (buf);
+  r_assert_cmpptr ((trans = r_rtc_session_description_get_transport (sd, "a")), !=, NULL);
+  trans->port = 0;
+  r_assert_cmpptr ((buf = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+  r_assert_cmpbufsstr (buf, 0, -1, ==,
+      "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+      "m=audio 0 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n"
+      "m=audio 0 RTP/AVP 8\r\nc=IN IP4 0.0.0.0\r\na=mid:b\r\na=sendrecv\r\n");
+  r_buffer_unref (buf);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
 /* The formats are written once, also when they are there as codecs too. */
 RTEST (rrtcsessiondescription, unknown_protocol_made_rtp, RTEST_FAST)
 {
@@ -1713,7 +1786,6 @@ static const struct {
   RRtcError err;
 } r_test_rtc_unwritable_media[] = {
   { "m= 4242 udptl t38\r\na=mid:a\r\n",                 R_RTC_INVALID_MEDIA },
-  { "a=group:BUNDLE x a\r\nm=audio 4242 UDP/TLS/RTP/SAVPF 0\r\na=mid:a\r\n", R_RTC_INCOMPLETE },
 };
 
 RTEST_LOOP (rrtcsessiondescription, media_not_written, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_unwritable_media))

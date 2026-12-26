@@ -168,7 +168,7 @@ typedef struct {
   RRtcProtocolFlags protoflags; /**< @brief Protocol profile flags (@ref RRtcProtocolFlags). */
   rchar * mid;                  /**< @brief Media identification tag. */
   rchar * trans;                /**< @brief BUNDLE group tag / transport id. */
-  rboolean bundled;             /**< @brief @c TRUE if bundled onto a shared transport. */
+  rboolean bundled;             /**< @brief @c TRUE if bundled onto a shared transport. Media that has port 0 in the SDP isn't, unless it is @c bundleonly. */
 
   /* Candidates should be unique per media line, not transport! */
   RPtrArray candidates;         /**< @brief @c RRtcIceCandidate entries for this line. */
@@ -184,6 +184,7 @@ typedef struct {
   rchar * protostr;             /**< @brief Protocol as it was given, or @c NULL. Written as long as it stands for @c proto and @c protoflags, as an answer needs the one of the offer. An offer of one's own needs the current one instead, which is written without this (RFC 9429 section 5.1.2). */
   RPtrArray fmt;                /**< @brief Formats as text, such as @c "t38": those of the SDP this is parsed from. RTP is written with the codecs of @c params instead, if there are any, and a data channel without a format gets @c "webrtc-datachannel". */
   rboolean midmade;             /**< @brief @c TRUE if @c mid was made up, as the SDP this is parsed from has none. It isn't written then. */
+  rboolean bundleonly;          /**< @brief @c TRUE if @c bundled media is wanted within the bundle only ("a=bundle-only", RFC 9143 section 6): it is written with port 0 and without the attributes of its transport. Not for an answer. */
 } RRtcMediaLineInfo;
 
 /**

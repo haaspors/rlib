@@ -296,6 +296,7 @@ r_rtc_media_line_info_new (const rchar * mid, rssize size, RRtcDirection dir,
     ret->protostr = NULL;
     r_ptr_array_init (&ret->fmt);
     ret->midmade = FALSE;
+    ret->bundleonly = FALSE;
   }
 
   return ret;
@@ -784,9 +785,57 @@ r_rtc_session_description_parse_sdp_transport (RRtcTransportInfo * trans,
 }
 
 
+/* The index of the media line whose transport is that of @group, the first one with a port
+ * (RFC 9143 section 7.3.1), or the number of media lines if none has. */
+static rsize
+r_rtc_sdp_find_tagged (const RSdpBuf * sdp, RStrChunk group)
+{
+  const RStrChunk * mid;
+  RStrChunk cur;
+  rsize i;
+
+  while (r_str_chunk_split (&group, " ", &cur, NULL) > 0) {
+    if (cur.size == 0) continue;
+
+    for (i = 0; i < sdp->mcount; i++) {
+      if (sdp->media[i].port != 0 &&
+          (mid = r_sdp_media_buf_attrib_find (&sdp->media[i], "mid", -1, NULL)) != NULL &&
+          r_str_chunk_cmp (mid, cur.str, (rssize)cur.size) == 0)
+        return i;
+    }
+  }
+
+  return sdp->mcount;
+}
+
+/* The mid of the media line whose transport @media has as it is in a bundle, or NULL.
+ * @tags has what was found for each group, as looking for it takes a while. */
+static const RStrChunk *
+r_rtc_sdp_find_bundle_tag (const RSdpBuf * sdp, const RSdpMediaBuf * media,
+    const RStrChunk * mid, RHashTable * tags, rboolean * oom)
+{
+  RStrChunk group = R_STR_CHUNK_INIT;
+  rsize idx;
+
+  /* RFC 9143 section 7.3: this one is disabled */
+  if (media->port == 0 && !r_sdp_media_buf_has_attrib (media, "bundle-only", -1))
+    return NULL;
+  if (r_sdp_buf_find_grouping (sdp, &group, R_STR_WITH_SIZE_ARGS ("BUNDLE"),
+        mid->str, (rssize)mid->size) != R_SDP_OK)
+    return NULL;
+
+  if ((idx = RPOINTER_TO_SIZE (r_hash_table_lookup (tags, group.str))) == 0) {
+    idx = r_rtc_sdp_find_tagged (sdp, group) + 1;
+    *oom |= r_hash_table_insert (tags, group.str, RSIZE_TO_POINTER (idx)) != R_HASH_TABLE_OK;
+  }
+
+  return idx <= sdp->mcount ?
+    r_sdp_media_buf_attrib_find (&sdp->media[idx - 1], "mid", -1, NULL) : NULL;
+}
+
 static void
 r_rtc_session_description_parse_sdp_mline (RRtcSessionDescription * sd,
-    rsize mlineidx, RSdpBuf * sdp, rboolean * oom)
+    rsize mlineidx, RSdpBuf * sdp, RHashTable * tags, rboolean * oom)
 {
   RSdpMediaBuf * media = &sdp->media[mlineidx];
   const RStrChunk * mid;
@@ -798,11 +847,10 @@ r_rtc_session_description_parse_sdp_mline (RRtcSessionDescription * sd,
   RRtcDirection dir;
 
   if ((mid = r_sdp_media_buf_attrib_find (media, "mid", 3, NULL)) != NULL) {
-    RStrChunk bundlegroup = R_STR_CHUNK_INIT;
-    bundled = (r_sdp_buf_find_grouping (sdp, &bundlegroup,
-        R_STR_WITH_SIZE_ARGS ("BUNDLE"), mid->str, mid->size) == R_SDP_OK);
-    if (!bundled || r_str_chunk_split (&bundlegroup, " ", &trans, NULL) < 1)
-      r_memcpy (&trans, mid, sizeof (RStrChunk));
+    const RStrChunk * tag = r_rtc_sdp_find_bundle_tag (sdp, media, mid, tags, oom);
+
+    bundled = tag != NULL;
+    trans = bundled ? *tag : *mid;
   } else {
     /* FIXME: Better way of generating some form of random??? */
     const RStrChunk * last = &media->fmt[media->fmtcount - 1];
@@ -852,6 +900,7 @@ r_rtc_session_description_parse_sdp_mline (RRtcSessionDescription * sd,
     mline->trans = r_rtc_str_chunk_dup (&trans, oom);
     mline->bundled = bundled;
     mline->midmade = midchunk.str != NULL;
+    mline->bundleonly = bundled && media->port == 0;
 
     if (mline->proto == R_RTC_PROTO_SCTP) {
       /* RFC 8841 data-channel attributes; each keeps its default from _new
@@ -889,6 +938,7 @@ static void
 r_rtc_session_description_parse_sdp (RRtcSessionDescription * sd, RSdpBuf * sdp,
     rboolean * oom)
 {
+  RHashTable * tags;
   rsize i;
 
   sd->username = r_rtc_str_chunk_dup (&sdp->orig.username, oom);
@@ -909,8 +959,14 @@ r_rtc_session_description_parse_sdp (RRtcSessionDescription * sd, RSdpBuf * sdp,
   }
   sd->dir = r_rtc_sdp_attrib_direction (sdp->attrib, sdp->acount, sd->dir);
 
+  if (R_UNLIKELY ((tags = r_hash_table_new (NULL, NULL)) == NULL)) {
+    *oom = TRUE;
+    return;
+  }
+
   for (i = 0; i < r_sdp_buf_media_count (sdp) && !*oom; i++)
-    r_rtc_session_description_parse_sdp_mline (sd, i, sdp, oom);
+    r_rtc_session_description_parse_sdp_mline (sd, i, sdp, tags, oom);
+  r_hash_table_unref (tags);
 }
 
 RRtcSessionDescription *
@@ -1180,24 +1236,75 @@ r_rtc_sdp_media_add_direction (RSdpMedia * media, RRtcDirection dir)
   }
 }
 
+static void
+r_rtc_sdp_media_add_transport (RSdpMedia * media, const RRtcTransportInfo * trans,
+    RRtcMediaLineInfo * mline, rboolean * oom)
+{
+  rsize i;
+
+  /* ICE candidates */
+  for (i = 0; i < r_ptr_array_size (&mline->candidates); i++) {
+    RRtcIceCandidate * cand = r_ptr_array_get (&mline->candidates, i);
+    rchar * val;
+
+    if (R_LIKELY ((val = r_rtc_ice_candidate_to_string (cand)) != NULL)) {
+      *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("candidate"), val, -1) == R_SDP_OOM;
+      r_free (val);
+    } else {
+      *oom = TRUE;
+    }
+  }
+  if (mline->endofcandidates) {
+    *oom |= r_sdp_media_add_attribute (media,
+        R_STR_WITH_SIZE_ARGS ("end-of-candidates"), NULL, 0) == R_SDP_OOM;
+  }
+  /* ICE params */
+  if (trans->rtp.ice.ufrag != NULL) {
+    *oom |= r_sdp_media_add_ice_credentials (media, trans->rtp.ice.ufrag, -1,
+        trans->rtp.ice.pwd, -1) == R_SDP_OOM;
+  }
+  /* DTLS params */
+  switch (trans->rtp.dtls.role) {
+    case R_RTC_ROLE_AUTO:
+      *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTPASS,
+          trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
+      break;
+    case R_RTC_ROLE_SERVER:
+      *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_PASSIVE,
+          trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
+      break;
+    case R_RTC_ROLE_CLIENT:
+      *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTIVE,
+          trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
+      break;
+    default:
+      break;
+  }
+}
+
+static ruint
+r_rtc_transport_info_get_port (const RRtcTransportInfo * trans)
+{
+  if (trans->addr == NULL)
+    return trans->port;
+  if (r_socket_address_get_family (trans->addr) == R_SOCKET_FAMILY_IPV6)
+    return r_socket_address_ipv6_get_port (trans->addr);
+  return r_socket_address_ipv4_get_port (trans->addr);
+}
+
 /* For a media line that r_rtc_session_description_check_media_line () is fine with. */
 static RSdpMedia *
 r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
     RRtcMediaLineInfo * mline, rboolean * oom)
 {
   RRtcTransportInfo * trans = r_rtc_session_description_get_media_line_transport (sd, mline);
+  const rboolean bundleonly = mline->bundled && mline->bundleonly;
   RSdpMedia * media;
   ruint port, portcount;
 
   /* FIXME: non-unicast? */
   portcount = 1;
-  if (trans->addr == NULL) {
-    port = trans->port;
-  } else if (r_socket_address_get_family (trans->addr) == R_SOCKET_FAMILY_IPV6) {
-    port = r_socket_address_ipv6_get_port (trans->addr);
-  } else {
-    port = r_socket_address_ipv4_get_port (trans->addr);
-  }
+  port = bundleonly ? 0 : r_rtc_transport_info_get_port (trans);
 
   if ((media = r_sdp_media_new_full (r_rtc_media_line_info_type_token (mline), -1,
           port, portcount, r_rtc_media_line_info_proto_token (mline), -1)) != NULL) {
@@ -1216,48 +1323,16 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
         *oom |= r_sdp_media_add_fmt (media, R_STR_WITH_SIZE_ARGS ("webrtc-datachannel")) == R_SDP_OOM;
     }
 
-    /* ICE candidates */
-    for (i = 0; i < r_ptr_array_size (&mline->candidates); i++) {
-      RRtcIceCandidate * cand = r_ptr_array_get (&mline->candidates, i);
-      rchar * val;
-
-      if (R_LIKELY ((val = r_rtc_ice_candidate_to_string (cand)) != NULL)) {
-        *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("candidate"), val, -1) == R_SDP_OOM;
-        r_free (val);
-      } else {
-        *oom = TRUE;
-      }
-    }
-    if (mline->endofcandidates) {
-      *oom |= r_sdp_media_add_attribute (media,
-          R_STR_WITH_SIZE_ARGS ("end-of-candidates"), NULL, 0) == R_SDP_OOM;
-    }
-    /* ICE params */
-    if (trans->rtp.ice.ufrag != NULL) {
-      *oom |= r_sdp_media_add_ice_credentials (media, trans->rtp.ice.ufrag, -1,
-          trans->rtp.ice.pwd, -1) == R_SDP_OOM;
-    }
-    /* DTLS params */
-    switch (trans->rtp.dtls.role) {
-      case R_RTC_ROLE_AUTO:
-        *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTPASS,
-            trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
-        break;
-      case R_RTC_ROLE_SERVER:
-        *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_PASSIVE,
-            trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
-        break;
-      case R_RTC_ROLE_CLIENT:
-        *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTIVE,
-            trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
-        break;
-      default:
-        break;
-    }
+    if (!bundleonly)
+      r_rtc_sdp_media_add_transport (media, trans, mline, oom);
 
     if (mline->mid != NULL && !mline->midmade) {
       *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("mid"),
           mline->mid, -1) == R_SDP_OOM;
+    }
+    if (bundleonly) {
+      *oom |= r_sdp_media_add_attribute (media,
+          R_STR_WITH_SIZE_ARGS ("bundle-only"), NULL, 0) == R_SDP_OOM;
     }
 
     if (mline->proto == R_RTC_PROTO_SCTP) {
@@ -1284,6 +1359,7 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
     }
 
     if (mline->proto == R_RTC_PROTO_RTP && mline->params != NULL) {
+      const RRtcRtcpFlags flags = bundleonly ? R_RTC_RTCP_NONE : mline->params->flags;
       rsize i, j;
 
       for (i = 0; i < r_rtc_rtp_parameters_hdrext_count (mline->params); i++) {
@@ -1304,11 +1380,11 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
 
       *oom |= r_rtc_sdp_media_add_direction (media, mline->dir) == R_SDP_OOM;
 
-      if (mline->params->flags & (R_RTC_RTCP_MUX | R_RTC_RTCP_MUX_ONLY))
+      if (flags & (R_RTC_RTCP_MUX | R_RTC_RTCP_MUX_ONLY))
         *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-mux"), NULL, 0) == R_SDP_OOM;
-      if (mline->params->flags & R_RTC_RTCP_MUX_ONLY)
+      if (flags & R_RTC_RTCP_MUX_ONLY)
         *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-mux-only"), NULL, 0) == R_SDP_OOM;
-      if (mline->params->flags & R_RTC_RTCP_RSIZE)
+      if (flags & R_RTC_RTCP_RSIZE)
         *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-rsize"), NULL, 0) == R_SDP_OOM;
 
       for (i = 0; i < r_rtc_rtp_parameters_codec_count (mline->params); i++) {
@@ -1405,37 +1481,66 @@ typedef struct {
   rboolean oom;
 } RSd2SdpCtx;
 
+static rboolean
+r_rtc_media_line_info_is_in_bundle (const RRtcMediaLineInfo * mline, const rchar * id)
+{
+  return mline->bundled && mline->mid != NULL && !mline->midmade &&
+    r_strcmp (mline->trans, id) == 0;
+}
+
+/* The media line to go first in the bundle of transport @id, or NULL if there is none:
+ * not one that is only within the bundle (RFC 9143 section 7.2.1). */
+static const RRtcMediaLineInfo *
+r_rtc_session_description_get_tagged (RRtcSessionDescription * sd, const rchar * id)
+{
+  const RRtcMediaLineInfo * ret = NULL;
+  rsize i;
+
+  for (i = 0; i < r_rtc_session_description_media_line_count (sd); i++) {
+    const RRtcMediaLineInfo * mline = r_rtc_session_description_get_media_line_by_idx (sd, i);
+
+    if (!r_rtc_media_line_info_is_in_bundle (mline, id) || mline->bundleonly)
+      continue;
+    if (r_strcmp (mline->mid, id) == 0)
+      return mline;
+    if (ret == NULL)
+      ret = mline;
+  }
+
+  return ret;
+}
+
 static void
 _gather_bundle_to_sdp (rpointer key, rpointer value, rpointer data)
 {
   RSd2SdpCtx * ctx = data;
+  const RRtcMediaLineInfo * tagged;
   RString * str;
-  rsize i, initlen;
-  (void) value;
+  rchar * val;
+  rsize i;
+
+  /* Refused media is in no group (RFC 9143 section 7.3.3) */
+  if (r_rtc_transport_info_get_port (value) == 0 ||
+      (tagged = r_rtc_session_description_get_tagged (ctx->sd, key)) == NULL)
+    return;
 
   if (R_UNLIKELY ((str = r_string_new ("BUNDLE")) == NULL)) {
     ctx->oom = TRUE;
     return;
   }
 
-  initlen = r_string_length (str);
+  ctx->oom |= r_string_append_printf (str, " %s", tagged->mid) == 0;
   for (i = 0; i < r_rtc_session_description_media_line_count (ctx->sd); i++) {
-    RRtcMediaLineInfo * mline;
-    mline = r_rtc_session_description_get_media_line_by_idx (ctx->sd, i);
-    if (mline->bundled && mline->mid != NULL &&
-        r_strcasecmp (mline->trans, key) == 0) {
+    const RRtcMediaLineInfo * mline = r_rtc_session_description_get_media_line_by_idx (ctx->sd, i);
+
+    if (mline != tagged && r_rtc_media_line_info_is_in_bundle (mline, key))
       ctx->oom |= r_string_append_printf (str, " %s", mline->mid) == 0;
-    }
   }
 
-  if (r_string_length (str) > initlen) {
-    rchar * val = r_string_free_keep (str);
-    ctx->oom |= r_sdp_msg_add_attribute (ctx->msg,
-        R_STR_WITH_SIZE_ARGS ("group"), val, -1) == R_SDP_OOM;
-    r_free (val);
-  } else {
-    r_string_free (str);
-  }
+  val = r_string_free_keep (str);
+  ctx->oom |= r_sdp_msg_add_attribute (ctx->msg,
+      R_STR_WITH_SIZE_ARGS ("group"), val, -1) == R_SDP_OOM;
+  r_free (val);
 }
 
 RBuffer *
