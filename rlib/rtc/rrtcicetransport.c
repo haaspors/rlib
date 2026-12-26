@@ -343,7 +343,7 @@ r_rtc_ice_drop_conn (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
     pair->state = R_RTC_ICE_CHECK_FAILED;
     failed = TRUE;
   }
-  r_ptr_array_remove_first_fast (ice->tcpconns, conn);
+  r_ptr_array_remove_first (ice->tcpconns, conn);
   r_rtc_ice_schedule_redial (ice);
   if (!(nominating && r_rtc_ice_nominate_next (ice)) && failed)
     r_rtc_ice_maybe_failed (ice);
@@ -2856,6 +2856,34 @@ r_rtc_ice_tcp_conn_new (RRtcIceTransport * ice, REvTCP * tcp,
       conn : NULL;
 }
 
+/* Anyone can dial, but only the peer gets a pair for that. When there are too many connections,
+ * the oldest one that has none goes. */
+static rboolean
+r_rtc_ice_tcp_make_room (RRtcIceTransport * ice)
+{
+  rsize i, j, c, n = r_ptr_array_size (ice->checks);
+
+  if ((c = r_ptr_array_size (ice->tcpconns)) < R_RTC_ICE_TCP_MAX_CONNS)
+    return TRUE;
+
+  for (i = 0; i < c; i++) {
+    RRtcIceTcpConn * conn = r_ptr_array_get (ice->tcpconns, i);
+
+    if (conn->remotecand != NULL)   /* we dialed */
+      continue;
+    for (j = 0; j < n; j++) {
+      if (((RRtcIceCheckPair *) r_ptr_array_get (ice->checks, j))->conn == conn)
+        break;
+    }
+    if (j == n) {
+      R_LOG_INFO ("RtcIceTransport %p dropped an unused TCP connection", ice);
+      r_ptr_array_remove_idx (ice->tcpconns, i);
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
 /* Passive side: a peer dialed our listening socket. */
 static void
 r_rtc_ice_tcp_on_accept (rpointer data, REvTCP * newtcp, REvTCP * listening)
@@ -2868,8 +2896,7 @@ r_rtc_ice_tcp_on_accept (rpointer data, REvTCP * newtcp, REvTCP * listening)
   /* Refuse the accept if it is unknown or we are already at the connection
    * cap (an unauthenticated peer must not be able to open unbounded ones). A
    * peer that has reset the connection by now has no address. */
-  if (local == NULL ||
-      r_ptr_array_size (ice->tcpconns) >= R_RTC_ICE_TCP_MAX_CONNS ||
+  if (local == NULL || !r_rtc_ice_tcp_make_room (ice) ||
       (remote = r_ev_tcp_get_remote_address (newtcp)) == NULL) {
     r_ev_tcp_abort (newtcp, NULL, NULL, NULL);
     return;
@@ -2913,7 +2940,7 @@ r_rtc_ice_tcp_connected (rpointer data, REvTCP * evtcp, int status)
 
   if (status != 0) {
     R_LOG_INFO ("RtcIceTransport %p TCP connect failed (%d)", ice, status);
-    r_ptr_array_remove_first_fast (ice->tcpconns, conn);
+    r_ptr_array_remove_first (ice->tcpconns, conn);
     r_rtc_ice_schedule_redial (ice);
     r_rtc_ice_maybe_failed (ice);
     return;
@@ -2962,7 +2989,7 @@ r_rtc_ice_tcp_connect (RRtcIceTransport * ice, RRtcIceCandidate * local,
   /* An async connect reports WOULD_BLOCK; the result arrives via the cb. */
   st = r_ev_tcp_connect (tcp, remote->addr, r_rtc_ice_tcp_connected, conn, NULL);
   if (st != R_SOCKET_OK && st != R_SOCKET_WOULD_BLOCK) {
-    r_ptr_array_remove_first_fast (ice->tcpconns, conn);
+    r_ptr_array_remove_first (ice->tcpconns, conn);
     return st != R_SOCKET_OOM;
   }
   /* Dialing has begun: an active-only agent must leave NEW even though no

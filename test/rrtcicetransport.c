@@ -5109,6 +5109,44 @@ test_ice_free (rpointer ptr)
   test_ice_mem.free (ptr);
 }
 
+static const rboolean test_ice_tcp_checked[] = { FALSE, TRUE };
+
+/* Whoever dials without ever sending a check doesn't keep the peer from connecting. What the peer
+ * has sent a check on isn't given up for another one. */
+RTEST_LOOP (rrtcicetransport, tcp_too_many_connections, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_checked))
+{
+  TestIceTcpCtx ctx;
+  REvTCP * tcp[64];
+  rsize i;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  for (i = 0; i < R_N_ELEMENTS (tcp); i++) {
+    test_ice_tcp_dial (&ctx);
+    if (test_ice_tcp_checked[__i]) {
+      test_ice_tcp_send_check (&ctx);
+      test_ice_tcp_run_until (&ctx, ctx.responses > 0 && ctx.checks > 0);
+    }
+    tcp[i] = test_ice_tcp_keep (&ctx);
+  }
+  test_ice_tcp_settle (&ctx);
+
+  if (test_ice_tcp_checked[__i]) {
+    test_ice_tcp_dial (&ctx);
+    test_ice_tcp_run_until (&ctx, ctx.closed);
+    r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CHECKING));
+  } else {
+    test_ice_tcp_connect (&ctx);
+  }
+
+  for (i = 0; i < R_N_ELEMENTS (tcp); i++) {
+    r_ev_tcp_abort (tcp[i], NULL, NULL, NULL);
+    r_ev_tcp_unref (tcp[i]);
+  }
+  test_ice_tcp_settle (&ctx);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
 /* A peer that dials again and again, each time from another port, leaves nothing
  * of its old connections behind. */
 RTEST (rrtcicetransport, tcp_peer_dials_many_times, RTEST_FAST | RTEST_SYSTEM)

@@ -300,7 +300,7 @@ struct RRtcIceTransport {
   RPtrArray * srflx;      /* pending srflx STUN requests (RRtcIceSrflxReq *) */
   RPtrArray * turn;       /* pending TURN Allocate requests (RRtcIceTurnReq *) */
   RPtrArray * allocs;     /* live TURN allocations (RRtcIceTurnAlloc *) */
-  RPtrArray * tcpconns;   /* TCP connections (RRtcIceTcpConn *) */
+  RPtrArray * tcpconns;   /* TCP connections (RRtcIceTcpConn *), the oldest first */
   rpointer selected_conn; /* selected pair's TCP connection, or NULL */
   rpointer selected_alloc;/* selected pair's TURN allocation, or NULL */
   RRtcIceTimer ta_timer;  /* Ta-paced connectivity-check scheduler */
