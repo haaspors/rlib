@@ -316,6 +316,21 @@ r_dh_pub_key_new_binary (rconstpointer p, rsize psize,
   return (RCryptoKey *)ret;
 }
 
+/* x has to be in [1, p-2] (PKCS#3 section 7.1). */
+static rboolean
+r_dh_priv_key_is_in_range (const rmpint * p, const rmpint * g, const rmpint * x)
+{
+  rmpint p_1;
+  rboolean ret;
+
+  r_mpint_init (&p_1);
+  ret = r_mpint_isodd (p) && r_mpint_sub_i32 (&p_1, p, 1) &&
+    r_mpint_cmp_i32 (g, 1) > 0 && r_mpint_cmp (g, &p_1) < 0 &&
+    r_mpint_cmp_i32 (x, 1) >= 0 && r_mpint_cmp (x, &p_1) < 0;
+  r_mpint_clear (&p_1);
+  return ret;
+}
+
 RCryptoKey *
 r_dh_priv_key_new (const rmpint * p, const rmpint * g,
     const rmpint * y, const rmpint * x)
@@ -332,7 +347,8 @@ r_dh_priv_key_new (const rmpint * p, const rmpint * g,
     r_mpint_init (&ret->pub.q);
     r_mpint_init_copy (&ret->pub.y, y);
     r_mpint_init_copy_secure (&ret->x, x);
-    if (!r_dh_pub_key_has_values (&ret->pub) || r_mpint_isoom (&ret->x)) {
+    if (!r_dh_pub_key_has_values (&ret->pub) || r_mpint_isoom (&ret->x) ||
+        !r_dh_priv_key_is_in_range (&ret->pub.p, &ret->pub.g, &ret->x)) {
       r_dh_priv_key_free (ret);
       return NULL;
     }
@@ -345,9 +361,8 @@ r_dh_priv_key_new (const rmpint * p, const rmpint * g,
   return (RCryptoKey *)ret;
 }
 
-/* Compute the y of a private key which comes without it. x has to be in
- * [1, p-2] (PKCS#3 section 7.1), and a y of 1 or p-1 is one that no peer may
- * accept. */
+/* Compute the y of a private key which comes without it. One of 1 or p-1 is a
+ * y that no peer may accept. */
 static rboolean
 r_dh_public_from_private (const rmpint * p, const rmpint * g, const rmpint * x,
     rmpint * y)
@@ -356,9 +371,8 @@ r_dh_public_from_private (const rmpint * p, const rmpint * g, const rmpint * x,
   rboolean ok;
 
   r_mpint_init (&p_1);
-  ok = !r_dh_group_costs_too_much (p) && r_mpint_sub_i32 (&p_1, p, 1) &&
-    r_mpint_cmp_i32 (g, 1) > 0 && r_mpint_cmp (g, p) < 0 &&
-    r_mpint_cmp_i32 (x, 1) >= 0 && r_mpint_cmp (x, &p_1) < 0 &&
+  ok = !r_dh_group_costs_too_much (p) && r_dh_priv_key_is_in_range (p, g, x) &&
+    r_mpint_sub_i32 (&p_1, p, 1) &&
     r_dh_ops ()->public_from_private (p, g, x, y) &&
     r_mpint_cmp_i32 (y, 1) > 0 && r_mpint_cmp (y, &p_1) < 0;
   r_mpint_clear (&p_1);
@@ -413,7 +427,8 @@ r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
     r_mpint_init (&ret->pub.q);
     r_mpint_init_binary (&ret->pub.y, y, ysize);
     r_mpint_init_binary_secure (&ret->x, x, xsize);
-    if (!r_dh_pub_key_has_values (&ret->pub) || r_mpint_isoom (&ret->x)) {
+    if (!r_dh_pub_key_has_values (&ret->pub) || r_mpint_isoom (&ret->x) ||
+        !r_dh_priv_key_is_in_range (&ret->pub.p, &ret->pub.g, &ret->x)) {
       r_dh_priv_key_free (ret);
       return NULL;
     }
@@ -439,7 +454,7 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
 
   if (R_UNLIKELY (p == NULL || g == NULL))
     return NULL;
-  if (R_UNLIKELY (r_mpint_cmp_i32 (p, 5) < 0 || r_dh_group_costs_too_much (p)))
+  if (R_UNLIKELY (r_mpint_cmp_i32 (p, 5) < 0 || r_mpint_iseven (p) || r_dh_group_costs_too_much (p)))
     return NULL;
 
   if (!r_crypto_keygen_prng_ref (&prng))

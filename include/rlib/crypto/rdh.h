@@ -116,6 +116,11 @@ R_API RCryptoKey * r_dh_pub_key_new_binary (rconstpointer p, rsize psize,
 
 /**
  * @brief Build a DH private key from @c rmpint components @c (p, g, y, x).
+ *
+ * That @p y belongs to @p x is not checked.
+ *
+ * @return The private key, or @c NULL if @p p is even, @p g isn't in @c [2, p-2]
+ *         or @p x isn't in @c [1, p-2].
  */
 R_API RCryptoKey * r_dh_priv_key_new (const rmpint * p, const rmpint * g,
     const rmpint * y, const rmpint * x) R_ATTR_MALLOC;
@@ -156,15 +161,15 @@ R_API RCryptoKey * r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec,
  * Picks a random full-width @c x in @c [2, p-2] and derives
  * @c y = g^x mod p.
  *
- * @param p     Prime modulus, at least 5 and of no more than 10000 bits.
+ * @param p     Prime modulus, odd, at least 5 and of no more than 10000 bits.
  * @param g     Generator.
  * @param prng  Randomness source for sampling @c x, or @c NULL for a fresh
  *              @ref r_prng_new_crypto. Any PRNG you supply must be
  *              cryptographically secure, not @ref r_prng_new_kiss /
  *              @ref r_prng_new_mt. May be ignored by the crypto backend.
  * @return The private key, or @c NULL on a bad argument or when the
- *         crypto backend refuses the group (OpenSSL takes an odd @p p
- *         of 512 bits or more).
+ *         crypto backend refuses the group (OpenSSL takes a @p p of 512
+ *         bits or more).
  */
 R_API RCryptoKey * r_dh_priv_key_new_gen (const rmpint * p, const rmpint * g,
     RPrng * prng) R_ATTR_MALLOC;
