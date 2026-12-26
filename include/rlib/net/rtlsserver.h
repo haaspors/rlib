@@ -542,7 +542,7 @@ R_API RTLSError r_tls_server_start (RTLSServer * server, REvLoop * loop,
  * tell which of the two it is, unless @ref r_tls_server_set_version_range was given
  * versions of DTLS. The first messages of the handshake aren't protected, so nothing
  * tells one that the client didn't send from its own, and one that makes no sense ends
- * the session.
+ * the session. Until there is a ClientHello, what isn't a handshake message is dropped.
  *
  * @return @c FALSE if there was something in @p buffer that can't be a record.
  */

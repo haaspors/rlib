@@ -15074,6 +15074,52 @@ RTEST_LOOP_F (rtlsclient, tls13_alert_before_server_hello, RTEST_FAST, 0, R_N_EL
 }
 RTEST_END;
 
+static const struct {
+  RTLSContentType content;
+  ruint8 data[2];
+  rboolean closes;
+} r_test_tls_early_records[] = {
+  { R_TLS_CONTENT_TYPE_ALERT, { R_TLS_ALERT_LEVEL_FATAL, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE }, FALSE },
+  { R_TLS_CONTENT_TYPE_ALERT, { R_TLS_ALERT_LEVEL_WARNING, R_TLS_ALERT_TYPE_CLOSE_NOTIFY }, TRUE },
+  { R_TLS_CONTENT_TYPE_HEARTBEAT, { 1, 0 }, FALSE },
+};
+
+/* What comes ahead of the ClientHello ends a stream. In DTLS it can come from anyone, and the
+ * client still gets its handshake. */
+RTEST_LOOP_F (rtlsclient, tls_record_before_client_hello, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_early_records) * R_N_ELEMENTS (r_test_on_off))
+{
+  rsize left = __i, i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls_versions);
+  rboolean range = R_TEST_PICK (&left, r_test_on_off);
+  rboolean dtls = r_tls_version_is_dtls (version), closes = r_test_tls_early_records[left].closes;
+  rsize hdrsize = dtls ? R_DTLS_RECORD_HDR_SIZE : R_TLS_RECORD_HDR_SIZE;
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + 2] = { 0 };
+
+  rec[0] = (ruint8) r_test_tls_early_records[left].content;
+  r_store_be16 (rec + 1, dtls ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_TLS_1_2);
+  rec[hdrsize - 1] = sizeof (r_test_tls_early_records[left].data);
+  for (i = 0; i < sizeof (r_test_tls_early_records[left].data); i++)
+    rec[hdrsize + i] = r_test_tls_early_records[left].data[i];
+
+  if (range)
+    r_assert_cmpint (r_tls_server_set_version_range (fixture->server, version, version), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
+      ==, R_TLS_ERROR_OK);
+  r_test_tls_deliver (fixture, TRUE, rec, hdrsize + i);
+
+  r_assert_cmpint (fixture->srv_error, ==, !dtls && !closes);
+  r_assert_cmpint (fixture->srv_closed, ==, !dtls && closes);
+  if (dtls) {
+    r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 0);
+    r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version),
+        ==, R_TLS_ERROR_OK);
+    r_test_tls_loopback_pump (fixture);
+    r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+    r_test_tls_assert_works (fixture);
+  }
+}
+RTEST_END;
+
 static const struct { RTLSVersion version, max; } r_test_tls_staple_versions[] = {
   { R_TLS_VERSION_TLS_1_2, R_TLS_VERSION_TLS_1_3 },
   { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_TLS_1_3 },

@@ -5171,6 +5171,10 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
     if (dtls && parser.epoch == 0 && parser.content == R_TLS_CONTENT_TYPE_APPLICATION_DATA)
       continue;
 
+    /* Without a ClientHello there is no session that it can be for. */
+    if (dtls && server->version == 0 && parser.content != R_TLS_CONTENT_TYPE_HANDSHAKE)
+      continue;
+
     if (server->tls13 && parser.fragment.size > R_TLS13_MAX_CIPHERTEXT) {
       if (!dtls)
         r_tls_server_send_alert (server, R_TLS_ALERT_TYPE_RECORD_OVERFLOW);
