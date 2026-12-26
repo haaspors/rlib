@@ -59,10 +59,9 @@ r_dsa_ops (void)
 
 /* A peer can send a key which takes seconds to use. */
 static rboolean
-r_dsa_key_costs_too_much (const RDsaPubKey * pub)
+r_dsa_key_costs_too_much (const rmpint * p, const rmpint * q)
 {
-  return r_mpint_bits_used (&pub->p) > R_DSA_MAX_P_BITS ||
-    r_mpint_bits_used (&pub->q) > R_DSA_MAX_Q_BITS;
+  return r_mpint_bits_used (p) > R_DSA_MAX_P_BITS || r_mpint_bits_used (q) > R_DSA_MAX_Q_BITS;
 }
 
 /* FALSE if there wasn't memory for them all */
@@ -111,7 +110,7 @@ r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
     return FALSE;
   if (priv != NULL && (r_mpint_cmp_i32 (&priv->x, 1) < 0 || r_mpint_cmp (&priv->x, &pub->q) >= 0))
     return FALSE;
-  if (r_dsa_key_costs_too_much (pub) ||
+  if (r_dsa_key_costs_too_much (&pub->p, &pub->q) ||
       !r_crypto_key_backend_init (&pub->key, &ops->base) ||
       !ops->setup (pub->key.state, &params))
     r_crypto_key_destroy (&pub->key);
@@ -422,7 +421,8 @@ r_dsa_priv_key_new_from_x (const rmpint * p, const rmpint * q,
   RCryptoKey * ret = NULL;
   rmpint y;
 
-  if (r_mpint_cmp_i32 (x, 1) < 0 || r_mpint_cmp (x, q) >= 0 ||
+  if (r_dsa_key_costs_too_much (p, q) ||
+      r_mpint_cmp_i32 (x, 1) < 0 || r_mpint_cmp (x, q) >= 0 ||
       r_mpint_cmp (q, p) >= 0 ||
       r_mpint_cmp_i32 (g, 1) <= 0 || r_mpint_cmp (g, p) >= 0)
     return NULL;
