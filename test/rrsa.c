@@ -1672,6 +1672,35 @@ RTEST_LOOP (rrsa, private_key_version, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rsa_v
 }
 RTEST_END;
 
+/* A DER INTEGER can be negative. Any of the values can be left out. */
+RTEST (rrsa, crt_values_below_zero, RTEST_FAST)
+{
+  rmpint v[R_N_ELEMENTS (r_test_rsa_uneven)];
+  RCryptoKey * key;
+  ruint8 in[128], out[128];
+  rsize i, size;
+
+  for (i = 0; i < R_N_ELEMENTS (v); i++)
+    r_mpint_init_str (&v[i], r_test_rsa_uneven[i], NULL, 16);
+  r_memset (in, 0x2a, sizeof (in));
+
+  for (i = P; i < R_N_ELEMENTS (v); i++) {
+    v[i].sign = 1;
+    r_assert_cmpptr (r_rsa_priv_key_new_full (0, &v[N], &v[E], &v[D],
+          &v[P], &v[Q], &v[DP], &v[DQ], &v[QP]), ==, NULL);
+    v[i].sign = 0;
+    r_assert_cmpptr ((key = r_rsa_priv_key_new_full (0, &v[N], &v[E], &v[D], i == P ? NULL : &v[P],
+            i == Q ? NULL : &v[Q], i == DP ? NULL : &v[DP], i == DQ ? NULL : &v[DQ], i == QP ? NULL : &v[QP])), !=, NULL);
+    size = sizeof (out);
+    r_assert_cmpint (r_rsa_raw_decrypt (key, in, sizeof (in), out, &size), ==, R_CRYPTO_OK);
+    r_crypto_key_unref (key);
+  }
+
+  for (i = 0; i < R_N_ELEMENTS (v); i++)
+    r_mpint_clear (&v[i]);
+}
+RTEST_END;
+
 /* The exponents don't belong together: one is off, or both are, with and without the
  * primes. There is no signature then, rather than one that doesn't verify. */
 RTEST (rrsa, sign_with_exponents_apart, RTEST_FAST)

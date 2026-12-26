@@ -152,7 +152,8 @@ R_API RCryptoKey * r_rsa_priv_key_new (const rmpint * n, const rmpint * e,
  * Components @c dp / @c dq / @c qp accelerate private operations via
  * the Chinese Remainder Theorem.
  *
- * Gives @c NULL for the same values as @ref r_rsa_priv_key_new, and for any other @p ver.
+ * Gives @c NULL for the same values as @ref r_rsa_priv_key_new, for a CRT component below zero
+ * and for any other @p ver. A component that is @c NULL or 0 isn't there, and @p d is used.
  */
 R_API RCryptoKey * r_rsa_priv_key_new_full (rint32 ver,
     const rmpint * n, const rmpint * e, /* public part */

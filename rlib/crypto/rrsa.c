@@ -260,6 +260,9 @@ r_rsa_key_setup (RRsaPubKey * pub, RRsaPrivKey * priv)
     if (r_mpint_isoom (&priv->p) || r_mpint_isoom (&priv->q) ||
         r_mpint_isoom (&priv->dp) || r_mpint_isoom (&priv->dq) || r_mpint_isoom (&priv->qp))
       return FALSE;
+    if (r_mpint_isneg (&priv->p) || r_mpint_isneg (&priv->q) ||
+        r_mpint_isneg (&priv->dp) || r_mpint_isneg (&priv->dq) || r_mpint_isneg (&priv->qp))
+      return FALSE;
     params.d = &priv->d;
     params.p = &priv->p;
     params.q = &priv->q;
