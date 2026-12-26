@@ -68,6 +68,7 @@ typedef struct {
 
 struct RTaskQueue {
   RRef ref;
+  rauint users;     /* of the memory: the queue until it is freed, and each of its tasks */
 
   RThreadPool * pool;
   RDestroyNotify stop;
@@ -161,11 +162,8 @@ r_task_cancel (RTask * task, rboolean wait_if_running)
   rboolean awaited = FALSE;
 
   if (R_UNLIKELY (task == NULL || task->queue == NULL)) return FALSE;
-
-  /* It has no group before it is added, and may have no queue any longer once it is done. */
-  state = r_atomic_uint_load (&task->state);
-  if (state < R_TASK_QUEUED || state >= R_TASK_DONE)
-    return state >= R_TASK_QUEUED;
+  /* It has no group before it is added. */
+  if (r_atomic_uint_load (&task->state) < R_TASK_QUEUED) return FALSE;
 
   ctx = &task->queue->ctx[task->group];
 
@@ -196,8 +194,6 @@ r_task_wait (RTask * task)
     abort ();
     return FALSE;
   }
-  if (r_atomic_uint_load (&task->state) >= R_TASK_DONE)
-    return TRUE;
 
   r_mutex_lock (&task->queue->wait_mutex);
   while (r_atomic_uint_load (&task->state) < R_TASK_DONE)
@@ -205,6 +201,26 @@ r_task_wait (RTask * task)
   r_mutex_unlock (&task->queue->wait_mutex);
 
   return TRUE;
+}
+
+static void
+r_task_queue_release (RTaskQueue * queue)
+{
+  if (r_atomic_uint_fetch_sub (&queue->users, 1) == 1) {
+    ruint i;
+
+    for (i = 0; i < queue->ctxcount; i++) {
+      r_queue_free (queue->ctx[i].q, NULL);
+      r_cond_clear (&queue->ctx[i].cond);
+      r_mutex_clear (&queue->ctx[i].mutex);
+    }
+
+    r_cond_clear (&queue->wait_cond);
+    r_mutex_clear (&queue->wait_mutex);
+
+    r_free (queue->ctx);
+    r_free (queue);
+  }
 }
 
 static void r_task_queue_free (RTaskQueue * queue);
@@ -247,32 +263,23 @@ r_task_queue_free (RTaskQueue * queue)
       queue->pool = NULL;
     }
 
-    /* A datanotify may still try to add a task, to any of the groups. The dependencies
-     * go first, or a chain of tasks is freed from its end, each one within the other. */
+    /* The dependencies go first, or a chain of tasks is freed from its end, each one
+     * within the other. */
     for (i = 0; i < queue->ctxcount; i++) {
       RTask * task;
 
       while ((task = r_queue_pop (queue->ctx[i].q)) != NULL) {
-        RSList * dep = task->dep;
+        RSList * dep;
 
+        r_task_cancel (task, FALSE);
+        dep = task->dep;
         task->dep = NULL;
-        r_atomic_uint_store (&task->state, R_TASK_CANCELED);
         r_slist_destroy_full (dep, r_task_unref);
         r_task_unref (task);
       }
     }
 
-    for (i = 0; i < queue->ctxcount; i++) {
-      r_queue_free (queue->ctx[i].q, NULL);
-      r_cond_clear (&queue->ctx[i].cond);
-      r_mutex_clear (&queue->ctx[i].mutex);
-    }
-
-    r_cond_clear (&queue->wait_cond);
-    r_mutex_clear (&queue->wait_mutex);
-
-    r_free (queue->ctx);
-    r_free (queue);
+    r_task_queue_release (queue);
   }
 }
 
@@ -283,6 +290,7 @@ r_task_queue_alloc (rsize ctxcount)
 
   if ((ret = r_mem_new0 (RTaskQueue)) != NULL) {
     r_ref_init (ret, r_task_queue_free);
+    r_atomic_uint_store (&ret->users, 1);
 
     if (r_mutex_init (&ret->wait_mutex) && r_cond_init (&ret->wait_cond) &&
         (ret->ctx = r_mem_new_n (RTQCtx, ctxcount)) != NULL) {
@@ -512,6 +520,8 @@ r_task_free (RTask * task)
     if (task->datanotify != NULL)
       task->datanotify (task->data);
     r_slist_destroy_full (task->dep, r_task_unref);
+    if (task->queue != NULL)
+      r_task_queue_release (task->queue);
     r_free (task);
   }
 }
@@ -526,7 +536,8 @@ r_task_queue_allocate (RTaskQueue * queue, RTaskFunc func,
   if ((ret = r_mem_new0 (RTask)) != NULL) {
     r_ref_init (ret, r_task_free);
 
-    ret->queue = queue;
+    if ((ret->queue = queue) != NULL)
+      r_atomic_uint_fetch_add (&queue->users, 1);
     ret->func = func;
     ret->data = data;
     ret->datanotify = datanotify;
@@ -546,7 +557,6 @@ r_task_queue_add_task_with_group (RTaskQueue * queue,
   if (R_UNLIKELY (queue == NULL)) return FALSE;
   if (R_UNLIKELY (task == NULL)) return FALSE;
   if (R_UNLIKELY (task->queue != queue)) return FALSE;
-  if (R_UNLIKELY (queue->pool == NULL)) return FALSE; /* its threads are gone */
   if (group == RUINT_MAX) group = 0;
   else if (R_UNLIKELY (group >= queue->ctxcount)) return FALSE;
   /* Another thread may be adding it to another group, with the mutex of that. */
@@ -556,13 +566,13 @@ r_task_queue_add_task_with_group (RTaskQueue * queue,
   ctx = &queue->ctx[group];
   r_mutex_lock (&ctx->mutex);
   R_LOG_DEBUG ("TQ: %p [%u] - push task %p", queue, group, task);
-  if ((ret = r_queue_push (ctx->q, r_task_ref (task)) != NULL)) {
+  if ((ret = ctx->running && r_queue_push (ctx->q, task) != NULL)) {
+    r_task_ref (task);
     task->group = group;
     r_atomic_uint_store (&task->state, R_TASK_QUEUED);
     r_cond_signal (&ctx->cond);
   } else {
     r_atomic_uint_store (&task->state, R_TASK_NONE);
-    r_task_unref (task);
   }
   r_mutex_unlock (&ctx->mutex);
 

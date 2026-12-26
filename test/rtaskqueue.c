@@ -984,13 +984,15 @@ RTEST (rtaskqueue, task_after_queue, RTEST_FAST)
 {
   RTaskQueue * tq;
   RTask * first, * task, * last;
+  RTestTQNotify notify;
   rauint go, counter;
 
   r_atomic_uint_store (&go, 0);
   r_atomic_uint_store (&counter, 0);
   r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_test_tq_notify_init (&notify, tq, 0);
   r_assert_cmpptr ((first = r_task_queue_add (tq, r_test_tq_wait_task, (rpointer) &go, NULL)), !=, NULL);
-  r_assert_cmpptr ((task = r_task_queue_add (tq, simple_adder, (rpointer)&counter, NULL)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_add (tq, r_test_tq_nothing, &notify, r_test_tq_notify_add)), !=, NULL);
   r_assert_cmpptr ((last = r_task_queue_add (tq, simple_adder, (rpointer)&counter, NULL)), !=, NULL);
   /* It is never run, as it waits for the one behind it. */
   r_assert (r_task_add_dep (task, last, NULL));
@@ -1005,8 +1007,106 @@ RTEST (rtaskqueue, task_after_queue, RTEST_FAST)
   r_assert (r_task_wait (last));
   r_assert_cmpuint (r_atomic_uint_load (&counter), ==, 0);
   r_task_unref (last);
+  r_assert_cmpuint (r_atomic_uint_load (&notify.refused), ==, 0);
+  r_task_unref (task);
+  r_assert_cmpuint (r_atomic_uint_load (&notify.refused), ==, 1);
+  r_assert_cmpuint (r_atomic_uint_load (&notify.added), ==, 0);
+  r_task_unref (first);
+}
+RTEST_END;
+
+static void
+r_test_tq_start_and_unref_task (rpointer data, RTaskQueue * tq, RTask * task)
+{
+  (void) task;
+  r_atomic_uint_store ((rauint *)data, 1);
+  r_task_queue_unref (tq);
+}
+
+/* The queue is freed by another thread, and may be gone before the wait is over. */
+RTEST_LOOP (rtaskqueue, wait_for_task_that_frees, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tq_wait_funcs))
+{
+  ruint i;
+
+  for (i = 0; i < 200; i++) {
+    RTaskQueue * tq;
+    RTask * task;
+    rauint started;
+
+    r_atomic_uint_store (&started, 0);
+    r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+    r_assert_cmpptr ((task = r_task_queue_add (tq, r_test_tq_start_and_unref_task, (rpointer) &started, NULL)), !=, NULL);
+    r_test_tq_wait_for (&started);
+    r_assert (r_test_tq_wait_funcs[__i] (task));
+    r_task_unref (task);
+  }
+}
+RTEST_END;
+
+static void
+r_test_tq_unref_later_task (rpointer data, RTaskQueue * tq, RTask * task)
+{
+  (void) data;
+  (void) task;
+  r_thread_usleep (10 * 1000);
+  r_task_queue_unref (tq);
+}
+
+/* What is waited for is never run, as the queue is freed. */
+RTEST (rtaskqueue, wait_as_queue_is_freed, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * first, * task, * last, * freeing;
+  rauint go, counter;
+
+  r_atomic_uint_store (&go, 0);
+  r_atomic_uint_store (&counter, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (2, 1)), !=, NULL);
+  r_assert_cmpptr ((first = r_task_queue_add_full (tq, 1, r_test_tq_wait_task, (rpointer) &go, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_add_full (tq, 1, simple_adder, (rpointer)&counter, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((last = r_task_queue_add_full (tq, 1, simple_adder, (rpointer)&counter, NULL, NULL)), !=, NULL);
+  /* It is never run, as it waits for the one behind it. */
+  r_assert (r_task_add_dep (task, last, NULL));
+  r_atomic_uint_store (&go, 1);
+  r_assert (r_task_wait (first));
+
+  r_assert_cmpptr ((freeing = r_task_queue_add_full (tq, 0, r_test_tq_unref_later_task, NULL, NULL, NULL)), !=, NULL);
+  r_assert (r_task_wait (task));
+  r_assert (r_task_wait (last));
+  r_assert_cmpuint (r_atomic_uint_load (&counter), ==, 0);
+  r_task_unref (freeing);
+  r_task_unref (last);
   r_task_unref (task);
   r_task_unref (first);
+}
+RTEST_END;
+
+static void
+r_test_tq_add_until_refused_task (rpointer data, RTaskQueue * tq, RTask * task)
+{
+  RTask * t;
+  (void) task;
+
+  while ((t = r_task_queue_add_full (tq, 1, r_test_tq_nothing, NULL, NULL, NULL)) != NULL) {
+    r_task_unref (t);
+    r_atomic_uint_store ((rauint *)data, 1);
+    r_thread_usleep (1000);
+  }
+}
+
+/* Nothing that is added while the queue waits for its tasks to end would be run. */
+RTEST (rtaskqueue, add_as_queue_is_freed, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * task;
+  rauint added;
+
+  r_atomic_uint_store (&added, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (2, 1)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_add_full (tq, 0, r_test_tq_add_until_refused_task, (rpointer) &added, NULL, NULL)), !=, NULL);
+  r_task_unref (task);
+  r_test_tq_wait_for (&added);
+  r_task_queue_unref (tq);
 }
 RTEST_END;
 

@@ -160,7 +160,7 @@ R_API RTaskQueue * r_task_queue_new_pin_on_each_cpu_group_numa_node (const RBits
  *
  * The last one waits for the tasks that are running, unless it is dropped by one
  * of them. Those still queued are not run, and count as cancelled. A task that is
- * kept can still be waited for or cancelled once the queue is freed.
+ * kept can be waited for or cancelled at any time, also when the queue is gone.
  */
 #define r_task_queue_unref  r_ref_unref
 /**
@@ -181,7 +181,7 @@ R_API RTaskQueue * r_task_queue_current (void);
  * @param data       Payload forwarded to @p func.
  * @param datanotify Destructor called on @p data when the task is
  *                   freed; may be @c NULL. It can add tasks to @p queue,
- *                   unless the task was kept until that was freed.
+ *                   which fails once that is being freed.
  */
 R_API RTask * r_task_queue_allocate (RTaskQueue * queue, RTaskFunc func,
     rpointer data, RDestroyNotify datanotify);
