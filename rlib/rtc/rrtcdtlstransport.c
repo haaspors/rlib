@@ -158,6 +158,26 @@ r_rtc_dtls_cli_hs_done (rpointer data, rpointer session)
         (ruint)tlserr);
 }
 
+static void
+r_rtc_dtls_error (rpointer data, RTLSAlertType alert, rpointer session)
+{
+  RRtcCryptoTransport * crypto = data;
+  (void) session;
+
+  R_LOG_WARNING ("RtcCryptoTransport %p DTLS failed with alert %u", crypto, (ruint) alert);
+  r_rtc_crypto_transport_close (crypto);
+}
+
+static void
+r_rtc_dtls_closed (rpointer data, rpointer session)
+{
+  RRtcCryptoTransport * crypto = data;
+  (void) session;
+
+  R_LOG_INFO ("RtcCryptoTransport %p DTLS closed by the peer", crypto);
+  r_rtc_crypto_transport_close (crypto);
+}
+
 static rboolean
 r_rtc_dtls_buffer_out (rpointer data, RBuffer * buf, rpointer session)
 {
@@ -339,9 +359,9 @@ r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
     r_rtc_dtls_srv_hs_done,
     r_rtc_dtls_buffer_out,
     r_rtc_dtls_buffer_appdata,
+    r_rtc_dtls_error,
     NULL,
-    NULL,
-    NULL,
+    r_rtc_dtls_closed,
     NULL,
   };
   static RTLSCallbacks cli_cbs = {
@@ -349,9 +369,9 @@ r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
     r_rtc_dtls_cli_hs_done,
     r_rtc_dtls_buffer_out,
     r_rtc_dtls_buffer_appdata,
+    r_rtc_dtls_error,
     NULL,
-    NULL,
-    NULL,
+    r_rtc_dtls_closed,
     NULL,
   };
 

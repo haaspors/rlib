@@ -173,6 +173,7 @@ struct RRtcCryptoTransport {
   RRtcStart start;
   RFunc connected;              /* do what had to wait for ICE to have a path, or NULL */
   RFunc stop;                   /* end what it takes to protect it, or NULL */
+  rboolean closed;              /* everyone on the listener knows */
 
   RRtcBufferCb packet;          /* raw datagram delivery, or NULL for RTP demux */
   rpointer packet_data;

@@ -23,6 +23,17 @@
 #include <rlib/rassert.h>
 #include <rlib/rstr.h>
 
+/* Only once, as what is told may well close the transport. */
+static void
+r_rtc_crypto_transport_notify_close (RRtcCryptoTransport * crypto)
+{
+  if (crypto->closed)
+    return;
+
+  crypto->closed = TRUE;
+  r_rtc_rtp_listener_notify_close (crypto->listener, crypto);
+}
+
 static void
 r_rtc_crypto_transport_ice_ready (rpointer data, rpointer ctx)
 {
@@ -46,7 +57,7 @@ r_rtc_crypto_transport_ice_close (rpointer data, rpointer ctx)
 
   /* FIXME: State change? */
   r_rtc_ice_transport_clear_cb (crypto->ice);
-  r_rtc_rtp_listener_notify_close (crypto->listener, crypto);
+  r_rtc_crypto_transport_notify_close (crypto);
 }
 
 rboolean
@@ -139,7 +150,7 @@ r_rtc_crypto_transport_close (RRtcCryptoTransport * crypto)
     crypto->stop (crypto, NULL);
   if (crypto->ice != NULL)
     r_rtc_ice_transport_close (crypto->ice);
-  r_rtc_rtp_listener_notify_close (crypto->listener, crypto);
+  r_rtc_crypto_transport_notify_close (crypto);
   r_rtc_crypto_transport_unref (crypto);
 
   return R_RTC_OK;
