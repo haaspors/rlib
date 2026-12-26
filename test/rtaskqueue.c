@@ -519,6 +519,68 @@ RTEST_LOOP (rtaskqueue, dep_in_other_group, RTEST_FAST, 0, R_N_ELEMENTS (r_test_
 }
 RTEST_END;
 
+typedef struct {
+  rauint started, go, ended, seen;
+} RTestTQRunning;
+
+static void
+r_test_tq_running_task (rpointer data, RTaskQueue * tq, RTask * task)
+{
+  RTestTQRunning * r = data;
+  (void) tq;
+  (void) task;
+  r_atomic_uint_store (&r->started, 1);
+  r_test_tq_wait_for (&r->go);
+  r_thread_usleep (10 * 1000);
+  r_atomic_uint_store (&r->ended, 1);
+}
+
+static void
+r_test_tq_after_running_task (rpointer data, RTaskQueue * tq, RTask * task)
+{
+  RTestTQRunning * r = data;
+  (void) tq;
+  (void) task;
+  r_atomic_uint_store (&r->seen, 1 + r_atomic_uint_load (&r->ended));
+}
+
+static rboolean
+r_test_tq_cancel_and_wait (RTask * task)
+{
+  return r_task_cancel (task, TRUE);
+}
+
+static rboolean (* const r_test_tq_wait_funcs[]) (RTask *) = { r_task_wait, r_test_tq_cancel_and_wait };
+
+/* What has started is only finished when it returns, for who waits and for what depends on it. */
+RTEST_LOOP (rtaskqueue, cancel_running_task, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tq_wait_funcs))
+{
+  RTaskQueue * tq;
+  RTask * running, * task;
+  RTestTQRunning r;
+
+  r_atomic_uint_store (&r.started, 0);
+  r_atomic_uint_store (&r.go, 0);
+  r_atomic_uint_store (&r.ended, 0);
+  r_atomic_uint_store (&r.seen, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (2, 1)), !=, NULL);
+  r_assert_cmpptr ((running = r_task_queue_add_full (tq, 0, r_test_tq_running_task, &r, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_add_full (tq, 1, r_test_tq_after_running_task, &r, NULL, running, NULL)), !=, NULL);
+  r_test_tq_wait_for (&r.started);
+
+  r_assert (r_task_cancel (running, FALSE));
+  r_atomic_uint_store (&r.go, 1);
+  r_assert (r_test_tq_wait_funcs[__i] (running));
+  r_assert_cmpuint (r_atomic_uint_load (&r.ended), ==, 1);
+  r_assert (r_task_wait (task));
+  r_assert_cmpuint (r_atomic_uint_load (&r.seen), ==, 2);
+
+  r_task_unref (task);
+  r_task_unref (running);
+  r_task_queue_unref (tq);
+}
+RTEST_END;
+
 /* Nobody would tell the queue that a task in another one has finished. */
 RTEST (rtaskqueue, dep_in_other_queue, RTEST_FAST)
 {

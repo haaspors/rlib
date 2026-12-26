@@ -94,20 +94,25 @@ R_API rboolean r_task_add_dep (RTask * task, RTask * dep, ...) R_ATTR_NULL_TERMI
 /** @brief @c va_list variant of @ref r_task_add_dep. */
 R_API rboolean r_task_add_dep_v (RTask * task, RTask * dep, va_list args);
 /**
- * @brief Cancel a pending or running task.
+ * @brief Cancel a task, so that it isn't run if it hasn't started.
+ *
+ * One that has started is finished when it returns, as if it wasn't cancelled.
  *
  * @param task            Task to cancel.
  * @param wait_if_running If @c TRUE and the task has already started,
- *                        block until it returns. If @c FALSE, return
- *                        immediately leaving the task to finish on
- *                        its own.
+ *                        block until it returns. If @c FALSE, or when
+ *                        called from a task, return immediately leaving
+ *                        the task to finish on its own.
  * @return @c FALSE if the task hasn't been added to its queue. It is
  *         @c TRUE otherwise, also when the task runs or has run.
  */
 R_API rboolean r_task_cancel (RTask * task, rboolean wait_if_running);
 /**
- * @brief Block until @p task has finished (cancelled tasks count as
- * finished).
+ * @brief Block until @p task has finished, or was cancelled before it
+ * started.
+ *
+ * It aborts if it is called by a thread of a queue, so not in a task, nor in a
+ * datanotify.
  * @return @c TRUE on a successful wait, @c FALSE if @p task is invalid.
  */
 R_API rboolean r_task_wait (RTask * task);
