@@ -1067,6 +1067,52 @@ RTEST (rargparse, error_positional, RTEST_FAST)
 }
 RTEST_END;
 
+/* A number is all of its argument, other than in a cluster of short options. */
+RTEST (rargparse, value_with_more_after_it, RTEST_FAST)
+{
+  static const RArgOptionEntry entries[] = {
+    { "int",     'i', R_ARG_OPTION_TYPE_INT,    R_ARG_OPTION_FLAG_NONE, "Int",     NULL, NULL },
+    { "int64",   'l', R_ARG_OPTION_TYPE_INT64,  R_ARG_OPTION_FLAG_NONE, "Int64",   NULL, NULL },
+    { "double",  'd', R_ARG_OPTION_TYPE_DOUBLE, R_ARG_OPTION_FLAG_NONE, "Double",  NULL, NULL },
+    { "verbose", 'v', R_ARG_OPTION_TYPE_NONE,   R_ARG_OPTION_FLAG_NONE, "Verbose", NULL, NULL },
+    { "pos",     0,   R_ARG_OPTION_TYPE_DOUBLE, R_ARG_OPTION_FLAG_POSITIONAL, "Number", NULL, "1" },
+  };
+  static const struct { const rchar * arg, * val; RArgParseResult res; const rchar * error; } cases[] = {
+    { "--int=5abc",    NULL,   R_ARG_PARSE_VALUE_ERROR, "invalid value '5abc' for option '--int'" },
+    { "--int",         "5abc", R_ARG_PARSE_VALUE_ERROR, "invalid value '5abc' for option '--int'" },
+    { "-i",            "5v",   R_ARG_PARSE_VALUE_ERROR, "invalid value '5v' for option '--int'" },
+    { "--int64=0x",    NULL,   R_ARG_PARSE_VALUE_ERROR, "invalid value '0x' for option '--int64'" },
+    { "--double=1,5",  NULL,   R_ARG_PARSE_VALUE_ERROR, "invalid value '1,5' for option '--double'" },
+    { "--double",      "1.5e", R_ARG_PARSE_VALUE_ERROR, "invalid value '1.5e' for option '--double'" },
+    { "1.5abc",        NULL,   R_ARG_PARSE_VALUE_ERROR, "invalid value '1.5abc' for argument 'POS'" },
+    { "-i5x",          NULL,   R_ARG_PARSE_UNKNOWN_OPTION, "unrecognized option '-x'" },
+    { "--double=1.5",  "2e1",  R_ARG_PARSE_OK, NULL },
+    { "-vi5vl7d1.5v",  "0x1f", R_ARG_PARSE_OK, NULL },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RArgParser * parser;
+    RArgParseCtx * ctx;
+    RArgParseResult res;
+    rchar ** strv, ** argv;
+    int argc;
+
+    r_assert_cmpptr ((parser = r_arg_parser_new ("prog", NULL)), !=, NULL);
+    r_assert (r_arg_parser_add_option_entries (parser, entries, R_N_ELEMENTS (entries)));
+    r_assert_cmpptr ((strv = argv = r_strv_new ("prog", cases[i].arg, cases[i].val, NULL)), !=, NULL);
+    argc = (int) r_strv_len (argv);
+    ctx = r_arg_parser_parse (parser, RARGPARSE_ERR_FLAGS, &argc, (const rchar ***)&argv, &res);
+    r_assert_cmpint (res, ==, cases[i].res);
+    r_assert_cmpstr (r_arg_parser_get_error (parser), ==, cases[i].error);
+    if (ctx != NULL)
+      r_arg_parse_ctx_unref (ctx);
+    r_strv_free (strv);
+    r_arg_parser_unref (parser);
+  }
+}
+RTEST_END;
+
 RTEST (rargparse, error_subcommand, RTEST_FAST)
 {
   RArgParser * parser = r_arg_parser_new ("mytool", NULL);
