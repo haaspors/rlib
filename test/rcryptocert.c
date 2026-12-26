@@ -1822,7 +1822,8 @@ enum {
   R_TEST_CERT_TBS_PARTS,
   R_TEST_CERT_SIGNATURE_ALGORITHM = R_TEST_CERT_TBS_PARTS,
   R_TEST_CERT_SIGNATURE,
-  R_TEST_CERT_PARTS
+  R_TEST_CERT_PARTS,
+  R_TEST_CERT_ALGORITHMS        /* both of them, as they have to be the same */
 };
 
 /* A certificate with something else in place of one of its parts. */
@@ -1845,6 +1846,22 @@ static const struct { ruint8 certid, tbsid; ruint part; const rchar * hex; rbool
   { 0x30, 0x30, R_TEST_CERT_VALIDITY, "311e170d3235303130313030303030305a170d3335303130313030303030305a", FALSE },
   { 0x30, 0x30, R_TEST_CERT_VALIDITY, "302d170d3235303130313030303030305a170d3335303130313030303030305a170d3236303130313030303030305a", FALSE },
   { 0x30, 0x30, R_TEST_CERT_VALIDITY, "300f170d3235303130313030303030305a", FALSE },
+  /* a GeneralizedTime, and times that are a [23], a [24] and constructed */
+  { 0x30, 0x30, R_TEST_CERT_VALIDITY, "3020170d3235303130313030303030305a180f32303335303130313030303030305a", TRUE },
+  { 0x30, 0x30, R_TEST_CERT_VALIDITY, "301e970d3235303130313030303030305a170d3335303130313030303030305a", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_VALIDITY, "301e170d3235303130313030303030305a970d3335303130313030303030305a", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_VALIDITY, "3020170d3235303130313030303030305a980f32303335303130313030303030305a", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_VALIDITY, "301e370d3235303130313030303030305a170d3335303130313030303030305a", FALSE },
+  /* a signature algorithm that is a constructed one, an OCTET STRING and a [6] */
+  { 0x30, 0x30, R_TEST_CERT_ALGORITHMS, "300506032b6570", TRUE },
+  { 0x30, 0x30, R_TEST_CERT_ALGORITHMS, "300526032b6570", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_ALGORITHMS, "300504032b6570", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_ALGORITHMS, "300586032b6570", FALSE },
+  /* the same for RSASSA-PSS, with a salt of 32 bytes */
+  { 0x30, 0x30, R_TEST_CERT_ALGORITHMS, "301206092a864886f70d01010a3005a203020120", TRUE },
+  { 0x30, 0x30, R_TEST_CERT_ALGORITHMS, "301226092a864886f70d01010a3005a203020120", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_ALGORITHMS, "301204092a864886f70d01010a3005a203020120", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_ALGORITHMS, "301286092a864886f70d01010a3005a203020120", FALSE },
   /* a signature that is a [3], and something after it */
   { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "83020001", FALSE },
   { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "030200010500", FALSE },
@@ -1873,7 +1890,8 @@ r_test_cert_new_parts (ruint8 certid, ruint8 tbsid, ruint part, const rchar * wi
   for (i = 0; i < R_N_ELEMENTS (str); i++)
     r_assert_cmpptr ((str[i] = r_string_new ("")), !=, NULL);
   for (i = 0; i < R_TEST_CERT_PARTS; i++)
-    r_string_append (str[i < R_TEST_CERT_TBS_PARTS ? 0 : 1], i == part ? with : parts[i]);
+    r_string_append (str[i < R_TEST_CERT_TBS_PARTS ? 0 : 1], i == part || (part == R_TEST_CERT_ALGORITHMS &&
+          (i == R_TEST_CERT_ALGORITHM || i == R_TEST_CERT_SIGNATURE_ALGORITHM)) ? with : parts[i]);
   for (i = 0; i < R_N_ELEMENTS (str); i++)
     content[i] = r_string_free_keep (str[i]);
   tbs = r_test_cert_hex_element (tbsid, content[0]);
