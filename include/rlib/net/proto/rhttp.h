@@ -141,6 +141,7 @@ typedef enum {
   R_HTTP_STATUS_RANGE_NOT_SATISFIABLE                 = 416,
   R_HTTP_STATUS_EXPECTATION_FAILED                    = 417,
   R_HTTP_STATUS_TEAPOT                                = 418,
+  R_HTTP_STATUS_MISDIRECTED_REQUEST                   = 421,
   R_HTTP_STATUS_UNPROCESSABLE_ENTITY                  = 422,
   R_HTTP_STATUS_LOCKED                                = 423,
   R_HTTP_STATUS_FAILED_DEPENDENCY                     = 424,

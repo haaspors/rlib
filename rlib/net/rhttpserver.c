@@ -615,6 +615,8 @@ r_http_client_ctx_parse_chunks (RHttpClientCtx * ctx)
   return TRUE;
 }
 
+static RHttpStatus r_http_client_ctx_check_host (RHttpClientCtx * ctx);
+
 /* Take a request off what was received, and hand it over if all of it is there. */
 static void
 r_http_client_ctx_parse (RHttpClientCtx * ctx)
@@ -622,6 +624,7 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
   if (ctx->req == NULL) {
     RBuffer * rest = NULL;
     RHttpError err;
+    RHttpStatus status;
 
     if (!r_http_client_ctx_skip_empty_lines (ctx)) {
       r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_INTERNAL_SERVER_ERROR);
@@ -663,6 +666,11 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
 
     R_LOG_TRACE ("%p: "R_EV_IO_FORMAT" request created %p [%s] waiting for body size %"RSSIZE_FMT,
         ctx->server, R_EV_IO_ARGS (ctx->evtcp), ctx->req, ctx->keepalive ? "keepalive" : "close", ctx->bodysize);
+
+    if ((status = r_http_client_ctx_check_host (ctx)) != R_HTTP_STATUS_OK) {
+      r_http_client_ctx_refuse (ctx, status);
+      return;
+    }
   }
 
   if (ctx->bodytype == R_HTTP_BODY_PARSE_CHUNKED) {
@@ -1260,6 +1268,51 @@ r_http_client_ctx_tls_sni (rpointer data, const rchar * name, rpointer session)
     return err;
   ctx->vhost = v;
   return R_TLS_ERROR_OK;
+}
+
+/* Whether @host, which it cuts the port off, selects the vhost that the SNI did. */
+static rboolean
+r_http_client_ctx_is_for_host (const RHttpClientCtx * ctx, rchar * host)
+{
+  rsize len = r_strcspn (host, ":");
+
+  /* A dot at the end only says that the name is complete (RFC 3986 3.2.2). */
+  if (len > 1 && host[len - 1] == '.')
+    len--;
+  host[len] = 0;
+  return r_http_server_vhost_lookup (ctx->server, host) == ctx->vhost;
+}
+
+/* What to refuse the request with for the host it asks for, OK if nothing. The client has
+ * met the client-cert policy of the vhost that the SNI selected, and not that of another
+ * one (RFC 9110 7.4). That goes for a request without a host too, which selects none. A
+ * Host field doesn't count if the target has a host itself, but a handler may still go
+ * by it. */
+static RHttpStatus
+r_http_client_ctx_check_host (RHttpClientCtx * ctx)
+{
+  RHttpStatus ret = R_HTTP_STATUS_OK;
+  rchar * target, * field, * escaped;
+  RUri * uri;
+
+  if (ctx->tls == NULL || ctx->server->vhosts == NULL)
+    return R_HTTP_STATUS_OK;
+
+  uri = r_http_request_get_uri (ctx->req);
+  target = r_uri_get_hostname (uri);
+  escaped = r_http_request_get_header (ctx->req, "Host", 4);
+  field = r_uri_unescape_str (escaped, -1, NULL);
+  if (target == NULL || (field == NULL && r_http_request_has_header (ctx->req, "Host", 4)))
+    ret = R_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+  else if (!r_http_client_ctx_is_for_host (ctx, target) ||
+      (field != NULL && !r_http_client_ctx_is_for_host (ctx, field)))
+    ret = R_HTTP_STATUS_MISDIRECTED_REQUEST;
+  r_free (field);
+  r_free (escaped);
+  r_free (target);
+  r_uri_unref (uri);
+
+  return ret;
 }
 
 /* Offer the SNI-selected vhost's cipher preference, if it set one. The SNI

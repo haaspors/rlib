@@ -220,6 +220,19 @@ r_test_http_client_server_tls (REvLoop * loop, const rchar * path,
 }
 
 static void
+r_test_http_add_vhost (RHttpServer * srv, const rchar * host)
+{
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (rtest_leaf_root_pem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (rtest_leaf_root_key_pem, -1, NULL, 0)), !=, NULL);
+  r_assert (r_http_server_add_vhost (srv, host, cert, pk));
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+}
+
+static void
 r_test_http_client_teardown (REvLoop * loop, RHttpClient * client,
     RHttpServer * srv)
 {
@@ -2185,8 +2198,6 @@ RTEST (rhttpclient, https_tls13_only, RTEST_FAST | RTEST_SYSTEM)
   RHttpRequest * req;
   RHttpResponse * res;
   RSocketAddress * addr;
-  RCryptoCert * cert;
-  RCryptoKey * pk;
   RHttpClientResult result;
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
@@ -2195,12 +2206,8 @@ RTEST (rhttpclient, https_tls13_only, RTEST_FAST | RTEST_SYSTEM)
 
   r_assert_cmpptr ((srv = r_test_http_client_server_tls (loop, "/",
           R_HTTP_STATUS_OK, &addr)), !=, NULL);
-  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (rtest_leaf_root_pem, -1)), !=, NULL);
-  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (rtest_leaf_root_key_pem, -1, NULL, 0)), !=, NULL);
-  r_assert (r_http_server_add_vhost (srv, "one.example.com", cert, pk));
+  r_test_http_add_vhost (srv, "one.example.com");
   r_assert (r_http_server_set_vhost_cipher_suites (srv, "one.example.com", only, 1));
-  r_crypto_key_unref (pk);
-  r_crypto_cert_unref (cert);
 
   r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
   r_http_client_set_insecure (client, TRUE);
@@ -2287,12 +2294,29 @@ r_test_http_oom_cb (rpointer data, RHttpResponse * res, RHttpClientResult result
   }
 }
 
+static void
+r_test_http_oom_send (RHttpClient * client, const rchar * uri, RSocketAddress * addr, RTestHttpOomOutcome * o)
+{
+  RHttpRequest * req;
+  RBuffer * body;
+
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_POST, uri, NULL, NULL)), !=, NULL);
+  r_assert (r_http_request_add_header (req, "Content-Length", -1, "10", -1));
+  r_assert_cmpptr ((body = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (R_TEST_HTTP_OOM_BODY))), !=, NULL);
+  r_assert_cmpint (r_http_request_set_body_buffer (req, body), ==, R_HTTP_OK);
+  r_buffer_unref (body);
+  r_assert (r_http_client_request_to_addr (client, req, addr, r_test_http_oom_cb, o, NULL));
+  r_http_request_unref (req);
+}
+
 static const struct {
   const rchar * uri;
+  rboolean tls, open; /* open: on a connection that is there already */
   ruint step;         /* a handshake has too many to try each */
 } r_test_http_oom_exchanges[] = {
-  { "http://127.0.0.1/", 64 },
-  { "https://127.0.0.1/", 8 },
+  { "http://127.0.0.1/", FALSE, FALSE, 64 },
+  { "https://127.0.0.1/", TRUE, FALSE, 8 },
+  { "https://127.0.0.1/", TRUE, TRUE, 64 },
 };
 
 /* Whatever there is no memory for, on either side, a request ends, and what is taken for
@@ -2311,27 +2335,27 @@ RTEST_LOOP (rhttpclient, exchange_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0,
   r_test_oom_max = r_test_http_oom_max[__i % R_N_ELEMENTS (r_test_http_oom_max)];
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
-  r_assert_cmpptr ((srv = (idx == 0 ? r_test_http_client_server : r_test_http_client_server_tls) (loop,
-          "/none", R_HTTP_STATUS_OK, &addr)), !=, NULL);
+  r_assert_cmpptr ((srv = (r_test_http_oom_exchanges[idx].tls ? r_test_http_client_server_tls :
+            r_test_http_client_server) (loop, "/none", R_HTTP_STATUS_OK, &addr)), !=, NULL);
   r_assert (r_http_server_set_handler (srv, "/", -1, r_test_http_oom_handler, NULL, NULL));
+  /* With one of these the server has to look at the host. */
+  r_test_http_add_vhost (srv, "one.example.com");
 
   do {
     RTestHttpOomOutcome o = { R_HTTP_CLIENT_OK, R_HTTP_STATUS_OK, 0 };
     RHttpClient * client;
-    RHttpRequest * req;
-    RBuffer * body;
 
     r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
     r_http_client_set_request_timeout (client, 10 * R_SECOND);
     r_http_client_set_insecure (client, TRUE);
-    r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_POST,
-            r_test_http_oom_exchanges[idx].uri, NULL, NULL)), !=, NULL);
-    r_assert (r_http_request_add_header (req, "Content-Length", -1, "10", -1));
-    r_assert_cmpptr ((body = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (R_TEST_HTTP_OOM_BODY))), !=, NULL);
-    r_assert_cmpint (r_http_request_set_body_buffer (req, body), ==, R_HTTP_OK);
-    r_buffer_unref (body);
-    r_assert (r_http_client_request_to_addr (client, req, addr, r_test_http_oom_cb, &o, NULL));
-    r_http_request_unref (req);
+    if (r_test_http_oom_exchanges[idx].open) {
+      r_test_http_oom_send (client, r_test_http_oom_exchanges[idx].uri, addr, &o);
+      while (o.delivered == 0)
+        r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+      r_assert_cmpint (o.result, ==, R_HTTP_CLIENT_OK);
+      o.delivered = 0;
+    }
+    r_test_http_oom_send (client, r_test_http_oom_exchanges[idx].uri, addr, &o);
 
     r_test_oom_arm (n);
     /* Only what there was no memory for may never be answered. */
@@ -2877,8 +2901,6 @@ RTEST_LOOP (rhttpclient, https_server_name, RTEST_FAST | RTEST_SYSTEM, 0, R_N_EL
   RHttpClient * client;
   RTrustStore * store;
   RSocketAddress * addr;
-  RCryptoCert * cert;
-  RCryptoKey * pk;
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
@@ -2886,11 +2908,7 @@ RTEST_LOOP (rhttpclient, https_server_name, RTEST_FAST | RTEST_SYSTEM, 0, R_N_EL
 
   r_assert_cmpptr ((srv = r_test_http_client_server_tls (loop, "/",
           R_HTTP_STATUS_OK, &addr)), !=, NULL);
-  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (rtest_leaf_root_pem, -1)), !=, NULL);
-  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (rtest_leaf_root_key_pem, -1, NULL, 0)), !=, NULL);
-  r_assert (r_http_server_add_vhost (srv, r_test_https_names[__i].vhost, cert, pk));
-  r_crypto_key_unref (pk);
-  r_crypto_cert_unref (cert);
+  r_test_http_add_vhost (srv, r_test_https_names[__i].vhost);
 
   r_assert_cmpptr ((store = r_trust_store_new_certs ()), !=, NULL);
   r_assert_cmpint (r_trust_store_add_pem (store, rtest_root_pem, -1), ==, 1);
