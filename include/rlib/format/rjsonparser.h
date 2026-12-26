@@ -106,7 +106,7 @@ typedef enum {
 typedef RJsonItResult (*RJsonParserItFunc) (const RJsonParser * parser,
     const RStrChunk * key, const RJsonScanCtx * value, rchar ** endptr, rpointer user);
 
-/** @brief Initialise @p ctx to point at the top-level value. */
+/** @brief Initialise @p ctx to point at the top-level value. Nothing is to be ended if it fails. */
 R_API RJsonResult r_json_parser_scan_start (RJsonParser * parser, RJsonScanCtx * ctx);
 /**
  * @brief End what @ref r_json_parser_scan_start began, and clear @p ctx.

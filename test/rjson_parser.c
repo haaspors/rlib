@@ -297,6 +297,26 @@ RTEST_LOOP (rjson_parser, good_document, RTEST_FAST, 0, R_N_ELEMENTS (r_test_jso
 }
 RTEST_END;
 
+RTEST (rjson_parser, scan_end_without_start, RTEST_FAST)
+{
+  RJsonParser * parser;
+  RJsonScanCtx ctx = R_JSON_SCAN_CTX_INIT;
+  RStrChunk str = R_STR_CHUNK_INIT;
+  rdouble d;
+  int i;
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("x"))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_INVAL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_TYPE_NOT_PARSED);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_INVAL);
+  r_assert_cmpint (r_json_scan_ctx_parse_number (&ctx, &str, NULL), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_scan_ctx_parse_number_int (&ctx, &i, NULL), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_scan_ctx_parse_number_double (&ctx, &d, NULL), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpuint (r_ref_refcount (parser), ==, 1);
+  r_json_parser_unref (parser);
+}
+RTEST_END;
+
 /* The end of the input isn't the end of the array or the object. */
 RTEST (rjson_parser, scan_broken_container, RTEST_FAST)
 {

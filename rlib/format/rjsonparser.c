@@ -453,6 +453,8 @@ r_json_parser_scan_start (RJsonParser * parser, RJsonScanCtx * ctx)
 
   if (ret == R_JSON_OK)
     r_json_parser_ref (parser);
+  else
+    ctx->parser = NULL;
 
   return ret;
 }
@@ -806,6 +808,8 @@ r_json_scan_ctx_parse_number (const RJsonScanCtx * ctx, RStrChunk * str, rchar *
 
   if (R_UNLIKELY (ctx == NULL || str == NULL))
     return R_JSON_INVAL;
+  if (R_UNLIKELY (ctx->type != R_JSON_TYPE_NUMBER))
+    return R_JSON_WRONG_TYPE;
 
   end = (rchar *)ctx->parser->info.data + ctx->parser->info.size;
   str->str = ptr = ctx->data.str;
