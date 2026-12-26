@@ -111,8 +111,13 @@ r_rtc_dtls_install_srtp (RRtcDtlsTransport * dtls, RSRTPCipherSuite cs,
 static void
 r_rtc_dtls_finish_handshake (RRtcDtlsTransport * dtls)
 {
-  if (dtls->result != R_RTC_CRYPTO_STATE_NEW && dtls->crypto.state == R_RTC_CRYPTO_STATE_CONNECTING)
+  if (dtls->result == R_RTC_CRYPTO_STATE_NEW || dtls->crypto.state != R_RTC_CRYPTO_STATE_CONNECTING)
+    return;
+
+  if (dtls->result == R_RTC_CRYPTO_STATE_CONNECTED)
     r_rtc_crypto_transport_ready (&dtls->crypto);
+  else
+    r_rtc_crypto_transport_end (&dtls->crypto, dtls->result);
 }
 
 static void
@@ -126,6 +131,7 @@ r_rtc_dtls_srv_hs_done (rpointer data, rpointer session)
   rsize msize;
   RTLSError tlserr;
 
+  dtls->result = R_RTC_CRYPTO_STATE_FAILED;   /* unless there are keys for SRTP */
   cs = r_tls_server_get_dtls_srtp_profile (srv);
   if ((csinfo = r_srtp_cipher_suite_get_info (cs)) == NULL) {
     R_LOG_WARNING ("0x%.04x DTLS-SRTP profile not supported", (ruint)cs);
@@ -153,6 +159,7 @@ r_rtc_dtls_cli_hs_done (rpointer data, rpointer session)
   rsize msize;
   RTLSError tlserr;
 
+  dtls->result = R_RTC_CRYPTO_STATE_FAILED;   /* unless there are keys for SRTP */
   cs = r_tls_client_get_dtls_srtp_profile (cli);
   if ((csinfo = r_srtp_cipher_suite_get_info (cs)) == NULL) {
     R_LOG_WARNING ("0x%.04x DTLS-SRTP profile not supported", (ruint)cs);
