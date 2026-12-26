@@ -486,108 +486,85 @@ r_asn1_bin_tlv_parse_oid_to_msg_digest_type (const RAsn1BinTLV * tlv, RMsgDigest
   return R_ASN1_DECODER_OK;
 }
 
+/* Reads two digits, if that is what there is at @ptr. */
+static rboolean
+r_asn1_time_field (const ruint8 ** ptr, const ruint8 * end, ruint8 * value)
+{
+  const ruint8 * p = *ptr;
+
+  if (end - p < 2 || !r_ascii_isdigit (p[0]) || !r_ascii_isdigit (p[1]))
+    return FALSE;
+
+  *value = (ruint8)((p[0] - '0') * 10 + (p[1] - '0'));
+  *ptr += 2;
+  return TRUE;
+}
+
 RAsn1DecoderStatus
 r_asn1_bin_tlv_parse_time (const RAsn1BinTLV * tlv, ruint64 * time)
 {
+  const ruint8 * ptr, * end;
+  ruint8 cc, yy, m, d, hh, mm = 0, ss = 0;
   ruint16 y;
-  ruint8 m, d, hh, mm, ss;
-  const rchar * ptr, * end;
 
   if (R_UNLIKELY (tlv == NULL || time == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
 
-  ptr = (const rchar *)tlv->value;
-  end = (const rchar *)&tlv->value[tlv->len];
+  ptr = tlv->value;
+  end = ptr + tlv->len;
   if (R_ASN1_BIN_TLV_ID_TAG (tlv) == R_ASN1_ID_UTC_TIME) {
-    ruint8 yy;
-    int res;
-
-    if (tlv->len < 10)
+    /* YYMMDDhhmm[ss] */
+    if (!r_asn1_time_field (&ptr, end, &yy) || !r_asn1_time_field (&ptr, end, &m) ||
+        !r_asn1_time_field (&ptr, end, &d) || !r_asn1_time_field (&ptr, end, &hh) ||
+        !r_asn1_time_field (&ptr, end, &mm))
       return R_ASN1_DECODER_OVERFLOW;
-
-    // YYMMDDhhmm[ss]
-    if (tlv->len >= 12) {
-      res = r_strscanf (ptr, "%2hhu%2hhu%2hhu%2hhu%2hhu%2hhu",
-          &yy, &m, &d, &hh, &mm, &ss);
-    } else {
-      res = r_strscanf (ptr, "%2hhu%2hhu%2hhu%2hhu%2hhu",
-          &yy, &m, &d, &hh, &mm);
-    }
-    switch (res) {
-      case 5:
-        ss = 0;
-        R_ATTR_FALLTHROUGH;
-      case 6:
-        y = (ruint16)yy + ((yy < 50) ? 2000 : 1900);  /* RFC 5280 section 4.1.2.5.1 */
-        break;
-      default:
-        return R_ASN1_DECODER_OVERFLOW;
-    }
-
-    ptr += res * 2;
-    if (ptr == end - 1 && *ptr == 'Z')
-      ptr++;
+    r_asn1_time_field (&ptr, end, &ss);
+    y = (ruint16)yy + ((yy < 50) ? 2000 : 1900);  /* RFC 5280 section 4.1.2.5.1 */
   } else if (R_ASN1_BIN_TLV_ID_TAG (tlv) == R_ASN1_ID_GENERALIZED_TIME) {
-    ruint16 fff;
-
-    if (tlv->len < 10)
+    /* YYYYMMDDhh[mm[ss[.f...]]] */
+    if (!r_asn1_time_field (&ptr, end, &cc) || !r_asn1_time_field (&ptr, end, &yy) ||
+        !r_asn1_time_field (&ptr, end, &m) || !r_asn1_time_field (&ptr, end, &d) ||
+        !r_asn1_time_field (&ptr, end, &hh))
       return R_ASN1_DECODER_OVERFLOW;
-
-    // YYYYMMDDhh[mm[ss[.fff]]]
-    if (r_strscanf (ptr, "%4hu%2hhu%2hhu%2hhu", &y, &m, &d, &hh) != 4)
-      return R_ASN1_DECODER_OVERFLOW;
-    ptr += 4 + 2 + 2 + 2;
-    mm = ss = 0;
-    if (end - ptr > 2) {
-      if (*ptr == '-' || *ptr == '+') {
-        goto done;
-      } else if (r_strscanf (ptr, "%2hhu", &mm) == 1) {
-        ptr += 2;
-        if (end - ptr > 2) {
-          if (*ptr == '-' || *ptr == '+') {
-            goto done;
-          } else if (r_strscanf (ptr, "%2hhu", &ss) == 1) {
-            ptr += 2;
-            if (end - ptr > 3 && *ptr == '.' && r_strscanf (ptr, ".%3hu", &fff) == 1)
-              ptr += 4;
-          }
-        }
-      }
+    if (r_asn1_time_field (&ptr, end, &mm) && r_asn1_time_field (&ptr, end, &ss) &&
+        end - ptr > 1 && ptr[0] == '.' && r_ascii_isdigit (ptr[1])) {
+      for (ptr++; ptr < end && r_ascii_isdigit (*ptr);)
+        ptr++;
     }
+    y = (ruint16)(cc * 100 + yy);
 
-    if (end - ptr == 1 && *ptr == 'Z') {
-      ptr++;
-    } else if (ptr == end) {
-      /* Bare local time (no Z and no +hhmm/-hhmm offset) names no zone,
-       * so it can't be resolved to an instant; reject it rather than
-       * silently treat it as UTC. DER (X.509) mandates Z anyway. */
+    /* Bare local time (no Z and no +hhmm/-hhmm offset) names no zone,
+     * so it can't be resolved to an instant; reject it rather than
+     * silently treat it as UTC. DER (X.509) mandates Z anyway. */
+    if (ptr == end)
       return R_ASN1_DECODER_PARSE_ERROR;
-    }
   } else {
     return R_ASN1_DECODER_WRONG_TYPE;
   }
+  if (end - ptr == 1 && *ptr == 'Z')
+    ptr++;
 
-done:
   /* The calendar repeats after 400 years, and is only known from 1753. */
   if (R_UNLIKELY (d < 1 || d > r_time_days_in_month ((ruint16)(2000 + y % 400), m)))
     return R_ASN1_DECODER_PARSE_ERROR;
   if (R_UNLIKELY (hh >= 24 || mm >= 60 || ss >= 60))
     return R_ASN1_DECODER_PARSE_ERROR;
 
-  if (ptr == end - 5) {
+  if (end - ptr == 5) {
+    const ruint8 sign = *ptr++;
     ruint64 offset;
     ruint8 hd, md;
 
-    if (r_strscanf (&ptr[1], "%2hhu%2hhu", &hd, &md) != 2)
+    if (!r_asn1_time_field (&ptr, end, &hd) || !r_asn1_time_field (&ptr, end, &md))
       return R_ASN1_DECODER_OVERFLOW;
     if (R_UNLIKELY (hd >= 24 || md >= 60))
       return R_ASN1_DECODER_PARSE_ERROR;
-    if (R_UNLIKELY (*ptr != '+' && *ptr != '-'))
+    if (R_UNLIKELY (sign != '+' && sign != '-'))
       return R_ASN1_DECODER_WRONG_TYPE;
 
     offset = hd * 3600 + md * 60;
     *time = r_time_create_unix_time (y, m, d, hh, mm, ss);
-    if (*ptr == '-')
+    if (sign == '-')
       *time += offset;
     else
       *time -= MIN (*time, offset);
