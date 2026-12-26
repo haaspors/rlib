@@ -662,7 +662,7 @@ r_test_trust_dup_tbs (const RTestTrustCert * spec, const RTestTrustCert * issuer
   r_asn1_bin_encoder_begin_constructed (enc, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 3, 0);
   r_asn1_bin_encoder_begin_constructed (enc, R_TEST_TRUST_SEQUENCE, 0);
   /* basicConstraints, critical, cA TRUE */
-  if (ca)
+  if (ca && (spec->ext == NULL || !r_str_has_prefix (spec->ext, "0603551d13")))
     r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, "0603551d13" "0101ff" "040530030101ff");
   if (spec->ext != NULL)
     r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, spec->ext);
@@ -1094,6 +1094,29 @@ RTEST_LOOP (rtruststore, name_constraints_path, RTEST_FAST, 0, R_N_ELEMENTS (r_t
 {
   r_assert_cmpint (r_test_trust_verify_made (r_test_trust_paths[__i].spec, r_test_trust_paths[__i].count), ==,
       r_test_trust_paths[__i].res);
+}
+RTEST_END;
+
+/* basicConstraints, critical, cA TRUE, and a pathLen */
+#define R_TEST_TRUST_PATHLEN(n)     "0603551d13" "0101ff" "040830060101ff0201" n
+
+/* A pathLenConstraint is about the CAs below, but for what they issue to themselves. */
+static const struct { RTestTrustCert spec[4]; ruint count; RTrustResult res; } r_test_trust_pathlens[] = {
+  { { { "CN=x", NULL, NULL, NULL, 0 }, { "CN=root", R_TEST_TRUST_PATHLEN ("00"), NULL, NULL, 0 } }, 2, R_TRUST_OK },
+  { { { "CN=x", NULL, NULL, NULL, 0 }, { "CN=ca", NULL, NULL, NULL, 0 }, { "CN=root", R_TEST_TRUST_PATHLEN ("00"), NULL, NULL, 0 } }, 3, R_TRUST_PATHLEN },
+  { { { "CN=x", NULL, NULL, NULL, 0 }, { "CN=ca", NULL, NULL, NULL, 0 }, { "CN=root", R_TEST_TRUST_PATHLEN ("01"), NULL, NULL, 0 } }, 3, R_TRUST_OK },
+  { { { "CN=x", NULL, NULL, NULL, 0 }, { "CN=root", NULL, NULL, NULL, 1 }, { "CN=root", R_TEST_TRUST_PATHLEN ("00"), NULL, NULL, 0 } }, 3, R_TRUST_OK },
+  { { { "CN=x", NULL, NULL, NULL, 0 }, { "CN=ca", NULL, NULL, NULL, 1 }, { "CN=ca", R_TEST_TRUST_PATHLEN ("00"), NULL, NULL, 0 }, { "CN=root", R_TEST_TRUST_PATHLEN ("01"), NULL, NULL, 0 } }, 4, R_TRUST_OK },
+  { { { "CN=x", NULL, NULL, NULL, 0 }, { "CN=ca2", NULL, NULL, NULL, 0 }, { "CN=root", NULL, NULL, NULL, 1 }, { "CN=root", R_TEST_TRUST_PATHLEN ("00"), NULL, NULL, 0 } }, 4, R_TRUST_PATHLEN },
+  { { { "CN=x", NULL, NULL, NULL, 0 }, { "CN=ca2", NULL, NULL, NULL, 0 }, { "CN=ca", NULL, NULL, NULL, 0 }, { "CN=root", R_TEST_TRUST_PATHLEN ("01"), NULL, NULL, 0 } }, 4, R_TRUST_PATHLEN },
+  /* The last certificate is none of them, whoever issued it. */
+  { { { "CN=root", NULL, NULL, NULL, 1 }, { "CN=root", R_TEST_TRUST_PATHLEN ("00"), NULL, NULL, 0 } }, 2, R_TRUST_OK },
+};
+
+RTEST_LOOP (rtruststore, path_len_made, RTEST_FAST, 0, R_N_ELEMENTS (r_test_trust_pathlens))
+{
+  r_assert_cmpint (r_test_trust_verify_made (r_test_trust_pathlens[__i].spec, r_test_trust_pathlens[__i].count), ==,
+      r_test_trust_pathlens[__i].res);
 }
 RTEST_END;
 

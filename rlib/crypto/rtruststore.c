@@ -252,7 +252,8 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
       if (res == R_TRUST_OK) {
         reached[n].cert = chain[j];
         reached[n].below = i;
-        reached[n++].ncabelow = reached[i].ncabelow + 1;
+        /* What a CA issues to itself doesn't count (RFC 5280 section 4.2.1.9). */
+        reached[n++].ncabelow = reached[i].ncabelow + (r_crypto_x509_cert_is_self_issued (chain[j]) ? 0 : 1);
       } else if (ret == R_TRUST_UNTRUSTED) {
         ret = res;
       }
