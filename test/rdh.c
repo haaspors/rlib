@@ -520,6 +520,63 @@ dh_pkcs8_import (DhPkcs8Params params, rboolean wrapped, const rmpint * p,
   return ret;
 }
 
+/* What is added to 0 or to p */
+static const struct {
+  rboolean p;
+  rint32 add;
+  rboolean x_ok, g_ok;
+} r_test_dh_ranges[] = {
+  { FALSE, -2, FALSE, FALSE }, { FALSE, -1, FALSE, FALSE }, { FALSE, 0, FALSE, FALSE }, { FALSE, 1, TRUE, FALSE },
+  { FALSE, 2, TRUE, TRUE }, { TRUE, -2, TRUE, TRUE }, { TRUE, -1, FALSE, FALSE }, { TRUE, 0, FALSE, FALSE },
+  { TRUE, 1, FALSE, FALSE },
+};
+
+RTEST_LOOP (rdh, priv_key_new_checks_range, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dh_ranges))
+{
+  ruint8 buf[4][65];
+  rmpint p, g, y, x, v;
+  RCryptoKey * keys[2];
+  rsize i, j;
+
+  r_assert (r_dh_named_group_get_params (R_DH_GROUP_MODP_2048, &p, &g));
+  r_mpint_shr (&p, &p, 2048 - 512);
+  r_mpint_init_str (&y, "8", NULL, 10);
+  r_mpint_init_str (&x, "3", NULL, 10);
+  r_mpint_init (&v);
+  if (r_test_dh_ranges[__i].p)
+    r_mpint_set (&v, &p);
+  r_assert (r_mpint_add_i32 (&v, &v, r_test_dh_ranges[__i].add));
+
+  for (i = 0; i < 2; i++) {
+    const rmpint * const values[] = { &p, i == 0 ? &g : &v, &y, i == 0 ? &v : &x };
+
+    keys[0] = r_dh_priv_key_new (values[0], values[1], values[2], values[3]);
+    keys[1] = NULL;
+    if (!r_mpint_isneg (&v)) {
+      for (j = 0; j < R_N_ELEMENTS (values); j++)
+        r_assert (r_mpint_to_binary_with_size (values[j], buf[j], sizeof (buf[j])));
+      keys[1] = r_dh_priv_key_new_binary (buf[0], sizeof (buf[0]), buf[1], sizeof (buf[1]),
+          buf[2], sizeof (buf[2]), buf[3], sizeof (buf[3]));
+    }
+    for (j = 0; j < R_N_ELEMENTS (keys); j++) {
+      r_assert_cmpint (keys[j] != NULL, ==, i == 0 ? r_test_dh_ranges[__i].x_ok : r_test_dh_ranges[__i].g_ok);
+      if (keys[j] != NULL)
+        r_crypto_key_unref (keys[j]);
+    }
+  }
+
+  r_assert (r_mpint_add_i32 (&p, &p, 1));
+  r_assert_cmpptr (r_dh_priv_key_new (&p, &g, &y, &x), ==, NULL);
+  r_assert_cmpptr (r_dh_priv_key_new_gen (&p, &g, NULL), ==, NULL);
+
+  r_mpint_clear (&p);
+  r_mpint_clear (&g);
+  r_mpint_clear (&y);
+  r_mpint_clear (&x);
+  r_mpint_clear (&v);
+}
+RTEST_END;
+
 /* A group can come from a peer. */
 RTEST (rdh, group_too_costly, RTEST_FAST)
 {
@@ -738,10 +795,10 @@ RTEST (rdh, compute_shared_rejects_degenerate_secret, RTEST_FAST)
   rsize outsize = sizeof (out);
   rsize i;
 
-  /* x = p-1 makes every peer y give the shared secret 1. */
+  /* The order of 4 is (p-1)/2, so with that x the shared secret is 1. */
   r_assert (r_dh_named_group_get_params (R_DH_GROUP_MODP_2048, &p, &g));
   r_mpint_init (&x);
-  r_mpint_sub_i32 (&x, &p, 1);
+  r_assert (r_mpint_shr (&x, &p, 1));
   r_mpint_init (&y);
   r_mpint_set_i32 (&y, 4);
   r_assert_cmpptr ((priv = r_dh_priv_key_new (&p, &g, &g, &x)), !=, NULL);
