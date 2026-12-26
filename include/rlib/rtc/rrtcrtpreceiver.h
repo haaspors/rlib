@@ -53,10 +53,22 @@
 
 R_BEGIN_DECLS
 
-/** @brief Lifecycle and media callbacks for an @ref RRtcRtpReceiver. */
+/**
+ * @brief Lifecycle and media callbacks for an @ref RRtcRtpReceiver.
+ *
+ * @c ready and @c close are called once at the most for each time it is started,
+ * and @c ready isn't called after @c close.
+ *
+ * It is ready when its transports are connected: that for RTP, and that for RTCP
+ * if it is another one. When they are so already, @c ready is called before
+ * @ref r_rtc_rtp_receiver_start returns.
+ *
+ * @c close is called when one of the transports is closed, by either side or
+ * because DTLS failed. @ref r_rtc_crypto_transport_get_state tells them apart.
+ */
 typedef struct {
-  RRtcEventCb       ready; /**< Handshake done; the receiver is ready for data. */
-  RRtcEventCb       close; /**< The transport was closed, by either side or because DTLS failed. */
+  RRtcEventCb       ready; /**< The receiver is ready for data. */
+  RRtcEventCb       close; /**< It won't be ready (any longer), as a transport is closed. */
   RRtcBufferCb      rtp;   /**< Delivers an incoming RTP packet. */
   RRtcBufferCb      rtcp;  /**< Delivers incoming RTCP for the received stream. */
 } RRtcRtpReceiverCallbacks;

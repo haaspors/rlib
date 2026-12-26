@@ -37,7 +37,7 @@ r_rtc_crypto_transport_ice_ready (rpointer data, rpointer ctx)
   if (crypto->connected != NULL)
     crypto->connected (crypto, NULL);
   else
-    crypto->state = R_RTC_CRYPTO_STATE_CONNECTED;
+    r_rtc_crypto_transport_ready (crypto);
 }
 
 static void
@@ -162,6 +162,16 @@ r_rtc_crypto_transports_ensure_started (RRtcCryptoTransport * rtp,
 }
 
 void
+r_rtc_crypto_transport_ready (RRtcCryptoTransport * crypto)
+{
+  crypto->state = R_RTC_CRYPTO_STATE_CONNECTED;
+
+  r_rtc_crypto_transport_ref (crypto);    /* a callback may drop the last one */
+  r_rtc_rtp_listener_notify_ready (crypto->listener);
+  r_rtc_crypto_transport_unref (crypto);
+}
+
+void
 r_rtc_crypto_transport_end (RRtcCryptoTransport * crypto, RRtcCryptoState state)
 {
   rboolean ended = r_rtc_crypto_transport_has_ended (crypto);
@@ -178,7 +188,7 @@ r_rtc_crypto_transport_end (RRtcCryptoTransport * crypto, RRtcCryptoState state)
     r_rtc_ice_transport_close (crypto->ice);
   /* Only once, as what is told may well close the transport. */
   if (!ended)
-    r_rtc_rtp_listener_notify_close (crypto->listener, crypto);
+    r_rtc_rtp_listener_notify_close (crypto->listener);
   r_rtc_crypto_transport_unref (crypto);
 }
 

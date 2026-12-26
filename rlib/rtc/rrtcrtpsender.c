@@ -89,6 +89,27 @@ r_rtc_rtp_sender_get_mid (RRtcRtpSender * s)
   return s->mid;
 }
 
+void
+r_rtc_rtp_sender_notify_ready (RRtcRtpSender * s)
+{
+  if (s->told_ready || s->rtp->state != R_RTC_CRYPTO_STATE_CONNECTED ||
+      s->rtcp->state != R_RTC_CRYPTO_STATE_CONNECTED)
+    return;
+
+  s->told_ready = TRUE;
+  s->cbs.ready (s->data, s);
+}
+
+void
+r_rtc_rtp_sender_notify_close (RRtcRtpSender * s)
+{
+  if (s->told_close)
+    return;
+
+  s->told_close = TRUE;
+  s->cbs.close (s->data, s);
+}
+
 static RRtcError
 r_rtc_rtp_sender_listen (RRtcRtpSender * s, RRtcCryptoTransport * crypto)
 {
@@ -110,12 +131,15 @@ r_rtc_rtp_sender_start (RRtcRtpSender * s,
 
   r_rtc_rtp_sender_ref (s);    /* a callback may drop the last one */
   s->params = r_rtc_rtp_parameters_ref (params);
+  s->told_ready = s->told_close = FALSE;
 
   if (R_UNLIKELY ((ret = r_rtc_rtp_sender_listen (s, s->rtp)) != R_RTC_OK ||
         (s->rtp != s->rtcp &&
          (ret = r_rtc_rtp_sender_listen (s, s->rtcp)) != R_RTC_OK) ||
         (ret = r_rtc_crypto_transports_ensure_started (s->rtp, s->rtcp, loop)) != R_RTC_OK))
     r_rtc_rtp_sender_stop (s);
+  else if (s->params != NULL)
+    r_rtc_rtp_sender_notify_ready (s);
   r_rtc_rtp_sender_unref (s);
 
   return ret;

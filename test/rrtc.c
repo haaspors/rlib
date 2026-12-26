@@ -67,8 +67,8 @@ typedef struct {
   RQueue rtcp;
   RQueue send_rtcp; /* RTCP delivered to our sender side */
 
-  ruint recv_closed;
-  ruint send_closed;
+  ruint recv_ready, recv_closed;
+  ruint send_ready, send_closed;
 } TestRtcCtx;
 
 RTEST_FIXTURE_STRUCT (rrtc)
@@ -87,6 +87,7 @@ test_rtc_recv_ready (rpointer data, rpointer ctx)
   if (R_UNLIKELY ((rtc = data) == NULL)) return;
 
   r_assert_cmpptr (rtc->recv, ==, ctx);
+  rtc->recv_ready++;
 }
 
 static void
@@ -126,6 +127,7 @@ test_rtc_send_ready (rpointer data, rpointer ctx)
   if (R_UNLIKELY ((rtc = data) == NULL)) return;
 
   r_assert_cmpptr (rtc->send, ==, ctx);
+  rtc->send_ready++;
 }
 
 static void
@@ -164,6 +166,7 @@ test_rtc_ctx_init (TestRtcCtx * ctx, RPrng * prng, RRtcIceTransport * ice)
     test_rtc_send_rtcp,
   };
 
+  r_memset (ctx, 0, sizeof (*ctx));
   r_assert_cmpptr ((ctx->session = r_rtc_session_new (prng)), !=, NULL);
   r_assert_cmpptr ((crypto = r_rtc_session_create_raw_transport (ctx->session, ice)), !=, NULL);
   r_assert_cmpptr ((ctx->send = r_rtc_session_create_rtp_sender (ctx->session,
@@ -1081,12 +1084,14 @@ static const RRtcRtpReceiverCallbacks test_dtls13_ready_cbs[] = {
 };
 
 /* An application may let go of all that it has when SRTP comes up, or close the transport. */
-RTEST_LOOP (rrtc, dtls_drop_when_ready, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls13_ready_cbs))
+RTEST_LOOP (rrtc, dtls_drop_when_ready, RTEST_FAST,
+    0, R_N_ELEMENTS (test_dtls13_ready_cbs) * R_N_ELEMENTS (test_dtls_roles))
 {
+  RRtcCryptoRole role = test_dtls_roles[__i % R_N_ELEMENTS (test_dtls_roles)];
   TestDtls13Peer peer;
 
-  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &test_dtls13_ready_cbs[__i]);
-  test_dtls13_peer_start_client (&peer, R_TLS_VERSION_DTLS_1_3, TRUE);
+  test_dtls13_peer_setup (&peer, role, &test_dtls13_ready_cbs[__i / R_N_ELEMENTS (test_dtls_roles)]);
+  test_dtls13_peer_start_session (&peer, role, R_TLS_VERSION_DTLS_1_3);
   test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ready, ==, 1);
   test_dtls13_peer_teardown (&peer);
@@ -1412,6 +1417,148 @@ RTEST (rrtc, drop_all_receivers_when_ready, RTEST_FAST)
   test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ready, ==, 1);
   test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* When the first receiver closes the transport, the second one is told only that. */
+RTEST (rrtc, close_when_first_is_ready, RTEST_FAST)
+{
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &test_dtls13_ready_cbs[1]);
+  peer.video = test_dtls13_peer_add_receiver (&peer, "video", &test_dtls13_peer_cbs);
+  test_dtls13_peer_start_client (&peer, R_TLS_VERSION_DTLS_1_3, TRUE);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ready, ==, 1);
+  r_assert_cmpuint (peer.closed, ==, 1);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* Later than the transport is still in time to be told. */
+RTEST (rrtc, start_when_connected, RTEST_FAST)
+{
+  static const RRtcRtpSenderCallbacks cbs = { test_dtls13_peer_ready, test_dtls13_peer_closed, NULL };
+  TestDtls13Peer peer;
+  RRtcRtpParameters * params;
+
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &test_dtls13_peer_cbs);
+  test_dtls13_peer_start_client (&peer, R_TLS_VERSION_DTLS_1_3, TRUE);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ready, ==, 1);
+
+  peer.video = test_dtls13_peer_add_receiver (&peer, "video", &test_dtls13_peer_cbs);
+  r_assert_cmpuint (peer.ready, ==, 2);
+
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new ("audio", -1)), !=, NULL);
+  r_assert_cmpptr ((peer.send = r_rtc_session_create_rtp_sender (peer.session, "audio", -1,
+          &cbs, &peer, NULL, peer.dtls, peer.dtls)), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_sender_start (peer.send, params, peer.loop), ==, R_RTC_OK);
+  r_assert_cmpuint (peer.ready, ==, 3);
+
+  /* Each time that it is started. */
+  r_assert_cmpint (r_rtc_rtp_sender_stop (peer.send), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_rtp_sender_start (peer.send, params, peer.loop), ==, R_RTC_OK);
+  r_assert_cmpuint (peer.ready, ==, 4);
+  r_rtc_rtp_parameters_unref (params);
+
+  r_assert_cmpint (r_rtc_crypto_transport_close (peer.dtls), ==, R_RTC_OK);
+  r_assert_cmpuint (peer.closed, ==, 3);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* The transport for RTP goes on when the one for RTCP can't be started, and is used once that can. */
+RTEST (rrtc, dtls_rtcp_without_fingerprint, RTEST_FAST)
+{
+  TestDtls13Peer peers[2];
+  RRtcRtpParameters * params;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (peers); i++)
+    test_dtls13_peer_init (&peers[i], R_RTC_CRYPTO_ROLE_SERVER);
+  test_dtls_add_fingerprint (peers[0].dtls, peers[0].cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new ("audio", -1)), !=, NULL);
+  r_assert_cmpptr ((peers[0].recv = r_rtc_session_create_rtp_receiver (peers[0].session, "audio", -1,
+          &test_dtls13_peer_cbs, &peers[0], NULL, peers[0].dtls, peers[1].dtls)), !=, NULL);
+
+  r_assert_cmpint (r_rtc_rtp_receiver_start (peers[0].recv, params, peers[0].loop), ==, R_RTC_INCOMPLETE);
+  r_assert_cmpint (r_rtc_rtp_receiver_stop (peers[0].recv), ==, R_RTC_WRONG_STATE);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (peers[0].dtls), ==, R_RTC_CRYPTO_STATE_CONNECTING);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (peers[1].dtls), ==, R_RTC_CRYPTO_STATE_NEW);
+  test_dtls13_peer_start_client (&peers[0], R_TLS_VERSION_DTLS_1_3, TRUE);
+  test_dtls13_peer_pump (&peers[0]);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (peers[0].dtls), ==, R_RTC_CRYPTO_STATE_CONNECTED);
+
+  test_dtls_add_fingerprint (peers[1].dtls, peers[1].cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (peers[0].recv, params, peers[0].loop), ==, R_RTC_OK);
+  r_assert_cmpuint (peers[0].ready, ==, 0);
+  test_dtls13_peer_start_client (&peers[1], R_TLS_VERSION_DTLS_1_3, TRUE);
+  test_dtls13_peer_pump (&peers[1]);
+  r_assert_cmpuint (peers[0].ready, ==, 1);
+  r_assert_cmpuint (peers[0].closed, ==, 0);
+
+  r_rtc_rtp_parameters_unref (params);
+  for (i = 0; i < R_N_ELEMENTS (peers); i++)
+    test_dtls13_peer_teardown (&peers[i]);
+}
+RTEST_END;
+
+static const struct {
+  rsize first;                  /* the transport that is connected first */
+  rsize closed;                 /* and the one that is closed first */
+  rboolean early;               /* before the other one is connected */
+} test_dtls_apart[] = {
+  { 0, 0, FALSE },
+  { 0, 1, FALSE },
+  { 1, 0, FALSE },
+  { 1, 1, FALSE },
+  { 0, 0, TRUE },
+  { 1, 1, TRUE },
+};
+
+/* Without rtcp-mux it takes both transports to be ready, and one of them to be closed. */
+RTEST_LOOP (rrtc, dtls_rtcp_apart, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_apart))
+{
+  static const RRtcRtpSenderCallbacks sendcbs = { test_dtls13_peer_ready, test_dtls13_peer_closed, NULL };
+  rsize i, first = test_dtls_apart[__i].first, closed = test_dtls_apart[__i].closed;
+  ruint ready = test_dtls_apart[__i].early ? 0 : 2;
+  TestDtls13Peer peers[2];      /* the first one has it all */
+  RRtcRtpParameters * params;
+
+  for (i = 0; i < R_N_ELEMENTS (peers); i++) {
+    test_dtls13_peer_init (&peers[i], R_RTC_CRYPTO_ROLE_SERVER);
+    test_dtls_add_fingerprint (peers[i].dtls, peers[i].cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
+  }
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new ("audio", -1)), !=, NULL);
+  r_assert_cmpptr ((peers[0].recv = r_rtc_session_create_rtp_receiver (peers[0].session, "audio", -1,
+          &test_dtls13_peer_cbs, &peers[0], NULL, peers[0].dtls, peers[1].dtls)), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (peers[0].recv, params, peers[0].loop), ==, R_RTC_OK);
+  r_assert_cmpptr ((peers[0].send = r_rtc_session_create_rtp_sender (peers[0].session, "audio", -1,
+          &sendcbs, &peers[0], NULL, peers[0].dtls, peers[1].dtls)), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_sender_start (peers[0].send, params, peers[0].loop), ==, R_RTC_OK);
+  r_rtc_rtp_parameters_unref (params);
+
+  test_dtls13_peer_start_client (&peers[first], R_TLS_VERSION_DTLS_1_3, TRUE);
+  test_dtls13_peer_pump (&peers[first]);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (peers[first].dtls), ==, R_RTC_CRYPTO_STATE_CONNECTED);
+  r_assert_cmpuint (peers[0].ready, ==, 0);
+
+  if (test_dtls_apart[__i].early)
+    r_assert_cmpint (r_rtc_crypto_transport_close (peers[closed].dtls), ==, R_RTC_OK);
+  test_dtls13_peer_start_client (&peers[1 - first], R_TLS_VERSION_DTLS_1_3, TRUE);
+  test_dtls13_peer_pump (&peers[1 - first]);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (peers[1 - first].dtls), ==, R_RTC_CRYPTO_STATE_CONNECTED);
+  r_assert_cmpuint (peers[0].ready, ==, ready);
+
+  r_assert_cmpint (r_rtc_crypto_transport_close (peers[closed].dtls), ==, R_RTC_OK);
+  r_assert_cmpuint (peers[0].closed, ==, 2);
+  r_assert_cmpint (r_rtc_crypto_transport_close (peers[1 - closed].dtls), ==, R_RTC_OK);
+  r_assert_cmpuint (peers[0].closed, ==, 2);
+  r_assert_cmpuint (peers[0].ready, ==, ready);
+
+  for (i = 0; i < R_N_ELEMENTS (peers); i++)
+    test_dtls13_peer_teardown (&peers[i]);
 }
 RTEST_END;
 
@@ -2819,6 +2966,9 @@ RTEST_F (rrtc, crypto_transport_close, RTEST_FAST)
   r_assert_cmpint (r_rtc_rtp_receiver_start (fixture->alice.recv, p, fixture->loop), ==, R_RTC_OK);
   r_rtc_rtp_parameters_unref (p);
 
+  /* There is no handshake to wait for. */
+  r_assert_cmpuint (fixture->alice.recv_ready, ==, 1);
+  r_assert_cmpuint (fixture->alice.send_ready, ==, 1);
   r_assert_cmpuint (fixture->alice.recv_closed, ==, 0);
   r_assert_cmpuint (fixture->alice.send_closed, ==, 0);
 
