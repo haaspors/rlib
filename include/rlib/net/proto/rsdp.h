@@ -262,7 +262,13 @@ R_API RSdpResult r_sdp_media_add_jsep_msid (RSdpMedia * media, ruint32 ssrc,
 /** @brief Add ICE credentials ("a=ice-ufrag" / "a=ice-pwd"). */
 R_API RSdpResult r_sdp_media_add_ice_credentials (RSdpMedia * media,
     const rchar * ufrag, rssize usize, const rchar * pwd, rssize psize);
-/** @brief Add an ICE candidate ("a=candidate") from raw string fields. */
+/**
+ * @brief Add an ICE candidate ("a=candidate") from raw string fields.
+ *
+ * The related address is @p raddr with @p rport, which are both left out if @p raddr is @c NULL
+ * or empty.
+ * A candidate that isn't a host candidate must have one (RFC 8839 section 5.1).
+ */
 R_API RSdpResult r_sdp_media_add_ice_candidate_raw (RSdpMedia * media,
     const rchar * foundation, rssize fsize, ruint componentid,
     const rchar * transport, rssize transize, ruint64 pri,

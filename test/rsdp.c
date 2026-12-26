@@ -1027,6 +1027,39 @@ RTEST (rsdp, add_ice_candidate_raw_null_extension, RTEST_FAST)
 }
 RTEST_END;
 
+/* The address and the port of a related address go together (RFC 8839 section 5.1). */
+static const struct {
+  const rchar * raddr;
+  rssize rasize;
+  ruint16 rport;
+  const rchar * ext;
+  const rchar * expected;
+} r_test_sdp_related[] = {
+  { "203.0.113.141", -1, 8998, NULL, "2 1 UDP 5 192.0.2.3 45664 typ srflx raddr 203.0.113.141 rport 8998" },
+  { "203.0.113.141:80", 13, 8998, NULL, "2 1 UDP 5 192.0.2.3 45664 typ srflx raddr 203.0.113.141 rport 8998" },
+  { "fe80::1", -1, 8998, "generation 0",
+    "2 1 UDP 5 192.0.2.3 45664 typ srflx raddr fe80::1 rport 8998 generation 0" },
+  { "0.0.0.0", -1, 0, NULL, "2 1 UDP 5 192.0.2.3 45664 typ srflx raddr 0.0.0.0 rport 0" },
+  { NULL, 0, 8998, NULL, "2 1 UDP 5 192.0.2.3 45664 typ srflx" },
+  { "", -1, 8998, NULL, "2 1 UDP 5 192.0.2.3 45664 typ srflx" },
+};
+
+RTEST_LOOP (rsdp, add_ice_candidate_raw_related, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdp_related))
+{
+  RSdpMedia * m;
+  rchar * value;
+
+  r_assert_cmpptr ((m = r_sdp_media_new_full ("audio", -1, 9, 1, "UDP", -1)), !=, NULL);
+  r_assert_cmpint (r_sdp_media_add_ice_candidate_raw (m, "2", -1, 1, "UDP", -1, 5,
+        "192.0.2.3", -1, 45664, "srflx", -1,
+        r_test_sdp_related[__i].raddr, r_test_sdp_related[__i].rasize, r_test_sdp_related[__i].rport,
+        r_test_sdp_related[__i].ext, -1), ==, R_SDP_OK);
+  r_assert_cmpstr ((value = r_sdp_media_get_attribute (m, "candidate", -1)), ==,
+      r_test_sdp_related[__i].expected);
+  r_free (value);
+  r_sdp_media_unref (m);
+}
+RTEST_END;
 
 RTEST (rsdp, msg_repeat_and_time_zone, RTEST_FAST)
 {
