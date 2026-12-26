@@ -48,6 +48,53 @@ RTEST (rcryptokey, import_ssh_public_key_invalid, RTEST_FAST)
   r_assert_cmpptr (r_crypto_key_import_ssh_public_key ("ssh-rsa", 0), ==, NULL);
   r_assert_cmpptr (r_crypto_key_import_ssh_public_key (ssh_pk, sizeof (ssh_pk)), ==, NULL);
   r_assert_cmpptr (r_crypto_key_import_ssh_public_key ("ssh-rsa AAAABw==", 0), ==, NULL);
+  r_assert_cmpptr (r_crypto_key_import_ssh_public_key ("ssh-rsa ", 0), ==, NULL);
+  r_assert_cmpptr (r_crypto_key_import_ssh_public_key ("ssh-rsa  \n ", 0), ==, NULL);
+}
+RTEST_END;
+
+static const rchar * const r_test_ssh_comments[] = {
+  "", "\n", " me", " me\n", " me@host", "\tme and you", " \r\n", "\r\nme", "\nssh-rsa AAAAB3NzaC1yc2EAAAADAQAB",
+};
+
+/* The words after a key aren't part of it, also when a cut key would be whole with them. */
+RTEST_LOOP (rcryptokey, import_ssh_public_key_comment, RTEST_FAST, 0, R_N_ELEMENTS (r_test_ssh_comments))
+{
+  static const struct { const rchar * before, * end; rboolean valid; } keys[] = {
+    { "ssh-rsa ", "Ww==", TRUE },
+    { "ssh-rsa ", "Ww", TRUE },
+    { "ssh-rsa  \t ", "Ww==", TRUE },
+    { "ssh-rsa\t", "Ww==", TRUE },
+    { "\n ssh-rsa ", "Ww==", TRUE },
+    { "ssh-rsa ", "", FALSE },
+  };
+  static const rchar b64[] = "AAAAB3NzaC1yc2EAAAADAQABAAAAgQDJlkED"
+    "b6yg76tKpi4TuTxPnsMI5Wz8q/cNBovF4qiV41Ztu+iQ+OsfZSR8SOpOhzxFy1+gPG+dcMcI"
+    "wt9PBH/4PoZkWqXg5+2bnc70/CrMy6JXr2t8QPvZhzLjyB1vcsFWjJ1+HzdyW99S7oBIKN01"
+    "mdUY8Qy9kfRfTFJGqmBJ";
+  RCryptoKey * key;
+  rchar * line;
+  rmpint n;
+  rsize i, j;
+
+  for (i = 0; i < R_N_ELEMENTS (keys); i++) {
+    r_assert_cmpptr ((line = r_strprintf ("%s%s%s%s", keys[i].before, b64, keys[i].end,
+            r_test_ssh_comments[__i])), !=, NULL);
+    /* without a size, with it, and with a size that counts the end of the string */
+    for (j = 0; j < 3; j++) {
+      key = r_crypto_key_import_ssh_public_key (line, j == 0 ? 0 : r_strlen (line) + j - 1);
+      r_assert_cmpint (key != NULL, ==, keys[i].valid);
+      if (key != NULL) {
+        r_mpint_init (&n);
+        r_assert (r_rsa_pub_key_get_n (key, &n));
+        r_assert_cmpuint (r_mpint_get_digit (&n, 0) & 0xff, ==, 0x5b);
+        r_assert_cmpuint (r_mpint_bits_used (&n), ==, 1024);
+        r_mpint_clear (&n);
+        r_crypto_key_unref (key);
+      }
+    }
+    r_free (line);
+  }
 }
 RTEST_END;
 
