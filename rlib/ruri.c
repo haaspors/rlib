@@ -398,9 +398,10 @@ r_uri_get_authority (const RUri * uri)
 rchar *
 r_uri_get_hostname_port (const RUri * uri)
 {
-  rsize size = RPOINTER_TO_SIZE (uri->port.ptr) -
-      RPOINTER_TO_SIZE (uri->hostname.ptr) + uri->port.size;
-  return r_uri_unescape_str (uri->hostname.ptr, (rssize)size, NULL);
+  rsize size;
+  const rchar * hp = r_uri_get_hostname_port_ptr (uri, &size);
+
+  return r_uri_unescape_str (hp, (rssize)size, NULL);
 }
 
 rchar *
@@ -492,12 +493,15 @@ r_uri_get_userinfo_ptr (const RUri * uri, rsize * size)
 const rchar *
 r_uri_get_hostname_port_ptr (const RUri * uri, rsize * size)
 {
-  if (size != NULL) {
-    *size = RPOINTER_TO_SIZE (uri->port.ptr) -
-      RPOINTER_TO_SIZE (uri->hostname.ptr) + uri->port.size;
-  }
+  const rchar * ret = uri->hostname.ptr;
 
-  return uri->hostname.ptr;
+  /* The hostname is without the brackets that tell the port from an IPv6 address. */
+  if (ret > uri->escaped && ret[-1] == '[')
+    ret--;
+  if (size != NULL)
+    *size = RPOINTER_TO_SIZE (uri->port.ptr) - RPOINTER_TO_SIZE (ret) + uri->port.size;
+
+  return ret;
 }
 
 const rchar *

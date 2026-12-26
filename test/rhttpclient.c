@@ -685,7 +685,41 @@ static const struct {
 } r_test_http_origins[] = {
   { "http", "127.0.0.1" },
   { "https", "127.0.0.1" },
+  { "http", "[::1]" },
+  { "https", "[::1]" },
 };
+
+/* A port at @host, or 0 if the system can't have one there, such as without IPv6. */
+static ruint16
+r_test_http_listen_at (RHttpServer * srv, const rchar * host, rboolean tls)
+{
+  rboolean ipv6 = *host == '[', listens;
+  RSocketAddress * addr;
+  ruint16 port = 0;
+
+  r_assert_cmpptr ((addr = ipv6 ? r_socket_address_ipv6_new_from_string ("::1", 0) :
+        r_socket_address_ipv4_new_from_string (host, 0)), !=, NULL);
+  if (tls) {
+    RCryptoCert * cert;
+    RCryptoKey * pk;
+
+    r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (testcertpem, -1)), !=, NULL);
+    r_assert_cmpptr ((pk = r_pem_parse_key_from_data (testpkpem, -1, NULL, 0)), !=, NULL);
+    listens = r_http_server_add_tls_listen_addr (srv, addr, cert, pk);
+    r_crypto_key_unref (pk);
+    r_crypto_cert_unref (cert);
+  } else {
+    listens = r_http_server_add_listen_addr (srv, addr);
+  }
+  r_socket_address_unref (addr);
+
+  if (listens) {
+    r_assert_cmpptr ((addr = r_http_server_get_local_address (srv)), !=, NULL);
+    port = ipv6 ? r_socket_address_ipv6_get_port (addr) : r_socket_address_ipv4_get_port (addr);
+    r_socket_address_unref (addr);
+  }
+  return port;
+}
 
 /* The handler gets the URI that the client asked for. */
 THREADS_RTEST_LOOP (rhttpclient, uri_of_handler, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_origins))
@@ -696,21 +730,23 @@ THREADS_RTEST_LOOP (rhttpclient, uri_of_handler, RTEST_FAST | RTEST_SYSTEM, 0, R
   RHttpClient * client;
   RHttpRequest * req;
   RHttpResponse * res;
-  RSocketAddress * addr;
   RHttpClientResult result;
   rchar * uri, * body;
+  ruint port;
 
   r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
-  srv = r_strcmp (scheme, "https") == 0 ?
-      r_test_http_client_server_tls (loop, "/", R_HTTP_STATUS_OK, &addr) :
-      r_test_http_client_server (loop, "/", R_HTTP_STATUS_OK, &addr);
-  r_assert_cmpptr (srv, !=, NULL);
-  r_assert (r_http_server_set_handler (srv, "/uri", -1, r_test_http_uri_handler, NULL, NULL));
+  r_assert_cmpptr ((srv = r_http_server_new (loop)), !=, NULL);
+  r_assert (r_http_server_set_handler (srv, "/", -1, r_test_http_uri_handler, NULL, NULL));
+  if ((port = r_test_http_listen_at (srv, host, r_strcmp (scheme, "https") == 0)) == 0) {
+    r_assert_cmpint (*host, ==, '[');
+    r_http_server_unref (srv);
+    r_ev_loop_unref (loop);
+    return;
+  }
   r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
   r_http_client_set_insecure (client, TRUE);
 
-  r_assert_cmpptr ((uri = r_strprintf ("%s://%s:%u/uri?q", scheme, host,
-          (ruint) r_socket_address_ipv4_get_port (addr))), !=, NULL);
+  r_assert_cmpptr ((uri = r_strprintf ("%s://%s:%u/uri?q", scheme, host, port)), !=, NULL);
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, uri, NULL, NULL)), !=, NULL);
   res = r_test_http_send_uri (loop, client, req, &result);
   r_http_request_unref (req);
@@ -721,7 +757,6 @@ THREADS_RTEST_LOOP (rhttpclient, uri_of_handler, RTEST_FAST | RTEST_SYSTEM, 0, R
   r_free (uri);
   r_http_response_unref (res);
 
-  r_socket_address_unref (addr);
   r_test_http_client_teardown (loop, client, srv);
   r_ev_loop_unref (loop);
 }

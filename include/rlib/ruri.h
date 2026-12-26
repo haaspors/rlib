@@ -113,9 +113,10 @@ R_API rchar * r_uri_get_scheme (const RUri * uri) R_ATTR_MALLOC;
 R_API rchar * r_uri_get_authority (const RUri * uri) R_ATTR_MALLOC;
 /** @brief Userinfo component. */
 R_API rchar * r_uri_get_userinfo (const RUri * uri) R_ATTR_MALLOC;
-/** @brief Host and port together (e.g. @c "host:443"). */
+/** @brief Host and port together (e.g. @c "host:443"), with brackets around an IPv6
+ *  address (@c "[::1]:443"). */
 R_API rchar * r_uri_get_hostname_port (const RUri * uri) R_ATTR_MALLOC;
-/** @brief Host component only. */
+/** @brief Host component only, without the brackets of an IPv6 address. */
 R_API rchar * r_uri_get_hostname (const RUri * uri) R_ATTR_MALLOC;
 /** @brief Port number, or 0 if absent. */
 R_API ruint16 r_uri_get_port (const RUri * uri);
@@ -145,9 +146,9 @@ R_API const rchar * r_uri_get_scheme_ptr (const RUri * uri, rsize * size);
 R_API const rchar * r_uri_get_authority_ptr (const RUri * uri, rsize * size);
 /** @brief Borrowed pointer to the escaped userinfo. */
 R_API const rchar * r_uri_get_userinfo_ptr (const RUri * uri, rsize * size);
-/** @brief Borrowed pointer to the escaped host:port. */
+/** @brief Borrowed pointer to the escaped host:port, see @ref r_uri_get_hostname_port. */
 R_API const rchar * r_uri_get_hostname_port_ptr (const RUri * uri, rsize * size);
-/** @brief Borrowed pointer to the escaped host. */
+/** @brief Borrowed pointer to the escaped host, see @ref r_uri_get_hostname. */
 R_API const rchar * r_uri_get_hostname_ptr (const RUri * uri, rsize * size);
 /** @brief Borrowed pointer to the escaped port. */
 R_API const rchar * r_uri_get_port_ptr (const RUri * uri, rsize * size);
