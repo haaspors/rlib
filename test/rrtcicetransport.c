@@ -3688,6 +3688,45 @@ RTEST (rrtcicetransport, check_response_from_other_address, RTEST_FAST | RTEST_S
 }
 RTEST_END;
 
+/* Anyone can add something after the integrity, so that counts for nothing. */
+RTEST (rrtcicetransport, attributes_after_integrity, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const ruint8 tid[R_STUN_TRANSACTION_ID_SIZE] = { 1 };
+  TestIcePeer peer;
+  TestIceIdCtx * ctx = &peer.ctx;
+  RStunMsgCtx msg;
+  RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
+  ruint8 data[256];
+
+  /* That it nominates the pair */
+  test_ice_peer_setup (&peer);
+  r_stun_msg_begin (&msg, data, sizeof (data), R_STUN_CLASS_REQUEST, R_STUN_METHOD_BINDING, tid);
+  r_stun_msg_add_string (&msg, R_STUN_ATTR_TYPE_USERNAME, "uf:peer", -1);
+  r_stun_msg_add_message_integrity_short_cred (&msg, R_STR_WITH_SIZE_ARGS ("password01234567"));
+  tlv.type = R_STUN_ATTR_TYPE_USE_CANDIDATE;
+  r_stun_msg_add_attribute (&msg, &tlv);
+  test_ice_send (ctx->udp, ctx->addr, data, r_stun_msg_end (&msg, TRUE));
+  test_ice_id_run (ctx);
+  test_ice_id_step (ctx);
+  r_assert_cmpuint (peer.responses, ==, 1);
+  r_assert_cmpuint (peer.requests, ==, 1);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CHECKING);
+  test_ice_peer_check (&peer, ctx->udp, TRUE);
+  test_ice_peer_step_until (&peer, R_RTC_ICE_STATE_CONNECTED);
+  test_ice_peer_teardown (&peer);
+
+  /* That it has the same role, and wants another check */
+  test_ice_peer_setup (&peer);
+  peer.error = 400;
+  peer.after = 487;
+  test_ice_id_add_remote (ctx, ctx->udpaddr);
+  test_ice_peer_step_until (&peer, R_RTC_ICE_STATE_FAILED);
+  r_assert_cmpuint (peer.requests, ==, 1);
+  r_assert_cmpint (r_rtc_ice_transport_get_role (ctx->ice), ==, R_RTC_ICE_ROLE_CONTROLLED);
+  test_ice_peer_teardown (&peer);
+}
+RTEST_END;
+
 /* Only what comes from the peer is passed on: from one of its candidates, or from where it has
  * sent a check. */
 RTEST (rrtcicetransport, packet_from_stranger, RTEST_FAST | RTEST_SYSTEM)
