@@ -28,6 +28,9 @@ meson test -C _build_linux --print-errorlogs
 - `werror=true` is set: any warning fails the build, on every compiler.
 - Run one test with `_build_linux/test/rlibtest -f '/<suite>/<name>'`.
   `-H`, `-i` and `-B` also run `HEAVY_`, `SKIP_` and `BROKEN_` tests.
+- Tests time out after a few seconds.
+  With TSan, `meson test` always sets `RTIMEOUT_MULTIPLIER=4`;
+  set it yourself when running `rlibtest` directly.
 
 ### CI and local tiers
 

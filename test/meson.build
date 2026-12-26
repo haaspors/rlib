@@ -139,8 +139,14 @@ rlibtest = executable('rlibtest',
   export_dynamic : host_machine.system() == 'android' or not rlib_have_files,
   install : false)
 
+# Tests have their timeouts for a plain build, and TSan makes some of them many times slower.
+rlibtest_env = environment()
+if get_option('b_sanitize').contains('thread')
+  rlibtest_env.set('RTIMEOUT_MULTIPLIER', '4')
+endif
+
 # The whole suite is one test to meson. With sanitizers it takes several minutes on CI.
-test('rlib test', rlibtest, timeout : 600)
+test('rlib test', rlibtest, env : rlibtest_env, timeout : 600)
 
 if host_machine.system() == 'android'
   # JNI bridge for the instrumented trust-store test (test/android). meson builds
