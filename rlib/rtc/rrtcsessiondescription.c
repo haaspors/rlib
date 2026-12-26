@@ -253,8 +253,11 @@ static void
 r_rtc_media_line_info_free (RRtcMediaLineInfo * mline)
 {
   r_ptr_array_clear (&mline->candidates);
+  r_ptr_array_clear (&mline->fmt);
   r_free (mline->mid);
   r_free (mline->trans);
+  r_free (mline->typestr);
+  r_free (mline->protostr);
   if (mline->params != NULL)
     r_rtc_rtp_parameters_unref (mline->params);
   r_free (mline);
@@ -288,6 +291,10 @@ r_rtc_media_line_info_new (const rchar * mid, rssize size, RRtcDirection dir,
      * is absent). A max message size of 0 means "no limit". */
     ret->sctpport = (proto == R_RTC_PROTO_SCTP) ? 5000 : 0;
     ret->maxmessagesize = (proto == R_RTC_PROTO_SCTP) ? 65536 : 0;
+
+    ret->typestr = NULL;
+    ret->protostr = NULL;
+    r_ptr_array_init (&ret->fmt);
   }
 
   return ret;
@@ -297,11 +304,39 @@ RRtcMediaLineInfo *
 r_rtc_media_line_info_new_from_str (const rchar * mid, rssize size, RRtcDirection dir,
     const rchar * type, rssize tsize, const rchar * proto, rssize psize)
 {
+  RRtcMediaLineInfo * ret;
   RRtcProtocolFlags pf;
   RRtcProtocol p = r_rtc_protocol_from_string (proto, psize, &pf);
 
-  return r_rtc_media_line_info_new (mid, size, dir,
-      r_rtc_media_type_from_string (type, tsize), p, pf);
+  if ((ret = r_rtc_media_line_info_new (mid, size, dir,
+          r_rtc_media_type_from_string (type, tsize), p, pf)) != NULL) {
+    const RStrReplace strs[] = {
+      { &ret->typestr,  type,   tsize },
+      { &ret->protostr, proto,  psize },
+    };
+
+    if (R_UNLIKELY (!r_str_replace_all (strs, R_N_ELEMENTS (strs)))) {
+      r_rtc_media_line_info_unref (ret);
+      ret = NULL;
+    }
+  }
+
+  return ret;
+}
+
+RRtcError
+r_rtc_media_line_info_add_fmt (RRtcMediaLineInfo * mline,
+    const rchar * fmt, rssize size)
+{
+  rchar * dup;
+
+  if (R_UNLIKELY (mline == NULL)) return R_RTC_INVAL;
+  if (R_UNLIKELY (fmt == NULL || size == 0 || *fmt == 0)) return R_RTC_INVAL;
+
+  if (R_UNLIKELY ((dup = r_strdup_size (fmt, size)) == NULL))
+    return R_RTC_OOM;
+
+  return r_rtc_array_take (&mline->fmt, dup, r_free);
 }
 
 RRtcError
@@ -828,6 +863,11 @@ r_rtc_session_description_parse_sdp_mline (RRtcSessionDescription * sd,
         mline->maxmessagesize = r_str_to_uint32_size (cur->str, cur->size, NULL, 10, NULL);
     }
 
+    for (i = 0; i < r_sdp_media_buf_fmt_count (media); i++) {
+      *oom |= r_rtc_media_line_info_add_fmt (mline,
+          media->fmt[i].str, (rssize)media->fmt[i].size) == R_RTC_OOM;
+    }
+
     for (i = 0; (cur = r_sdp_media_buf_attrib_find (media, "candidate", -1, &i)) != NULL; i++) {
       if ((cand = r_rtc_ice_candidate_new_from_sdp_attrib_value_full (cur->str, cur->size, oom)) != NULL)
         *oom |= r_rtc_media_line_info_take_ice_candidate (mline, cand) != R_RTC_OK;
@@ -1061,14 +1101,51 @@ r_rtc_session_description_take_media_line (RRtcSessionDescription * sd,
   return r_rtc_array_take (&sd->mline, mline, r_rtc_media_line_info_unref);
 }
 
+/* The token of the type to write, or NULL if there is none. */
+static const rchar *
+r_rtc_media_line_info_type_token (const RRtcMediaLineInfo * mline)
+{
+  if (mline->type != R_RTC_MEDIA_UNKNOWN)
+    return r_rtc_media_type_to_string (mline->type);
+  return mline->typestr != NULL && *mline->typestr != 0 ? mline->typestr : NULL;
+}
+
+/* The token of the protocol to write, or NULL if there is none. */
+static const rchar *
+r_rtc_media_line_info_proto_token (const RRtcMediaLineInfo * mline)
+{
+  if (mline->proto != R_RTC_PROTO_NONE)
+    return r_rtc_protocol_to_string (mline->proto, mline->protoflags);
+  return mline->protostr != NULL && *mline->protostr != 0 ? mline->protostr : NULL;
+}
+
+/* Whether the formats to write are the codecs, rather than those that are there as text. */
+static rboolean
+r_rtc_media_line_info_has_codecs (const RRtcMediaLineInfo * mline)
+{
+  rsize i;
+
+  if (mline->proto != R_RTC_PROTO_RTP || mline->params == NULL)
+    return FALSE;
+
+  for (i = 0; i < r_rtc_rtp_parameters_codec_count (mline->params); i++) {
+    if (r_rtc_rtp_parameters_get_codec (mline->params, i)->pt <= R_RTP_PT_DYNAMIC_LAST)
+      return TRUE;
+  }
+
+  return FALSE;
+}
+
 static RRtcError
 r_rtc_session_description_check_media_line (const RRtcSessionDescription * sd,
     const RRtcMediaLineInfo * mline)
 {
-  if (R_UNLIKELY (r_rtc_media_type_to_string (mline->type) == NULL ||
-        r_rtc_protocol_to_string (mline->proto, mline->protoflags) == NULL))
+  if (R_UNLIKELY (r_rtc_media_line_info_type_token (mline) == NULL ||
+        r_rtc_media_line_info_proto_token (mline) == NULL))
     return R_RTC_INVALID_MEDIA;
-  if (R_UNLIKELY (r_rtc_session_description_get_media_line_transport (sd, mline) == NULL))
+  if (R_UNLIKELY (r_rtc_session_description_get_media_line_transport (sd, mline) == NULL ||
+        (mline->proto != R_RTC_PROTO_SCTP && r_ptr_array_size (&mline->fmt) == 0 &&
+         !r_rtc_media_line_info_has_codecs (mline))))
     return R_RTC_INCOMPLETE;
 
   return R_RTC_OK;
@@ -1108,9 +1185,8 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
     port = r_socket_address_ipv4_get_port (trans->addr);
   }
 
-  if ((media = r_sdp_media_new_full (r_rtc_media_type_to_string (mline->type), -1,
-          port, portcount,
-          r_rtc_protocol_to_string (mline->proto, mline->protoflags), -1)) != NULL) {
+  if ((media = r_sdp_media_new_full (r_rtc_media_line_info_type_token (mline), -1,
+          port, portcount, r_rtc_media_line_info_proto_token (mline), -1)) != NULL) {
     rsize i;
 
     if (trans->addr != NULL)
@@ -1118,6 +1194,13 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
     else if (!trans->sessionconn || sd->conn_addr == NULL)
       *oom |= r_sdp_media_add_connection_full (media, R_STR_WITH_SIZE_ARGS ("IN"),
           R_STR_WITH_SIZE_ARGS ("IP4"), R_STR_WITH_SIZE_ARGS ("0.0.0.0"), 0, 1) == R_SDP_OOM;
+
+    if (!r_rtc_media_line_info_has_codecs (mline)) {
+      for (i = 0; i < r_ptr_array_size (&mline->fmt); i++)
+        *oom |= r_sdp_media_add_fmt (media, r_ptr_array_get (&mline->fmt, i), -1) == R_SDP_OOM;
+      if (mline->proto == R_RTC_PROTO_SCTP && i == 0)
+        *oom |= r_sdp_media_add_fmt (media, R_STR_WITH_SIZE_ARGS ("webrtc-datachannel")) == R_SDP_OOM;
+    }
 
     /* ICE candidates */
     for (i = 0; i < r_ptr_array_size (&mline->candidates); i++) {
@@ -1168,14 +1251,12 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
     }
 
     if (mline->proto == R_RTC_PROTO_SCTP) {
-      /* RFC 8841: a data-channel m-line's single format is the
-       * "webrtc-datachannel" token, with the SCTP port and the maximum
-       * message size carried as media attributes. Always advertise the max
+      /* RFC 8841: a data channel has the SCTP port and the maximum
+       * message size as media attributes. Always advertise the max
        * message size so that "0" (no limit) round-trips rather than being
        * mistaken for the absent-attribute default. */
       rchar * v;
 
-      *oom |= r_sdp_media_add_fmt (media, R_STR_WITH_SIZE_ARGS ("webrtc-datachannel")) == R_SDP_OOM;
       if ((v = r_strprintf ("%"RUINT16_FMT, mline->sctpport)) != NULL) {
         *oom |= r_sdp_media_add_attribute (media,
             R_STR_WITH_SIZE_ARGS ("sctp-port"), v, -1) == R_SDP_OOM;
@@ -1192,7 +1273,7 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
       }
     }
 
-    if (mline->proto != R_RTC_PROTO_SCTP && mline->params != NULL) {
+    if (mline->proto == R_RTC_PROTO_RTP && mline->params != NULL) {
       rsize i, j;
 
       for (i = 0; i < r_rtc_rtp_parameters_hdrext_count (mline->params); i++) {

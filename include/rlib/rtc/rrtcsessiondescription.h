@@ -179,6 +179,10 @@ typedef struct {
 
   ruint16 sctpport;             /**< @brief SCTP port ("a=sctp-port"), for @ref R_RTC_PROTO_SCTP. */
   ruint32 maxmessagesize;       /**< @brief Max SCTP message size ("a=max-message-size"), 0 if unset. */
+
+  rchar * typestr;              /**< @brief Media type as it was given, or @c NULL. Written if @c type is @ref R_RTC_MEDIA_UNKNOWN. */
+  rchar * protostr;             /**< @brief Protocol as it was given, or @c NULL. Written if @c proto is @ref R_RTC_PROTO_NONE. */
+  RPtrArray fmt;                /**< @brief Formats as text, such as @c "t38": those of the SDP this is parsed from. RTP is written with the codecs of @c params instead, if there are any, and a data channel without a format gets @c "webrtc-datachannel". */
 } RRtcMediaLineInfo;
 
 /**
@@ -192,6 +196,15 @@ R_API RRtcMediaLineInfo * r_rtc_media_line_info_new (
  * @brief Create a media line from string forms: @p mid (of @p size
  * bytes), direction @p dir, media @p type (of @p tsize bytes) and
  * transport @p proto (of @p psize bytes).
+ *
+ * The strings are kept, so that a media line of a type or protocol that isn't
+ * known here can be written as well.
+ *
+ * An answer needs a media line for each one of the offer (RFC 3264 section 6).
+ * To refuse one, make it from the @c mid, @c typestr and @c protostr of the
+ * offered one and add the first of its @c fmt with
+ * @ref r_rtc_media_line_info_add_fmt. Set its @c trans to the id of a transport
+ * that no other media line has, with @c port 0 and no @c addr.
  */
 R_API RRtcMediaLineInfo * r_rtc_media_line_info_new_from_str (
     const rchar * mid, rssize size, RRtcDirection dir,
@@ -207,6 +220,14 @@ R_API RRtcMediaLineInfo * r_rtc_media_line_info_new_from_str (
  */
 R_API RRtcError r_rtc_media_line_info_take_ice_candidate (RRtcMediaLineInfo * mline,
     RRtcIceCandidate * candidate);
+/**
+ * @brief Append the format @p fmt (of @p size bytes), such as @c "t38", to @p mline.
+ *
+ * RTP media that has codecs in @c params and a data channel don't need it.
+ * @return @ref R_RTC_OK, @ref R_RTC_INVAL if @p fmt is empty, or @ref R_RTC_OOM.
+ */
+R_API RRtcError r_rtc_media_line_info_add_fmt (RRtcMediaLineInfo * mline,
+    const rchar * fmt, rssize size);
 
 
 /** @brief A WebRTC session description (an SDP offer or answer). */
@@ -336,9 +357,11 @@ R_API RRtcError r_rtc_session_description_take_media_line (RRtcSessionDescriptio
  *
  * It needs an originator, a session name, a media line and a transport. There doesn't have to be
  * a connection, but one with an address needs its network and address type and a count as well.
- * @return The SDP, or @c NULL with @ref R_RTC_INCOMPLETE if any of these or the transport of a
- *   media line is missing, @ref R_RTC_INVALID_MEDIA if the type or protocol of a media line isn't
- *   one that is known here, or @ref R_RTC_OOM.
+ * @return The SDP, or @c NULL with @ref R_RTC_INCOMPLETE if any of these is missing or a media line
+ *   has no transport or no format, @ref R_RTC_INVALID_MEDIA if the type or protocol of a media line
+ *   is neither known here nor there as a string, or @ref R_RTC_OOM.
+ *
+ * Attributes that aren't known here are lost on the way from SDP to SDP.
  */
 R_API RBuffer * r_rtc_session_description_to_sdp (RRtcSessionDescription * sd, RRtcError * err);
 
