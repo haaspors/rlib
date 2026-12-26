@@ -1018,10 +1018,10 @@ r_srtp_stream_replay_check (RSRTPState * s, ruint64 idx, ruint32 ssrc)
       ssrc, s->index, idx);
 
   if (idx <= s->index) {
-    if (idx + s->window->bits < s->index) {
+    if (idx + s->window->bits <= s->index) {
       R_LOG_INFO ("stream: 0x%.8x: est 0x%"R_RTP_SEQIDX_FMT" is too old"
           " (cur 0x%"R_RTP_SEQIDX_FMT")",
-          ssrc, s->index, idx);
+          ssrc, idx, s->index);
       return R_SRTP_ERROR_REPLAY_TOO_OLD;
     } else if (r_bitset_is_bit_set (s->window, s->index - idx)) {
       R_LOG_INFO ("stream: 0x%.8x: est 0x%"R_RTP_SEQIDX_FMT" already received",
