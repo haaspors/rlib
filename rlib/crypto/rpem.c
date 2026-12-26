@@ -209,6 +209,7 @@ struct RPemBlock {
   /* RFC 1421-style legacy headers ("Proc-Type: 4,ENCRYPTED" +
    * "DEK-Info: <cipher>,<hex-iv>") parsed from between the BEGIN line
    * and the base64 blob. */
+  rboolean legacy_encrypted;    /* also when the cipher is NONE, as it isn't a known one */
   RPemLegacyCipher legacy_cipher;
   ruint8 iv[16];
   rsize iv_size;
@@ -358,8 +359,8 @@ r_pem_parse_legacy_headers (RPemBlock * block, const rchar ** blob,
     const rchar * end)
 {
   const rchar * p = *blob, * eol;
-  rboolean is_encrypted = FALSE;
 
+  block->legacy_encrypted = FALSE;
   block->legacy_cipher = R_PEM_LEGACY_CIPHER_NONE;
   block->iv_size = 0;
 
@@ -372,7 +373,7 @@ r_pem_parse_legacy_headers (RPemBlock * block, const rchar ** blob,
     return;
   if ((p = r_pem_skip_eol (p + 11, end)) == NULL)
     return;
-  is_encrypted = TRUE;
+  block->legacy_encrypted = TRUE;
 
   /* "DEK-Info: AES-NNN-CBC,<hex IV>" */
   if (end - p < 10 || r_memcmp (p, "DEK-Info:", 9) != 0)
@@ -410,10 +411,8 @@ r_pem_parse_legacy_headers (RPemBlock * block, const rchar ** blob,
 
   /* Blank separator line. */
   if ((p = r_pem_skip_eol (p, end)) == NULL) {
-    if (is_encrypted) {
-      block->legacy_cipher = R_PEM_LEGACY_CIPHER_NONE;
-      block->iv_size = 0;
-    }
+    block->legacy_cipher = R_PEM_LEGACY_CIPHER_NONE;
+    block->iv_size = 0;
     return;
   }
 
@@ -495,8 +494,7 @@ rboolean
 r_pem_block_is_encrypted (RPemBlock * block)
 {
   if (R_UNLIKELY (block == NULL)) return FALSE;
-  return block->type == R_PEM_TYPE_ENCRYPTED_PRIVATE_KEY ||
-      block->legacy_cipher != R_PEM_LEGACY_CIPHER_NONE;
+  return block->type == R_PEM_TYPE_ENCRYPTED_PRIVATE_KEY || block->legacy_encrypted;
 }
 
 rboolean
@@ -825,11 +823,11 @@ r_pem_block_get_key (RPemBlock * block, const rchar * passphrase, rsize ppsize)
   if (R_UNLIKELY (!r_pem_block_is_key (block)))
     return NULL;
 
-  if (block->legacy_cipher != R_PEM_LEGACY_CIPHER_NONE) {
+  if (block->legacy_encrypted) {
     ruint8 * decoded;
     rsize decoded_size, plain_size;
 
-    if (passphrase == NULL)
+    if (passphrase == NULL || block->legacy_cipher == R_PEM_LEGACY_CIPHER_NONE)
       return NULL;
     if ((decoded = r_pem_block_decode_base64 (block, &decoded_size)) == NULL)
       return NULL;
