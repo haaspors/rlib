@@ -924,6 +924,62 @@ RTEST (rasn1der, parse_string_charset, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rasn1der, parse_string_nul, RTEST_FAST)
+{
+  static const ruint8 utf8[]       = { 0x0c, 0x03, 'a', 0, 'b' };
+  static const ruint8 utf8_last[]  = { 0x0c, 0x02, 'a', 0 };
+  static const ruint8 numeric[]    = { 0x12, 0x03, '1', 0, '2' };
+  static const ruint8 printable[]  = { 0x13, 0x03, 'a', 0, 'b' };
+  static const ruint8 t61[]        = { 0x14, 0x03, 'a', 0, 'b' };
+  static const ruint8 ia5[]        = { 0x16, 0x03, 'a', 0, 'b' };
+  static const ruint8 visible[]    = { 0x1a, 0x03, 'a', 0, 'b' };
+  static const ruint8 universal[]  = { 0x1c, 0x08, 0, 0, 0, 'a', 0, 0, 0, 0 };
+  static const ruint8 bmp[]        = { 0x1e, 0x06, 0, 'a', 0, 0, 0, 'b' };
+  /* What isn't well-formed either: half a surrogate pair, and lengths that don't fit. */
+  static const ruint8 bmp_high[]   = { 0x1e, 0x04, 0xd8, 0, 0, 0 };
+  static const ruint8 bmp_odd[]    = { 0x1e, 0x03, 0, 0, 0 };
+  static const ruint8 univ_odd[]   = { 0x1c, 0x06, 0, 0, 0, 0, 0, 0 };
+  static const struct { const ruint8 * der; rsize len; } cases[] = {
+    { utf8, sizeof (utf8) }, { utf8_last, sizeof (utf8_last) }, { numeric, sizeof (numeric) },
+    { printable, sizeof (printable) }, { t61, sizeof (t61) }, { ia5, sizeof (ia5) },
+    { visible, sizeof (visible) }, { universal, sizeof (universal) }, { bmp, sizeof (bmp) },
+    { bmp_high, sizeof (bmp_high) }, { bmp_odd, sizeof (bmp_odd) }, { univ_odd, sizeof (univ_odd) },
+  };
+  /* The zeros in these are parts of a and U+6100. */
+  static const ruint8 universal_a[] = { 0x1c, 0x04, 0, 0, 0, 'a' };
+  static const ruint8 bmp_6100[]    = { 0x1e, 0x04, 0x61, 0, 0, 'a' };
+  static const struct { const ruint8 * der; rsize len; const rchar * str; } good[] = {
+    { universal_a, sizeof (universal_a), "a" }, { bmp_6100, sizeof (bmp_6100), "\xe6\x84\x80" "a" },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RAsn1BinDecoder * dec;
+    RAsn1BinTLV tlv = (RAsn1BinTLV)R_ASN1_BIN_TLV_INIT;
+    rchar * str = NULL;
+
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, cases[i].der, cases[i].len)), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_tlv_parse_string (&tlv, &str), ==, R_ASN1_DECODER_PARSE_ERROR);
+    r_assert_cmpptr (str, ==, NULL);
+    r_asn1_bin_decoder_unref (dec);
+  }
+
+  for (i = 0; i < R_N_ELEMENTS (good); i++) {
+    RAsn1BinDecoder * dec;
+    RAsn1BinTLV tlv = (RAsn1BinTLV)R_ASN1_BIN_TLV_INIT;
+    rchar * str = NULL;
+
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, good[i].der, good[i].len)), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_tlv_parse_string (&tlv, &str), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpstr (str, ==, good[i].str);
+    r_free (str);
+    r_asn1_bin_decoder_unref (dec);
+  }
+}
+RTEST_END;
+
 RTEST (rasn1der, parse_string_bmp_universal, RTEST_FAST)
 {
   /* BMPString is UTF-16BE.  "hello" + U+00E5 ('å'): ASCII chars expand
