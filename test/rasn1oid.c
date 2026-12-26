@@ -58,6 +58,9 @@ RTEST (rasn1oid, is_dot, RTEST_FAST)
   r_assert (!r_asn1_oid_is_dot (asn1, R_N_ELEMENTS (asn1), "1.2.840", -1));
   r_assert (!r_asn1_oid_is_dot (asn1, R_N_ELEMENTS (asn1), "1.2.840.113549.1.1.1", 0));
   r_assert ( r_asn1_oid_is_dot (asn1, R_N_ELEMENTS (asn1), "1.2.840.113549.1.1.1", -1));
+  r_assert ( r_asn1_oid_is_dot (asn1, R_N_ELEMENTS (asn1), "1.2.840.113549.1.1.1=a", 20));
+  r_assert (!r_asn1_oid_is_dot (asn1, R_N_ELEMENTS (asn1), "1.2.840.113549.1.1.1", 18));
+  r_assert (!r_asn1_oid_is_dot (asn1, R_N_ELEMENTS (asn1), "1.2.840.113549.1.1.11", -1));
 }
 RTEST_END;
 
@@ -68,6 +71,10 @@ RTEST (rasn1oid, has_dot_prefix, RTEST_FAST)
   r_assert (!r_asn1_oid_has_dot_prefix (asn1, R_N_ELEMENTS (asn1), NULL, 0));
   r_assert ( r_asn1_oid_has_dot_prefix (asn1, R_N_ELEMENTS (asn1), "1.2.840", -1));
   r_assert (!r_asn1_oid_has_dot_prefix (asn1, R_N_ELEMENTS (asn1), "1.1.840", -1));
+  r_assert ( r_asn1_oid_has_dot_prefix (asn1, R_N_ELEMENTS (asn1), "1.2.840=a", 7));
+  r_assert ( r_asn1_oid_has_dot_prefix (asn1, R_N_ELEMENTS (asn1), "1.2.840.113549.1.1.1", -1));
+  r_assert (!r_asn1_oid_has_dot_prefix (asn1, R_N_ELEMENTS (asn1), "1.2.84", -1));
+  r_assert (!r_asn1_oid_has_dot_prefix (asn1, R_N_ELEMENTS (asn1), "1.2.840.113549.1.1.1.1", -1));
 }
 RTEST_END;
 
