@@ -4103,6 +4103,29 @@ RTEST (rrtcicetransport, tcp_packet_from_stranger, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static void
+test_ice_tcp_drop_on_state (rpointer data, RRtcIceTransport * ice, RRtcIceState state)
+{
+  (void) ice;
+
+  r_assert_cmpint (state, ==, R_RTC_ICE_STATE_DISCONNECTED);
+  test_ice_tcp_drop_on_packet (data, NULL, NULL);
+}
+
+RTEST (rrtcicetransport, unref_on_state_change, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  test_ice_tcp_connect (&ctx);
+  r_assert_cmpint (r_rtc_ice_transport_set_on_state_change (NULL, test_ice_tcp_drop_on_state, &ctx), ==, R_RTC_INVAL);
+  r_assert_cmpint (r_rtc_ice_transport_set_on_state_change (ctx.ice, test_ice_tcp_drop_on_state, &ctx), ==, R_RTC_OK);
+  test_ice_tcp_hangup (&ctx);
+  test_ice_tcp_run_until (&ctx, ctx.ice == NULL);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
 RTEST (rrtcicetransport, tcp_packet_for_nobody, RTEST_FAST | RTEST_SYSTEM)
 {
   TestIceTcpCtx ctx;
@@ -4892,13 +4915,33 @@ RTEST (rrtcicetransport, tcp_redial_once, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 #ifndef R_OS_WIN32    /* takes seconds to find out that nobody listens */
+typedef struct {
+  RRtcIceState states[8];
+  ruint count;
+} TestIceStates;
+
+static void
+test_ice_state_changed (rpointer data, RRtcIceTransport * ice, RRtcIceState state)
+{
+  TestIceStates * told = data;
+
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ice), ==, state);
+  r_assert_cmpuint (told->count, <, R_N_ELEMENTS (told->states));
+  told->states[told->count++] = state;
+}
+
 RTEST (rrtcicetransport, tcp_redial_gives_up, RTEST_FAST | RTEST_SYSTEM)
 {
+  static const RRtcIceState states[] = {
+    R_RTC_ICE_STATE_DISCONNECTED, R_RTC_ICE_STATE_FAILED, R_RTC_ICE_STATE_CONNECTED
+  };
   TestIceTcpCtx ctx;
+  TestIceStates told = { 0 };
   RClockTime start;
   ruint i;
 
   test_ice_tcp_connect_active (&ctx, TRUE);
+  r_assert_cmpint (r_rtc_ice_transport_set_on_state_change (ctx.ice, test_ice_state_changed, &told), ==, R_RTC_OK);
   test_ice_tcp_stop_listening (&ctx);
   test_ice_tcp_hangup (&ctx);
   start = r_clock_get_time (ctx.clock);
@@ -4919,7 +4962,11 @@ RTEST (rrtcicetransport, tcp_redial_gives_up, RTEST_FAST | RTEST_SYSTEM)
   test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED));
   test_ice_tcp_exchange (&ctx);
 
+  /* That it's closed isn't told. */
   test_ice_tcp_teardown (&ctx);
+  r_assert_cmpuint (told.count, ==, R_N_ELEMENTS (states));
+  for (i = 0; i < told.count; i++)
+    r_assert_cmpint (told.states[i], ==, states[i]);
 }
 RTEST_END;
 #endif

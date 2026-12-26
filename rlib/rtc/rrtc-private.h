@@ -306,6 +306,10 @@ struct RRtcIceTransport {
 
   RRtcIceCandidateCb on_candidate; /* fired for each gathered srflx candidate */
   rpointer on_candidate_data;
+  RRtcIceStateCb on_state;
+  rpointer on_state_data;
+  RRtcIceState told_state;
+  RRtcIceTimer state_timer; /* armed when on_state is to be called */
   RRtcIceTransport * related; /* the other one of a fake pair, until that is freed */
 };
 

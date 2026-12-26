@@ -114,6 +114,34 @@ R_API RRtcError r_rtc_ice_transport_close (RRtcIceTransport * ice);
 R_API RRtcIceState r_rtc_ice_transport_get_state (const RRtcIceTransport * ice);
 
 /**
+ * @brief Callback for a change of the transport's connectivity state.
+ *
+ * May close the transport, and drop the last reference to it.
+ */
+typedef void (*RRtcIceStateCb) (rpointer data, RRtcIceTransport * ice,
+    RRtcIceState state);
+
+/**
+ * @brief Set the callback for changes of the state (@ref RRtcIceState).
+ *
+ * Nothing else tells that no path to the peer was found, or that it was lost, as
+ * the receivers and senders of the transport can still become ready then.
+ *
+ * It is called from the event loop with the state as it is at the time, so a
+ * state that didn't last isn't told. It isn't called for the state that the
+ * transport has when it is set, nor when the transport is closed.
+ *
+ * @param ice   The transport.
+ * @param cb    The callback, or @c NULL for none.
+ * @param data  Passed to @p cb. It has to last until the transport is closed or
+ *              the callback is replaced, as others can hold a reference to the
+ *              transport after the last one of the caller is dropped.
+ * @return @c R_RTC_OK, or @c R_RTC_INVAL if @p ice is @c NULL.
+ */
+R_API RRtcError r_rtc_ice_transport_set_on_state_change (RRtcIceTransport * ice,
+    RRtcIceStateCb cb, rpointer data);
+
+/**
  * @brief A copy of the address a bound local host socket is listening on,
  * or @c NULL if none is bound yet.
  *
