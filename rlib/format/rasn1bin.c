@@ -27,27 +27,6 @@
 #include <rlib/data/rstring.h>
 #include <rlib/rtime.h>
 
-/* BMPString is UCS-2 / UTF-16BE. Decode directly via the wire-
- * endian helper - no intermediate host-order copy needed. */
-static rchar *
-r_asn1_bmp_string_to_utf8 (const ruint8 * src, rsize len)
-{
-  if (R_UNLIKELY ((len & 1u) != 0)) return NULL;
-  if (len == 0) return r_strdup ("");
-  return r_utf16be_to_utf8_dup (src, len, NULL, NULL, NULL);
-}
-
-/* UniversalString is UCS-4 / UTF-32BE. Decode via the wire-endian
- * helper, which rejects lengths that aren't a multiple of 4, the
- * surrogate range D800..DFFF, and anything past U+10FFFF. */
-static rchar *
-r_asn1_universal_string_to_utf8 (const ruint8 * src, rsize len)
-{
-  if (R_UNLIKELY ((len & 3u) != 0)) return NULL;
-  if (len == 0) return r_strdup ("");
-  return r_utf32be_to_utf8_dup (src, len, NULL, NULL, NULL);
-}
-
 RAsn1DecoderStatus
 r_asn1_bin_tlv_parse_boolean (const RAsn1BinTLV * tlv, rboolean * value)
 {
@@ -365,6 +344,7 @@ r_asn1_string_has_nul (const ruint8 * p, rsize len, rsize width)
 RAsn1DecoderStatus
 r_asn1_bin_tlv_parse_string (const RAsn1BinTLV * tlv, rchar ** str)
 {
+  RUnicodeResult res = R_UNICODE_OOM;
   rboolean valid = TRUE;
   rsize width = 1;
 
@@ -407,14 +387,19 @@ r_asn1_bin_tlv_parse_string (const RAsn1BinTLV * tlv, rchar ** str)
   if (R_UNLIKELY (!valid || r_asn1_string_has_nul (tlv->value, tlv->len, width)))
     return R_ASN1_DECODER_PARSE_ERROR;
 
-  if (width == 1)
+  /* BMPString is UTF-16BE, and UniversalString UTF-32BE. */
+  if (width == 1 || tlv->len == 0)
     *str = r_strdup_size ((const rchar *) tlv->value, (rssize) tlv->len);
+  else if (tlv->len % width != 0)
+    return R_ASN1_DECODER_PARSE_ERROR;
   else if (width == 2)
-    *str = r_asn1_bmp_string_to_utf8 (tlv->value, tlv->len);
+    *str = r_utf16be_to_utf8_dup (tlv->value, tlv->len, &res, NULL, NULL);
   else
-    *str = r_asn1_universal_string_to_utf8 (tlv->value, tlv->len);
+    *str = r_utf32be_to_utf8_dup (tlv->value, tlv->len, &res, NULL, NULL);
 
-  return (*str != NULL) ? R_ASN1_DECODER_OK : R_ASN1_DECODER_OOM;
+  if (R_UNLIKELY (*str == NULL))
+    return res == R_UNICODE_OOM ? R_ASN1_DECODER_OOM : R_ASN1_DECODER_PARSE_ERROR;
+  return R_ASN1_DECODER_OK;
 }
 
 RAsn1DecoderStatus
