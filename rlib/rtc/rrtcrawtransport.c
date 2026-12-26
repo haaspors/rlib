@@ -55,6 +55,7 @@ r_rtc_raw_transport_ice_packet (rpointer data, RBuffer * buf, rpointer ctx)
     return;
   }
 
+  r_rtc_crypto_transport_ref (crypto);    /* the listener may drop the transport */
   if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
     if (r_rtp_is_valid_hdr (info.data, info.size)) {
       r_buffer_unmap (buf, &info);
@@ -71,6 +72,7 @@ r_rtc_raw_transport_ice_packet (rpointer data, RBuffer * buf, rpointer ctx)
   } else {
     R_LOG_WARNING ("Unable to map buffer %p", buf);
   }
+  r_rtc_crypto_transport_unref (crypto);
 }
 
 static RRtcError
