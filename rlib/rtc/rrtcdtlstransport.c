@@ -336,7 +336,10 @@ r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
       ok = (ret->dtls.cli = r_tls_client_new (&cli_cbs, ret, NULL)) != NULL &&
         r_tls_client_set_cert (ret->dtls.cli, cert, privkey) != R_TLS_ERROR_OOM;
     } else {
+      /* The versions tell it that it has datagrams, also before the first ClientHello. */
       ok = (ret->dtls.srv = r_tls_server_new (&srv_cbs, ret, NULL)) != NULL &&
+        r_tls_server_set_version_range (ret->dtls.srv,
+            R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3) == R_TLS_ERROR_OK &&
         r_tls_server_set_cert (ret->dtls.srv, cert, privkey) != R_TLS_ERROR_OOM;
     }
     ret->prng = r_prng_ref (prng);
