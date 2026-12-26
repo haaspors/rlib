@@ -72,7 +72,7 @@ typedef enum {
   R_JSON_OK = 0,                        /**< Success. */
   R_JSON_INVAL,                         /**< Invalid argument. */
   R_JSON_OOM,                           /**< Allocation failed. */
-  R_JSON_OUT_OF_RANGE,                  /**< Numeric overflow. */
+  R_JSON_OUT_OF_RANGE,                  /**< Numeric overflow, or nested deeper than @ref R_JSON_MAX_DEPTH. */
   R_JSON_MAP_FAILED,                    /**< @c mmap of input file failed. */
   R_JSON_TYPE_NOT_PARSED,               /**< Value's type couldn't be determined. */
   R_JSON_NOT_CONTAINER,                 /**< Expected object or array. */
@@ -83,6 +83,18 @@ typedef enum {
   R_JSON_OBJECT_FIELD_NOT_PARSED,       /**< Couldn't parse an object key:value field. */
   R_JSON_RESULT_LAST                    /**< Sentinel. */
 } RJsonResult;
+
+/**
+ * @brief How many arrays and objects may be within each other in a document.
+ *
+ * It is a limit for what is read. A call that takes a @ref RJsonScanCtx only
+ * counts what is within the value that it reads or skips. A tree that is built
+ * deeper than this can't be read back once it is written.
+ *
+ * Each level takes about half a KiB of stack, so the 128 KiB that some C
+ * libraries give a thread aren't enough for all of them.
+ */
+#define R_JSON_MAX_DEPTH      512
 
 /** @brief Serialisation-format flags for @ref r_json_value_to_buffer. */
 typedef enum {
@@ -115,7 +127,8 @@ typedef struct {
  * @param data Input bytes.
  * @param len  Input size in bytes.
  * @param res  Optional out-pointer: receives a @ref RJsonResult code.
- * @return New @ref RJsonValue tree, or @c NULL on failure.
+ * @return New @ref RJsonValue tree, or @c NULL on failure. Nesting deeper
+ *         than @ref R_JSON_MAX_DEPTH fails with @ref R_JSON_OUT_OF_RANGE.
  */
 R_API RJsonValue * r_json_parse (rconstpointer data, rsize len, RJsonResult * res);
 /** @brief Like @ref r_json_parse but takes an @c RBuffer. */
