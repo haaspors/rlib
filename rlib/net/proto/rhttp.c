@@ -86,7 +86,8 @@ static const rchar * r_http_status_phrase[][100] = {
     "Range Not Satisfiable",
     "Expectation Failed",
     "Teapot",
-    NULL, NULL, NULL,
+    NULL, NULL,
+    "Misdirected Request", /* 421 */
     "Unprocessable Entity",
     "Locked",
     "Failed Dependency",

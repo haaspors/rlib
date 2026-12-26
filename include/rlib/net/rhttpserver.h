@@ -67,13 +67,14 @@
  * too, whatever its version (see @ref r_tls_server_set_half_close).
  *
  * A handler sees only complete requests. The server answers these itself, and
- * closes the connection as it can't tell where the next request begins:
+ * closes the connection as for most it can't tell where the next request begins:
  *
  * | Status | Request |
  * | ------ | ------- |
  * | 400    | Malformed, or without a clear end (RFC 9112 6.3) |
  * | 408    | Not complete within @ref r_http_server_set_request_timeout |
  * | 413    | Body larger than @ref r_http_server_set_max_body_size |
+ * | 421    | For another virtual host than the connection, see @ref r_http_server_add_vhost |
  * | 431    | Header fields of more than 64 KiB |
  * | 500    | One that there is no memory for |
  * | 501    | A @c Transfer-Encoding with more than @c chunked |
@@ -279,10 +280,20 @@ R_API ruint r_http_server_get_client_min_rsa_bits (RHttpServer * server);
  * silently weakens a server-wide requirement. @p cert and @p privkey are
  * referenced. Host matching is case-insensitive.
  *
- * @note Only the SNI name selects a vhost. The @c Host of a request isn't compared
- * with it, so a client let in by one vhost can ask for another one. If their
- * client-cert policies differ, a handler has to judge the client by its certificate,
- * see @ref r_http_server_get_peer_cert.
+ * A connection is for the vhost that its SNI name selected, or for none, and so is every
+ * request on it. One with a host that selects something else is answered with 421
+ * (Misdirected Request, RFC 9110 7.4), be it the host in the target or the one in the
+ * @c Host field. One without a host is for no vhost. So a client that a handler gets a
+ * request from has met the client-cert policy of the vhost that the request is for, as
+ * that was at the handshake.
+ *
+ * That goes for HTTPS alone: a plaintext listener has no vhosts, and asks for no
+ * certificate. If the server has one of those too, a handler can't tell from the host
+ * that there was a certificate, see @ref r_http_server_get_peer_cert.
+ *
+ * @note A client that sends no SNI name can't reach a vhost, whatever the @c Host of its
+ * requests. Behind a gateway that sends a name of its own, only the vhost of that name
+ * can be reached.
  *
  * @return @c FALSE on bad arguments, if @p host is already registered, or on
  *         allocation failure.

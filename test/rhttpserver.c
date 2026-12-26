@@ -461,6 +461,22 @@ THREADS_RTEST (rhttpserver, keepalive_default_http11, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 
+/* The status codes of the responses in @p, "200,400,". */
+static const rchar *
+r_test_http_statuses (const rchar * p, rchar * str, rsize size)
+{
+  rsize len = 0;
+  rssize idx;
+
+  str[0] = 0;
+  while ((idx = r_str_idx_of_str (p, -1, "HTTP/1.1 ", -1)) >= 0) {
+    p += idx + 9;
+    r_assert_cmpuint (len + 5, <=, size);
+    len += r_snprintf (str + len, size - len, "%.3s,", p);
+  }
+  return str;
+}
+
 /* A TLS client driven over a real loopback REvTCP, all on one event loop: it
  * connects, runs the handshake, sends one GET on handshake completion and
  * captures the decrypted HTTP response. */
@@ -1088,7 +1104,7 @@ RTEST_END;
 
 typedef struct {
   rchar * peer_subject;   /* subject DN the handler saw, or NULL */
-  rboolean handled;
+  ruint handled;
 } RTestMtls;
 
 static RHttpResponse *
@@ -1099,10 +1115,19 @@ r_test_mtls_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
   RCryptoCert * peer = r_http_server_get_peer_cert (server, req);
   (void) addr;
 
-  m->handled = TRUE;
+  m->handled++;
   if (peer != NULL)
     m->peer_subject = r_strdup (r_crypto_x509_cert_subject (peer));
   return r_http_response_new (req, R_HTTP_STATUS_OK, NULL, NULL, NULL);
+}
+
+/* A GET from @host, or from an address if that is NULL. */
+static const rchar *
+r_test_http_get_from (rchar * req, rsize size, const rchar * host)
+{
+  r_snprintf (req, size, "GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n",
+      host != NULL ? host : "127.0.0.1");
+  return req;
 }
 
 /* Drive one mutual-TLS attempt on a loopback loop: a server presenting the PKI
@@ -1125,7 +1150,8 @@ r_test_mtls_run_full (RTLSVersion version, RTLSClientCertMode mode, RTrustStore 
   RCryptoCert * cert;
   RCryptoKey * pk;
   RSocketAddress * addr;
-  RTestMtls m = { NULL, FALSE };
+  rchar req[128];
+  RTestMtls m = { NULL, 0 };
   RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
       FALSE, FALSE, R_TLS_VERSION_UNKNOWN, NULL };
 
@@ -1169,6 +1195,7 @@ r_test_mtls_run_full (RTLSVersion version, RTLSClientCertMode mode, RTrustStore 
   }
   if (sni != NULL)
     r_assert_cmpint (r_tls_client_set_server_name (c.tls, sni), ==, R_TLS_ERROR_OK);
+  c.req = r_test_http_get_from (req, sizeof (req), sni);
   c.start = version;
   c.loop = loop;
   r_assert_cmpptr ((c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
@@ -1413,17 +1440,18 @@ RTEST (rhttpserver, min_rsa_bits_args, RTEST_FAST)
 }
 RTEST_END;
 
-/* Drive one HTTPS attempt against a server with SNI virtual hosts. The default
- * listener serves CN=rlib (client-cert NONE); vhost "localhost" and the wildcard
- * "*.example.com" both serve the CN=localhost PKI leaf, but the wildcard
- * additionally REQUIREs a client cert anchored at the test root. Reports whether
- * the GET was answered, the server cert the client saw, and the client subject
- * the handler observed. */
-static void
-r_test_vhost_run (RTLSVersion version, RTLSClientCertMode server_mode, const rchar * sni,
-    const rchar * cli_cert_pem, const rchar * cli_key_pem,
-    rboolean * got_response, rchar ** server_subject, rchar ** client_subject)
+/* Send @req, which has to end the connection, to a server with SNI virtual hosts. The
+ * default listener serves CN=rlib (client-cert NONE); the vhosts "localhost",
+ * "open.example.com" and the wildcard "*.example.com" serve the CN=localhost PKI leaf, but
+ * the wildcard additionally REQUIREs a client cert anchored at the test root. Reports the status codes
+ * of the responses, the server cert the client saw, and the client subject the handler
+ * observed. Returns how many requests that one got. */
+static ruint
+r_test_vhost_run_full (RTLSVersion version, RTLSClientCertMode server_mode, const rchar * sni,
+    const rchar * req, const rchar * cli_cert_pem, const rchar * cli_key_pem,
+    rchar * statuses, rsize size, rchar ** server_subject, rchar ** client_subject)
 {
+  rchar answer[1024];
   REvLoop * loop;
   RClock * clock;
   RHttpServer * srv;
@@ -1431,7 +1459,7 @@ r_test_vhost_run (RTLSVersion version, RTLSClientCertMode server_mode, const rch
   RCryptoCert * cert, * peer;
   RCryptoKey * pk;
   RSocketAddress * addr;
-  RTestMtls m = { NULL, FALSE };
+  RTestMtls m = { NULL, 0 };
   RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
       FALSE, FALSE, R_TLS_VERSION_UNKNOWN, NULL };
 
@@ -1454,6 +1482,7 @@ r_test_vhost_run (RTLSVersion version, RTLSClientCertMode server_mode, const rch
   r_assert_cmpptr ((pk = r_pem_parse_key_from_data (rtest_leaf_root_key_pem, -1, NULL, 0)), !=, NULL);
   r_assert (r_http_server_add_vhost (srv, "localhost", cert, pk));
   r_assert (r_http_server_add_vhost (srv, "*.example.com", cert, pk));
+  r_assert (r_http_server_add_vhost (srv, "open.example.com", cert, pk));
   r_crypto_key_unref (pk);
   r_crypto_cert_unref (cert);
 
@@ -1485,16 +1514,19 @@ r_test_vhost_run (RTLSVersion version, RTLSClientCertMode server_mode, const rch
     r_crypto_key_unref (ck);
     r_crypto_cert_unref (cc);
   }
+  c.req = req;
   c.start = version;
   c.loop = loop;
   r_assert_cmpptr ((c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
   r_assert_cmpint (r_ev_tcp_connect (c.tcp, addr,
         r_test_tls_client_connected, &c, NULL), >=, R_SOCKET_OK);
 
-  while (!c.got_response && !c.eos)
+  while (!c.eos)
     r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
 
-  *got_response = c.got_response;
+  r_assert_cmpuint (r_buffer_get_size (c.resp), <, sizeof (answer));
+  answer[r_buffer_extract (c.resp, 0, answer, sizeof (answer) - 1)] = 0;
+  r_test_http_statuses (answer, statuses, size);
   *client_subject = m.peer_subject;   /* ownership transferred to caller */
   *server_subject = ((peer = r_tls_client_get_peer_cert (c.tls)) != NULL) ?
       r_strdup (r_crypto_x509_cert_subject (peer)) : NULL;
@@ -1510,6 +1542,21 @@ r_test_vhost_run (RTLSVersion version, RTLSClientCertMode server_mode, const rch
   r_http_server_unref (srv);
   r_socket_address_unref (addr);
   r_ev_loop_unref (loop);
+
+  return m.handled;
+}
+
+/* The same with a GET from the host of the SNI, and whether that was answered. */
+static void
+r_test_vhost_run (RTLSVersion version, RTLSClientCertMode server_mode, const rchar * sni,
+    const rchar * cli_cert_pem, const rchar * cli_key_pem,
+    rboolean * got_response, rchar ** server_subject, rchar ** client_subject)
+{
+  rchar req[128], statuses[16];
+
+  r_test_vhost_run_full (version, server_mode, sni, r_test_http_get_from (req, sizeof (req), sni),
+      cli_cert_pem, cli_key_pem, statuses, sizeof (statuses), server_subject, client_subject);
+  *got_response = r_strcmp (statuses, "200,") == 0;
 }
 
 /* SNI matching an exact vhost selects that vhost's certificate. */
@@ -1631,6 +1678,75 @@ RTEST (rhttpserver, vhost_host_case_insensitive, RTEST_FAST)
 }
 RTEST_END;
 
+#define R_TEST_CLOSE "\r\nConnection: close\r\n\r\n"
+
+/* What a client gets that has the SNI's vhost, and with that no client certificate or, for
+ * api.example.com, a good one. */
+static const struct { const rchar * sni, * req, * statuses; ruint handled; } r_test_vhost_hosts[] = {
+  { "localhost", "GET / HTTP/1.1\r\nHost: LocalHost" R_TEST_CLOSE, "200,", 1 },
+  { "localhost", "GET / HTTP/1.1\r\nHost: localhost:8443" R_TEST_CLOSE, "200,", 1 },
+  { "localhost", "GET / HTTP/1.1\r\nHost: localhost.:8443" R_TEST_CLOSE, "200,", 1 },
+  { "localhost", "GET https://localhost:8443/ HTTP/1.1\r\nHost: localhost:8443" R_TEST_CLOSE, "200,", 1 },
+  { "localhost", "GET / HTTP/1.1\r\nHost: l%6Fcalhost" R_TEST_CLOSE, "200,", 1 },
+  /* another vhost, in every place and spelling */
+  { "localhost", "GET / HTTP/1.1\r\nHost: api.example.com" R_TEST_CLOSE, "421,", 0 },
+  { "localhost", "GET / HTTP/1.1\r\nHost: API.Example.com.:443" R_TEST_CLOSE, "421,", 0 },
+  { "localhost", "GET / HTTP/1.0\r\nHost: api.example.com" R_TEST_CLOSE, "421,", 0 },
+  { "localhost", "GET https://api.example.com/ HTTP/1.1\r\nHost: localhost" R_TEST_CLOSE, "421,", 0 },
+  { "localhost", "GET https://localhost/ HTTP/1.1\r\nHost: api.example.com" R_TEST_CLOSE, "421,", 0 },
+  { "localhost", "OPTIONS * HTTP/1.1\r\nHost: api.example.com" R_TEST_CLOSE, "421,", 0 },
+  { "localhost", "GET / HTTP/1.1\r\nHost: api%2Eexample.com" R_TEST_CLOSE, "421,", 0 },
+  { "localhost", "GET https://api%2Eexample.com/ HTTP/1.1\r\nHost: localhost" R_TEST_CLOSE, "421,", 0 },
+  /* the listener's own policy may be the stricter one, too */
+  { "localhost", "GET / HTTP/1.1\r\nHost: unknown.host" R_TEST_CLOSE, "421,", 0 },
+  { "localhost", "GET / HTTP/1.1\r\nHost: [::1]:443" R_TEST_CLOSE, "421,", 0 },
+  { "localhost", "GET https://[::1]/ HTTP/1.1\r\nHost: localhost" R_TEST_CLOSE, "421,", 0 },
+  { "localhost", "GET / HTTP/1.0" R_TEST_CLOSE, "421,", 0 },
+  { "localhost", "GET https://localhost/ HTTP/1.0\r\nHost:" R_TEST_CLOSE, "421,", 0 },
+  /* on a connection that was good so far, and before the body comes */
+  { "localhost", "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+      "GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\n", "200,421,", 1 },
+  { "localhost", "POST / HTTP/1.1\r\nHost: api.example.com\r\nExpect: 100-continue\r\n"
+      "Content-Length: 4\r\n\r\n", "421,", 0 },
+  /* no vhost */
+  { NULL, "GET / HTTP/1.1\r\nHost: [::1]:443" R_TEST_CLOSE, "200,", 1 },
+  { NULL, "GET / HTTP/1.0" R_TEST_CLOSE, "200,", 1 },
+  { NULL, "GET / HTTP/1.1\r\nHost: localhost" R_TEST_CLOSE, "421,", 0 },
+  { "unknown.host", "GET / HTTP/1.1\r\nHost: other.host" R_TEST_CLOSE, "200,", 1 },
+  { "unknown.host", "GET / HTTP/1.1\r\nHost: api.example.com" R_TEST_CLOSE, "421,", 0 },
+  { "unknown.host", "GET / HTTP/1.1\r\nHost: api%2Eexample.com" R_TEST_CLOSE, "421,", 0 },
+  { "unknown.host", "GET https://other.host/ HTTP/1.1\r\nHost: api%2Eexample.com" R_TEST_CLOSE, "421,", 0 },
+  { "unknown.host", "GET / HTTP/1.1\r\nHost: api.example.com%3A443" R_TEST_CLOSE, "400,", 0 },
+  /* one with a client certificate */
+  { "api.example.com", "GET / HTTP/1.1\r\nHost: www.example.com" R_TEST_CLOSE, "200,", 1 },
+  { "api.example.com", "GET / HTTP/1.1\r\nHost: localhost" R_TEST_CLOSE, "421,", 0 },
+  { "api.example.com", "GET / HTTP/1.1\r\nHost: example.com" R_TEST_CLOSE, "421,", 0 },
+  /* a name that the wildcard would do for */
+  { "open.example.com", "GET / HTTP/1.1\r\nHost: open.example.com" R_TEST_CLOSE, "200,", 1 },
+  { "open.example.com", "GET / HTTP/1.1\r\nHost: api.example.com" R_TEST_CLOSE, "421,", 0 },
+  { "api.example.com", "GET / HTTP/1.1\r\nHost: open.example.com" R_TEST_CLOSE, "421,", 0 },
+};
+
+/* The client has only met the client-cert policy of the vhost that its SNI selected, so
+ * that one is all it can ask for (RFC 9110 7.4). */
+RTEST_LOOP (rhttpserver, vhost_host_of_request, RTEST_FAST | RTEST_SYSTEM, 0,
+    R_N_ELEMENTS (r_test_https_versions) * R_N_ELEMENTS (r_test_vhost_hosts))
+{
+  const rsize idx = __i / R_N_ELEMENTS (r_test_https_versions);
+  rchar statuses[16], * srv = NULL, * cli = NULL;
+  rboolean mutual = r_strcmp (r_test_vhost_hosts[idx].sni, "api.example.com") == 0;
+  ruint handled;
+
+  handled = r_test_vhost_run_full (r_test_https_versions[__i % R_N_ELEMENTS (r_test_https_versions)],
+      R_TLS_CLIENT_CERT_MODE_NONE, r_test_vhost_hosts[idx].sni, r_test_vhost_hosts[idx].req,
+      mutual ? rtest_leaf_clientauth_pem : NULL, mutual ? rtest_leaf_clientauth_key_pem : NULL,
+      statuses, sizeof (statuses), &srv, &cli);
+  r_assert_cmpstr (statuses, ==, r_test_vhost_hosts[idx].statuses);
+  r_assert_cmpuint (handled, ==, r_test_vhost_hosts[idx].handled);
+  r_free (srv); r_free (cli);
+}
+RTEST_END;
+
 /* A vhost can restrict its cipher suites: a client whose SNI selects it
  * negotiates from that list (a static-RSA suite here) rather than the ECDHE
  * default the listener would otherwise pick. */
@@ -1677,6 +1793,7 @@ RTEST (rhttpserver, vhost_cipher_suites, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpptr ((c.tls = r_tls_client_new (&g_test_tls_client_cbs, &c, NULL)), !=, NULL);
   r_assert_cmpint (R_TLS_ERROR_OK, ==,
       r_tls_client_set_server_name (c.tls, "static.example.com"));
+  c.req = "GET / HTTP/1.1\r\nHost: static.example.com\r\nConnection: close\r\n\r\n";
   c.loop = loop;
   r_assert_cmpptr ((c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
   r_assert_cmpint (r_ev_tcp_connect (c.tcp, addr,
@@ -2027,29 +2144,30 @@ r_test_http_conn_settle (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f)
     r_test_http_conn_step (f);
 }
 
-/* The status codes of the answers so far, "200,400,". */
-static const rchar *
-r_test_http_conn_statuses (RTEST_FIXTURE_STRUCT (rhttpserverconn) * f, rchar * str, rsize size)
-{
-  const rchar * p = f->answer;
-  rsize len = 0;
-  rssize idx;
-
-  str[0] = 0;
-  while ((idx = r_str_idx_of_str (p, -1, "HTTP/1.1 ", -1)) >= 0) {
-    p += idx + 9;
-    r_assert_cmpuint (len + 5, <=, size);
-    len += r_snprintf (str + len, size - len, "%.3s,", p);
-  }
-  return str;
-}
-
 #define r_test_http_conn_assert(f, expect_handled, expect_statuses) R_STMT_START {      \
   rchar __statuses[64];                                                                 \
   r_assert_cmpstr ((f)->handled, ==, expect_handled);                                   \
-  r_assert_cmpstr (r_test_http_conn_statuses ((f), __statuses, sizeof (__statuses)),    \
+  r_assert_cmpstr (r_test_http_statuses ((f)->answer, __statuses, sizeof (__statuses)), \
       ==, expect_statuses);                                                             \
 } R_STMT_END
+
+/* The vhosts are for TLS: a plaintext listener takes any host. */
+RTEST_F (rhttpserverconn, plaintext_has_no_vhosts, RTEST_FAST | RTEST_SYSTEM)
+{
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (rtest_leaf_root_pem, -1)), !=, NULL);
+  r_assert_cmpptr ((pk = r_pem_parse_key_from_data (rtest_leaf_root_key_pem, -1, NULL, 0)), !=, NULL);
+  r_assert (r_http_server_add_vhost (fixture->srv, "localhost", cert, pk));
+  r_crypto_key_unref (pk);
+  r_crypto_cert_unref (cert);
+
+  r_test_http_conn_send (fixture, "GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  r_test_http_conn_settle (fixture);
+  r_test_http_conn_assert (fixture, "/a:;", "200,");
+}
+RTEST_END;
 
 static const rchar * const r_test_http_bad_framing[] = {
   "Content-Length: abc\r\n",
@@ -2984,7 +3102,7 @@ RTEST_F (rhttpserverconn, slow_handler, RTEST_FAST | RTEST_SYSTEM)
     r_test_http_conn_step (fixture);
   r_test_http_conn_assert (fixture, "/slow:x;", "200,");
   r_test_http_conn_send (fixture, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n");
-  while (!fixture->eos && r_strlen (r_test_http_conn_statuses (fixture, str, sizeof (str))) < 8)
+  while (!fixture->eos && r_strlen (r_test_http_statuses (fixture->answer, str, sizeof (str))) < 8)
     r_test_http_conn_step (fixture);
   r_test_http_conn_assert (fixture, "/slow:x;/a:;", "200,200,");
 }

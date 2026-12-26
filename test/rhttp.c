@@ -470,7 +470,8 @@ RTEST_LOOP (rhttp, status_line, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_status_
 RTEST_END;
 
 static const struct { int status; const rchar * phrase; } r_test_http_phrases[] = {
-  { 100, "Continue" }, { 200, "OK" }, { 404, "Not Found" }, { 505, "HTTP Version Not Supported" },
+  { 100, "Continue" }, { 200, "OK" }, { 404, "Not Found" },
+  { 421, "Misdirected Request" }, { 422, "Unprocessable Entity" }, { 505, "HTTP Version Not Supported" },
   /* Without one, up to the last of each class. */
   { 199, "" }, { 299, "" }, { 399, "" }, { 499, "" }, { 599, "" }, { 600, "" }, { 999, "" },
 };
