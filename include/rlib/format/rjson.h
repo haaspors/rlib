@@ -156,15 +156,19 @@ R_API RJsonValue * r_json_array_new (void);
 /** @brief Construct a number from a double-precision value. */
 R_API RJsonValue * r_json_number_new_double (rdouble value);
 /**
- * @brief Construct a string from a not-yet-escaped UTF-8 buffer.
+ * @brief Construct a string from JSON text: what is between the quotes,
+ * escape sequences and all.
  * @param value Source bytes.
  * @param size  Length, or @c -1 for @c strlen.
- * @param res   Optional result code (for invalid UTF-8 / OOM).
+ * @param res   Optional result code (for an invalid escape sequence / OOM).
+ *
+ * Use @ref r_json_string_new_unescaped for any other text, as a backslash
+ * in it is taken for an escape sequence here.
  */
 R_API RJsonValue * r_json_string_new (const rchar * value, rssize size, RJsonResult * res);
-/** @brief Construct a string from an already-escaped buffer. */
+/** @brief Construct a string from plain UTF-8 text, which is copied as it is. */
 R_API RJsonValue * r_json_string_new_unescaped (const rchar * value, rssize size);
-/** @brief Construct a string that borrows a static, already-escaped buffer. */
+/** @brief Construct a string that borrows a static, NUL-terminated, plain UTF-8 text. */
 R_API RJsonValue * r_json_string_new_static_unescaped (const rchar * value);
 /** @brief Generic constructor; used by the singleton helpers below. */
 R_API RJsonValue * r_json_value_new (RJsonType type);

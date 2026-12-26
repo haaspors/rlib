@@ -73,7 +73,7 @@ _json_add_num_or_null (RJsonValue * obj, const rchar * name, ruint64 value,
 static void
 _json_add_str (RJsonValue * obj, const rchar * name, const rchar * value)
 {
-  _json_add (obj, name, r_json_string_new (value, -1, NULL));
+  _json_add (obj, name, r_json_string_new_unescaped (value, -1));
 }
 
 static void
