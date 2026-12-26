@@ -125,7 +125,7 @@ chain_ctx (rpointer data, RTaskQueue * tq, RTask * task)
   if (old > 0) {
     do {
       new = old - 1;
-    } while (r_atomic_uint_cmp_xchg_weak (&ctx->it, &old, new));
+    } while (!r_atomic_uint_cmp_xchg_weak (&ctx->it, &old, new));
     if (new > 0)
       r_task_unref (r_task_queue_add_full (tq, 0, chain_ctx, data, NULL, task, NULL));
   }
