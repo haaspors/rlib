@@ -140,33 +140,28 @@ rboolean
 r_task_cancel (RTask * task, rboolean wait_if_running)
 {
   RTQCtx * ctx;
-  rboolean ret, awaited = FALSE;
+  ruint state;
+  rboolean awaited = FALSE;
 
   if (R_UNLIKELY (task == NULL || task->queue == NULL)) return FALSE;
 
   ctx = &task->queue->ctx[task->group];
 
   r_mutex_lock (&(ctx)->mutex);
-  if ((ret = (r_atomic_uint_load (&task->state) >= R_TASK_QUEUED))) {
-    if (wait_if_running && r_task_queue_current () == NULL &&
-        r_atomic_uint_load (&task->state) == R_TASK_RUNNING) {
-      r_mutex_unlock (&(ctx)->mutex);
-      r_task_wait (task);
-      r_mutex_lock (&(ctx)->mutex);
-    }
-    if (r_atomic_uint_load (&task->state) < R_TASK_DONE) {
-      r_mutex_lock (&task->queue->wait_mutex);
-      r_atomic_uint_store (&task->state, R_TASK_CANCELED);
-      awaited = task->awaited;
-      r_cond_broadcast (&task->queue->wait_cond);
-      r_mutex_unlock (&task->queue->wait_mutex);
-    }
+  if ((state = r_atomic_uint_load (&task->state)) == R_TASK_QUEUED) {
+    r_mutex_lock (&task->queue->wait_mutex);
+    r_atomic_uint_store (&task->state, R_TASK_CANCELED);
+    awaited = task->awaited;
+    r_cond_broadcast (&task->queue->wait_cond);
+    r_mutex_unlock (&task->queue->wait_mutex);
   }
   r_mutex_unlock (&(ctx)->mutex);
   if (awaited)
     r_task_queue_wake_groups (task->queue);
+  if (state == R_TASK_RUNNING && wait_if_running && r_task_queue_current () == NULL)
+    r_task_wait (task);
 
-  return ret;
+  return state >= R_TASK_QUEUED;
 }
 
 rboolean
