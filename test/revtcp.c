@@ -1346,6 +1346,8 @@ RTEST (revtcp, send_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
         got += len;
       r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
     }
+    /* What was sent may still be on its way */
+    r_assert (r_socket_set_blocking (c.peer, TRUE));
     while (r_socket_receive (c.peer, in, RTEST_BLOCKING_SEND_SIZE, &len) == R_SOCKET_OK && len > 0)
       got += len;
 
