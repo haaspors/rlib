@@ -140,6 +140,9 @@ static void
 r_ev_loop_free (REvLoop * loop)
 {
   REvLoop * prev = loop;
+
+  /* What is let go of here may try to add something. */
+  loop->stop_request = loop->ended = TRUE;
   r_atomic_ptr_cmp_xchg_strong (&g__r_ev_loop_default, &prev, NULL);
 
 #ifdef USE_RPOLL
@@ -149,6 +152,8 @@ r_ev_loop_free (REvLoop * loop)
 #ifdef USE_WAKEUP
   r_ev_wakeup_clear (&loop->evio_wakeup);
 #endif
+  /* It may also hold the loop for a while, and must not let go of the last reference again. */
+  r_atomic_uint_store (&loop->ref.refcount, 1);
 
   r_queue_clear (&loop->active, NULL);
   r_cbrlist_destroy (loop->prepare);  loop->prepare = NULL;
@@ -156,7 +161,6 @@ r_ev_loop_free (REvLoop * loop)
   r_cbqueue_clear (&loop->acbs);
   r_cbqueue_clear (&loop->bcbs);
 
-  r_clock_unref (loop->clock);    loop->clock = NULL;
   if (loop->tq != NULL) {
     r_task_queue_unref (loop->tq);
     loop->tq = NULL;
@@ -165,6 +169,8 @@ r_ev_loop_free (REvLoop * loop)
   r_cbqueue_clear (&loop->dcbs);
   r_mutex_unlock (&loop->done_mutex);
   r_mutex_clear (&loop->done_mutex);
+  /* The data of a task may ask for the time, or cancel a timer. */
+  r_clock_unref (loop->clock);    loop->clock = NULL;
 
   if (loop->handle != R_IO_HANDLE_INVALID) {
     r_io_close (loop->handle);
