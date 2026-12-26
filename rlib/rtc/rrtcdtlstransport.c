@@ -402,7 +402,7 @@ r_rtc_crypto_transport_add_remote_fingerprint (RRtcCryptoTransport * crypto,
   if (R_UNLIKELY (crypto == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (fingerprint == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (crypto->start != r_rtc_dtls_transport_start)) return R_RTC_INVALID_TYPE;
-  if (R_UNLIKELY (crypto->loop != NULL)) return R_RTC_WRONG_STATE;
+  if (R_UNLIKELY (crypto->state != R_RTC_CRYPTO_STATE_NEW)) return R_RTC_WRONG_STATE;
   if (R_UNLIKELY (!r_rtc_dtls_is_fingerprint_md (md))) return R_RTC_INVAL;
 
   dsize = r_msg_digest_type_size (md);

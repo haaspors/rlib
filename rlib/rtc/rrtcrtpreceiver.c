@@ -108,18 +108,17 @@ r_rtc_rtp_receiver_start (RRtcRtpReceiver * r,
   if (R_UNLIKELY (loop == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (r->params != NULL)) return R_RTC_WRONG_STATE;
 
+  r_rtc_rtp_receiver_ref (r);    /* a callback may drop the last one */
   r->params = r_rtc_rtp_parameters_ref (params);
 
   if (R_UNLIKELY ((ret = r_rtc_rtp_receiver_listen (r, r->rtp)) != R_RTC_OK ||
         (r->rtp != r->rtcp &&
          (ret = r_rtc_rtp_receiver_listen (r, r->rtcp)) != R_RTC_OK) ||
-        (ret = r_rtc_crypto_transport_ensure_started (r->rtp, loop)) != R_RTC_OK ||
-        (ret = r_rtc_crypto_transport_ensure_started (r->rtcp, loop)) != R_RTC_OK)) {
+        (ret = r_rtc_crypto_transports_ensure_started (r->rtp, r->rtcp, loop)) != R_RTC_OK))
     r_rtc_rtp_receiver_stop (r);
-    return ret;
-  }
+  r_rtc_rtp_receiver_unref (r);
 
-  return R_RTC_OK;
+  return ret;
 }
 
 RRtcError
