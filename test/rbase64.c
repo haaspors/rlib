@@ -205,10 +205,47 @@ RTEST (rbase64, decode_spacing, RTEST_FAST)
   r_assert_cmpmem (tmp, ==, "", out);
   r_free (tmp);
 
-  tmp = r_base64_decode_dup (" Z \nm9\nvY\nm   Fy\n ===", -1, &out);
+  tmp = r_base64_decode_dup (" Z \nm9\nvY\r\nm \t\v\f Fy\n ===", -1, &out);
   r_assert_cmpuint (out, ==, 6);
   r_assert_cmpmem (tmp, ==, "foobar", out);
   r_free (tmp);
 }
 RTEST_END;
 
+static const struct {
+  const rchar * data;
+  rsize size;
+} r_test_base64_not_valid[] = {
+  { R_STR_WITH_SIZE_ARGS ("!") },
+  { R_STR_WITH_SIZE_ARGS ("Zm9v!") },
+  { R_STR_WITH_SIZE_ARGS ("Zm9vYmFy.") },
+  { R_STR_WITH_SIZE_ARGS ("Zm9v-YmFy") },
+  { R_STR_WITH_SIZE_ARGS ("Zm9v_YmFy") },
+  { R_STR_WITH_SIZE_ARGS ("Zm9vYmFy\0") },
+  { R_STR_WITH_SIZE_ARGS ("Zm9v\0YmFy") },
+  { R_STR_WITH_SIZE_ARGS ("Zm9v\x80") },
+  { R_STR_WITH_SIZE_ARGS ("Zm9v\xffYmFy") },
+  { R_STR_WITH_SIZE_ARGS ("aGVsbG8=!") },
+  { R_STR_WITH_SIZE_ARGS ("aGVsbG8=Zm9v") },
+  { R_STR_WITH_SIZE_ARGS ("aGVsbG8=\nZm9v\n") },
+  { R_STR_WITH_SIZE_ARGS ("QkFBRA= =\nA") },
+  { R_STR_WITH_SIZE_ARGS ("=Zm9v") },
+};
+
+/* RFC 4648 section 3.3: all of it is refused, not just what follows. */
+RTEST_LOOP (rbase64, decode_not_valid, RTEST_FAST, 0, R_N_ELEMENTS (r_test_base64_not_valid))
+{
+  const rchar * data = r_test_base64_not_valid[__i].data;
+  const rsize size = r_test_base64_not_valid[__i].size;
+  ruint8 dst[16], untouched[sizeof (dst)];
+  rsize out = 42;
+
+  r_memset (untouched, 0xaa, sizeof (untouched));
+  r_memcpy (dst, untouched, sizeof (dst));
+  r_assert_cmpuint (r_base64_decode (dst, sizeof (dst), data, size), ==, 0);
+  r_assert_cmpuint (r_base64_decode (dst, 3, data, size), ==, 0);
+  r_assert_cmpmem (dst, ==, untouched, sizeof (dst));
+  r_assert_cmpptr (r_base64_decode_dup (data, size, &out), ==, NULL);
+  r_assert_cmpuint (out, ==, 42);
+}
+RTEST_END;

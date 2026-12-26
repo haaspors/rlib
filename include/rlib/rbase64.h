@@ -39,7 +39,10 @@
  * the destination) and an allocating form (returns a freshly
  * @c r_malloc'd buffer the caller @c r_free's). Encoding uses the
  * standard alphabet with @c '=' padding; decoding accepts the same
- * alphabet and ignores whitespace.
+ * alphabet and ignores whitespace. Data with any other character, or with
+ * something after the padding, isn't decoded at all (section 3.3). The
+ * padding may be left out, or be of another length than it should. At the
+ * end, bits that don't make a whole byte are left out.
  */
 
 R_BEGIN_DECLS
@@ -73,14 +76,14 @@ R_API rsize r_base64_encode (rchar * dst, rsize dsize, rconstpointer src, rsize 
 /**
  * @brief Decode base64 @p src into @p dst.
  *
- * Whitespace in @p src is skipped. Decoding stops at the first
- * invalid character (a NUL counts as invalid).
+ * Whitespace in @p src is skipped. What doesn't fit in @p dst is left out.
  *
  * @param dst   Destination buffer.
  * @param dsize Capacity of @p dst in bytes.
  * @param src   Source base64 characters.
  * @param size  Bytes in @p src, or -1 to fall back to @c r_strlen.
- * @return Number of bytes written to @p dst.
+ * @return Number of bytes written to @p dst, which is 0 for data that isn't
+ * valid, also when it is so only at its end. A NUL isn't valid.
  */
 R_API rsize r_base64_decode (ruint8 * dst, rsize dsize, const rchar * src, rssize size);
 
@@ -117,7 +120,9 @@ R_API rchar * r_base64_encode_dup_full (rconstpointer data, rsize size, rsize li
  * @param data    Source base64 characters.
  * @param size    Bytes in @p data, or -1 to fall back to @c r_strlen.
  * @param outsize Receives the output length.
- * @return Freshly allocated byte buffer, or NULL on failure.
+ * @return Freshly allocated byte buffer, or NULL on failure, for a @p size of 0
+ * and for data that isn't valid. It has no bytes for data that is just
+ * whitespace and padding.
  */
 R_API ruint8 * r_base64_decode_dup (const rchar * data, rssize size, rsize * outsize) R_ATTR_MALLOC;
 

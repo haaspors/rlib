@@ -801,6 +801,61 @@ RTEST_LOOP (rcryptopem, legacy_encrypted_unknown, RTEST_FAST, 0, R_N_ELEMENTS (r
 }
 RTEST_END;
 
+static const struct {
+  const rchar * text;
+  rboolean valid;
+} r_test_pem_inserts[] = {
+  { "", TRUE }, { " ", TRUE }, { "\n\n", TRUE }, { "\r\n\t\v\f", TRUE },
+  { "!", FALSE }, { "\n!!!!\n", FALSE }, { ".", FALSE }, { "-", FALSE }, { "\x80", FALSE },
+  { "=\nQUJD\n", FALSE }, { "==A", FALSE },
+};
+
+/* What isn't Base64 is refused wherever it is, not taken for the end of the data. */
+RTEST_LOOP (rcryptopem, not_base64, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_inserts))
+{
+  static const rsize from_end[] = { 0, 1, 70, 150 };
+  const rchar * const pems[] = {
+    pem_rsa_pubkey, pem_rsa_privkey, pem_legacy_enc_aes128, pem_rsa_x509,
+  };
+  const rboolean valid = r_test_pem_inserts[__i].valid;
+  RPemParser * parser;
+  RPemBlock * block;
+  RAsn1BinDecoder * dec;
+  RCryptoKey * key;
+  RCryptoCert * cert;
+  ruint8 * der;
+  rchar * pem;
+  rsize i, j, at, size;
+
+  for (i = 0; i < R_N_ELEMENTS (pems); i++) {
+    for (j = 0; j < R_N_ELEMENTS (from_end); j++) {
+      at = RPOINTER_TO_SIZE (r_strstr (pems[i], "-----END ") - pems[i]) - from_end[j];
+      r_assert_cmpptr ((pem = r_strprintf ("%.*s%s%s", (int)at, pems[i], r_test_pem_inserts[__i].text,
+              &pems[i][at])), !=, NULL);
+      r_assert_cmpptr ((parser = r_pem_parser_new (pem, -1)), !=, NULL);
+      r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+
+      der = r_pem_block_decode_base64 (block, &size);
+      dec = r_pem_block_get_asn1_decoder (block);
+      key = r_pem_block_get_key (block, "test123", 7);
+      cert = r_pem_block_get_cert (block);
+      r_assert_cmpint (der != NULL, ==, valid);
+      r_assert_cmpint (dec != NULL, ==, valid);
+      r_assert_cmpint (key != NULL, ==, valid && pems[i] != pem_rsa_x509);
+      r_assert_cmpint (cert != NULL, ==, valid && pems[i] == pem_rsa_x509);
+
+      r_free (der);
+      if (dec != NULL) r_asn1_bin_decoder_unref (dec);
+      if (key != NULL) r_crypto_key_unref (key);
+      if (cert != NULL) r_crypto_cert_unref (cert);
+      r_pem_block_unref (block);
+      r_pem_parser_unref (parser);
+      r_free (pem);
+    }
+  }
+}
+RTEST_END;
+
 /* The same RSA key as pem_legacy_unenc, re-wrapped as PKCS#8
  * EncryptedPrivateKeyInfo with PBES2 (PBKDF2 + AES-CBC), generated with:
  *   openssl pkcs8 -topk8 -v2 <cipher> -v2prf <prf> -passout pass:test123

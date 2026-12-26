@@ -29,7 +29,7 @@ static const rchar base64_enc_table[] =
 #define R_BASE64_BYTE_SPACE      111
 
 static const ruint8 base64_dec_table[256] = {
-  255,255,255,255,255,255,255,255,255,111,111,255,111,111,255,255,
+  255,255,255,255,255,255,255,255,255,111,111,111,111,111,255,255,
   255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
   111,255,255,255,255,255,255,255,255,255,255, 62,255,255,255, 63,
    52, 53, 54, 55, 56, 57, 58, 59, 60, 61,255,255,255,214,255,255,
@@ -86,17 +86,31 @@ r_base64_encode (rchar * dst, rsize dsize, rconstpointer data, rsize size)
   return RPOINTER_TO_SIZE (ptr - dst);
 }
 
-rsize
-r_base64_decode (ruint8 * dst, rsize dsize, const rchar * data, rssize size)
+/* RFC 4648, section 3.3. How much padding there is doesn't matter, but nothing follows it. */
+static rboolean
+r_base64_is_valid (const rchar * data, rsize size)
+{
+  rboolean padding = FALSE;
+  rsize i;
+
+  for (i = 0; i < size; i++) {
+    ruint8 c = base64_dec_table[(ruint8)data[i]];
+
+    if (c == R_BASE64_BYTE_PADDING)
+      padding = TRUE;
+    else if (c == R_BASE64_BYTE_INVALID || (padding && c != R_BASE64_BYTE_SPACE))
+      return FALSE;
+  }
+  return TRUE;
+}
+
+static rsize
+r_base64_decode_valid (ruint8 * dst, rsize dsize, const rchar * data, rsize size)
 {
   ruint8 c, scratch[4] = { 0, 0, 0, 0 };
-  const rchar * src = data, * srcend;
+  const rchar * src = data, * srcend = data + size;
   ruint8 * ptr = dst;
   int i;
-
-  if (R_UNLIKELY (data == NULL)) return 0;
-  if (size < 0) size = r_strlen (data);
-  srcend = src + size;
 
   while (src < srcend) {
     /* fill scratch */
@@ -107,7 +121,7 @@ r_base64_decode (ruint8 * dst, rsize dsize, const rchar * data, rssize size)
         scratch[i++] = c;
       else if (c == R_BASE64_BYTE_SPACE)
         continue;
-      else /* c == 214 (-42) (special for '=') or invalid */
+      else /* '=' */
         goto tail;
     }
 
@@ -133,6 +147,16 @@ tail:
 
 beach:
   return RPOINTER_TO_SIZE (ptr - dst);
+}
+
+rsize
+r_base64_decode (ruint8 * dst, rsize dsize, const rchar * data, rssize size)
+{
+  if (R_UNLIKELY (data == NULL)) return 0;
+  if (size < 0) size = r_strlen (data);
+  if (!r_base64_is_valid (data, size)) return 0;
+
+  return r_base64_decode_valid (dst, dsize, data, size);
 }
 
 rchar *
@@ -222,11 +246,12 @@ r_base64_decode_dup (const rchar * data, rssize size, rsize * outsize)
   if (R_UNLIKELY (data == NULL)) return NULL;
   if (size < 0) size = r_strlen (data);
   if (R_UNLIKELY (size == 0)) return NULL;
+  if (!r_base64_is_valid (data, size)) return NULL;
 
   dsize = ((size / 4) + 1) * 3;
 
   if ((ret = r_malloc (dsize)) != NULL) {
-    dsize = r_base64_decode (ret, dsize, data, size);
+    dsize = r_base64_decode_valid (ret, dsize, data, size);
     ret[dsize] = 0;
     if (outsize != NULL)
       *outsize = dsize;
