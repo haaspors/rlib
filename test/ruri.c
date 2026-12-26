@@ -123,6 +123,37 @@ RTEST_LOOP (ruri, path_query_fragment, RTEST_FAST, 0, R_N_ELEMENTS (r_test_uri_p
 }
 RTEST_END;
 
+static const struct {
+  const rchar * uri, * hostname, * hostname_port;
+} r_test_uri_hosts[] = {
+  { "https://[::1]:8443/x", "::1", "[::1]:8443" },
+  { "https://[::1]/x", "::1", "[::1]" },
+  { "https://me@[2001:db8::7]:1", "2001:db8::7", "[2001:db8::7]:1" },
+  { "https://me@host:8443?q", "host", "host:8443" },
+  { "https://a[@host/", "host", "host" },
+  { "https://host", "host", "host" },
+  { "https:///x", "", "" },
+  { "mailto:me@host", "", "" },
+};
+
+RTEST_LOOP (ruri, hostname_port, RTEST_FAST, 0, R_N_ELEMENTS (r_test_uri_hosts))
+{
+  const rchar * hp = r_test_uri_hosts[__i].hostname_port, * ptr;
+  RUri * uri;
+  rchar * str;
+  rsize size;
+
+  r_assert_cmpptr ((uri = r_uri_new_escaped (r_test_uri_hosts[__i].uri, -1)), !=, NULL);
+  r_assert_cmpstr ((str = r_uri_get_hostname (uri)), ==, r_test_uri_hosts[__i].hostname);
+  r_free (str);
+  r_assert_cmpstr ((str = r_uri_get_hostname_port (uri)), ==, hp);
+  r_free (str);
+  ptr = r_uri_get_hostname_port_ptr (uri, &size);
+  r_assert_cmpstrsize (ptr, size, ==, hp, r_strlen (hp));
+  r_uri_unref (uri);
+}
+RTEST_END;
+
 RTEST (ruri, new_http, RTEST_FAST)
 {
   RUri * uri;
