@@ -166,7 +166,9 @@ R_API RJsonResult r_json_scan_ctx_parse_array_foreach_value (const RJsonScanCtx 
 /** @brief Return the raw number literal at @p ctx as an @ref RStrChunk slice. */
 R_API RJsonResult r_json_scan_ctx_parse_number (const RJsonScanCtx * ctx,
     RStrChunk * number, rchar ** endptr);
-/** @brief Parse the number at @p ctx as an @c int. */
+/** @brief Parse the number at @p ctx as an @c int, without its fraction.
+ *  If it is out of range @p number is the nearest one, and the result
+ *  @ref R_JSON_NUMBER_NOT_PARSED. */
 R_API RJsonResult r_json_scan_ctx_parse_number_int (const RJsonScanCtx * ctx,
     int * number, rchar ** endptr);
 /** @brief Parse the number at @p ctx as @c double. */

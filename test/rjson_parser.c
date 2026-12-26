@@ -174,6 +174,37 @@ RTEST (rjson_parser, bad_number, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson_parser, number_int, RTEST_FAST)
+{
+  static const struct {
+    const rchar * json;
+    RJsonResult res;
+    int i;
+  } cases[] = {
+    { "1e2", R_JSON_OK, 100 }, { "-1.5E+1", R_JSON_OK, -15 }, { "1.5", R_JSON_OK, 1 },
+    { "0.5e1", R_JSON_OK, 5 }, { "99999999999e-5", R_JSON_OK, 999999 }, { "1e-999", R_JSON_OK, 0 },
+    { "2147483647.5", R_JSON_OK, RINT32_MAX }, { "-2147483648.5", R_JSON_OK, RINT32_MIN },
+    { "2147483648", R_JSON_NUMBER_NOT_PARSED, RINT32_MAX }, { "2147483648.0", R_JSON_NUMBER_NOT_PARSED, RINT32_MAX },
+    { "-2147483649.0", R_JSON_NUMBER_NOT_PARSED, RINT32_MIN }, { "-2147483649", R_JSON_NUMBER_NOT_PARSED, RINT32_MIN },
+    { "1e10", R_JSON_NUMBER_NOT_PARSED, RINT32_MAX },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RJsonParser * parser;
+    RJsonScanCtx ctx = R_JSON_SCAN_CTX_INIT;
+    int number;
+
+    r_assert_cmpptr ((parser = r_json_parser_new (cases[i].json, r_strlen (cases[i].json))), !=, NULL);
+    r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+    r_assert_cmpint (r_json_scan_ctx_parse_number_int (&ctx, &number, NULL), ==, cases[i].res);
+    r_assert_cmpint (number, ==, cases[i].i);
+    r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+    r_json_parser_unref (parser);
+  }
+}
+RTEST_END;
+
 RTEST (rjson_parser, string, RTEST_FAST)
 {
   RJsonParser * parser;
