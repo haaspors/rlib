@@ -2793,7 +2793,17 @@ _candidate_socket_close (rpointer key, rpointer value, rpointer user)
 RRtcError
 r_rtc_ice_transport_close (RRtcIceTransport * ice)
 {
+  RRtcEventCb closing = ice->close;
   rsize i, c;
+
+  /* Whoever is on top may have something left to send, and closes the transport then. */
+  if (closing != NULL) {
+    ice->close = NULL;
+    r_rtc_ice_transport_ref (ice);
+    closing (ice->data, ice);
+    r_rtc_ice_transport_unref (ice);
+    return R_RTC_OK;
+  }
 
   /* Release the allocations (Refresh LIFETIME=0) while their base sockets and
    * credentials are still live, before the sockets are torn down. */
@@ -2813,6 +2823,7 @@ r_rtc_ice_transport_close (RRtcIceTransport * ice)
   ice->selected_alloc = NULL;
 
   r_hash_table_foreach (ice->candidateSockets, _candidate_socket_close, ice);
+  ice->send = NULL;
   ice->state = R_RTC_ICE_STATE_CLOSED;
 
   return R_RTC_OK;
@@ -2823,7 +2834,7 @@ r_rtc_ice_transport_send_fake (rpointer rtc, RBuffer * buf)
 {
   RRtcIceTransport * ice = rtc;
 
-  if (ice->related != NULL) {
+  if (ice->related != NULL && ice->related->state != R_RTC_ICE_STATE_CLOSED) {
     r_rtc_ice_deliver (ice->related, buf);
     return R_RTC_OK;
   }

@@ -269,7 +269,7 @@ struct RRtcIceTransport {
   RRef ref;
 
   RRtcEventCb     ready;
-  RRtcEventCb     close;
+  RRtcEventCb     close;  /* instead of the transport, which it has to close */
   RRtcBufferCb    packet;
   RRtcBufferSend  send;
 

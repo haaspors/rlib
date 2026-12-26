@@ -93,6 +93,9 @@ R_API RRtcError r_rtc_ice_transport_start (RRtcIceTransport * ice, REvLoop * loo
  * May be called from the transport's own callbacks, which may also drop the
  * last reference.
  *
+ * A crypto transport that uses it is closed along with it, as with
+ * @c r_rtc_crypto_transport_close.
+ *
  * A closed transport can't be used again: starting it, adding candidates to
  * it and gathering with it all return @c R_RTC_WRONG_STATE.
  */

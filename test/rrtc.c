@@ -1080,7 +1080,7 @@ RTEST_LOOP (rrtc, dtls_close_during_handshake, RTEST_FAST, 0, R_N_ELEMENTS (test
   r_assert_cmpuint (peer.ready, ==, 0);
 
   /* Nor does what comes later start it again. */
-  r_assert_cmpint (r_rtc_crypto_transport_send (peer.raw, r_queue_peek (&peer.in)), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_crypto_transport_send (peer.raw, r_queue_peek (&peer.in)), ==, R_RTC_WRONG_STATE);
   r_assert_cmpuint (r_queue_size (&peer.in), ==, count);
   test_dtls13_peer_teardown (&peer);
 }
@@ -1285,6 +1285,32 @@ RTEST_LOOP (rrtc, dtls_closed_by_peer, RTEST_FAST,
   r_assert_cmpint (r_rtc_ice_transport_get_state (ice), ==, R_RTC_ICE_STATE_CLOSED);
   test_dtls13_peer_teardown (&peer);
   r_rtc_ice_transport_unref (ice);
+}
+RTEST_END;
+
+/* And when it is ICE that is closed: the peer is told while there is still a path. */
+RTEST_LOOP (rrtc, dtls_closed_with_ice, RTEST_FAST,
+    0, R_N_ELEMENTS (test_dtls_roles) * R_N_ELEMENTS (test_dtls13_closed_cbs))
+{
+  RRtcCryptoRole role = test_dtls_roles[__i % R_N_ELEMENTS (test_dtls_roles)];
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_setup (&peer, role, &test_dtls13_closed_cbs[__i / R_N_ELEMENTS (test_dtls_roles)]);
+  test_dtls13_peer_start_session (&peer, role, R_TLS_VERSION_DTLS_1_3);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ready, ==, 1);
+
+  r_assert_cmpint (r_rtc_ice_transport_close (peer.a), ==, R_RTC_OK);
+  r_assert_cmpuint (peer.closed, ==, 1);
+  r_assert_cmpint (peer.state, ==, R_RTC_CRYPTO_STATE_CLOSED);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ended, ==, 1);
+  if (peer.dtls != NULL) {
+    r_assert_cmpint (r_rtc_ice_transport_get_state (peer.a), ==, R_RTC_ICE_STATE_CLOSED);
+    r_assert_cmpint (r_rtc_ice_transport_close (peer.a), ==, R_RTC_OK);
+    r_assert_cmpuint (peer.closed, ==, 1);
+  }
+  test_dtls13_peer_teardown (&peer);
 }
 RTEST_END;
 
@@ -2776,7 +2802,7 @@ RTEST_LOOP (rrtc, drop_all_with_packet, RTEST_FAST, 0, 4 * R_N_ELEMENTS (test_rt
   r_assert_cmpptr ((buf = r_buffer_new_dup (test_rtc_drop_packets[pkt].data, test_rtc_drop_packets[pkt].size)), !=, NULL);
   r_assert_cmpint (r_rtc_crypto_transport_send (peer, buf), ==, R_RTC_OK);
   r_assert_cmpuint (drop.calls, ==, 1);
-  r_assert_cmpint (r_rtc_crypto_transport_send (peer, buf), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_crypto_transport_send (peer, buf), ==, keep ? R_RTC_OK : R_RTC_WRONG_STATE);
   r_assert_cmpuint (drop.calls, ==, 1);
   r_buffer_unref (buf);
 
