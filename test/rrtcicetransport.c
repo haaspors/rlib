@@ -2960,6 +2960,7 @@ typedef struct {
   rboolean unasked;         /* what it sends doesn't respond to anything */
   ruint32 granted;          /* lifetime in the response to a Refresh */
   rboolean after;           /* and that comes after the integrity */
+  RClockTime expires;       /* the allocation, if we are to know */
   ruint wrong;              /* requests using a wrong attribute */
   ruint nonces;
   ruint requests;
@@ -3095,6 +3096,10 @@ test_turn_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
         stale = TEST_STALE_REFRESH;
         st->refreshes++;
         st->released = lifetime == 0;
+        if (st->expires != 0)
+          r_assert_cmpuint (r_clock_get_time (st->ctx.clock), <, st->expires);
+        if (st->granted != 0 && !st->badkey && !st->after)
+          st->expires = r_clock_get_time (st->ctx.clock) + st->granted * R_SECOND;
       }
 
       if (st->stale & stale) {
