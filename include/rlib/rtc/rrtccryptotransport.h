@@ -161,10 +161,14 @@ R_API RRtcError r_rtc_crypto_transport_send (RRtcCryptoTransport * crypto, RBuff
 /**
  * @brief Set the callback delivering inbound datagrams on a raw transport.
  *
- * When a callback is set, every packet received on a raw transport is handed
- * to @p cb (as @c cb(@p data, buf, crypto)) rather than being demultiplexed as
- * RTP/RTCP — the way to carry arbitrary application datagrams over ICE. @p notify
- * frees @p data when the transport is torn down or the callback replaced.
+ * When a callback is set, every packet from the peer that a raw transport
+ * receives is handed to @p cb (as @c cb(@p data, buf, crypto)) rather than being
+ * demultiplexed as RTP/RTCP — the way to carry arbitrary application datagrams
+ * over ICE. @p notify frees @p data when the transport is torn down or the
+ * callback replaced.
+ *
+ * Only what comes from a remote candidate, or from an address that has sent a
+ * valid check, is from the peer. Anything else is dropped.
  */
 R_API RRtcError r_rtc_crypto_transport_set_on_packet (RRtcCryptoTransport * crypto,
     RRtcBufferCb cb, rpointer data, RDestroyNotify notify);

@@ -3572,6 +3572,93 @@ RTEST_LOOP (rrtcicetransport, packet_for_nobody, RTEST_FAST | RTEST_SYSTEM, 0, R
 }
 RTEST_END;
 
+/* Only what comes from the peer is passed on: from one of its candidates, or from where it has
+ * sent a check. */
+RTEST (rrtcicetransport, packet_from_stranger, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestSrflxIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+  TestDatagramObs obs = { 0 };
+  RSocketAddress * lo, * addr;
+  REvUDP * other;
+
+  test_ice_id_setup (ctx, test_ice_silent_recv, &st);
+  r_assert_cmpint (r_rtc_ice_transport_set_role (ctx->ice, R_RTC_ICE_ROLE_CONTROLLED), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (ctx->raw, test_datagram_recv, &obs, NULL), ==, R_RTC_OK);
+  r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((other = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, ctx->loop)), !=, NULL);
+  r_assert (r_ev_udp_bind (other, lo, FALSE));
+  r_socket_address_unref (lo);
+
+  test_ice_send (ctx->udp, ctx->addr, (const ruint8 *) "media", 5);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (obs.count, ==, 0);
+  test_send_check (ctx->udp, ctx->addr, "uf:peer", "password01234567");
+  test_ice_send (ctx->udp, ctx->addr, (const ruint8 *) "media", 5);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (obs.count, ==, 1);
+
+  test_send_check (other, ctx->addr, "uf:peer", "wrong");
+  test_ice_send (other, ctx->addr, (const ruint8 *) "media", 5);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (obs.count, ==, 1);
+  r_assert_cmpptr ((addr = r_ev_udp_get_local_address (other)), !=, NULL);
+  test_ice_id_add_remote (ctx, addr);
+  test_ice_send (other, ctx->addr, (const ruint8 *) "media", 5);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (obs.count, ==, 2);
+
+  r_socket_address_unref (addr);
+  r_ev_udp_unref (other);
+  test_ice_id_teardown (ctx);
+}
+RTEST_END;
+
+/* The relay passes on what comes from @peer. */
+static void
+test_turn_id_send_from (TestTurnIdState * st, const RSocketAddress * peer)
+{
+  static const ruint8 tid[R_STUN_TRANSACTION_ID_SIZE] = { 0 };
+  RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
+  RStunMsgCtx msg;
+  ruint8 out[128];
+
+  r_stun_msg_begin (&msg, out, sizeof (out), R_STUN_CLASS_INDICATION, R_STUN_METHOD_DATA, tid);
+  r_stun_msg_add_xor_address (&msg, R_STUN_ATTR_TYPE_XOR_PEER_ADDRESS, peer);
+  tlv.type = R_STUN_ATTR_TYPE_DATA;
+  tlv.len = 5;
+  tlv.value = (const ruint8 *) "media";
+  r_stun_msg_add_attribute (&msg, &tlv);
+  test_ice_send (st->ctx.udp, st->ctx.addr, out, r_stun_msg_end (&msg, TRUE));
+}
+
+/* The relay's permission is for all ports of an address. */
+RTEST (rrtcicetransport, relayed_packet_from_stranger, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestTurnIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+  TestDatagramObs obs = { 0 };
+  RSocketAddress * peer, * other;
+
+  test_turn_id_setup (&st);
+  r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (ctx->raw, test_datagram_recv, &obs, NULL), ==, R_RTC_OK);
+  test_ice_relay_connect (&st);
+  r_assert_cmpptr ((peer = r_socket_address_ipv4_new_from_string ("198.51.100.7", 3478)), !=, NULL);
+  r_assert_cmpptr ((other = r_socket_address_ipv4_new_from_string ("198.51.100.7", 3479)), !=, NULL);
+
+  test_turn_id_send_from (&st, other);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (obs.count, ==, 0);
+  test_turn_id_send_from (&st, peer);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (obs.count, ==, 1);
+
+  r_socket_address_unref (peer);
+  r_socket_address_unref (other);
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
 #if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))
 /* A transport that uses TCP, and a peer that is driven by the test. */
 typedef struct {
@@ -3987,12 +4074,31 @@ RTEST (rrtcicetransport, unref_on_tcp_packet, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (ctx.raw,
         test_ice_tcp_drop_on_packet, &ctx, NULL), ==, R_RTC_OK);
   test_ice_tcp_dial (&ctx);
+  test_ice_tcp_send_check (&ctx);
   size = test_ice_tcp_frame (out, (const ruint8 *) "first", 5);
   size += test_ice_tcp_frame (out + size, (const ruint8 *) "second", 6);
   r_assert (r_ev_tcp_send_dup (ctx.tcp, out, size, NULL, NULL, NULL));
 
   test_ice_tcp_run_until (&ctx, ctx.closed);
   r_assert_cmpptr (ctx.ice, ==, NULL);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+/* Anyone can connect. */
+RTEST (rrtcicetransport, tcp_packet_from_stranger, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  test_ice_tcp_dial (&ctx);
+  test_ice_tcp_send (ctx.tcp, (const ruint8 *) "media", 5);
+  test_ice_tcp_send_check (&ctx);
+  test_ice_tcp_run_until (&ctx, ctx.responses > 0);
+  r_assert_cmpuint (ctx.obs.count, ==, 0);
+  test_ice_tcp_send (ctx.tcp, (const ruint8 *) "media", 5);
+  test_ice_tcp_run_until (&ctx, ctx.obs.count > 0);
+  r_assert_cmpuint (ctx.obs.count, ==, 1);
   test_ice_tcp_teardown (&ctx);
 }
 RTEST_END;
