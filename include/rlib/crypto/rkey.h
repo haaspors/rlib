@@ -215,11 +215,22 @@ R_API RCryptoKey * r_crypto_key_import_ssh_public_key_file (const rchar * file);
 /** @brief Like @c _import_ssh_public_key_file but parses from an
  *  in-memory buffer. */
 R_API RCryptoKey * r_crypto_key_import_ssh_public_key (const rchar * data, rsize size);
-/** @brief Decode a SubjectPublicKeyInfo (or per-algorithm public
- *  encoding) from @p dec into a fresh @c RCryptoKey. */
+/**
+ * @brief Decode the @c SubjectPublicKeyInfo (RFC 5280) at @p tlv.
+ *
+ * The decoder is moved to what comes after it, also when there is no key in it that rlib has a use
+ * for. It stays where it is at anything but a SEQUENCE with something in it.
+ *
+ * @return New @ref RCryptoKey, or @c NULL.
+ */
 R_API RCryptoKey * r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv);
-/** @brief Decode a PrivateKeyInfo (or per-algorithm private
- *  encoding) from @p dec into a fresh @c RCryptoKey. */
+/**
+ * @brief Decode the @c PrivateKeyInfo (RFC 5208, RFC 5958) at @p tlv.
+ *
+ * Moves the decoder like @ref r_crypto_key_from_asn1_public_key.
+ *
+ * @return New @ref RCryptoKey, or @c NULL.
+ */
 R_API RCryptoKey * r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv);
 
 R_END_DECLS

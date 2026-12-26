@@ -19,6 +19,7 @@
 #include "config.h"
 #include "rcrypto-private.h"
 #include "rcrypto-backend-private.h"
+#include "../format/rasn1-private.h"
 
 #include <rlib/crypto/rdh.h>
 #include <rlib/crypto/rdsa.h>
@@ -413,14 +414,30 @@ r_rsa_pub_key_new_from_bit_string (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   return ret;
 }
 
+/* Go out of all that was gone into since the decoder had @stack. An element of indefinite length
+ * that doesn't end can't be left. */
+static void
+r_crypto_key_leave_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, const RSList * stack)
+{
+  while (dec->stack != stack) {
+    const RSList * in = dec->stack;
+
+    r_asn1_bin_decoder_out (dec, tlv);
+    if (dec->stack == in)
+      break;
+  }
+}
+
 RCryptoKey *
 r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 {
   RCryptoKey * ret = NULL;
+  const RSList * stack;
 
   if (R_UNLIKELY (dec == NULL || tlv == NULL))
     return NULL;
 
+  stack = dec->stack;
   if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return NULL;
 
@@ -452,8 +469,6 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
           if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING) &&
               tlv->len >= 2 && tlv->value[0] == 0)
             ret = r_ecdsa_pub_key_new (curve, tlv->value + 1, tlv->len - 1);
-        } else {
-          r_asn1_bin_decoder_out (dec, tlv);
         }
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_CERTICOM_OID_ECDH_PUB_KEY)) {
         REcurveID curve;
@@ -465,8 +480,6 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
           if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING) &&
               tlv->len >= 2 && tlv->value[0] == 0)
             ret = r_ecdh_pub_key_new (curve, tlv->value + 1, tlv->len - 1);
-        } else {
-          r_asn1_bin_decoder_out (dec, tlv);
         }
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RFC8410_OID_ED25519)) {
         /* RFC 8410: the AlgorithmIdentifier has no parameters, so the
@@ -484,15 +497,11 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
         if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING) &&
             tlv->len == R_ED448_PUB_KEY_SIZE + 1 && tlv->value[0] == 0)
           ret = r_ed448_pub_key_new (tlv->value + 1, tlv->len - 1);
-      } else {
-        r_asn1_bin_decoder_out (dec, tlv);
       }
-    } else {
-      r_asn1_bin_decoder_out (dec, tlv);
     }
   }
 
-  r_asn1_bin_decoder_out (dec, tlv);
+  r_crypto_key_leave_asn1 (dec, tlv, stack);
   return ret;
 }
 
@@ -600,19 +609,19 @@ RCryptoKey *
 r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 {
   RCryptoKey * ret = NULL;
+  const RSList * stack;
 
   if (R_UNLIKELY (dec == NULL || tlv == NULL))
     return NULL;
 
+  stack = dec->stack;
   if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return NULL;
 
   /* Skip version */
-  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER) ||
-      r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK)
-    return NULL;
-
-  if (r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE)) {
+  if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER) &&
+      r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
+      r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE)) {
     if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
 
       if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_RSA_ENCRYPTION)) {
@@ -674,10 +683,9 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
         }
       }
     }
-    r_asn1_bin_decoder_out (dec, tlv);
   }
 
-  r_asn1_bin_decoder_out (dec, tlv);
+  r_crypto_key_leave_asn1 (dec, tlv, stack);
   return ret;
 }
 
