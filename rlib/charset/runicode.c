@@ -946,7 +946,7 @@ r_utf8_strlen_codepoints (const rchar * src, rssize size,
   }
   if (size < 0) size = r_strlen (src);
 
-  for (i = 0; i < size && src[i] != 0; i += r) {
+  for (i = 0; i < size; i += r) {
     r = r_utf8_to_unichar (&src[i], size - i, &uc);
     if (r > 0) {
       if ((uc >= 0xd800 && uc < 0xe000) || uc >= 0x110000) {
@@ -954,8 +954,6 @@ r_utf8_strlen_codepoints (const rchar * src, rssize size,
         break;
       }
       count++;
-    } else if (r == 0) {
-      break;
     } else if (r == R_UTF8_OVERLONG) {
       ret = R_UNICODE_INVALID_CODE_POINT;
       break;
@@ -984,7 +982,7 @@ r_utf8_advance (const rchar * src, rssize size, rsize n,
   }
   if (size < 0) size = r_strlen (src);
 
-  for (i = 0; skipped < n && i < size && src[i] != 0; i += r) {
+  for (i = 0; skipped < n && i < size; i += r) {
     r = r_utf8_to_unichar (&src[i], size - i, &uc);
     if (r > 0) {
       if ((uc >= 0xd800 && uc < 0xe000) || uc >= 0x110000) {
@@ -992,8 +990,6 @@ r_utf8_advance (const rchar * src, rssize size, rsize n,
         break;
       }
       skipped++;
-    } else if (r == 0) {
-      break;
     } else if (r == R_UTF8_OVERLONG) {
       ret = R_UNICODE_INVALID_CODE_POINT;
       break;
@@ -1021,7 +1017,7 @@ r_utf16_strlen_codepoints (const runichar2 * src, rsize size,
     return 0;
   }
 
-  while (i < size && src[i] != 0) {
+  while (i < size) {
     if (src[i] < 0xd800 || src[i] >= 0xe000) {
       i++;
       count++;
