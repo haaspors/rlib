@@ -105,7 +105,7 @@ typedef enum {
   R_TEST_KEY_SPKI_PARAMS_INDEFINITE,        /* as one of indefinite length, in one too */
 } RTestKeySpkiParams;
 
-/* SubjectPublicKeyInfo with n numbers as parameters: 101, 100, 99... and a public value
+/* SubjectPublicKeyInfo with n numbers as parameters: 101, 99, 97... and a public value
  * of 42. */
 static rsize
 r_test_key_spki_new (ruint8 buf[128], const ruint8 * oid, rsize oidsize, RTestKeySpkiParams params, ruint n)
@@ -127,7 +127,7 @@ r_test_key_spki_new (ruint8 buf[128], const ruint8 * oid, rsize oidsize, RTestKe
     for (i = 0; i < n; i++) {
       *a++ = 0x02;
       *a++ = 0x01;
-      *a++ = (ruint8)(101 - i);
+      *a++ = (ruint8)(101 - 2 * i);
     }
   }
   if (params == R_TEST_KEY_SPKI_PARAMS_INDEFINITE) {
@@ -205,15 +205,15 @@ RTEST_LOOP (rcryptokey, public_key_params, RTEST_FAST, 0, R_N_ELEMENTS (r_test_k
       r_assert (r_dsa_pub_key_get_p (key, &v));
       r_assert_cmpint (r_mpint_cmp_i32 (&v, first), ==, 0);
       r_assert (r_dsa_pub_key_get_q (key, &v));
-      r_assert_cmpint (r_mpint_cmp_i32 (&v, first > 0 ? 100 : 0), ==, 0);
-      r_assert (r_dsa_pub_key_get_g (key, &v));
       r_assert_cmpint (r_mpint_cmp_i32 (&v, first > 0 ? 99 : 0), ==, 0);
+      r_assert (r_dsa_pub_key_get_g (key, &v));
+      r_assert_cmpint (r_mpint_cmp_i32 (&v, first > 0 ? 97 : 0), ==, 0);
       r_assert (r_dsa_pub_key_get_y (key, &v));
     } else {
       r_assert (r_dh_pub_key_get_p (key, &v));
       r_assert_cmpint (r_mpint_cmp_i32 (&v, 101), ==, 0);
       r_assert (r_dh_pub_key_get_g (key, &v));
-      r_assert_cmpint (r_mpint_cmp_i32 (&v, 100), ==, 0);
+      r_assert_cmpint (r_mpint_cmp_i32 (&v, 99), ==, 0);
       r_assert (r_dh_pub_key_get_y (key, &v));
     }
     r_assert_cmpint (r_mpint_cmp_i32 (&v, 42), ==, 0);

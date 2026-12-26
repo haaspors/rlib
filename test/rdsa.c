@@ -1248,6 +1248,60 @@ RTEST_LOOP (rdsa, key_new_checks_range_of_g_and_y, RTEST_FAST, 0, R_N_ELEMENTS (
 }
 RTEST_END;
 
+static const struct {
+  rboolean p;
+  rint32 add;
+  rboolean valid;
+} r_test_dsa_ranges_of_q[] = {
+  { FALSE, -3, FALSE }, { FALSE, 1, FALSE }, { FALSE, 2, FALSE }, { FALSE, 3, TRUE }, { FALSE, 4, FALSE },
+  { TRUE, -2, TRUE }, { TRUE, -1, FALSE }, { TRUE, 0, FALSE }, { TRUE, 2, FALSE },
+};
+
+RTEST_LOOP (rdsa, key_new_checks_range_of_q, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dsa_ranges_of_q))
+{
+  rmpint p, q, g, y, x, even;
+  RCryptoKey * key;
+
+  init_dsa_mpints (&p, &q, &g, &y, &x);
+  if (r_test_dsa_ranges_of_q[__i].p)
+    r_mpint_set (&q, &p);
+  else
+    r_mpint_zero (&q);
+  r_assert (r_mpint_add_i32 (&q, &q, r_test_dsa_ranges_of_q[__i].add));
+
+  key = r_dsa_pub_key_new_full (&p, &q, &g, &y);
+  r_assert_cmpint (key != NULL, ==, r_test_dsa_ranges_of_q[__i].valid);
+  if (key != NULL)
+    r_crypto_key_unref (key);
+
+  r_mpint_init (&even);
+  r_assert (r_mpint_add_i32 (&even, &p, 1));
+  r_assert_cmpptr (r_dsa_pub_key_new_full (&even, &q, &g, &y), ==, NULL);
+  r_mpint_clear (&even);
+  clear_dsa_mpints (&p, &q, &g, &y, &x);
+}
+RTEST_END;
+
+/* That q is a prime isn't checked. If s has no inverse modulo q there is no signature. */
+RTEST (rdsa, verify_s_without_inverse, RTEST_FAST)
+{
+  static const ruint8 sig[] = { 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x03 };
+  static const ruint8 hash[20] = { 0x2a };
+  rmpint p, q, g, y, x;
+  RCryptoKey * key;
+
+  init_dsa_mpints (&p, &q, &g, &y, &x);
+  /* 160 bits, and a multiple of 3 */
+  r_mpint_clear (&q);
+  r_mpint_init_str (&q, "0xc000000000000000000000000000000000000003", NULL, 16);
+  r_assert_cmpptr ((key = r_dsa_pub_key_new_full (&p, &q, &g, &y)), !=, NULL);
+  r_assert_cmpint (r_crypto_key_verify (key, R_MSG_DIGEST_TYPE_SHA1, hash, sizeof (hash),
+        sig, sizeof (sig)), ==, R_CRYPTO_VERIFY_FAILED);
+  r_crypto_key_unref (key);
+  clear_dsa_mpints (&p, &q, &g, &y, &x);
+}
+RTEST_END;
+
 /* A key has all of its domain parameters, or takes them from elsewhere. */
 RTEST (rdsa, key_new_with_some_parameters, RTEST_FAST)
 {

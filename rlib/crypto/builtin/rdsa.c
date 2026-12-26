@@ -258,7 +258,7 @@ r_dsa_builtin_verify (rconstpointer state, const ruint8 * hash, rsize hashsize,
   r_mpint_init (&v);
 
   /* v = ((g^u1 * y^u2) mod p) mod q  where u1 = z*w, u2 = r*w, w = s^-1 mod q */
-  if (r_mpint_invmod (&w, s, pk->q) &&
+  if (r_mpint_invmod (&w, s, pk->q) && !r_mpint_iszero (&w) &&
       r_mpint_mul (&u1, &z, &w) && r_mpint_mod (&u1, &u1, pk->q) &&
       r_mpint_mul (&u2, r, &w) && r_mpint_mod (&u2, &u2, pk->q) &&
       r_mpint_expmod (&gu1, pk->g, &u1, pk->p) &&
