@@ -208,6 +208,67 @@ RTEST (revudp, recv_stop_in_callback, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* A socket that still receives doesn't hold a loop that was stopped. */
+RTEST (revudp, recv_loop_stopped, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  REvUDP * evudp;
+  REvUDPTestRecvCtx ctx;
+
+  r_memclear (&ctx, sizeof (REvUDPTestRecvCtx));
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((evudp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_ev_udp_bind (evudp, addr, TRUE));
+  r_assert (r_ev_udp_recv_start (evudp, NULL, buffer_recv, &ctx, NULL));
+  r_ev_loop_stop (loop);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+
+  r_assert (!r_ev_udp_send_take (evudp, r_malloc0 (4), 4, addr, NULL, NULL, NULL));
+  r_ev_udp_recv_stop (evudp);
+  r_assert (!r_ev_udp_recv_start (evudp, NULL, buffer_recv, &ctx, NULL));
+  r_ev_udp_unref (evudp);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr (ctx.buffers, ==, NULL);
+  r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+/* What waits behind another datagram when the loop stops may hold the socket too. */
+RTEST (revudp, send_as_loop_stops, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  REvUDP * evudp;
+  REvUDPTestRecvCtx ctx;
+  ruint i;
+
+  r_memclear (&ctx, sizeof (REvUDPTestRecvCtx));
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((evudp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_ev_udp_bind (evudp, addr, TRUE));
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_udp_get_local_address (evudp)), !=, NULL);
+  r_assert (r_ev_udp_recv_start (evudp, NULL, buffer_recv, &ctx, NULL));
+  for (i = 0; i < 3; i++)
+    r_assert (r_ev_udp_send_take (evudp, r_malloc0 (4), 4, addr, NULL,
+          r_ev_udp_ref (evudp), r_ev_udp_unref));
+  r_ev_loop_stop (loop);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+
+  r_ev_udp_recv_stop (evudp);
+  r_ev_udp_unref (evudp);
+  r_socket_address_unref (addr);
+  r_list_destroy_full (ctx.buffers, r_buffer_unref);
+  r_list_destroy_full (ctx.addrs, r_socket_address_unref);
+  r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 RTEST (revudp, send_recv, RTEST_FAST | RTEST_SYSTEM)
 {
   REvLoop * loop;

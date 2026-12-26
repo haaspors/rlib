@@ -29,6 +29,7 @@
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
 
 #include <rlib/rmem.h>
+#include <rlib/ev/revio.h>
 #include <rlib/ev/revloop.h>
 
 /* GetQueuedCompletionStatusEx / ConnectEx need Vista+ headers. */
@@ -102,9 +103,9 @@ r_ev_iocp_wsabuf_len (rsize size)
  * for overlapped ops on it are then delivered to r_ev_loop_io_wait. */
 R_API_HIDDEN rboolean r_ev_loop_iocp_associate (REvLoop * loop, RIOHandle handle);
 /* Account for one overlapped op being posted / failing to post: a submitted
- * op keeps the loop alive until its completion arrives. */
-R_API_HIDDEN void r_ev_loop_iocp_submit (REvLoop * loop);
-R_API_HIDDEN void r_ev_loop_iocp_unsubmit (REvLoop * loop);
+ * op, with @evio as its data, keeps the loop alive until its completion arrives. */
+R_API_HIDDEN void r_ev_loop_iocp_submit (REvIO * evio);
+R_API_HIDDEN void r_ev_loop_iocp_unsubmit (REvIO * evio);
 /* Whether @op is complete, though the loop hasn't called back for it yet. Its OVERLAPPED
  * can't tell: the system only fills that in when the completion is taken off the port. */
 R_API_HIDDEN rboolean r_ev_loop_iocp_is_done (REvLoop * loop, const REvIOCPOp * op);

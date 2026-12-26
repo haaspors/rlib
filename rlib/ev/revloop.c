@@ -97,6 +97,8 @@ struct REvLoop {
   rsize idle_count;
 
   rboolean stop_request;
+  rboolean ended;   /* it has stopped, so it takes nothing more */
+  rboolean ending;  /* but still closes sockets */
   RClockTime ts;
   RClock * clock;
 
@@ -130,6 +132,7 @@ struct REvLoop {
 #endif
   RQueue active;
   RQueue chg;
+  RQueue held;
 };
 
 static void
@@ -178,13 +181,14 @@ r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
   rboolean ret = TRUE;
 
   loop->iterations = loop->idle_count = 0;
-  loop->stop_request = FALSE;
+  loop->stop_request = loop->ended = loop->ending = FALSE;
   r_cbqueue_init (&loop->dcbs);
   r_cbqueue_init (&loop->bcbs);
   r_cbqueue_init (&loop->acbs);
   loop->prepare = loop->idle = NULL;
   r_queue_init (&loop->active);
   r_queue_init (&loop->chg);
+  r_queue_init (&loop->held);
 
   loop->clock = clock;
   loop->ts = r_clock_get_time (loop->clock);
@@ -354,40 +358,63 @@ r_ev_io_get_iocbq_events (REvIO * evio)
   return ret;
 }
 
-/* The link is a part of the watcher, as the loop would go on polling for what was stopped
+/* The links are a part of the watcher, as the loop would go on polling for what was stopped
  * if there was no memory for one. */
+static void
+r_ev_io_link (RQueue * q, RList * lnk, REvIO * evio)
+{
+  lnk->data = evio;
+  lnk->next = NULL;
+  if ((lnk->prev = q->tail) != NULL)
+    q->tail->next = lnk;
+  else
+    q->head = lnk;
+  q->tail = lnk;
+  q->size++;
+}
+
+static void
+r_ev_io_unlink (RQueue * q, RList * lnk)
+{
+  if (q->tail == lnk)
+    q->tail = lnk->prev;
+  q->head = r_list_remove_link (q->head, lnk);
+  q->size--;
+  lnk->data = NULL;
+}
+
 static void
 r_ev_io_change (REvIO * evio)
 {
-  RQueue * q = &evio->loop->chg;
-
   if (R_EV_IO_IS_CHANGING (evio))
     return;
 
   evio->flags |= R_EV_IO_CHANGING;
-  evio->chglnk.data = evio;
-  evio->chglnk.next = NULL;
-  if ((evio->chglnk.prev = q->tail) != NULL)
-    q->tail->next = &evio->chglnk;
-  else
-    q->head = &evio->chglnk;
-  q->tail = &evio->chglnk;
-  q->size++;
+  r_ev_io_link (&evio->loop->chg, &evio->chglnk, evio);
 }
 
 static void
 r_ev_io_change_done (REvIO * evio)
 {
-  RQueue * q = &evio->loop->chg;
-
   if (!R_EV_IO_IS_CHANGING (evio))
     return;
 
   evio->flags &= ~R_EV_IO_CHANGING;
-  if (q->tail == &evio->chglnk)
-    q->tail = evio->chglnk.prev;
-  q->head = r_list_remove_link (q->head, &evio->chglnk);
-  q->size--;
+  r_ev_io_unlink (&evio->loop->chg, &evio->chglnk);
+}
+
+void
+r_ev_io_hold (REvIO * evio)
+{
+  if (evio->holds++ == 0 && !evio->loop->ended)
+    r_ev_io_link (&evio->loop->held, &evio->heldlnk, evio);
+}
+
+void
+r_ev_io_release (REvIO * evio)
+{
+  if (--evio->holds == 0 && evio->heldlnk.data != NULL)
+    r_ev_io_unlink (&evio->loop->held, &evio->heldlnk);
 }
 
 #if defined (USE_KQUEUE)
@@ -876,8 +903,7 @@ r_ev_loop_io_wait (REvLoop * loop, RClockTime deadline)
       REvIOCPOp * op = loop->iocp_done;
 
       loop->iocp_done = op->next;
-      if (R_LIKELY (loop->iocp_inflight > 0))
-        loop->iocp_inflight--;
+      r_ev_loop_iocp_unsubmit (op->data);
       op->cb (op, loop, op->bytes);
       total = MAX (total, 1);
     }
@@ -912,16 +938,17 @@ r_ev_loop_iocp_associate (REvLoop * loop, RIOHandle handle)
 }
 
 void
-r_ev_loop_iocp_submit (REvLoop * loop)
+r_ev_loop_iocp_submit (REvIO * evio)
 {
-  loop->iocp_inflight++;
+  evio->loop->iocp_inflight++;
+  r_ev_io_hold (evio);
 }
 
 void
-r_ev_loop_iocp_unsubmit (REvLoop * loop)
+r_ev_loop_iocp_unsubmit (REvIO * evio)
 {
-  if (R_LIKELY (loop->iocp_inflight > 0))
-    loop->iocp_inflight--;
+  evio->loop->iocp_inflight--;
+  r_ev_io_release (evio);
 }
 #endif
 
@@ -937,6 +964,43 @@ r_ev_loop_outstanding_events (REvLoop * loop)
     loop->iocp_inflight +
 #endif
     r_queue_size (&loop->active);
+}
+
+rboolean
+r_ev_loop_has_ended (const REvLoop * loop)
+{
+  return loop->ended;
+}
+
+/* What is queued may hold a socket, and that holds the loop. It is called rather than
+ * dropped, as it can be what lets go of the socket. What was sent is tried first, so that
+ * a socket that was closed after it doesn't lose it. */
+static void
+r_ev_loop_end (REvLoop * loop)
+{
+  REvIO * evio;
+
+  loop->ended = loop->ending = TRUE;
+  r_cbqueue_call_pop (&loop->bcbs);
+  while ((evio = r_queue_peek (&loop->held)) != NULL) {
+    r_ev_io_unlink (&loop->held, &evio->heldlnk);
+    evio->loop_ended (evio);
+  }
+#ifdef USE_IOCP
+  /* All of them have been cancelled, and hold their sockets until they complete. */
+  while (loop->iocp_inflight > 0 && r_ev_loop_io_wait (loop, R_CLOCK_TIME_INFINITE) > 0)
+    ;
+#endif
+
+  do {
+    r_ev_loop_move_done_callbacks (loop);
+    r_cbqueue_call_pop (&loop->bcbs);
+    r_cbqueue_call_pop (&loop->acbs);
+  } while (r_cbqueue_size (&loop->acbs) > 0);
+  loop->ending = FALSE;
+
+  r_cbrlist_destroy (loop->prepare);  loop->prepare = NULL;
+  r_cbrlist_destroy (loop->idle);     loop->idle = NULL;
 }
 
 ruint
@@ -985,6 +1049,8 @@ r_ev_loop_run (REvLoop * loop, REvLoopRunMode mode)
     if (mode != R_EV_LOOP_RUN_LOOP)
       break;
   }
+  if (loop->stop_request)
+    r_ev_loop_end (loop);
   r_tss_set (&g__r_ev_loop_tss, NULL);
 
   return ret;
@@ -1029,6 +1095,7 @@ r_ev_loop_add_prepare (REvLoop * loop, REvFuncReturn prepare_cb,
 
   if (R_UNLIKELY (loop == NULL)) return FALSE;
   if (R_UNLIKELY (prepare_cb == NULL)) return FALSE;
+  if (R_UNLIKELY (loop->ended)) return FALSE;
 
   old = loop->prepare;
   loop->prepare = r_cbrlist_prepend_full (loop->prepare, (RFuncReturn)prepare_cb,
@@ -1045,6 +1112,7 @@ r_ev_loop_add_idle (REvLoop * loop, REvFuncReturn idle_cb,
 
   if (R_UNLIKELY (loop == NULL)) return FALSE;
   if (R_UNLIKELY (idle_cb == NULL)) return FALSE;
+  if (R_UNLIKELY (loop->ended)) return FALSE;
 
   old = loop->idle;
   loop->idle = r_cbrlist_prepend_full (loop->idle, (RFuncReturn)idle_cb,
@@ -1059,6 +1127,7 @@ r_ev_loop_add_callback (REvLoop * loop, rboolean pri,
 {
   if (R_UNLIKELY (loop == NULL)) return FALSE;
   if (R_UNLIKELY (cb == NULL)) return FALSE;
+  if (R_UNLIKELY (loop->ended)) return FALSE;
 
   return r_cbqueue_push (pri ? &loop->bcbs : &loop->acbs,
       (RFunc)cb, data, datanotify, loop, NULL) != NULL;
@@ -1072,7 +1141,10 @@ r_ev_loop_add_link_after (REvLoop * loop, RCBList ** link, RFunc func,
 
   r_func_callback_ctx_init (&(*link)->data, func, data, datanotify, user, usernotify);
   *link = NULL;
-  r_cbqueue_merge (&loop->acbs, &q);
+  if (R_LIKELY (!loop->ended || loop->ending))
+    r_cbqueue_merge (&loop->acbs, &q);
+  else
+    r_cbqueue_clear (&q);
 }
 
 rboolean
@@ -1081,6 +1153,11 @@ r_ev_loop_add_callback_at (REvLoop * loop, RClockEntry ** timer,
 {
   RClockEntry * entry;
   if (R_UNLIKELY (loop == NULL)) return FALSE;
+  if (R_UNLIKELY (loop->ended)) {
+    if (timer != NULL)
+      *timer = NULL;
+    return FALSE;
+  }
   entry = r_clock_add_timeout_callback (loop->clock,
       deadline, (RFunc)cb, data, datanotify, loop, NULL);
   /* The clock's own list reference keeps the entry alive; @timer, when given,
@@ -1282,7 +1359,7 @@ r_ev_loop_add_task_full_v (REvLoop * loop, ruint taskgroup,
   if (done == NULL) {
     ret = r_task_queue_add_full_v (loop->tq, taskgroup,
         task, data, datanotify, args);
-  } else if ((ctx = r_mem_new (REvLoopTaskCtx)) != NULL) {
+  } else if (!loop->ended && (ctx = r_mem_new (REvLoopTaskCtx)) != NULL) {
     ctx->loop = r_ev_loop_ref (loop);
     ctx->task = task;
     ctx->done = done;
@@ -1367,6 +1444,9 @@ r_ev_io_init (REvIO * evio, REvLoop * loop, RIOHandle handle, RDestroyNotify not
   evio->iocbq.size = 0;
   evio->iocbq.dispatching = 0;
   evio->close_link = NULL;
+  evio->heldlnk.data = NULL;
+  evio->holds = 0;
+  evio->loop_ended = NULL;
   evio->user = NULL;
   evio->usernotify = NULL;
 

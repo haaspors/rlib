@@ -789,6 +789,96 @@ r_test_loop_unref_notify (rpointer data)
   r_atomic_uint_store (&((RTestLoopUnref *)data)->notified, 1);
 }
 
+typedef struct {
+  rauint go;    /* first, for r_test_loop_wait_task */
+  ruint called, notified;
+} RTestLoopStop;
+
+static void
+r_test_loop_stop_notify (rpointer data)
+{
+  ((RTestLoopStop *)data)->notified++;
+}
+
+static void
+r_test_loop_stop_last (rpointer data, REvLoop * loop)
+{
+  ((RTestLoopStop *)data)->called++;
+  r_assert (!r_ev_loop_add_callback (loop, FALSE, r_test_loop_stop_last, data, r_test_loop_stop_notify));
+}
+
+static void
+r_test_loop_stop_first (rpointer data, REvLoop * loop)
+{
+  r_ev_loop_stop (loop);
+  r_assert (r_ev_loop_add_callback (loop, FALSE, r_test_loop_stop_last, data, r_test_loop_stop_notify));
+  r_assert (r_ev_loop_add_callback (loop, TRUE, r_test_loop_stop_last, data, r_test_loop_stop_notify));
+}
+
+static rboolean
+r_test_loop_stop_prepare (rpointer data, REvLoop * loop)
+{
+  (void) data;
+  (void) loop;
+  return TRUE;
+}
+
+/* What is queued as the loop stops is still called, and after that it takes nothing more. */
+RTEST (revloop, stop_is_final, RTEST_FAST)
+{
+  REvLoop * loop;
+  RTestLoopStop s;
+  RClockEntry * timer = (RClockEntry *) &s;
+
+  r_memset (&s, 0, sizeof (s));
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert (r_ev_loop_add_prepare (loop, r_test_loop_stop_prepare, &s, r_test_loop_stop_notify));
+  r_assert (r_ev_loop_add_callback (loop, FALSE, r_test_loop_stop_first, &s, NULL));
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_assert_cmpuint (s.called, ==, 2);
+  r_assert_cmpuint (s.notified, ==, 3);
+
+  r_assert (!r_ev_loop_add_callback (loop, FALSE, r_test_loop_stop_last, &s, r_test_loop_stop_notify));
+  r_assert (!r_ev_loop_add_callback_later (loop, &timer, 0, r_test_loop_stop_last, &s,
+        r_test_loop_stop_notify));
+  r_assert_cmpptr (timer, ==, NULL);
+  r_assert (!r_ev_loop_add_prepare (loop, r_test_loop_stop_prepare, &s, r_test_loop_stop_notify));
+  r_assert (!r_ev_loop_add_idle (loop, r_test_loop_stop_prepare, &s, r_test_loop_stop_notify));
+  r_assert_cmpptr (r_ev_loop_add_task (loop, r_test_loop_wait_task, r_test_loop_stop_last, &s,
+        r_test_loop_stop_notify), ==, NULL);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (s.called, ==, 2);
+  r_assert_cmpuint (s.notified, ==, 3);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+/* A stopped loop doesn't wait for its tasks, so it takes another run to be done with them. */
+THREADS_RTEST (revloop, stop_before_task_ends, RTEST_FAST)
+{
+  REvLoop * loop;
+  RTestLoopStop s;
+  RTask * task;
+
+  r_memset (&s, 0, sizeof (s));
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((task = r_ev_loop_add_task (loop, r_test_loop_wait_task, r_test_loop_stop_last,
+          &s, r_test_loop_stop_notify)), !=, NULL);
+  r_ev_loop_stop (loop);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 1);
+  r_assert_cmpuint (s.called, ==, 0);
+
+  r_atomic_uint_store (&s.go, 1);
+  r_assert (r_task_wait (task));
+  r_task_unref (task);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_assert_cmpuint (s.called, ==, 1);
+  r_assert_cmpuint (s.notified, ==, 1);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 static const rboolean r_test_loop_shared_queue[] = { FALSE, TRUE };
 
 /* The task has the last reference to the loop, and to the queue if that is the loop's. */
