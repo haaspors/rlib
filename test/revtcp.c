@@ -2689,6 +2689,108 @@ RTEST_LOOP (revtcp, close_as_loop_stops, RTEST_FAST | RTEST_SYSTEM, 0, 2 * R_N_E
 }
 RTEST_END;
 
+static void
+recv_never (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  (void) data;
+  (void) buf;
+  (void) evtcp;
+  r_assert_not_reached ();
+}
+
+static void
+connection_never (rpointer data, REvTCP * newtcp, REvTCP * listening)
+{
+  (void) data;
+  (void) newtcp;
+  (void) listening;
+  r_assert_not_reached ();
+}
+
+/* What the callbacks were given may hold the socket itself, until that is closed. */
+RTEST_LOOP (revtcp, close_lets_go_of_data, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_tcp_closes))
+{
+  const RTestTcpClose * close = &r_test_tcp_closes[__i];
+  RTestConn c;
+  RSocketAddress * addr;
+  REvTCP * server;
+
+  r_test_conn_init (&c);
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, recv_never, r_ev_tcp_ref (c.conn), r_ev_tcp_unref));
+  if (close->blocked)
+    r_test_conn_block_send (&c);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((server = r_ev_tcp_new_bind (addr, c.loop)), !=, NULL);
+  r_socket_address_unref (addr);
+  r_assert_cmpint (r_ev_tcp_listen (server, 1, connection_never, r_ev_tcp_ref (server),
+        r_ev_tcp_unref), ==, R_SOCKET_OK);
+  r_test_conn_run (&c, 1);
+
+  r_assert (close->close (server, NULL, NULL, NULL));
+  r_ev_tcp_unref (server);
+  r_assert (close->close (c.conn, NULL, NULL, NULL));
+  r_ev_tcp_unref (c.conn);
+  r_socket_unref (c.peer);
+  r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP);
+  r_assert_cmpuint (r_ref_refcount (c.loop), ==, 1);
+  r_ev_loop_unref (c.loop);
+}
+RTEST_END;
+
+typedef struct {
+  ruint allocs;
+  ruint recvs;
+  ruint notified;
+} RTestStopInAlloc;
+
+static RBuffer *
+stop_in_alloc (rpointer data, REvTCP * evtcp)
+{
+  RTestStopInAlloc * s = data;
+
+  r_assert_cmpuint (s->notified, ==, 0);
+  if (++s->allocs == 1)
+    return r_buffer_new_alloc (NULL, 16, NULL);
+  r_assert (r_ev_tcp_recv_stop (evtcp));
+  r_assert_cmpuint (s->notified, ==, 1);
+  return NULL;
+}
+
+static void
+stop_in_alloc_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  RTestStopInAlloc * s = data;
+
+  (void) evtcp;
+  r_assert_cmpptr (buf, !=, NULL);
+  s->recvs++;
+}
+
+static void
+stop_in_alloc_notify (rpointer data)
+{
+  ((RTestStopInAlloc *) data)->notified++;
+}
+
+/* Stopping lets go of the data at once, and then there is nobody to tell of a lack of buffers. */
+RTEST (revtcp, recv_stop_in_alloc, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestStopInAlloc s = { 0, 0, 0 };
+
+  r_test_conn_init (&c);
+  r_assert (r_ev_tcp_recv_start (c.conn, stop_in_alloc, stop_in_alloc_recv, &s, stop_in_alloc_notify));
+  r_assert_cmpint (r_socket_send (c.peer, (const ruint8 *) "x", 1, NULL), ==, R_SOCKET_OK);
+  while (s.notified == 0)
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
+  r_test_conn_run (&c, 2);
+  r_assert_cmpuint (s.allocs, ==, 2);
+  r_assert_cmpuint (s.recvs, ==, 1);
+  r_assert_cmpuint (s.notified, ==, 1);
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+
 /* Sockets that are open when the loop has stopped can only be closed, which is done at once. */
 RTEST_LOOP (revtcp, close_after_loop_stopped, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_tcp_closes))
 {

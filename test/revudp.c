@@ -236,6 +236,28 @@ RTEST (revudp, recv_loop_stopped, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* What the callback was given may hold the socket itself, until it stops receiving. */
+RTEST (revudp, recv_stop_lets_go_of_data, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  REvUDP * evudp;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((evudp = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert (r_ev_udp_bind (evudp, addr, TRUE));
+  r_socket_address_unref (addr);
+  r_assert (r_ev_udp_recv_start (evudp, NULL, buffer_recv, r_ev_udp_ref (evudp), r_ev_udp_unref));
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert (r_ev_udp_recv_stop (evudp));
+  r_ev_udp_unref (evudp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* What waits behind another datagram when the loop stops may hold the socket too. */
 RTEST (revudp, send_as_loop_stops, RTEST_FAST | RTEST_SYSTEM)
 {

@@ -784,10 +784,16 @@ r_ev_udp_recv_stop (REvUDP * evudp)
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
   /* Stop re-arming and cancel any in-flight WSARecvFrom. It may already have
    * completed; the completion checks iocp_recv_active before calling back. */
+  RDestroyNotify datanotify = evudp->recv_datanotify;
+
   evudp->iocp_recv_active = FALSE;
+  evudp->recv_datanotify = NULL;
   r_ev_udp_recv_wait_stop (evudp);
   if (evudp->iocp_recv_buf != NULL)
     CancelIoEx ((HANDLE) evudp->socket->handle, &evudp->iocp_recv.overlapped);
+  /* Last: it may start again, or drop the last reference. */
+  if (datanotify != NULL)
+    datanotify (evudp->recv_data);
   return TRUE;
 #else
   /* Forget the watcher first, as its datanotify may call back in. */
