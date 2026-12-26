@@ -187,6 +187,7 @@ r_rtc_transport_info_new_full (const rchar * id, rssize size,
     if ((ret->addr = addr) != NULL)
       r_socket_address_ref (addr);
     ret->rtcpmux = rtcpmux;
+    ret->port = 9;
   }
 
   return ret;
@@ -684,6 +685,9 @@ r_rtc_session_description_parse_sdp_transport (RRtcTransportInfo * trans,
   /* FIXME: Support multiple c= lines */
   if (r_sdp_media_buf_conn_count (media) == 1 && r_sdp_media_buf_conn_addrcount (media, 0) == 1)
     trans->addr = r_sdp_connection_buf_to_socket_address_full (&media->conn[0], media->port, oom);
+  /* RFC 8866 section 5.7 */
+  trans->sessionconn = r_sdp_media_buf_conn_count (media) == 0 && r_sdp_buf_conn_addrcount (sdp) > 0;
+  trans->port = (ruint16) media->port;
 
   /* ICE */
   trans->rtp.ice.ufrag = r_rtc_sdp_attrib_dup_value (media, sdp, "ice-ufrag", oom);
@@ -1061,7 +1065,7 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
   /* FIXME: non-unicast? */
   portcount = 1;
   if (trans->addr == NULL) {
-    port = 9;
+    port = trans->port;
   } else if (r_socket_address_get_family (trans->addr) == R_SOCKET_FAMILY_IPV6) {
     port = r_socket_address_ipv6_get_port (trans->addr);
   } else {
@@ -1075,7 +1079,7 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
 
     if (trans->addr != NULL)
       *oom |= r_sdp_media_add_connection_unicast (media, trans->addr) == R_SDP_OOM;
-    else
+    else if (!trans->sessionconn || sd->conn_addr == NULL)
       *oom |= r_sdp_media_add_connection_full (media, R_STR_WITH_SIZE_ARGS ("IN"),
           R_STR_WITH_SIZE_ARGS ("IP4"), R_STR_WITH_SIZE_ARGS ("0.0.0.0"), 0, 1) == R_SDP_OOM;
 

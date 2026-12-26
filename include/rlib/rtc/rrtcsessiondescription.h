@@ -86,11 +86,14 @@ typedef struct {
   RRef ref;             /**< @brief Reference count. */
 
   rchar * id;           /**< @brief Transport identifier. */
-  RSocketAddress * addr; /**< @brief Associated socket address. */
+  RSocketAddress * addr; /**< @brief Socket address of the media, or @c NULL if it has none of its own that is one IP address. */
 
   rboolean rtcpmux;     /**< @brief @c TRUE if RTP and RTCP are multiplexed. */
   RRtcTransportParameters rtp;  /**< @brief Parameters for the RTP path. */
   RRtcTransportParameters rtcp; /**< @brief Parameters for the RTCP path (unused when multiplexed). */
+
+  rboolean sessionconn; /**< @brief @c TRUE if the media has the connection of the session, unless there is an @c addr. */
+  ruint16 port;         /**< @brief Port of the media if there is no @c addr: 9 (discard) unless parsed. */
 } RRtcTransportInfo;
 
 /**
