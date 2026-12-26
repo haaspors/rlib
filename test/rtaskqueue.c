@@ -858,6 +858,37 @@ RTEST (rtaskqueue, free_long_chain, RTEST_FAST)
 }
 RTEST_END;
 
+/* A task that was kept has either run or was cancelled when its queue is gone. */
+RTEST (rtaskqueue, task_after_queue, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * first, * task, * last;
+  rauint go, counter;
+
+  r_atomic_uint_store (&go, 0);
+  r_atomic_uint_store (&counter, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_assert_cmpptr ((first = r_task_queue_add (tq, r_test_tq_wait_task, (rpointer) &go, NULL)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_add (tq, simple_adder, (rpointer)&counter, NULL)), !=, NULL);
+  r_assert_cmpptr ((last = r_task_queue_add (tq, simple_adder, (rpointer)&counter, NULL)), !=, NULL);
+  /* It is never run, as it waits for the one behind it. */
+  r_assert (r_task_add_dep (task, last, NULL));
+  r_atomic_uint_store (&go, 1);
+  r_assert (r_task_wait (first));
+  r_task_queue_unref (tq);
+
+  r_assert (r_task_wait (first));
+  r_assert (r_task_cancel (first, TRUE));
+  r_assert (r_task_wait (task));
+  r_assert (r_task_cancel (task, TRUE));
+  r_assert (r_task_wait (last));
+  r_assert_cmpuint (r_atomic_uint_load (&counter), ==, 0);
+  r_task_unref (last);
+  r_task_unref (task);
+  r_task_unref (first);
+}
+RTEST_END;
+
 /* A task has the last reference to the queue that runs it. */
 RTEST (rtaskqueue, unref_in_task, RTEST_FAST)
 {
