@@ -61,11 +61,23 @@ typedef struct {
   rboolean lite;        /**< @brief @c TRUE for an ICE-lite endpoint. That is written for the whole session if one transport has it. */
 } RRtcIceTransportParameters;
 
-/** @brief DTLS transport parameters (role and certificate fingerprint). */
+/**
+ * @brief DTLS transport parameters (role and certificate fingerprint).
+ *
+ * A description can have several fingerprints. Those with the strongest hash are
+ * what is read from it (RFC 8122 section 5.1), as the certificate of the peer can
+ * be that of any of them: give each of them to
+ * @c r_rtc_crypto_transport_add_remote_fingerprint. There is none if the only
+ * ones are of a kind that isn't known, or that RFC 8122 section 5 forbids (MD2
+ * and MD5).
+ *
+ * Neither the role nor the fingerprints are read without an @c a=setup.
+ */
 typedef struct {
-  RRtcRole role;        /**< @brief Negotiated DTLS role (@ref RRtcRole). */
+  RRtcRole role;        /**< @brief DTLS role of the one whose description it is, so the other one has the opposite. */
   RMsgDigestType md;    /**< @brief Digest algorithm of @c fingerprint. */
-  rchar * fingerprint;  /**< @brief Certificate fingerprint. */
+  rchar * fingerprint;  /**< @brief Certificate fingerprint, or @c NULL. */
+  rchar ** more;        /**< @brief Further ones with the same digest, @c NULL terminated, or @c NULL. */
 } RRtcDtlsTransportParameters;
 
 /* FIXME: Add RRtcRtpSdesTransportParameters */
@@ -128,7 +140,7 @@ R_API RRtcError r_rtc_transport_set_ice_parameters_random (RRtcTransportInfo * t
     RPrng * prng, rboolean lite);
 /**
  * @brief Set the DTLS parameters of @p trans: @p role, fingerprint
- * digest @p md and @p fingerprint (of @p size bytes).
+ * digest @p md and @p fingerprint (of @p size bytes), which is the only one then.
  * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p trans unchanged.
  */
 R_API RRtcError r_rtc_transport_set_dtls_parameters (RRtcTransportInfo * trans,
