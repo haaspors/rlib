@@ -853,12 +853,7 @@ r_asn1_bin_encoder_add_oid_dot (RAsn1BinEncoder * enc, const rchar * dot, rssize
   if ((buf = r_malloc (len)) == NULL)
     return r_asn1_bin_encoder_set_oom (enc);
 
-  for (ptr = dot + 2; ; ptr += digits + 1) {
-    for (digits = 0; ptr + digits < end && r_ascii_isdigit (ptr[digits]); digits++);
-
-    /* No spaces or signs, and no zeros in front (RFC 4512 section 1.4) */
-    if (digits == 0 || (digits > 1 && *ptr == '0') || (ptr + digits < end && ptr[digits] != '.'))
-      break;
+  for (ptr = dot + 2; (digits = r_asn1_oid_dot_digits (ptr, end)) > 0; ptr += digits + 1) {
     /* The first two are encoded as one, and the second is under 40 unless the first is 2 (X.690 8.19.4) */
     if ((n = r_asn1_oid_number_from_str (buf + used, ptr, digits, used == 0 ? first * 40 : 0)) == 0 ||
         (used == 0 && first < 2 && (n > 1 || buf[0] >= (first + 1) * 40)))

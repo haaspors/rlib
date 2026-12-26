@@ -141,11 +141,15 @@ R_BEGIN_DECLS
 R_API rchar * r_asn1_oid_to_dot (const ruint32 * oid, rsize oidlen) R_ATTR_MALLOC;
 /**
  * @brief Parse a dotted-decimal OID string into a component array.
+ *
+ * There are two components or more, without spaces, signs or zeros in front (RFC 4512
+ * section 1.4). The first is 0, 1 or 2, and the second is under 40 unless the first is 2.
+ *
  * @param oid     Dotted-decimal source (e.g. @c "1.2.840").
  * @param oidsize Length of @p oid in bytes, or @c -1 for @c strlen.
- * @param outlen  Out-pointer: number of components in the result.
- * @return Newly-allocated component array, or @c NULL on parse error, which a component of more
- *         than 32 bits is as well.
+ * @param outlen  Out: number of components in the result, or @c NULL. Not set on error.
+ * @return Newly-allocated component array, or @c NULL if it isn't an OID, has a component of
+ *         more than 32 bits, or there is no memory.
  */
 R_API ruint32 * r_asn1_oid_from_dot (const rchar * oid, rssize oidsize,
     rsize * outlen) R_ATTR_MALLOC;

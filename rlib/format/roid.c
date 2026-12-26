@@ -17,6 +17,8 @@
  */
 
 #include "config.h"
+#include "rasn1-private.h"
+
 #include <rlib/format/roid.h>
 
 #include <rlib/charset/rascii.h>
@@ -48,57 +50,54 @@ r_asn1_oid_to_dot (const ruint32 * oid, rsize oidlen)
   return ret;
 }
 
+rsize
+r_asn1_oid_dot_digits (const rchar * ptr, const rchar * end)
+{
+  rsize digits;
+
+  for (digits = 0; ptr + digits < end && r_ascii_isdigit (ptr[digits]); digits++);
+
+  /* No spaces or signs, and no zeros in front (RFC 4512 section 1.4) */
+  if ((digits > 1 && *ptr == '0') || (ptr + digits < end && ptr[digits] != '.'))
+    return 0;
+  return digits;
+}
+
 ruint32 *
 r_asn1_oid_from_dot (const rchar * oid, rssize oidsize, rsize * outlen)
 {
   const rchar * ptr, * end;
-  rchar * buf;
-  ruint32 * ret = NULL;
-  rsize len = 0;
+  ruint32 * ret;
+  rsize digits, len = 0;
 
-  if (R_UNLIKELY (oid == NULL || (oidsize >= 0 && oidsize <= 2)))
+  if (R_UNLIKELY (oid == NULL))
     return NULL;
-
   if (oidsize < 0)
     oidsize = r_strlen (oid);
 
-  /* Parse on a NUL-terminated copy: r_str_to_uint32 scans digits
-   * until it hits a non-digit or NUL and would otherwise read past
-   * oidsize when the caller passes a non-NUL-terminated buffer. */
-  if (R_UNLIKELY ((buf = r_strndup (oid, oidsize)) == NULL))
+  if ((ret = r_mem_new_n (ruint32, oidsize / 2 + 1)) == NULL)
     return NULL;
 
-  if ((ret = r_mem_new_n (ruint32, (oidsize + 1) / 2)) != NULL) {
-    for (ptr = buf; ptr < buf+oidsize && *ptr; ptr = end+1) {
-      RStrParse res;
-      ret[len++] = r_str_to_uint32 (ptr, &end, 10, &res);
+  end = oid + oidsize;
+  for (ptr = oid; (digits = r_asn1_oid_dot_digits (ptr, end)) > 0; ptr += digits + 1) {
+    RStrParse res;
 
-      if (res == R_STR_PARSE_OK && end <= buf+oidsize) {
-        while (end < buf+oidsize && r_ascii_isspace (*end))
-          end++;
-        if (end == buf+oidsize)
-          break;
-        if (*end == '.' && end+1 < buf+oidsize)
-          continue;
-      }
-
-      r_free (ret);
-      ret = NULL;
+    ret[len++] = r_str_to_uint32_size (ptr, (rssize)digits, NULL, 10, &res);
+    /* The first is 0 to 2, and the second is under 40 unless the first is 2 (X.690 8.19.4) */
+    if (res != R_STR_PARSE_OK || ret[0] > 2 || (len == 2 && ret[0] < 2 && ret[1] >= 40))
       break;
-    }
 
-    if (ret != NULL) {
-      if (R_UNLIKELY (len < 2)) {
-        r_free (ret);
-        ret = NULL;
-      } else if (outlen != NULL) {
+    if (ptr + digits == end) {
+      if (len < 2)
+        break;
+      if (outlen != NULL)
         *outlen = len;
-      }
+      return ret;
     }
   }
 
-  r_free (buf);
-  return ret;
+  r_free (ret);
+  return NULL;
 }
 
 rboolean
