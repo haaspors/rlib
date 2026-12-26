@@ -77,9 +77,10 @@ r_mem_file_new (const rchar * file, RMemProt prot, rboolean writeback)
 
 #if defined (R_OS_WIN32)
 static DWORD
-_get_page_flags (RMemProt prot)
+_get_page_flags (RMemProt prot, rboolean writeback)
 {
-  DWORD ret = (prot & R_MEM_PROT_WRITE) ? PAGE_READWRITE : PAGE_READONLY;
+  DWORD ret = (prot & R_MEM_PROT_WRITE) == 0 ? PAGE_READONLY :
+      writeback ? PAGE_READWRITE : PAGE_WRITECOPY;
 
   if (prot & R_MEM_PROT_EXEC)
     ret <<= 4;
@@ -110,7 +111,7 @@ r_mem_file_new_from_handle (RIOHandle handle, RMemProt prot, rboolean writeback)
 
 #if defined (R_OS_WIN32)
     if ((ret->handle = CreateFileMapping (handle, NULL,
-            _get_page_flags (prot), 0, 0, NULL)) != NULL) {
+            _get_page_flags (prot, writeback), 0, 0, NULL)) != NULL) {
       if ((ret->mem = MapViewOfFile (ret->handle,
               _get_file_flags (prot, writeback), 0, 0, 0)) == NULL) {
         CloseHandle (ret->handle);
