@@ -246,6 +246,93 @@ RTEST (rjson_parser, string_escapes, RTEST_FAST)
 }
 RTEST_END;
 
+/* Not NUL-terminated and of the exact size, so that ASan sees a read past the end. */
+static RJsonValue *
+r_test_json_parse_exact (const rchar * str, RJsonResult * res)
+{
+  rsize size = r_strlen (str);
+  rchar * mem;
+  RJsonValue * ret;
+
+  r_assert_cmpptr ((mem = r_memdup (str, size)), !=, NULL);
+  ret = r_json_parse (mem, size, res);
+  r_free (mem);
+
+  return ret;
+}
+
+static const rchar * const r_test_json_broken[] = {
+  "[", "[ ", "[1", "[1 ", "[1,", "[1, ", "[}", "[1}", "[1 2]", "[[]", "[\"a", "[tru",
+  "{", "{ ", "{\"a", "{\"a\"", "{\"a\" ", "{\"a\":", "{\"a\": ", "{\"a\":}", "{\"a\":]",
+  "{\"a\":1", "{\"a\":1 ", "{\"a\":1,", "{\"a\":1]", "{]", "{\"a\",1}", "{\"a\":{}", "{1:2}",
+  "]", "}", "-", "\"",
+};
+
+RTEST_LOOP (rjson_parser, broken_document, RTEST_FAST, 0, R_N_ELEMENTS (r_test_json_broken))
+{
+  RJsonResult res = R_JSON_OK;
+
+  r_assert_cmpptr (r_test_json_parse_exact (r_test_json_broken[__i], &res), ==, NULL);
+  r_assert_cmpint (res, >, R_JSON_OK);
+}
+RTEST_END;
+
+/* The end of the input isn't the end of the array or the object. */
+RTEST (rjson_parser, scan_broken_container, RTEST_FAST)
+{
+  RJsonParser * parser;
+  RJsonScanCtx ctx = R_JSON_SCAN_CTX_INIT, value = R_JSON_SCAN_CTX_INIT;
+  RStrChunk name = R_STR_CHUNK_INIT;
+  RJsonResult res;
+
+  r_assert_cmpptr (r_test_json_parse_exact (" ", &res), ==, NULL);
+  r_assert_cmpint (res, ==, R_JSON_END);
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("[1"))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (&ctx, &value), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (&ctx, &value), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("{\"a\":1"))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_object_field (&ctx, &name, &value), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_object_field (&ctx, &name, &value), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("{\"a\":"))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_object_field (&ctx, &name, &value), ==, R_JSON_OBJECT_FIELD_NOT_PARSED);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+}
+RTEST_END;
+
+RTEST (rjson_parser, empty_container_endptr, RTEST_FAST)
+{
+  RJsonParser * parser;
+  RJsonScanCtx ctx = R_JSON_SCAN_CTX_INIT, value = R_JSON_SCAN_CTX_INIT;
+  RStrChunk name = R_STR_CHUNK_INIT;
+  rchar * endptr = NULL;
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("[ ] "))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_parse_array_value (&ctx, &value, &endptr), ==, R_JSON_EMPTY);
+  r_assert_cmpptr (endptr, ==, ctx.data.str + 3);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("{ } "))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_parse_object_field (&ctx, &name, &value, &endptr), ==, R_JSON_EMPTY);
+  r_assert_cmpptr (endptr, ==, ctx.data.str + 3);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+}
+RTEST_END;
+
 static const rchar json_array_strings[] = "[ \"foo\", \"bar\" ]";
 
 RTEST (rjson_parser, to_value, RTEST_FAST)

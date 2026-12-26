@@ -326,14 +326,15 @@ r_json_parser_scan_init_at (const RJsonParser * parser, RJsonScanCtx * ctx, rcha
 
   if (str > end)
     return R_JSON_OUT_OF_RANGE;
-  else if (str == end)
-    return R_JSON_END;
 
   ctx->parser = parser;
   ctx->type = R_JSON_TYPE_NONE;
   ctx->data.str = str;
   ctx->data.size = RPOINTER_TO_SIZE (end) - RPOINTER_TO_SIZE (str);
   r_json_scan_ctx_scan_whitespace (ctx);
+  if (ctx->data.size == 0)
+    return R_JSON_END;
+
   switch (ctx->data.str[0]) {
     case '{':
       ctx->type = R_JSON_TYPE_OBJECT;
@@ -393,7 +394,12 @@ r_json_parser_scan_start (RJsonParser * parser, RJsonScanCtx * ctx)
   if (R_UNLIKELY (parser == NULL || ctx == NULL))
     return R_JSON_INVAL;
 
-  if ((ret = r_json_parser_scan_init_at (parser, ctx, (rchar *)parser->info.data)) == R_JSON_OK)
+  ret = r_json_parser_scan_init_at (parser, ctx, (rchar *)parser->info.data);
+  /* The end of an array or an object that never began. */
+  if (R_UNLIKELY (ret == R_JSON_END && ctx->data.size > 0))
+    ret = R_JSON_TYPE_NOT_PARSED;
+
+  if (ret == R_JSON_OK)
     r_json_parser_ref (parser);
 
   return ret;
@@ -500,7 +506,7 @@ r_json_scan_ctx_parse_object_field (const RJsonScanCtx * ctx,
 
   if (R_UNLIKELY (ctx == NULL || key == NULL || value == NULL))
     return R_JSON_INVAL;
-  if (R_UNLIKELY (ctx->type != R_JSON_TYPE_OBJECT))
+  if (R_UNLIKELY (ctx->type != R_JSON_TYPE_OBJECT || ctx->data.size == 0))
     return R_JSON_WRONG_TYPE;
 
   if (*ctx->data.str == '{' || *ctx->data.str == ',') {
@@ -513,18 +519,24 @@ r_json_scan_ctx_parse_object_field (const RJsonScanCtx * ctx,
       value->data.size = RPOINTER_TO_SIZE (r_json_parser_get_end (ctx->parser)) - RPOINTER_TO_SIZE (value->data.str);
       r_json_scan_ctx_scan_whitespace (value);
 
-      if (*value->data.str == ':') {
+      if (value->data.size > 0 && *value->data.str == ':') {
         if ((ret = r_json_parser_scan_init_at (ctx->parser, value, value->data.str + 1)) == R_JSON_OK) {
           if (endptr != NULL)
             *endptr = r_json_scan_ctx_endptr (value, &ret);
+        } else if (ret == R_JSON_END) {
+          ret = R_JSON_OBJECT_FIELD_NOT_PARSED;
         }
       } else {
         ret = R_JSON_OBJECT_FIELD_NOT_PARSED;
       }
     } else if (ret == R_JSON_END) {
-      ret = R_JSON_EMPTY;
-      if (endptr != NULL)
-        *endptr = (rchar *) r_json_parser_get_end (ctx->parser);
+      if (keyctx.data.size > 0 && *keyctx.data.str == '}') {
+        ret = R_JSON_EMPTY;
+        if (endptr != NULL)
+          *endptr = keyctx.data.str + 1;
+      } else {
+        ret = R_JSON_WRONG_TYPE;
+      }
     }
   } else if (*ctx->data.str == '}') {
     ret = R_JSON_END;
@@ -577,7 +589,6 @@ r_json_scan_ctx_parse_object_foreach_field (const RJsonScanCtx * ctx,
   }
 
   if (ret == R_JSON_END) {
-    r_assert_cmpint (*next.data.str, ==, '}');
     eptr = next.data.str + 1;
     ret = R_JSON_OK;
   }
@@ -611,15 +622,21 @@ r_json_scan_ctx_parse_array_value (const RJsonScanCtx * ctx,
 
   if (R_UNLIKELY (ctx == NULL || ctx->type != R_JSON_TYPE_ARRAY || value == NULL))
     return R_JSON_INVAL;
+  if (R_UNLIKELY (ctx->data.size == 0))
+    return R_JSON_WRONG_TYPE;
 
   if (*ctx->data.str == '[' || *ctx->data.str == ',') {
     if ((ret = r_json_parser_scan_init_at (ctx->parser, value, ctx->data.str + 1)) == R_JSON_OK) {
       if (endptr != NULL)
         *endptr = r_json_scan_ctx_endptr (value, &ret);
     } else if (ret == R_JSON_END) {
-      ret = R_JSON_EMPTY;
-      if (endptr != NULL)
-        *endptr = (rchar *) r_json_parser_get_end (ctx->parser);
+      if (value->data.size > 0 && *value->data.str == ']') {
+        ret = R_JSON_EMPTY;
+        if (endptr != NULL)
+          *endptr = value->data.str + 1;
+      } else {
+        ret = R_JSON_WRONG_TYPE;
+      }
     }
   } else if (*ctx->data.str == ']') {
     ret = R_JSON_END;
@@ -671,7 +688,6 @@ r_json_scan_ctx_parse_array_foreach_value (const RJsonScanCtx * ctx,
   }
 
   if (ret == R_JSON_END) {
-    r_assert_cmpint (*next.data.str, ==, ']');
     eptr = next.data.str + 1;
     ret = R_JSON_OK;
   }
