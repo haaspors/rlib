@@ -1418,6 +1418,12 @@ static const struct {
   { "t=0 0\r\nm=audio 9 RTP/AVP 0\r\na=mid:a\r\na=rtcp-mux\r\na=rtcp-mux-only\r\na=rtcp-rsize\r\n",
     "t=0 0\r\nm=audio 9 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n"
     "a=rtcp-mux\r\na=rtcp-mux-only\r\na=rtcp-rsize\r\n" },
+  { "t=0 0\r\na=ice-lite\r\nm=audio 9 RTP/AVP 0\r\na=mid:a\r\nm=audio 9 RTP/AVP 8\r\na=mid:b\r\n",
+    "t=0 0\r\na=ice-lite\r\nm=audio 9 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n"
+    "m=audio 9 RTP/AVP 8\r\nc=IN IP4 0.0.0.0\r\na=mid:b\r\na=sendrecv\r\n" },
+  { "t=0 0\r\nm=audio 9 RTP/AVP 0\r\na=mid:a\r\nm=audio 9 RTP/AVP 8\r\na=mid:b\r\na=ice-lite\r\n",
+    "t=0 0\r\na=ice-lite\r\nm=audio 9 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n"
+    "m=audio 9 RTP/AVP 8\r\nc=IN IP4 0.0.0.0\r\na=mid:b\r\na=sendrecv\r\n" },
 };
 
 RTEST_LOOP (rrtcsessiondescription, rewritten, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_rewritten))
@@ -1760,12 +1766,12 @@ static const rchar sdp_other_lines[] =
   "o=jdoe 123456789 2 IN IP4 127.0.0.1\r\n"
   "s=-\r\n"
   "t=0 0\r\n"
+  "a=ice-lite\r\n"
   "m=video 9 UDP/TLS/RTP/SAVPF 100\r\n"
   "c=IN IP6 ::\r\n"
   "a=candidate:1 1 udp 5 192.0.2.2 46246 typ srflx raddr 192.0.2.3 rport 46247 generation 0\r\n"
   "a=ice-ufrag:ALgn\r\n"
   "a=ice-pwd:FckU0ZVjV+e5dfAwXpFREIXq\r\n"
-  "a=ice-lite\r\n"
   "a=fingerprint:sha-256 DC:1A:C4:76:1E:FF:22:64:75:B8:66:87:F2:BC:D3:17:F5:04:6F:F8:D4:C6:01:36:F5:49:E6:4F:D5:BC:E9:49\r\n"
   "a=setup:active\r\n"
   "a=mid:video\r\n"
