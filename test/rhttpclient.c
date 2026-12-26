@@ -620,6 +620,42 @@ RTEST (rhttpclient, server_stop_during_request, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* Neither the server nor the client holds a loop that has stopped, once they are gone. */
+RTEST (rhttpclient, loop_stopped, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RHttpServer * srv;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RHttpResponse * res;
+  RSocketAddress * addr;
+  RHttpClientResult result;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = r_test_http_client_server (loop, "/",
+          R_HTTP_STATUS_OK, &addr)), !=, NULL);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
+          "http://127.0.0.1/", NULL, NULL)), !=, NULL);
+  res = r_test_http_send (loop, client, req, addr, &result);
+  r_http_request_unref (req);
+  r_assert_cmpint (result, ==, R_HTTP_CLIENT_OK);
+  r_http_response_unref (res);
+
+  r_ev_loop_stop (loop);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+
+  /* Drops the connection, which is kept for the next request. */
+  r_http_client_set_keepalive (client, FALSE);
+  r_http_client_unref (client);
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  r_http_server_unref (srv);
+  r_socket_address_unref (addr);
+  r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* Stopping a server whose connection is idle but still open (the keepalive case)
  * must force-close it and report it -- distinct from stopping mid-request. */
 RTEST (rhttpclient, server_stop_idle, RTEST_FAST | RTEST_SYSTEM)

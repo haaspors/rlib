@@ -243,7 +243,7 @@ r_http_client_conn_close (RHttpClientConn * conn, rboolean defer)
     conn->timer = NULL;
   }
   if (conn->evtcp != NULL) {
-    if (defer)
+    if (defer && !r_ev_loop_has_ended (conn->loop))
       r_ev_loop_add_link_after (conn->loop, &conn->close_link,
           (RFunc)r_http_client_conn_do_close, r_http_client_conn_ref (conn),
           r_http_client_conn_unref, conn->loop, NULL);

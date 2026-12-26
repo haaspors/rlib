@@ -1157,10 +1157,12 @@ RTEST (revtcp, new_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-static const struct {
+typedef struct {
   rboolean (*close) (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotify datanotify);
   rboolean blocked;   /* by a send */
-} r_test_tcp_closes[] = {
+} RTestTcpClose;
+
+static const RTestTcpClose r_test_tcp_closes[] = {
   { r_ev_tcp_abort, FALSE },
   { r_ev_tcp_abort, TRUE },
   { r_ev_tcp_close, FALSE },
@@ -2167,6 +2169,58 @@ RTEST (revtcp, listen_out_of_descriptors, RTEST_FAST | RTEST_SYSTEM)
   r_ev_loop_unref (loop);
 }
 RTEST_END;
+
+/* A loop that has stopped doesn't try to accept again, when another one runs its clock. */
+RTEST (revtcp, listen_out_of_descriptors_stopped, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop, * other;
+  RClock * clock;
+  RSocketAddress * addr;
+  REvTCP * server;
+  RSocket * peer;
+  struct rlimit old, lim;
+  ruint count = 0, i;
+  int fd;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((other = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((server = r_ev_tcp_new_bind (addr, loop)), !=, NULL);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (server)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (server, 1, connection_counted, &count, NULL), ==, R_SOCKET_OK);
+  peer = r_test_connect_socket (addr);
+  r_socket_address_unref (addr);
+
+  r_assert_cmpint ((fd = dup (STDERR_FILENO)), >=, 0);
+  close (fd);
+  r_assert_cmpint (getrlimit (RLIMIT_NOFILE, &old), ==, 0);
+  lim = old;
+  lim.rlim_cur = (rlim_t) fd;
+  r_assert_cmpint (setrlimit (RLIMIT_NOFILE, &lim), ==, 0);
+  for (i = 0; i < 100 && r_ev_loop_run (other, R_EV_LOOP_RUN_NOWAIT) == 0; i++) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_thread_usleep (1000);
+  }
+  r_assert_cmpint (setrlimit (RLIMIT_NOFILE, &old), ==, 0);
+  r_assert_cmpuint (r_ev_loop_run (other, R_EV_LOOP_RUN_NOWAIT), ==, 1);
+
+  r_ev_loop_stop (loop);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + R_SECOND));
+  r_ev_loop_run (other, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (r_ev_loop_run (other, R_EV_LOOP_RUN_NOWAIT), ==, 0);
+  r_assert_cmpuint (count, ==, 0);
+
+  r_ev_tcp_abort (server, NULL, NULL, NULL);
+  r_ev_tcp_unref (server);
+  r_socket_unref (peer);
+  r_ev_loop_unref (loop);
+  r_ev_loop_unref (other);
+  r_clock_unref (clock);
+}
+RTEST_END;
 #endif
 
 static void
@@ -2442,6 +2496,145 @@ RTEST_LOOP (revtcp, close_while_connecting, RTEST_FAST | RTEST_SYSTEM, 0, R_N_EL
   r_socket_unref (listener);
   r_socket_address_unref (addr);
   r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+typedef struct {
+  RTestConn c;
+  RTestCloseAgain closes;
+  RTestRecvCount rc;
+  const RTestTcpClose * close;   /* in the callback that stops the loop */
+} RTestTcpStop;
+
+static void
+r_test_tcp_stop_loop (rpointer data, REvLoop * loop)
+{
+  RTestTcpStop * t = data;
+
+  r_ev_loop_stop (loop);
+  if (t->close != NULL)
+    r_assert (t->close->close (t->c.conn, closed_once, &t->closes, close_notified));
+}
+
+static void
+r_test_tcp_send_close_stop (rpointer data, REvLoop * loop)
+{
+  RTestTcpStop * t = data;
+
+  r_assert (r_ev_tcp_send_dup (t->c.conn, "bye", 3, NULL, NULL, NULL));
+  r_assert (r_ev_tcp_close (t->c.conn, closed_once, &t->closes, close_notified));
+  r_ev_loop_stop (loop);
+}
+
+/* What was sent just before that still goes out, and then the connection ends as usual. */
+RTEST (revtcp, send_and_close_as_loop_stops, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestTcpStop t = { { NULL, NULL, NULL }, { NULL, 0, 0 }, { 0, FALSE }, NULL };
+  ruint errors = 0;
+  ruint8 in[8];
+  rsize got = 0, n;
+
+  r_test_conn_init (&t.c);
+  r_ev_tcp_set_error_handler (t.c.conn, error_counted, &errors, NULL);
+  r_assert (r_ev_loop_add_callback (t.c.loop, FALSE, r_test_tcp_send_close_stop, &t, NULL));
+  r_ev_loop_run (t.c.loop, R_EV_LOOP_RUN_LOOP);
+  r_assert_cmpuint (errors, ==, 0);
+  r_assert_cmpuint (t.closes.closed, ==, 1);
+  r_assert_cmpuint (t.closes.notified, ==, 1);
+  r_ev_tcp_unref (t.c.conn);
+
+  r_assert (r_socket_set_blocking (t.c.peer, TRUE));
+  do {
+    r_assert_cmpint (r_socket_receive (t.c.peer, in + got, sizeof (in) - got, &n), ==, R_SOCKET_OK);
+    got += n;
+  } while (n > 0);
+  r_assert_cmpmemsize (in, got, ==, "bye", 3);
+  r_socket_unref (t.c.peer);
+  r_assert_cmpuint (r_ref_refcount (t.c.loop), ==, 1);
+  r_ev_loop_unref (t.c.loop);
+}
+RTEST_END;
+
+/* A loop that stops still finishes closing, though not sending. Then no socket holds it. */
+RTEST_LOOP (revtcp, close_as_loop_stops, RTEST_FAST | RTEST_SYSTEM, 0, 2 * R_N_ELEMENTS (r_test_tcp_closes))
+{
+  const RTestTcpClose * close = &r_test_tcp_closes[__i / 2];
+  RTestTcpStop t = { { NULL, NULL, NULL }, { NULL, 0, 0 }, { 0, FALSE }, NULL };
+
+  r_test_conn_init (&t.c);
+  r_assert (r_ev_tcp_recv_start (t.c.conn, NULL, data_count_eos, &t.rc, NULL));
+  if (close->blocked)
+    r_test_conn_block_send (&t.c);
+  r_assert (r_ev_loop_add_callback (t.c.loop, FALSE, r_test_tcp_stop_loop, &t, NULL));
+  if (__i % 2 == 0)
+    t.close = close;
+  else
+    r_assert (close->close (t.c.conn, closed_once, &t.closes, close_notified));
+  r_ev_loop_run (t.c.loop, R_EV_LOOP_RUN_LOOP);
+  r_assert_cmpuint (t.closes.closed, ==, 1);
+  r_assert_cmpuint (t.closes.notified, ==, 1);
+  r_assert_cmpuint (t.rc.bytes, ==, 0);
+  r_assert (!t.rc.eos);
+
+  r_ev_tcp_unref (t.c.conn);
+  r_socket_unref (t.c.peer);
+  r_assert_cmpuint (r_ref_refcount (t.c.loop), ==, 1);
+  r_ev_loop_unref (t.c.loop);
+}
+RTEST_END;
+
+/* Sockets that are open when the loop has stopped can only be closed, which is done at once. */
+RTEST_LOOP (revtcp, close_after_loop_stopped, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_tcp_closes))
+{
+  const RTestTcpClose * close = &r_test_tcp_closes[__i];
+  RTestTcpStop t = { { NULL, NULL, NULL }, { NULL, 0, 0 }, { 0, FALSE }, NULL };
+  RSocketAddress * addr;
+  REvTCP * evtcp[3];
+  ruint count = 0, i;
+  rboolean connected = FALSE;
+
+  r_test_conn_init (&t.c);
+  evtcp[0] = t.c.conn;
+  r_assert (r_ev_tcp_recv_start (t.c.conn, NULL, data_count_eos, &t.rc, NULL));
+  if (close->blocked)
+    r_test_conn_block_send (&t.c);
+
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((evtcp[1] = r_ev_tcp_new_bind (addr, t.c.loop)), !=, NULL);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (evtcp[1])), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (evtcp[1], 1, connection_counted, &count, NULL), ==, R_SOCKET_OK);
+  r_assert_cmpptr ((evtcp[2] = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, t.c.loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (evtcp[2], addr, client_connected, &connected, NULL), ==,
+      R_SOCKET_WOULD_BLOCK);
+
+  r_ev_loop_stop (t.c.loop);
+  r_ev_loop_run (t.c.loop, R_EV_LOOP_RUN_LOOP);
+  r_assert (!connected);
+  r_assert_cmpuint (count, ==, 0);
+
+  r_assert (!r_ev_tcp_send_dup (t.c.conn, "x", 1, NULL, NULL, NULL));
+  for (i = 0; i < R_N_ELEMENTS (evtcp); i++) {
+    r_assert (close->close (evtcp[i], closed_once, &t.closes, close_notified));
+    r_assert_cmpuint (t.closes.notified, ==, i + 1);
+    r_ev_tcp_unref (evtcp[i]);
+  }
+  r_assert_cmpuint (t.closes.closed, ==, 0);
+
+  r_assert_cmpptr ((evtcp[0] = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, t.c.loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (evtcp[0], addr, client_connected, &connected, NULL), ==,
+      R_SOCKET_CANCELED);
+  r_assert_cmpint (r_ev_tcp_listen (evtcp[0], 1, connection_counted, &count, NULL), ==,
+      R_SOCKET_CANCELED);
+  r_assert (!r_ev_tcp_recv_start (evtcp[0], NULL, data_count_eos, &t.rc, NULL));
+  r_ev_tcp_unref (evtcp[0]);
+
+  r_assert_cmpuint (t.rc.bytes, ==, 0);
+  r_assert (!t.rc.eos);
+  r_socket_address_unref (addr);
+  r_socket_unref (t.c.peer);
+  r_assert_cmpuint (r_ref_refcount (t.c.loop), ==, 1);
+  r_ev_loop_unref (t.c.loop);
 }
 RTEST_END;
 

@@ -53,6 +53,9 @@ R_API_HIDDEN void r_ev_loop_add_link_after (REvLoop * loop, RCBList ** link, RFu
 R_API_HIDDEN void r_ev_loop_add_entry_later (REvLoop * loop, RClockEntry * entry,
     RClockTimeDiff delay);
 
+/* A loop that was stopped finishes what it has, but takes nothing more. */
+R_API_HIDDEN rboolean r_ev_loop_has_ended (const REvLoop * loop);
+
 /* I/O readiness event bits (reactor backends: epoll / kqueue / rpoll). */
 typedef enum {
   R_EV_IO_READABLE    = (1 << 0), /* Handle is readable. */
@@ -159,6 +162,9 @@ struct REvIO {
   REvLoop * loop;
   RList * alnk; /* If NULL -> inactive, else -> link in REvLoop::active queue */
   RList chglnk; /* When changing -> link in REvLoop::chg queue */
+  RList heldlnk; /* With data -> link in REvLoop::held queue */
+  ruint holds;
+  void (*loop_ended) (REvIO * evio); /* Lets go of what it was held for */
 
   RIOHandle handle;
   REvIOEvents events;
@@ -184,6 +190,12 @@ R_API_HIDDEN void r_ev_io_init (REvIO * evio, REvLoop * loop, RIOHandle handle,
     RDestroyNotify notify);
 R_API_HIDDEN void r_ev_io_clear (REvIO * evio);
 R_API_HIDDEN rboolean r_ev_io_validate_taskgroup (REvIO * evio, ruint taskgroup);
+
+/* Around the time that @evio has a reference to itself, or that what it is to send may have one,
+ * and only some event lets go of it. A loop that ends has no more of those, and calls loop_ended
+ * for it instead. */
+R_API_HIDDEN void r_ev_io_hold (REvIO * evio);
+R_API_HIDDEN void r_ev_io_release (REvIO * evio);
 
 /* Low-level readiness watcher API -- internal: applications use r_evtcp /
  * r_evudp. Readiness has no equivalent on a completion (IOCP) backend. */

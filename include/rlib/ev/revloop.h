@@ -97,11 +97,29 @@ R_API REvLoop * r_ev_loop_current (void);
 
 /**
  * @brief Run the loop in @p mode.
+ *
+ * The caller needs a reference to the loop.
  * @return Number of events still outstanding when the loop returned
- *         (0 once it has fully drained).
+ *         (0 once it has fully drained). When the loop was stopped, that is
+ *         what it had left at the time.
  */
 R_API ruint r_ev_loop_run (REvLoop * loop, REvLoopRunMode mode);
-/** @brief Ask a running loop to stop (it returns from @ref r_ev_loop_run). */
+/**
+ * @brief Have the loop stop: @ref r_ev_loop_run finishes its round and returns.
+ *
+ * Call it on the loop's thread, as it doesn't wake a loop that waits.
+ *
+ * A stop is final. The callbacks that are queued are still called before the
+ * loop returns, but can't add anything to it themselves. What was sent goes
+ * out as far as the sockets take it at once, and those that are being closed
+ * are closed. After that:
+ * - Nothing can be added to the loop: no callback, timer, socket to watch, or
+ *   task with a @c done.
+ * - Closing a socket is done at once, and only calls the @c datanotify.
+ * - Running the loop again calls the @c done of tasks that have ended since.
+ *
+ * The loop can be freed then, once its sockets are closed and its timers cancelled.
+ */
 R_API void r_ev_loop_stop (REvLoop * loop);
 
 /** @brief The loop's clock (for timers); borrowed, owned by the loop. */

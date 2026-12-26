@@ -116,10 +116,17 @@ r_ev_udp_recv_wait_stop (REvUDP * evudp)
   evudp->recv_waiting = FALSE;
 }
 
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
+static void r_ev_udp_send_wait_done (REvUDP * evudp);
+#endif
+static void r_ev_udp_send_iocb (REvUDP * evudp);
+
 static void
 r_ev_udp_free (REvUDP * evudp)
 {
-  r_ev_io_stop (&evudp->evio, evudp->send_iocb_ctx);
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
+  r_ev_udp_send_wait_done (evudp);
+#endif
   r_queue_clear (&evudp->qsend, r_ev_udp_send_ctx_free);
   r_ev_udp_recv_wait_stop (evudp);
   if (evudp->recv_retry != NULL)
@@ -143,6 +150,23 @@ r_ev_udp_free (REvUDP * evudp)
   r_free (evudp);
 }
 
+static void
+r_ev_udp_loop_ended (REvIO * evio)
+{
+  REvUDP * evudp = (REvUDP *) evio;
+
+#if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
+  evudp->iocp_recv_active = FALSE;
+  CancelIoEx ((HANDLE) evudp->socket->handle, NULL);
+#else
+  /* What still can't be sent is dropped, as there is no waiting any more. */
+  r_ev_udp_ref (evudp);
+  r_ev_udp_send_wait_done (evudp);
+  r_ev_udp_send_iocb (evudp);
+  r_ev_udp_unref (evudp);
+#endif
+}
+
 REvUDP *
 r_ev_udp_new (RSocketFamily family, REvLoop * loop)
 {
@@ -153,6 +177,7 @@ r_ev_udp_new (RSocketFamily family, REvLoop * loop)
     if ((ret = r_mem_new0 (REvUDP)) != NULL) {
       r_ev_io_init (&ret->evio, loop, (RIOHandle)socket->handle,
           (RDestroyNotify)r_ev_udp_free);
+      ret->evio.loop_ended = r_ev_udp_loop_ended;
       ret->family = family;
       ret->socket = socket;
       r_queue_init (&ret->qsend);
@@ -268,9 +293,10 @@ static void r_ev_udp_send_ready (rpointer data, REvIOEvents events, REvIO * evio
 static rboolean
 r_ev_udp_send_wait (REvUDP * evudp)
 {
-  if (evudp->send_iocb_ctx == NULL)
-    evudp->send_iocb_ctx = r_ev_io_start (&evudp->evio, R_EV_IO_WRITABLE,
-        r_ev_udp_send_ready, NULL, NULL);
+  if (evudp->send_iocb_ctx == NULL &&
+      (evudp->send_iocb_ctx = r_ev_io_start (&evudp->evio, R_EV_IO_WRITABLE,
+        r_ev_udp_send_ready, NULL, NULL)) != NULL)
+    r_ev_io_hold (&evudp->evio);
   return evudp->send_iocb_ctx != NULL;
 }
 
@@ -279,6 +305,9 @@ r_ev_udp_send_wait_done (REvUDP * evudp)
 {
   rpointer ctx = evudp->send_iocb_ctx;
 
+  if (ctx == NULL)
+    return;
+  r_ev_io_release (&evudp->evio);
   evudp->send_iocb_ctx = NULL;
   r_ev_io_stop (&evudp->evio, ctx);
 }
@@ -446,6 +475,7 @@ r_ev_udp_iocp_recv_next (REvUDP * evudp)
   RSocketStatus res;
 
   while (evudp->iocp_recv_active && evudp->iocp_recv_buf == NULL && !evudp->recv_waiting &&
+      !r_ev_loop_has_ended (evudp->evio.loop) &&
       (res = r_ev_udp_iocp_post_recv (evudp)) != R_SOCKET_OK) {
     if (res != R_SOCKET_OOM) {
       evudp->iocp_recv_active = r_ev_udp_iocp_is_bounce (res);
@@ -555,6 +585,8 @@ r_ev_udp_iocp_post_recv (REvUDP * evudp)
   RBuffer * buf;
   DWORD err;
 
+  if (R_UNLIKELY (r_ev_loop_has_ended (evudp->evio.loop)))
+    return R_SOCKET_CANCELED;
   if (!r_ev_udp_iocp_associate (evudp))
     return R_SOCKET_ERROR;
   if ((buf = evudp->alloc (evudp->recv_data, evudp)) == NULL)
@@ -576,7 +608,7 @@ r_ev_udp_iocp_post_recv (REvUDP * evudp)
   evudp->iocp_recv.wbuf.buf = (CHAR *) evudp->iocp_recv_map.data;
   evudp->iocp_recv.wbuf.len = r_ev_iocp_wsabuf_len (evudp->iocp_recv_map.size);
   r_ev_udp_ref (evudp);
-  r_ev_loop_iocp_submit (evudp->evio.loop);
+  r_ev_loop_iocp_submit (&evudp->evio);
   if (WSARecvFrom (R_EV_UDP_IOCP_SOCKET (evudp), &evudp->iocp_recv.wbuf, 1, NULL,
         &evudp->iocp_recv_flags, (struct sockaddr *) &evudp->iocp_recv_addr,
         &evudp->iocp_recv_addrlen, &evudp->iocp_recv.overlapped, NULL) == 0 ||
@@ -585,7 +617,7 @@ r_ev_udp_iocp_post_recv (REvUDP * evudp)
 
   R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" WSARecvFrom failed %lu",
       evudp->evio.loop, R_EV_IO_ARGS (evudp), (unsigned long) err);
-  r_ev_loop_iocp_unsubmit (evudp->evio.loop);
+  r_ev_loop_iocp_unsubmit (&evudp->evio);
   r_buffer_unmap (buf, &evudp->iocp_recv_map);
   r_buffer_unref (buf);
   evudp->iocp_recv_buf = NULL;
@@ -645,6 +677,10 @@ r_ev_udp_iocp_post_send (REvUDP * evudp)
   r_ev_udp_ref (evudp);
   /* A callback which sends has already posted the head. */
   while (!evudp->iocp_send_active && (ctx = r_queue_peek (&evudp->qsend)) != NULL) {
+    if (R_UNLIKELY (r_ev_loop_has_ended (evudp->evio.loop))) {
+      r_ev_udp_iocp_send_failed (evudp, R_SOCKET_CANCELED);
+      continue;
+    }
     if (!r_buffer_map (ctx->buf, &evudp->iocp_send_map, R_MEM_MAP_READ)) {
       r_ev_udp_iocp_send_failed (evudp, R_SOCKET_OOM);
       continue;
@@ -660,7 +696,7 @@ r_ev_udp_iocp_post_send (REvUDP * evudp)
     evudp->iocp_send.wbuf.len = (ULONG) evudp->iocp_send_map.size;
     evudp->iocp_send_active = TRUE;
     r_ev_udp_ref (evudp);
-    r_ev_loop_iocp_submit (evudp->evio.loop);
+    r_ev_loop_iocp_submit (&evudp->evio);
     if (WSASendTo (R_EV_UDP_IOCP_SOCKET (evudp), &evudp->iocp_send.wbuf, 1, NULL, 0,
           (const struct sockaddr *) &ctx->addr->addr, (int) ctx->addr->addrlen,
           &evudp->iocp_send.overlapped, NULL) == 0 ||
@@ -669,7 +705,7 @@ r_ev_udp_iocp_post_send (REvUDP * evudp)
 
     R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" WSASendTo failed %lu",
         evudp->evio.loop, R_EV_IO_ARGS (evudp), (unsigned long) err);
-    r_ev_loop_iocp_unsubmit (evudp->evio.loop);
+    r_ev_loop_iocp_unsubmit (&evudp->evio);
     r_buffer_unmap (ctx->buf, &evudp->iocp_send_map);
     evudp->iocp_send_active = FALSE;
     r_ev_udp_unref (evudp);
@@ -783,6 +819,8 @@ r_ev_udp_send (REvUDP * evudp, RBuffer * buf,
 {
   REvUDPSendCtx * ctx;
   rboolean ret;
+
+  if (R_UNLIKELY (r_ev_loop_has_ended (evudp->evio.loop))) return FALSE;
 
   if ((ret = (ctx = r_mem_new (REvUDPSendCtx)) != NULL)) {
     ctx->buf = r_buffer_ref (buf);
