@@ -73,8 +73,8 @@ r_dsa_pub_key_has_values (const RDsaPubKey * pub)
     !r_mpint_isoom (&pub->g) && !r_mpint_isoom (&pub->y);
 }
 
-/* Attach the backend once the key's fields are final; priv is NULL for a
- * public key. Returns FALSE for a key rlib itself rejects, or has no memory
+/* Set the size and attach the backend once the key's fields are final; priv is
+ * NULL for a public key. Returns FALSE for a key rlib itself rejects, or has no memory
  * for; a public key without domain parameters is kept, without a backend. */
 static rboolean
 r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
@@ -84,6 +84,7 @@ r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
   RDsaKeyParams params = { &pub->p, &pub->q, &pub->g, &pub->y,
     priv != NULL ? &priv->x : NULL };
 
+  pub->key.bits = r_mpint_bits_used (r_mpint_iszero (&pub->p) ? &pub->y : &pub->p);
   if (r_mpint_iszero (&pub->p) || r_mpint_iszero (&pub->q) ||
       r_mpint_iszero (&pub->g) || !r_dsa_pub_key_has_values (pub))
     return FALSE;
@@ -275,7 +276,7 @@ r_dsa_priv_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
 }
 
 static void
-r_dsa_pub_key_init (RCryptoKey * key, ruint bits)
+r_dsa_pub_key_init (RCryptoKey * key)
 {
   static const RCryptoAlgoInfo dsa_pub_key_info = {
     R_CRYPTO_ALGO_DSA, R_DSA_STR,
@@ -285,7 +286,6 @@ r_dsa_pub_key_init (RCryptoKey * key, ruint bits)
   r_ref_init (key, r_dsa_pub_key_free);
   key->type = R_CRYPTO_PUBLIC_KEY;
   key->algo = &dsa_pub_key_info;
-  key->bits = bits;
 }
 
 static void
@@ -301,7 +301,7 @@ r_dsa_priv_key_free (rpointer data)
 }
 
 static void
-r_dsa_priv_key_init (RCryptoKey * key, ruint bits)
+r_dsa_priv_key_init (RCryptoKey * key)
 {
   static const RCryptoAlgoInfo dsa_priv_key_info = {
     R_CRYPTO_ALGO_DSA, R_DSA_STR,
@@ -311,7 +311,6 @@ r_dsa_priv_key_init (RCryptoKey * key, ruint bits)
   r_ref_init (key, r_dsa_priv_key_free);
   key->type = R_CRYPTO_PRIVATE_KEY;
   key->algo = &dsa_priv_key_info;
-  key->bits = bits;
 }
 
 RCryptoKey *
@@ -330,7 +329,7 @@ r_dsa_pub_key_new_full (const rmpint * p, const rmpint * q,
       if (g != NULL)  r_mpint_init_copy (&ret->g, g);
       else            r_mpint_init (&ret->g);
       r_mpint_init_copy (&ret->y, y);
-      r_dsa_pub_key_init (&ret->key, r_mpint_bits_used (&ret->y));
+      r_dsa_pub_key_init (&ret->key);
       if (!r_dsa_pub_key_has_values (ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         return NULL;
@@ -359,7 +358,7 @@ r_dsa_pub_key_new_binary (rconstpointer p, rsize psize,
       r_mpint_init_binary (&ret->q, q, qsize);
       r_mpint_init_binary (&ret->g, g, gsize);
       r_mpint_init_binary (&ret->y, y, ysize);
-      r_dsa_pub_key_init (&ret->key, r_mpint_bits_used (&ret->y));
+      r_dsa_pub_key_init (&ret->key);
       if (!r_dsa_pub_key_has_values (ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         return NULL;
@@ -387,7 +386,7 @@ r_dsa_priv_key_new (const rmpint * p, const rmpint * q,
       r_mpint_init_copy (&ret->pub.g, g);
       r_mpint_init_copy (&ret->pub.y, y);
       r_mpint_init_copy_secure (&ret->x, x);
-      r_dsa_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.y));
+      r_dsa_priv_key_init (&ret->pub.key);
       if (!r_dsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         return NULL;
@@ -436,7 +435,7 @@ r_dsa_priv_key_new_binary (rconstpointer p, rsize psize,
       r_mpint_init_binary (&ret->pub.g, g, gsize);
       r_mpint_init_binary (&ret->pub.y, y, ysize);
       r_mpint_init_binary_secure (&ret->x, x, xsize);
-      r_dsa_priv_key_init (&ret->pub.key, r_mpint_bits_used (&ret->pub.y));
+      r_dsa_priv_key_init (&ret->pub.key);
       if (!r_dsa_key_setup (&ret->pub, ret)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         return NULL;
@@ -471,7 +470,7 @@ r_dsa_priv_key_new_gen (rsize L, rsize N, RPrng * prng)
   if ((ret = r_mem_new0 (RDsaPrivKey)) == NULL)
     return NULL;
 
-  r_dsa_priv_key_init (&ret->pub.key, (ruint) L);
+  r_dsa_priv_key_init (&ret->pub.key);
   r_mpint_init (&ret->pub.p);
   r_mpint_init (&ret->pub.q);
   r_mpint_init (&ret->pub.g);
@@ -513,7 +512,7 @@ r_dsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     return NULL;
 
   if ((ret = r_mem_new0 (RDsaPrivKey)) != NULL) {
-    r_dsa_priv_key_init (&ret->pub.key, 0);
+    r_dsa_priv_key_init (&ret->pub.key);
     r_mpint_init (&ret->pub.p);
     r_mpint_init (&ret->pub.q);
     r_mpint_init (&ret->pub.g);
@@ -534,12 +533,9 @@ r_dsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
         !r_crypto_asn1_read_mpint (tlv, &ret->x)) {
       r_crypto_key_unref ((RCryptoKey *)ret);
       ret = NULL;
-    } else {
-      ret->pub.key.bits = r_mpint_bits_used (&ret->pub.y);
-      if (!r_dsa_key_setup (&ret->pub, ret)) {
-        r_crypto_key_unref ((RCryptoKey *)ret);
-        ret = NULL;
-      }
+    } else if (!r_dsa_key_setup (&ret->pub, ret)) {
+      r_crypto_key_unref ((RCryptoKey *)ret);
+      ret = NULL;
     }
   }
 

@@ -151,6 +151,8 @@ RTEST_LOOP (rcryptokey, public_key_params, RTEST_FAST, 0, R_N_ELEMENTS (r_test_k
   } else {
     r_assert_cmpptr (key, !=, NULL);
     r_assert_cmpuint (r_crypto_key_get_algo (key), ==, r_test_key_spki_params[__i].algo);
+    /* 11, or 42 when there is no p */
+    r_assert_cmpuint (r_crypto_key_get_bitsize (key), ==, first > 0 ? 4 : 6);
     r_mpint_init (&v);
     if (dsa) {
       r_assert (r_dsa_pub_key_get_p (key, &v));
