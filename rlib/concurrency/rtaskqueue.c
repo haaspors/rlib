@@ -161,6 +161,11 @@ r_task_cancel (RTask * task, rboolean wait_if_running)
 
   if (R_UNLIKELY (task == NULL || task->queue == NULL)) return FALSE;
 
+  /* It has no group before it is added, and may have no queue any longer once it is done. */
+  state = r_atomic_uint_load (&task->state);
+  if (state < R_TASK_QUEUED || state >= R_TASK_DONE)
+    return state >= R_TASK_QUEUED;
+
   ctx = &task->queue->ctx[task->group];
 
   r_mutex_lock (&(ctx)->mutex);
@@ -190,6 +195,8 @@ r_task_wait (RTask * task)
     abort ();
     return FALSE;
   }
+  if (r_atomic_uint_load (&task->state) >= R_TASK_DONE)
+    return TRUE;
 
   r_mutex_lock (&task->queue->wait_mutex);
   while (r_atomic_uint_load (&task->state) < R_TASK_DONE)
@@ -248,6 +255,7 @@ r_task_queue_free (RTaskQueue * queue)
         RSList * dep = task->dep;
 
         task->dep = NULL;
+        r_atomic_uint_store (&task->state, R_TASK_CANCELED);
         r_slist_destroy_full (dep, r_task_unref);
         r_task_unref (task);
       }
