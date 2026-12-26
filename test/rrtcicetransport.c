@@ -5337,6 +5337,16 @@ RTEST (rrtcicetransport, tcp_dials_other_candidate, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* The peer gives its consent, which the transport has seen when the packet that follows has come. */
+static void
+test_ice_tcp_consent (TestIceTcpCtx * ctx)
+{
+  ctx->checks = 0;
+  test_ice_tcp_skip (ctx);
+  test_ice_tcp_run_until (ctx, ctx->checks > 0);
+  test_ice_tcp_exchange (ctx);
+}
+
 /* The transport dials again by itself once the pair is selected, and moves on
  * from a connection over which nobody responds to its checks. */
 RTEST (rrtcicetransport, tcp_redials_peer, RTEST_FAST | RTEST_SYSTEM)
@@ -5366,9 +5376,9 @@ RTEST (rrtcicetransport, tcp_redials_peer, RTEST_FAST | RTEST_SYSTEM)
   ctx.answer = TRUE;
   test_ice_tcp_skip (&ctx);
   test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED));
-  test_ice_tcp_exchange (&ctx);
 
-  /* Which starts it all over. */
+  /* When that lasts it starts all over. */
+  test_ice_tcp_consent (&ctx);
   test_ice_tcp_hangup (&ctx);
   start = r_clock_get_time (ctx.clock);
   test_ice_tcp_skip (&ctx);
@@ -5826,6 +5836,41 @@ RTEST (rrtcicetransport, tcp_redial_once, RTEST_FAST | RTEST_SYSTEM)
   test_ice_tcp_wait_checks (&ctx);
   r_assert_cmpptr (ctx.tcp, ==, tcp);
   test_ice_tcp_exchange (&ctx);
+
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+/* The peer closes its connection, and accepts the next one. */
+static void
+test_ice_tcp_redial (TestIceTcpCtx * ctx)
+{
+  test_ice_tcp_hangup (ctx);
+  test_ice_tcp_run_until (ctx, test_ice_tcp_is (ctx, R_RTC_ICE_STATE_DISCONNECTED));
+  test_ice_tcp_skip (ctx);
+  test_ice_tcp_run_until (ctx, test_ice_tcp_is (ctx, R_RTC_ICE_STATE_CONNECTED));
+}
+
+/* A peer that hangs up each time soon after it is connected isn't dialed for ever, but it is
+ * given another chance once it has stayed for a while. */
+RTEST (rrtcicetransport, tcp_peer_keeps_hanging_up, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+  RClockTime start;
+  ruint i;
+
+  test_ice_tcp_connect_active (&ctx, TRUE);
+  for (i = 0; i < 3; i++)
+    test_ice_tcp_redial (&ctx);
+
+  test_ice_tcp_consent (&ctx);
+  start = r_clock_get_time (ctx.clock);
+  for (i = 0; i < 7; i++)
+    test_ice_tcp_redial (&ctx);
+  test_ice_tcp_hangup (&ctx);
+  test_ice_tcp_run_until (&ctx, test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_FAILED));
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 0);
+  r_assert_cmpuint (r_clock_get_time (ctx.clock) - start, ==, 15550 * R_MSECOND);
 
   test_ice_tcp_teardown (&ctx);
 }

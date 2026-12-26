@@ -305,7 +305,7 @@ struct RRtcIceTransport {
   rpointer selected_alloc;/* selected pair's TURN allocation, or NULL */
   RRtcIceTimer ta_timer;  /* Ta-paced connectivity-check scheduler */
   RRtcIceTimer redial_timer; /* next attempt to get selected_conn back */
-  ruint redials;          /* attempts since it was lost */
+  ruint redials;          /* attempts since the peer has given its consent last */
   RRtcIceTimer consent_timer; /* next request for the consent of the peer */
   RRtcIceTimer expiry_timer; /* until the consent that we have expires */
   ruint8 consent_tids[R_RTC_ICE_CONSENT_REQUESTS][R_STUN_TRANSACTION_ID_SIZE];

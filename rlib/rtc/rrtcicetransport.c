@@ -2089,7 +2089,6 @@ static void
 r_rtc_ice_use_pair (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
 {
   r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_CONNECTED);
-  ice->redials = 0;
   if (ice->selected.local != NULL)
     r_rtc_ice_candidate_unref (ice->selected.local);
   if (ice->selected.remote != NULL)
@@ -2364,12 +2363,14 @@ r_rtc_ice_consent_response (RRtcIceTransport * ice, rconstpointer msg, const RRt
 
   /* Only once, or whoever has seen it could send it again when the peer is gone. */
   ice->consent_open &= ~(1u << i);
-  if (!r_stun_msg_is_err_resp (msg))
+  if (!r_stun_msg_is_err_resp (msg)) {
+    ice->redials = 0;
     r_rtc_ice_timer_arm (&ice->expiry_timer, ice->loop, R_RTC_ICE_CONSENT_EXPIRY);
-  else if ((code = r_rtc_ice_get_error_code (msg)) == 403)
+  } else if ((code = r_rtc_ice_get_error_code (msg)) == 403) {
     r_rtc_ice_consent_lost (ice);
-  else if (code == 487)
+  } else if (code == 487) {
     r_rtc_ice_role_conflict (ice, ice->consent_roles[i]);
+  }
   return TRUE;
 }
 
