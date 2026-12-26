@@ -17,6 +17,7 @@
  */
 
 #include "config.h"
+#include "rsocket-private.h"
 #include "../rlib-private.h"
 #include "../ev/rev-private.h"
 #include "proto/rhttp-private.h"
@@ -527,6 +528,8 @@ r_http_client_conn_new (RHttpClient * client, RSocketAddress * addr,
     r_http_client_conn_unref (conn);
     return NULL;
   }
+  /* The request would wait for the server to acknowledge the end of the handshake. */
+  r_socket_set_option (r_ev_tcp_get_socket (conn->evtcp), IPPROTO_TCP, TCP_NODELAY, 1);
   if (tls) {
     if ((conn->tls = r_tls_client_new (&g__r_http_client_tls_callbacks,
             conn, NULL)) == NULL) {
