@@ -139,7 +139,8 @@ R_API RCryptoKey * r_rsa_priv_key_new (const rmpint * n, const rmpint * e,
 /**
  * @brief Build an RSA private key with the full CRT representation.
  *
- * @param ver  PKCS#1 version tag (typically 0).
+ * @param ver  The version of an @c RSAPrivateKey (RFC 8017 appendix A.1.2): 0, or 1 for a key
+ * with more than two primes, which gets the key that @ref r_rsa_priv_key_new gives.
  * @param n    Modulus.
  * @param e    Public exponent.
  * @param d    Private exponent, needed even with the CRT values.
@@ -151,7 +152,7 @@ R_API RCryptoKey * r_rsa_priv_key_new (const rmpint * n, const rmpint * e,
  * Components @c dp / @c dq / @c qp accelerate private operations via
  * the Chinese Remainder Theorem.
  *
- * Gives @c NULL for the same values as @ref r_rsa_priv_key_new.
+ * Gives @c NULL for the same values as @ref r_rsa_priv_key_new, and for any other @p ver.
  */
 R_API RCryptoKey * r_rsa_priv_key_new_full (rint32 ver,
     const rmpint * n, const rmpint * e, /* public part */
@@ -169,6 +170,8 @@ R_API RCryptoKey * r_rsa_priv_key_new_binary (rconstpointer n, rsize nsize,
 /**
  * @brief Decode an RSA private key from an ASN.1 RSAPrivateKey TLV
  * (PKCS#1 §A.1.2).
+ *
+ * One with more than two primes gives a key without any, as @ref r_rsa_priv_key_new does.
  *
  * Used by the PEM and X.509 import paths (see @c rpem.h and
  * @c rx509.h) to materialise an @ref RCryptoKey from a DER blob.

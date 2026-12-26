@@ -1508,23 +1508,24 @@ RTEST (rrsa, crt_uneven_primes, RTEST_FAST)
 }
 RTEST_END;
 
+/* The key above with a third prime. */
+static const rchar r_test_rsa_three_n[] =
+  "0xa9f0a97881e0607696dc0788435a69f89c755dcd46cb0d76a777a09e81e7b56bad57"
+  "d3e62dec15d55460e94eaee96386fd08a710823dfae4d253a25a12f6737daeeb76679e"
+  "13a947b41348315bff1bd94399d54f75f1b6c7098505af5b4d2b801c95edef52f57b6e"
+  "fe1274dbaf1da458619241b8ee99a72c6acdc8096a39272c90ae49f68e74dcf9207c0a"
+  "108a267fca38b6e1238d8e425925fd034c3c46b569";
+static const rchar r_test_rsa_three_d[] =
+  "0x02f40fb941b63cd84419553dadb5a56c1349af0c7007a6721fe95d069d8416fe6c27"
+  "4d7cb81a2cfd7059a24add79053756dc24a29d5d3ce8f711d1e846d1bff9084faf245b"
+  "06c4331457cbeaaf3c79720eeb50be2ef4ca3b034e8141c74745f3f79ba276af7b755a"
+  "dfc77be7248f02815ba0f064ac3ee6fba0cdc01f24d879a2bd01464c9b60350eab499c"
+  "f360707969e657ee5410268482e15949f3724a57b1";
+
 /* The CRT values don't belong to the modulus. A wrong result would give a factor of the
  * modulus away. */
 RTEST (rrsa, crt_values_of_another_key, RTEST_FAST)
 {
-  /* The key above with a third prime. */
-  static const rchar three_n[] =
-    "0xa9f0a97881e0607696dc0788435a69f89c755dcd46cb0d76a777a09e81e7b56bad57"
-    "d3e62dec15d55460e94eaee96386fd08a710823dfae4d253a25a12f6737daeeb76679e"
-    "13a947b41348315bff1bd94399d54f75f1b6c7098505af5b4d2b801c95edef52f57b6e"
-    "fe1274dbaf1da458619241b8ee99a72c6acdc8096a39272c90ae49f68e74dcf9207c0a"
-    "108a267fca38b6e1238d8e425925fd034c3c46b569";
-  static const rchar three_d[] =
-    "0x02f40fb941b63cd84419553dadb5a56c1349af0c7007a6721fe95d069d8416fe6c27"
-    "4d7cb81a2cfd7059a24add79053756dc24a29d5d3ce8f711d1e846d1bff9084faf245b"
-    "06c4331457cbeaaf3c79720eeb50be2ef4ca3b034e8141c74745f3f79ba276af7b755a"
-    "dfc77be7248f02815ba0f064ac3ee6fba0cdc01f24d879a2bd01464c9b60350eab499c"
-    "f360707969e657ee5410268482e15949f3724a57b1";
   enum { THREE_PRIMES, WRONG_QP, WRONG_DP, SWAPPED, CASES };
   static const rsize swapped[] = { N, E, D, Q, P, DQ, DP, QP };
   rmpint v[R_N_ELEMENTS (r_test_rsa_uneven)];
@@ -1534,7 +1535,8 @@ RTEST (rrsa, crt_values_of_another_key, RTEST_FAST)
 
   for (i = 0; i < CASES; i++) {
     for (j = 0; j < R_N_ELEMENTS (r_test_rsa_uneven); j++) {
-      r_mpint_init_str (&v[j], i == THREE_PRIMES && j == N ? three_n : i == THREE_PRIMES && j == D ? three_d :
+      r_mpint_init_str (&v[j], i == THREE_PRIMES && j == N ? r_test_rsa_three_n :
+          i == THREE_PRIMES && j == D ? r_test_rsa_three_d :
           r_test_rsa_uneven[i == SWAPPED ? swapped[j] : j], NULL, 16);
     }
     if (i == WRONG_QP)
@@ -1559,6 +1561,114 @@ RTEST (rrsa, crt_values_of_another_key, RTEST_FAST)
     for (j = 0; j < R_N_ELEMENTS (r_test_rsa_uneven); j++)
       r_mpint_clear (&v[j]);
   }
+}
+RTEST_END;
+
+/* An RSAPrivateKey (RFC 8017 appendix A.1.2) for either of the keys above */
+static ruint8 *
+r_test_rsa_private_key_der (rint32 version, rboolean three, rsize * size)
+{
+  const ruint8 seq = R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE;
+  RAsn1BinEncoder * enc;
+  rmpint v;
+  ruint8 * der;
+  rsize i;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_encoder_begin_constructed (enc, seq, 0), ==, R_ASN1_ENCODER_OK);
+  r_assert_cmpint (r_asn1_bin_encoder_add_integer_i32 (enc, version), ==, R_ASN1_ENCODER_OK);
+  for (i = 0; i < R_N_ELEMENTS (r_test_rsa_uneven); i++) {
+    r_mpint_init_str (&v, three && i == N ? r_test_rsa_three_n : three && i == D ? r_test_rsa_three_d :
+        r_test_rsa_uneven[i], NULL, 16);
+    r_assert_cmpint (r_asn1_bin_encoder_add_integer_mpint (enc, &v), ==, R_ASN1_ENCODER_OK);
+    r_mpint_clear (&v);
+  }
+  if (three) {
+    /* otherPrimeInfos, of one that isn't the third prime */
+    r_assert_cmpint (r_asn1_bin_encoder_begin_constructed (enc, seq, 0), ==, R_ASN1_ENCODER_OK);
+    r_assert_cmpint (r_asn1_bin_encoder_begin_constructed (enc, seq, 0), ==, R_ASN1_ENCODER_OK);
+    for (i = 0; i < 3; i++)
+      r_assert_cmpint (r_asn1_bin_encoder_add_integer_i32 (enc, 3), ==, R_ASN1_ENCODER_OK);
+    r_assert_cmpint (r_asn1_bin_encoder_end_constructed (enc), ==, R_ASN1_ENCODER_OK);
+    r_assert_cmpint (r_asn1_bin_encoder_end_constructed (enc), ==, R_ASN1_ENCODER_OK);
+  }
+  r_assert_cmpint (r_asn1_bin_encoder_end_constructed (enc), ==, R_ASN1_ENCODER_OK);
+  r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  return der;
+}
+
+static void
+r_test_rsa_assert_export (const RCryptoKey * key, const ruint8 * der, rsize size)
+{
+  RAsn1BinEncoder * enc;
+  ruint8 * out;
+  rsize outsize;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_crypto_key_to_asn1 (key, enc), ==, R_CRYPTO_OK);
+  r_assert_cmpptr ((out = r_asn1_bin_encoder_get_data (enc, &outsize)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+  r_assert_cmpmemsize (out, outsize, ==, der, size);
+  r_free (out);
+}
+
+static const struct { rint32 version; rboolean three, loads; } r_test_rsa_versions[] = {
+  { 0, FALSE, TRUE }, { 1, TRUE, TRUE }, { 2, FALSE, FALSE }, { 2, TRUE, FALSE }, { -1, FALSE, FALSE },
+};
+
+/* Without all of its primes a key is of n, e and d alone. */
+RTEST_LOOP (rrsa, private_key_version, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rsa_versions))
+{
+  const rboolean three = r_test_rsa_versions[__i].three;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RAsn1BinEncoder * enc;
+  RCryptoKey * keys[2], * plain;
+  rmpint v[R_N_ELEMENTS (r_test_rsa_uneven)];
+  ruint8 * der, * alone, in[1280 / 8], expected[sizeof (in)], out[sizeof (in)];
+  rsize i, k, size, alonesize;
+
+  der = r_test_rsa_private_key_der (r_test_rsa_versions[__i].version, three, &size);
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  keys[0] = r_rsa_priv_key_new_from_asn1 (dec, &tlv);
+  r_asn1_bin_decoder_unref (dec);
+
+  for (i = 0; i < R_N_ELEMENTS (v); i++) {
+    r_mpint_init_str (&v[i], three && i == N ? r_test_rsa_three_n : three && i == D ? r_test_rsa_three_d :
+        r_test_rsa_uneven[i], NULL, 16);
+  }
+  keys[1] = r_rsa_priv_key_new_full (r_test_rsa_versions[__i].version, &v[N], &v[E], &v[D],
+      &v[P], &v[Q], &v[DP], &v[DQ], &v[QP]);
+  r_assert_cmpptr ((plain = r_rsa_priv_key_new (&v[N], &v[E], &v[D])), !=, NULL);
+  k = (r_mpint_bits_used (&v[N]) + 7) / 8;
+  for (i = 0; i < R_N_ELEMENTS (v); i++)
+    r_mpint_clear (&v[i]);
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_crypto_key_to_asn1 (plain, enc), ==, R_CRYPTO_OK);
+  r_assert_cmpptr ((alone = r_asn1_bin_encoder_get_data (enc, &alonesize)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+
+  r_memset (in, 0x2a, sizeof (in));
+  i = sizeof (expected);
+  r_assert_cmpint (r_rsa_raw_decrypt (plain, in, k, expected, &i), ==, R_CRYPTO_OK);
+  r_crypto_key_unref (plain);
+
+  for (i = 0; i < R_N_ELEMENTS (keys); i++) {
+    rsize outsize = sizeof (out);
+
+    r_assert_cmpint (keys[i] != NULL, ==, r_test_rsa_versions[__i].loads);
+    if (keys[i] == NULL)
+      continue;
+    r_assert_cmpint (r_rsa_raw_decrypt (keys[i], in, k, out, &outsize), ==, R_CRYPTO_OK);
+    r_assert_cmpmemsize (out, outsize, ==, expected, k);
+    r_test_rsa_assert_export (keys[i], three ? alone : der, three ? alonesize : size);
+    r_crypto_key_unref (keys[i]);
+  }
+  r_free (alone);
+  r_free (der);
 }
 RTEST_END;
 

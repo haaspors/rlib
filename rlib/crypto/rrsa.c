@@ -237,7 +237,7 @@ r_rsa_exponent_is_valid (const rmpint * x, const rmpint * n)
  * public key. Returns FALSE only for a key rlib itself rejects, or has no
  * memory for. */
 static rboolean
-r_rsa_key_setup (RRsaPubKey * pub, const RRsaPrivKey * priv)
+r_rsa_key_setup (RRsaPubKey * pub, RRsaPrivKey * priv)
 {
   const RRsaOps * ops = r_rsa_ops ();
   const ruint failures = r_mem_failures ();
@@ -246,8 +246,17 @@ r_rsa_key_setup (RRsaPubKey * pub, const RRsaPrivKey * priv)
   if (!r_mpint_isodd (&pub->n) || !r_rsa_exponent_is_valid (&pub->e, &pub->n))
     return FALSE;
   if (priv != NULL) {
-    if (!r_rsa_exponent_is_valid (&priv->d, &pub->n))
+    if (priv->ver < 0 || priv->ver > 1 || !r_rsa_exponent_is_valid (&priv->d, &pub->n))
       return FALSE;
+    if (priv->ver == 1) {
+      /* The first two primes are of no use without the others. */
+      r_mpint_zero (&priv->p);
+      r_mpint_zero (&priv->q);
+      r_mpint_zero (&priv->dp);
+      r_mpint_zero (&priv->dq);
+      r_mpint_zero (&priv->qp);
+      priv->ver = 0;
+    }
     if (r_mpint_isoom (&priv->p) || r_mpint_isoom (&priv->q) ||
         r_mpint_isoom (&priv->dp) || r_mpint_isoom (&priv->dq) || r_mpint_isoom (&priv->qp))
       return FALSE;
