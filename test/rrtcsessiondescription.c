@@ -2229,6 +2229,25 @@ r_test_rtc_set_dtls (RRtcSessionDescription * sd, RRtcTransportInfo * trans, RSo
   return r_rtc_transport_set_dtls_parameters (trans, R_RTC_ROLE_SERVER, R_MSG_DIGEST_TYPE_SHA1, "AA:BB", -1);
 }
 
+/* Without rtcp-mux they are for the transport of RTCP as well. */
+RTEST (rrtcsessiondescription, set_parameters_without_rtcp_mux, RTEST_FAST)
+{
+  RRtcTransportInfo * trans;
+
+  r_assert_cmpptr ((trans = r_rtc_transport_info_new_full ("audio", -1, NULL, FALSE)), !=, NULL);
+  r_assert_cmpint (r_rtc_transport_set_ice_parameters (trans, "ufrag", -1, "password01234567", -1, FALSE), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_transport_set_dtls_parameters (trans, R_RTC_ROLE_SERVER,
+        R_MSG_DIGEST_TYPE_SHA1, "AA:BB", -1), ==, R_RTC_OK);
+
+  r_assert_cmpstr (trans->rtcp.ice.ufrag, ==, "ufrag");
+  r_assert_cmpstr (trans->rtcp.ice.pwd, ==, "password01234567");
+  r_assert_cmpint (trans->rtcp.dtls.role, ==, R_RTC_ROLE_SERVER);
+  r_assert_cmpint (trans->rtcp.dtls.md, ==, R_MSG_DIGEST_TYPE_SHA1);
+  r_assert_cmpstr (trans->rtcp.dtls.fingerprint, ==, "AA:BB");
+  r_rtc_transport_info_unref (trans);
+}
+RTEST_END;
+
 static RRtcError (* const r_test_rtc_setters[]) (RRtcSessionDescription *, RRtcTransportInfo *, RSocketAddress *) = {
   r_test_rtc_set_originator, r_test_rtc_set_connection, r_test_rtc_set_session_name,
   r_test_rtc_set_ice, r_test_rtc_set_dtls
