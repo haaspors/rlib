@@ -3572,6 +3572,122 @@ RTEST_LOOP (rrtcicetransport, packet_for_nobody, RTEST_FAST | RTEST_SYSTEM, 0, R
 }
 RTEST_END;
 
+typedef struct {
+  TestIceIdCtx ctx;
+  REvUDP * other;           /* the peer has two sockets, and responds from one of them */
+  REvUDP * from;
+  ruint error, after;       /* codes ahead of the integrity and behind it, if not 0 */
+  ruint requests;
+  ruint responses;
+  ruint media;
+} TestIcePeer;
+
+static void
+test_ice_peer_recv (rpointer data, RBuffer * buf, RSocketAddress * addr, REvUDP * udp)
+{
+  TestIcePeer * peer = data;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  RStunMsgCtx msg;
+  ruint8 resp[256];
+  (void) udp;
+
+  if (!test_ice_id_accept (&peer->ctx, addr))
+    return;
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+  if (!r_stun_is_valid_msg (info.data, info.size)) {
+    peer->media++;
+  } else if (!r_stun_msg_is_request (info.data)) {
+    peer->responses++;
+  } else {
+    peer->requests++;
+    r_stun_msg_begin (&msg, resp, sizeof (resp), peer->error != 0 ? R_STUN_CLASS_ERROR_RESPONSE :
+        R_STUN_CLASS_SUCCESS_RESPONSE, R_STUN_METHOD_BINDING, r_stun_msg_transaction_id (info.data));
+    if (peer->error != 0)
+      r_stun_msg_add_error_code (&msg, peer->error, NULL);
+    else
+      r_stun_msg_add_xor_address (&msg, R_STUN_ATTR_TYPE_XOR_MAPPED_ADDRESS, addr);
+    r_stun_msg_add_message_integrity_short_cred (&msg, R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD));
+    if (peer->after != 0)
+      r_stun_msg_add_error_code (&msg, peer->after, NULL);
+    test_ice_send (peer->from, addr, resp, r_stun_msg_end (&msg, TRUE));
+  }
+  r_buffer_unmap (buf, &info);
+}
+
+/* The transport is controlled, as the peer sends checks of its own. */
+static void
+test_ice_peer_setup (TestIcePeer * peer)
+{
+  TestIceIdCtx * ctx = &peer->ctx;
+  RSocketAddress * lo;
+
+  r_memset (peer, 0, sizeof (*peer));
+  test_ice_id_setup (ctx, test_ice_peer_recv, peer);
+  r_assert_cmpint (r_rtc_ice_transport_set_role (ctx->ice, R_RTC_ICE_ROLE_CONTROLLED), ==, R_RTC_OK);
+  r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((peer->other = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, ctx->loop)), !=, NULL);
+  r_assert (r_ev_udp_bind (peer->other, lo, FALSE));
+  r_assert (r_ev_udp_recv_start (peer->other, NULL, test_ice_peer_recv, peer, NULL));
+  r_socket_address_unref (lo);
+  peer->from = ctx->udp;
+}
+
+static void
+test_ice_peer_teardown (TestIcePeer * peer)
+{
+  r_ev_udp_recv_stop (peer->other);
+  test_ice_id_run (&peer->ctx);
+  r_ev_udp_unref (peer->other);
+  test_ice_id_teardown (&peer->ctx);
+}
+
+/* As the peer with a check, which can nominate the pair. */
+static void
+test_ice_peer_check (TestIcePeer * peer, REvUDP * from, rboolean nominate)
+{
+  static const ruint8 tid[R_STUN_TRANSACTION_ID_SIZE] = { 1 };
+  ruint8 msg[256];
+
+  test_ice_send (from, peer->ctx.addr, msg, test_build_check (msg, sizeof (msg), tid,
+        "uf:peer", "password01234567", nominate));
+}
+
+static void
+test_ice_peer_step_until (TestIcePeer * peer, RRtcIceState state)
+{
+  ruint i;
+
+  for (i = 0; i < 16 && r_rtc_ice_transport_get_state (peer->ctx.ice) != state; i++)
+    test_ice_id_step (&peer->ctx);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (peer->ctx.ice), ==, state);
+}
+
+/* A peer that responds from another address than the one it was asked at isn't connected to at
+ * the latter. It is at the former, once it has sent a check from there. */
+RTEST (rrtcicetransport, check_response_from_other_address, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIcePeer peer;
+  RBuffer * buf;
+
+  test_ice_peer_setup (&peer);
+  peer.from = peer.other;
+  test_ice_id_add_remote (&peer.ctx, peer.ctx.udpaddr);
+  test_ice_peer_step_until (&peer, R_RTC_ICE_STATE_FAILED);
+  r_assert_cmpuint (peer.requests, ==, 1);
+
+  test_ice_peer_check (&peer, peer.other, TRUE);
+  test_ice_peer_step_until (&peer, R_RTC_ICE_STATE_CONNECTED);
+  r_assert_cmpptr ((buf = r_buffer_new_dup ("media", 5)), !=, NULL);
+  r_ev_udp_recv_stop (peer.ctx.udp);
+  r_assert_cmpint (r_rtc_crypto_transport_send (peer.ctx.raw, buf), ==, R_RTC_OK);
+  test_ice_id_run (&peer.ctx);
+  r_assert_cmpuint (peer.media, ==, 1);
+  r_buffer_unref (buf);
+
+  test_ice_peer_teardown (&peer);
+}
+RTEST_END;
+
 /* Only what comes from the peer is passed on: from one of its candidates, or from where it has
  * sent a check. */
 RTEST (rrtcicetransport, packet_from_stranger, RTEST_FAST | RTEST_SYSTEM)
