@@ -935,6 +935,63 @@ RTEST (rsrtp, ekt_rollover_before_first_packet, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  ruint8 field[8];
+  rsize size;
+  RSRTPError err;
+} r_test_srtp_ekt_fields[] = {
+  { { 0xaa, 0x00, 0x04, 0x03 }, 4, R_SRTP_ERROR_OK },
+  { { 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x00, 0x08, 0xff }, 8, R_SRTP_ERROR_OK },
+  { { 0x00, 0x03, 0x03 }, 3, R_SRTP_ERROR_INVAL },
+  { { 0xaa, 0xff, 0xff, 0x03 }, 4, R_SRTP_ERROR_INVAL },
+  { { 0xaa, 0x00, 0x04, 0x01 }, 4, R_SRTP_ERROR_INVAL },
+};
+
+/* A field that isn't known is ignored, but not the packet. */
+RTEST_LOOP (rsrtp, ekt_unknown_field, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srtp_ekt_fields))
+{
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)], pkt[256];
+  rsize size;
+  ruint i;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  for (i = 0; i < 4; i++) {
+    raw[2] = (ruint8)(0x41 + i);
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    size = r_buffer_extract (res, 0, pkt, sizeof (pkt));
+    r_buffer_unref (res);
+    r_buffer_unref (buf);
+    if (i == 3) {
+      /* It has a ShortEKTField by now. */
+      r_assert_cmphex (pkt[--size], ==, 0x00);
+      r_memcpy (pkt + size, r_test_srtp_ekt_fields[__i].field, r_test_srtp_ekt_fields[__i].size);
+      size += r_test_srtp_ekt_fields[__i].size;
+    }
+    r_assert_cmpptr ((buf = r_buffer_new_dup (pkt, size)), !=, NULL);
+    out = r_srtp_decrypt_rtp (dec, buf, &err);
+    r_assert_cmpint (err, ==, i == 3 ? r_test_srtp_ekt_fields[__i].err : R_SRTP_ERROR_OK);
+    if (err == R_SRTP_ERROR_OK) {
+      r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+      r_buffer_unref (out);
+    } else {
+      r_assert_cmpptr (out, ==, NULL);
+    }
+    r_buffer_unref (buf);
+  }
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
 RTEST (rsrtp, ekt_rekey, RTEST_FAST)
 {
   RSRTPCtx * enc, * dec;
