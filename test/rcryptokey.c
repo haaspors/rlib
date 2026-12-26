@@ -246,3 +246,42 @@ RTEST_LOOP (rcryptokey, ec_private_key_curves, RTEST_FAST, 0, R_N_ELEMENTS (r_te
   r_free (der);
 }
 RTEST_END;
+
+/* The scalar is written with as many octets as the order of the curve has (RFC 5915 section 3), not
+ * with as many as it was read with. */
+RTEST (rcryptokey, ec_private_key_scalar_size, RTEST_FAST)
+{
+  static const rchar * const scalars[] = {
+    "0000000000000000000000000000000000000000000000000000000000000102",
+    "0102", "000102", "00000000000000000000000000000000000000000000000000000000000000000102",
+  };
+  /* the version and the scalar */
+  static const ruint8 expected[3 + 2 + 32] = { 0x02, 0x01, 0x01, 0x04, 0x20, [35] = 0x01, [36] = 0x02 };
+  RAsn1BinEncoder * enc;
+  RCryptoKey * key;
+  ruint8 * der, * first = NULL, * out;
+  rsize size, firstsize = 0, outsize, i;
+
+  for (i = 0; i < R_N_ELEMENTS (scalars); i++) {
+    der = r_test_key_ec_pkcs8 (scalars[i], "", &size);
+    r_assert_cmpptr ((key = r_test_key_private_of_der (der, size)), !=, NULL);
+    r_free (der);
+
+    r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+    r_assert_cmpint (r_crypto_key_to_asn1 (key, enc), ==, R_CRYPTO_OK);
+    r_assert_cmpptr ((out = r_asn1_bin_encoder_get_data (enc, &outsize)), !=, NULL);
+    r_asn1_bin_encoder_unref (enc);
+    r_crypto_key_unref (key);
+    if (i == 0) {
+      r_assert_cmpuint (outsize, >, 31 + sizeof (expected));
+      r_assert_cmpmem (out + 31, ==, expected, sizeof (expected));
+      first = out;
+      firstsize = outsize;
+    } else {
+      r_assert_cmpmemsize (out, outsize, ==, first, firstsize);
+      r_free (out);
+    }
+  }
+  r_free (first);
+}
+RTEST_END;

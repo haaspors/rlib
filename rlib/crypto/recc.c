@@ -553,18 +553,28 @@ r_ecc_build_ec_private_key_der (const REccPrivKey * pk,
       R_ASN1_ID_PRIMITIVE, R_ASN1_ID_OCTET_STRING);
   ruint8 id_ctx1_constructed = R_ASN1_ID (R_ASN1_ID_CONTEXT,
       R_ASN1_ID_CONSTRUCTED, 1);
+  ruint8 full[(521 + 7) / 8];
+  const ruint8 * scalar = pk->scalar;
+  rsize scalarsize = pk->scalarsize;
   rboolean ok = FALSE;
 
   *buf = NULL;
   *size = 0;
+  if (pk->pub.has_math) {
+    /* As many octets as the order has, which isn't known without the curve */
+    scalarsize = (r_mpint_bits_used (&pk->pub.curve.n) + 7) / 8;
+    if (scalarsize > sizeof (full) || !r_mpint_to_binary_with_size (&pk->d, full, scalarsize))
+      return FALSE;
+    scalar = full;
+  }
   if ((inner = r_asn1_bin_encoder_new (R_ASN1_DER)) == NULL)
-    return FALSE;
+    goto beach;
 
   if (r_asn1_bin_encoder_begin_constructed (inner, id_seq, 0)
       == R_ASN1_ENCODER_OK) {
     if (r_asn1_bin_encoder_add_integer_i32 (inner, 1) == R_ASN1_ENCODER_OK &&
         r_asn1_bin_encoder_add_raw (inner, id_octet,
-            pk->scalar, pk->scalarsize) == R_ASN1_ENCODER_OK) {
+            scalar, scalarsize) == R_ASN1_ENCODER_OK) {
       ok = TRUE;
       if (pk->pub.ecp != NULL && pk->pub.ecpsize > 0) {
         if (r_asn1_bin_encoder_begin_constructed (inner,
@@ -586,6 +596,9 @@ r_ecc_build_ec_private_key_der (const REccPrivKey * pk,
     if (*buf == NULL) ok = FALSE;
   }
   r_asn1_bin_encoder_unref (inner);
+beach:
+  if (scalar == full)
+    r_memclear_secure (full, scalarsize);
   return ok;
 }
 
