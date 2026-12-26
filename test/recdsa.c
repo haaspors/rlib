@@ -349,6 +349,37 @@ RTEST_LOOP (recdsa, bitsize, RTEST_FAST, 0, R_N_ELEMENTS (r_test_ecc_bits))
 }
 RTEST_END;
 
+/* A private key has its public point whatever came with it, so that is written. */
+RTEST (recdsa, priv_key_with_bad_point, RTEST_FAST)
+{
+  static const ruint8 scalar[32] = { 0x2a }, off_curve[65] = { 0x04, 0x01 };
+  static const struct { const ruint8 * data; rsize size; } points[] = {
+    { NULL, 0 }, { off_curve, sizeof (off_curve) }, { scalar, 7 },
+  };
+  RCryptoKey * key;
+  rchar * pem[2], * expected[2] = { NULL, NULL };
+  rsize i, j;
+
+  for (i = 0; i < R_N_ELEMENTS (points); i++) {
+    r_assert_cmpptr ((key = r_ecdsa_priv_key_new (R_ECURVE_ID_SECP256R1, points[i].data, points[i].size,
+            scalar, sizeof (scalar))), !=, NULL);
+    r_assert_cmpptr ((pem[0] = r_pem_write_private_key_dup (key, 64, NULL)), !=, NULL);
+    r_assert_cmpptr ((pem[1] = r_pem_write_public_key_dup (key, 64, NULL)), !=, NULL);
+    r_crypto_key_unref (key);
+    for (j = 0; j < R_N_ELEMENTS (pem); j++) {
+      if (i == 0) {
+        expected[j] = pem[j];
+      } else {
+        r_assert_cmpstr (pem[j], ==, expected[j]);
+        r_free (pem[j]);
+      }
+    }
+  }
+  for (j = 0; j < R_N_ELEMENTS (expected); j++)
+    r_free (expected[j]);
+}
+RTEST_END;
+
 /* Round-trip helper: encode the supplied key via r_crypto_key_to_asn1
  * into a fresh DER buffer, then decode via the matching ASN.1 entry
  * point (pub vs priv). Returns the rebuilt key, or NULL on any step

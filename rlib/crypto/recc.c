@@ -677,6 +677,7 @@ r_ecc_priv_key_new_full (REcurveID curve, RCryptoAlgorithm algo,
   REccPrivKey * ret;
   const rboolean is_ecdh = (algo == R_CRYPTO_ALGO_ECDH);
   const ruint failures = r_mem_failures ();
+  rboolean has_point = FALSE;
 
   if (scalar == NULL || scalarsize == 0) return NULL;
   if ((ret = r_mem_new0 (REccPrivKey)) == NULL) return NULL;
@@ -684,12 +685,10 @@ r_ecc_priv_key_new_full (REcurveID curve, RCryptoAlgorithm algo,
   ret->pub.namedcurve = curve;
 
   if (ecp != NULL && ecpsize > 0) {
-    if (!r_ecc_pub_key_load_point (&ret->pub, curve, ecp, ecpsize)) {
-      /* Public point given but unparseable: strict for ECDH, lenient
-       * for ECDSA (same reason as the pub-key constructor). */
-      if (is_ecdh)
-        goto fail;
-    }
+    /* Public point given but unparseable: strict for ECDH, lenient
+     * for ECDSA (same reason as the pub-key constructor). */
+    if (!(has_point = r_ecc_pub_key_load_point (&ret->pub, curve, ecp, ecpsize)) && is_ecdh)
+      goto fail;
     if ((ret->pub.ecp = r_memdup (ecp, ecpsize)) == NULL)
       goto fail;
     ret->pub.ecpsize = ecpsize;
@@ -698,8 +697,9 @@ r_ecc_priv_key_new_full (REcurveID curve, RCryptoAlgorithm algo,
   if (!r_ecc_priv_key_load_scalar (ret, curve, scalar, scalarsize, is_ecdh))
     goto fail;
 
-  if (ret->pub.ecp == NULL && ret->pub.has_math) {
-    /* What a key that came without its public point is written with. */
+  if (!has_point && ret->pub.has_math) {
+    /* What a key that came without its public point, or with a bad one, is written with. */
+    r_free (ret->pub.ecp);
     ret->pub.ecpsize = 1 + 2 * ret->pub.curve.coord_bytes;
     if ((ret->pub.ecp = r_malloc (ret->pub.ecpsize)) == NULL ||
         !r_ecurve_point_to_uncompressed (&ret->pub.Q, &ret->pub.curve, ret->pub.ecp, &ret->pub.ecpsize))
