@@ -876,7 +876,17 @@ r_json_scan_ctx_parse_number_int (const RJsonScanCtx * ctx, int * number, rchar 
   if ((ret = r_json_scan_ctx_parse_number (ctx, &str, endptr)) == R_JSON_OK &&
       number != NULL) {
     RStrParse res;
-    *number = r_str_to_int_size (str.str, (rssize)str.size, NULL, 10, &res);
+    const rchar * end;
+    *number = r_str_to_int_size (str.str, (rssize)str.size, &end, 10, &res);
+    if (end != r_str_chunk_end (&str)) {
+      rdouble v = r_str_to_double_size (str.str, (rssize)str.size, NULL, &res);
+      if (v > (rdouble)RINT_MIN - 1 && v < (rdouble)RINT_MAX + 1) {
+        *number = (int)v;
+      } else {
+        *number = v < 0 ? RINT_MIN : RINT_MAX;
+        res = R_STR_PARSE_RANGE;
+      }
+    }
     if (R_UNLIKELY (res != R_STR_PARSE_OK))
       ret = R_JSON_NUMBER_NOT_PARSED;
   }
