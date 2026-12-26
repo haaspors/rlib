@@ -1915,6 +1915,26 @@ RTEST (rrsa, crt_values_below_zero, RTEST_FAST)
 }
 RTEST_END;
 
+/* A value other than 0 that is even, like this one, isn't left out. */
+RTEST (rrsa, even_prime, RTEST_FAST)
+{
+  rmpint v[R_N_ELEMENTS (r_test_rsa_uneven)], even;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (v); i++)
+    r_mpint_init_str (&v[i], r_test_rsa_uneven[i], NULL, 16);
+  r_mpint_init (&even);
+  for (i = P; i <= Q; i++) {
+    r_assert (r_mpint_add_i32 (&even, &v[i], 1));
+    r_assert_cmpptr (r_rsa_priv_key_new_full (0, &v[N], &v[E], &v[D], i == P ? &even : &v[P],
+          i == Q ? &even : &v[Q], &v[DP], &v[DQ], &v[QP]), ==, NULL);
+  }
+  r_mpint_clear (&even);
+  for (i = 0; i < R_N_ELEMENTS (v); i++)
+    r_mpint_clear (&v[i]);
+}
+RTEST_END;
+
 /* The exponents don't belong together: one is off, or both are, with and without the
  * primes. There is no signature then, rather than one that doesn't verify. */
 RTEST (rrsa, sign_with_exponents_apart, RTEST_FAST)
