@@ -4308,6 +4308,41 @@ RTEST (rrtcicetransport, role_conflict_twice, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* A peer that sends checks from more and more ports is ignored at some point, but not where it
+ * is known from. */
+RTEST (rrtcicetransport, peer_with_many_ports, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIcePeer peer;
+  TestIceIdCtx * ctx = &peer.ctx;
+  RSocketAddress * lo;
+  REvUDP * udp[110];        /* open until the end, so that each has a port of its own */
+  rsize i;
+
+  test_ice_peer_setup (&peer);
+  test_ice_peer_check (&peer, ctx->udp, FALSE);
+  r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (udp); i++) {
+    r_assert_cmpptr ((udp[i] = r_ev_udp_new (R_SOCKET_FAMILY_IPV4, ctx->loop)), !=, NULL);
+    r_assert (r_ev_udp_bind (udp[i], lo, FALSE));
+    r_assert (r_ev_udp_recv_start (udp[i], NULL, test_ice_peer_recv, &peer, NULL));
+    test_ice_peer_check (&peer, udp[i], FALSE);
+    test_ice_id_run (ctx);
+  }
+  r_socket_address_unref (lo);
+  r_assert_cmpuint (peer.responses, ==, 100);
+
+  test_ice_peer_check (&peer, ctx->udp, TRUE);
+  test_ice_peer_step_until (&peer, R_RTC_ICE_STATE_CONNECTED);
+  r_assert_cmpuint (peer.responses, ==, 101);
+  for (i = 0; i < R_N_ELEMENTS (udp); i++)
+    r_ev_udp_recv_stop (udp[i]);
+  test_ice_id_run (ctx);
+  for (i = 0; i < R_N_ELEMENTS (udp); i++)
+    r_ev_udp_unref (udp[i]);
+  test_ice_peer_teardown (&peer);
+}
+RTEST_END;
+
 /* Anyone can add something after the integrity, so that counts for nothing. */
 RTEST (rrtcicetransport, attributes_after_integrity, RTEST_FAST | RTEST_SYSTEM)
 {
