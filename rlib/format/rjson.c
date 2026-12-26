@@ -206,7 +206,7 @@ r_json_parse_buffer (RBuffer * buf, RJsonResult * res)
   RJsonValue * ret;
   RJsonParser * parser;
 
-  if (R_UNLIKELY (buf == NULL)) {
+  if (R_UNLIKELY (buf == NULL || r_buffer_get_size (buf) == 0)) {
     if (res != NULL)
       *res = R_JSON_INVAL;
     return NULL;
