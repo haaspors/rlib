@@ -1087,6 +1087,12 @@ r_ev_loop_task_group_count (REvLoop * loop)
   return loop->tq != NULL ? r_task_queue_group_count (loop->tq) : 0;
 }
 
+ruint
+r_ev_loop_task_count (REvLoop * loop)
+{
+  return r_atomic_uint_load (&loop->tqitems);
+}
+
 rboolean
 r_ev_loop_add_prepare (REvLoop * loop, REvFuncReturn prepare_cb,
     rpointer data, RDestroyNotify datanotify)

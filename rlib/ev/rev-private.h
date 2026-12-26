@@ -53,6 +53,9 @@ R_API_HIDDEN void r_ev_loop_add_link_after (REvLoop * loop, RCBList ** link, RFu
 R_API_HIDDEN void r_ev_loop_add_entry_later (REvLoop * loop, RClockEntry * entry,
     RClockTimeDiff delay);
 
+/* Tasks with a done that it hasn't got to yet. */
+R_API_HIDDEN ruint r_ev_loop_task_count (REvLoop * loop);
+
 /* A loop that was stopped finishes what it has, but takes nothing more. */
 R_API_HIDDEN rboolean r_ev_loop_has_ended (const REvLoop * loop);
 
