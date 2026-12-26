@@ -1992,6 +1992,83 @@ THREADS_RTEST (rhttpclient, request_timeout_resolving, RTEST_FAST | RTEST_SYSTEM
 }
 RTEST_END;
 
+typedef struct {
+  REvLoop * loop;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RTaskQueue * tq;
+  rauint go;
+  RTestHttpOutcome o;
+} RTestHttpResolving;
+
+static void
+r_test_http_resolver_busy (rpointer data, RTaskQueue * queue, RTask * task)
+{
+  (void) queue;
+  (void) task;
+  while (r_atomic_uint_load ((rauint *) data) == 0)
+    r_thread_yield ();
+}
+
+/* A request whose name isn't resolved until r_test_http_resolving_end. */
+static void
+r_test_http_resolving_begin (RTestHttpResolving * r, RClock * clock)
+{
+  RTask * task;
+
+  r_memclear (r, sizeof (*r));
+  r_atomic_uint_store (&r->go, 0);
+  r_assert_cmpptr ((r->tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_add (r->tq, r_test_http_resolver_busy, (rpointer) &r->go, NULL)), !=, NULL);
+  r_task_unref (task);
+  r_assert_cmpptr ((r->loop = r_ev_loop_new_full (clock, r->tq)), !=, NULL);
+  r_assert_cmpptr ((r->client = r_http_client_new (r->loop)), !=, NULL);
+  r_http_client_set_request_timeout (r->client, 10 * R_SECOND);
+  r_assert_cmpptr ((r->req = r_http_request_new (R_HTTP_METHOD_GET, "http://127.0.0.1:1/", NULL, NULL)), !=, NULL);
+  r_assert (r_http_client_request (r->client, r->req, r_test_http_outcome_cb, &r->o, r_test_http_outcome_notify));
+  r_ev_loop_run (r->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_assert_cmpuint (r->o.delivered, ==, 0);
+}
+
+/* The request has ended with @result, and nobody runs the loop any more. */
+static void
+r_test_http_resolving_end (RTestHttpResolving * r, RHttpClientResult result)
+{
+  ruint i;
+
+  r_assert_cmpuint (r->o.delivered, ==, 1);
+  r_assert_cmpuint (r->o.notified, ==, 1);
+  r_assert_cmpint (r->o.result, ==, result);
+  r_assert_cmpuint (r_ref_refcount (r->client), ==, 1);
+  r_http_client_unref (r->client);
+  r_ev_loop_unref (r->loop);
+
+  /* The resolver lets go of the request last. */
+  r_atomic_uint_store (&r->go, 1);
+  for (i = 0; i < 2000 && r_ref_refcount (r->req) > 1; i++)
+    r_thread_usleep (1000);
+  r_assert_cmpuint (r_ref_refcount (r->req), ==, 1);
+  r_assert_cmpuint (r->o.delivered, ==, 1);
+  r_http_request_unref (r->req);
+  r_task_queue_unref (r->tq);
+}
+
+/* The resolver keeps neither the client nor, once it is done, the loop. */
+THREADS_RTEST (rhttpclient, request_timeout_loop_gone, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestHttpResolving r;
+  RClock * clock;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_test_http_resolving_begin (&r, clock);
+  r_assert (r_test_clock_update_time (clock, r_clock_get_time (clock) + 10 * R_SECOND));
+  r_ev_loop_run (r.loop, R_EV_LOOP_RUN_NOWAIT);
+  r_test_http_resolving_end (&r, R_HTTP_CLIENT_TIMEOUT);
+  r_assert_cmpuint (r_ref_refcount (clock), ==, 1);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
 /* Whether the request can't be started or fails at once, nothing keeps it. */
 RTEST (rhttpclient, request_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 {

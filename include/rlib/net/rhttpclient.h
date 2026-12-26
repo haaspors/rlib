@@ -156,7 +156,7 @@ R_API RClockTimeDiff r_http_client_get_idle_timeout (RHttpClient * client);
  * have handled it.
  *
  * Looking up a name can't be stopped. After a request that timed out during that, the
- * loop has to go on running until the resolver is done, or it and the client aren't freed.
+ * resolver keeps the loop until it is done, but not the client.
  *
  * @param client  The client. The new value goes for requests made after this.
  * @param timeout Time to wait, 0 for no limit. The default is 300 seconds. Allow for the

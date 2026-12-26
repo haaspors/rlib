@@ -58,7 +58,6 @@ struct RHttpClient {
   REvLoop * loop;
   RPtrArray * reqs;     /* in-flight request contexts */
   RPtrArray * idle;     /* idle RHttpClientConn, scanned by destination addr */
-  ruint resolving;      /* names being resolved, also for requests that have timed out */
   rboolean keepalive;
   RClockTimeDiff idle_timeout;
   RClockTimeDiff request_timeout;
@@ -73,7 +72,7 @@ struct RHttpClient {
 
 struct RHttpClientReqCtx {
   RRef ref;
-  RHttpClient * client;
+  RHttpClient * client;     /* NULL once it is finished and the caller knows */
   RHttpClientConn * conn;   /* serving connection; holds a ref while in use */
 
   RHttpRequest * req;
@@ -168,7 +167,8 @@ r_http_client_req_ctx_free (RHttpClientReqCtx * ctx)
     r_socket_address_unref (ctx->dest);
   r_free (ctx->host);
 
-  r_http_client_unref (ctx->client);
+  if (ctx->client != NULL)
+    r_http_client_unref (ctx->client);
   r_free (ctx);
 }
 
@@ -667,10 +667,13 @@ r_http_client_req_complete (RHttpClientReqCtx * ctx, RHttpClientResult result,
   }
 
   r_ptr_array_remove_first_fast (ctx->client->reqs, ctx);
-  /* A name that is still being resolved keeps ctx a while longer. */
   if (ctx->notify != NULL)
     ctx->notify (ctx->data);
   ctx->notify = NULL;
+  /* A name that is still being resolved keeps ctx a while longer. It would keep the loop
+   * too with the client, and nobody may run that again to hear of the name. */
+  r_http_client_unref (ctx->client);
+  ctx->client = NULL;
   r_ref_unref (ctx);
 }
 
@@ -1054,7 +1057,6 @@ r_http_client_req_resolved (rpointer data, RResolvedAddr * addr,
 {
   RHttpClientReqCtx * ctx = data;
 
-  ctx->client->resolving--;
   if (ctx->finished)
     return;
 
@@ -1111,12 +1113,10 @@ r_http_client_request (RHttpClient * client, RHttpRequest * req,
   }
 
   R_LOG_TRACE ("%p: request %p resolving %s:%s", client, ctx, host, service);
-  client->resolving++;
   resolve = r_ev_resolve_addr_new (host, service, 0, &hints, client->loop,
       r_http_client_req_resolved, r_ref_ref (ctx), r_ref_unref);
   r_free (host);
   if (R_UNLIKELY (resolve == NULL)) {
-    client->resolving--;
     r_http_client_req_complete (ctx, R_HTTP_CLIENT_RESOLVE_FAILED, FALSE);
     r_ref_unref (ctx);  /* the resolver's */
     return TRUE;
@@ -1178,7 +1178,6 @@ r_http_client_new (REvLoop * loop)
 
     r_ref_init (ret, r_http_client_free);
     ret->loop = r_ev_loop_ref (loop);
-    ret->resolving = 0;
     ret->keepalive = TRUE;
     ret->idle_timeout = R_HTTP_CLIENT_IDLE_TIMEOUT;
     ret->request_timeout = R_HTTP_CLIENT_REQUEST_TIMEOUT;
@@ -1322,12 +1321,11 @@ r_http_client_sync_free (RHttpClientSync * sync)
 {
   ruint i;
 
-  if (sync->client != NULL) {
-    /* There is no way to stop a resolver, and it needs the loop when it is done. */
-    while (sync->client->resolving > 0)
-      r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_ONCE);
+  if (sync->client != NULL)
     r_http_client_unref (sync->client);
-  }
+  /* There is no way to stop a resolver, and nothing is left behind of the client. */
+  while (r_ev_loop_task_count (sync->loop) > 0)
+    r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_ONCE);
   /* Closed connections hold the loop until it has run, and some systems take a
    * moment to cancel a receive. */
   for (i = 0; i < 100 && r_ev_loop_run (sync->loop, R_EV_LOOP_RUN_NOWAIT) != 0; i++) {
