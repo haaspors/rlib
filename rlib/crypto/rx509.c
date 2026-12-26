@@ -54,8 +54,7 @@ typedef struct {
   RCryptoCert cert;
 
   RX509Version version;
-  ruint8 serial[20];            /* raw magnitude, big-endian (RFC 5280: <= 20 octets) */
-  ruint8 seriallen;
+  RX509Buf serial;              /* raw magnitude, big-endian */
   rchar * issuer;
   rchar * subject;
   RX509Buf subjectName;             /* DER of subject */
@@ -790,18 +789,18 @@ r_crypto_x509_cert_v3_parse_extensions (RCryptoX509Cert * cert,
 }
 
 /* Store a serialNumber INTEGER's raw magnitude (DER leading-zero sign byte
- * stripped), capped to the buffer; a serial can be up to 20 octets, too wide
- * for a 64-bit integer. */
-static void
+ * stripped). RFC 5280 has it at 20 octets at most, but there are longer ones. */
+static rboolean
 r_crypto_x509_cert_store_serial (RCryptoX509Cert * cert, const RAsn1BinTLV * tlv)
 {
-  const ruint8 * v = tlv->value;
-  rsize n = tlv->len;
+  RAsn1BinTLV serial = *tlv;
 
-  while (n > 1 && v[0] == 0x00) { v++; n--; }
-  if (n > sizeof (cert->serial)) { v += n - sizeof (cert->serial); n = sizeof (cert->serial); }
-  r_memcpy (cert->serial, v, n);
-  cert->seriallen = (ruint8) n;
+  while (serial.len > 1 && serial.value[0] == 0x00) {
+    serial.value++;
+    serial.len--;
+  }
+
+  return serial.len > 0 && r_x509_buf_init (&cert->serial, &serial);
 }
 
 /* The type of key that makes signatures with an algorithm, for those that name one. */
@@ -891,9 +890,8 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
         cert->version = R_X509_VERSION_V1; /* Default value*/
       }
       /* serialNumber */
-      if (!R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_INTEGER))
+      if (!R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_INTEGER) || !r_crypto_x509_cert_store_serial (cert, &tlv))
         goto beach;
-      r_crypto_x509_cert_store_serial (cert, &tlv);
       if (r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_OK)
         goto beach;
       /* signature */
@@ -1541,7 +1539,7 @@ r_crypto_x509_cert_export (const RCryptoCert * ccert, RAsn1BinEncoder * enc)
       {
         rmpint serial;
         RAsn1EncoderStatus es;
-        r_mpint_init_binary (&serial, cert->serial, cert->seriallen);
+        r_mpint_init_binary (&serial, cert->serial.value, cert->serial.size);
         es = r_asn1_bin_encoder_add_integer_mpint (enc, &serial);
         r_mpint_clear (&serial);
         if (es != R_ASN1_ENCODER_OK)
@@ -1632,6 +1630,7 @@ static void
 r_crypto_x509_cert_free (RCryptoX509Cert * cert)
 {
   r_crypto_cert_destroy ((RCryptoCert *)cert);
+  r_free (cert->serial.value);
   r_free (cert->issuer);
   r_free (cert->subject);
   r_free (cert->subjectName.value);
@@ -1737,12 +1736,12 @@ r_crypto_x509_cert_serial_number (const RCryptoCert * cert)
 {
   const RCryptoX509Cert * c = (const RCryptoX509Cert *)cert;
   ruint64 v = 0;
-  ruint8 i;
+  rsize i;
 
   /* Low 64 bits for serials wider than 8 bytes (the full value is available
    * via r_crypto_x509_cert_serial). */
-  for (i = 0; i < c->seriallen; i++)
-    v = (v << 8) | c->serial[i];
+  for (i = 0; i < c->serial.size; i++)
+    v = (v << 8) | c->serial.value[i];
 
   return v;
 }
@@ -1753,8 +1752,8 @@ r_crypto_x509_cert_serial (const RCryptoCert * cert, rsize * size)
   const RCryptoX509Cert * c = (const RCryptoX509Cert *)cert;
 
   if (size != NULL)
-    *size = c->seriallen;
-  return c->serial;
+    *size = c->serial.size;
+  return c->serial.value;
 }
 
 const rchar *

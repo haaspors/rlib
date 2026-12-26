@@ -1898,6 +1898,36 @@ RTEST_LOOP (rcryptocert, x509_parts, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_pa
 }
 RTEST_END;
 
+static const struct { const rchar * der, * serial; ruint64 number; } r_test_cert_serials[] = {
+  { "020100", "00", 0 },
+  { "02020080", "80", 0x80 },
+  { "0214" "7f02030405060708090a0b0c0d0e0f1011121314", "7f02030405060708090a0b0c0d0e0f1011121314",
+      RUINT64_CONSTANT (0x0d0e0f1011121314) },
+  { "0216" "00ff030405060708090a0b0c0d0e0f10111213141516", "ff030405060708090a0b0c0d0e0f10111213141516",
+      RUINT64_CONSTANT (0x0f10111213141516) },
+  { "0200", NULL, 0 },
+};
+
+RTEST_LOOP (rcryptocert, x509_serial, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_serials))
+{
+  RCryptoCert * cert = r_test_cert_new_parts (0x30, 0x30, R_TEST_CERT_SERIAL, r_test_cert_serials[__i].der);
+  const ruint8 * serial;
+  rchar * hex;
+  rsize size;
+
+  r_assert_cmpint (cert != NULL, ==, r_test_cert_serials[__i].serial != NULL);
+  if (cert != NULL) {
+    r_assert_cmpptr ((serial = r_crypto_x509_cert_serial (cert, &size)), !=, NULL);
+    r_assert_cmpptr ((hex = r_str_mem_hex (serial, size)), !=, NULL);
+    r_assert_cmpstr (hex, ==, r_test_cert_serials[__i].serial);
+    r_free (hex);
+    r_assert_cmpuint (r_crypto_x509_cert_serial_number (cert), ==, r_test_cert_serials[__i].number);
+    r_test_cert_assert_export (cert, TRUE);
+    r_crypto_cert_unref (cert);
+  }
+}
+RTEST_END;
+
 /* NULL without memory for it. */
 static ruint8 *
 r_test_cert_dup_export (const RCryptoCert * cert, rsize * size)
