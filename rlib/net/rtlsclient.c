@@ -2447,8 +2447,9 @@ r_tls_client_verify_certificate_verify13 (RTLSClient * client,
   return err;
 }
 
-/* The scheme to sign a CertificateVerify with, or none if we have no certificate or the
- * server didn't list a scheme for its key (RFC 8446 4.4.2.3). */
+/* The scheme to sign a CertificateVerify with, or none if we have no certificate, or none
+ * that is for signing (RFC 5246 7.4.6), or the server didn't list a scheme for its key
+ * (RFC 8446 4.4.2.3). */
 static RTLSSignatureScheme
 r_tls_client_choose_cert_scheme (const RTLSClient * client, rboolean tls13,
     const ruint8 * list, rsize count)
@@ -2458,7 +2459,8 @@ r_tls_client_choose_cert_scheme (const RTLSClient * client, rboolean tls13,
   if (client->cert == NULL)
     return R_TLS_SIGN_SCHEME_NONE;
   if ((scheme = r_tls_sign_scheme_choose (client->cert, tls13, list, count)) == R_TLS_SIGN_SCHEME_NONE)
-    R_LOG_WARNING ("%p - the server takes no signature of our certificate's key", client);
+    R_LOG_WARNING ("%p - our certificate %s", client, r_tls_cert_can_sign (client->cert) ?
+        "has a key that the server takes no signature of" : "isn't for signing");
   return scheme;
 }
 
@@ -2629,8 +2631,8 @@ r_tls_client_flight13 (RTLSClient * client, const RTLSParser * parser)
         return err;
       if (n == 0)                         /* RFC 8446 4.4.2.4 */
         return R_TLS_ERROR_CORRUPT_RECORD;
-      if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) || (client->cb.verify_cert != NULL &&
-            !client->cb.verify_cert (client->userdata, chain, n)))
+      if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) || !r_tls_cert_can_sign (chain[0]) ||
+          (client->cb.verify_cert != NULL && !client->cb.verify_cert (client->userdata, chain, n)))
         err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
       else {
         client->peer_cert = r_crypto_cert_ref (chain[0]);
@@ -3582,8 +3584,9 @@ r_tls_client_state_certificate (RTLSClient * client, const RTLSParser * parser)
       if (err == R_TLS_ERROR_OK && n == 0)
         err = R_TLS_ERROR_CORRUPT_RECORD;
       if (err == R_TLS_ERROR_OK) {
-        if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) || (client->cb.verify_cert != NULL &&
-              !client->cb.verify_cert (client->userdata, chain, n))) {
+        if (r_tls_cert_has_weak_key (chain[0], client->min_rsa_bits) ||
+            !r_tls_cert_fits_key_exchange (chain[0], client->csinfo->key_exchange) ||
+            (client->cb.verify_cert != NULL && !client->cb.verify_cert (client->userdata, chain, n))) {
           err = R_TLS_ERROR_CORRUPT_CERTIFICATE;
         } else {
           client->peer_cert = r_crypto_cert_ref (chain[0]);

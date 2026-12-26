@@ -180,7 +180,8 @@ R_API void r_http_client_set_trust_store (RHttpClient * client, RTrustStore * st
  * connection is encrypted but unauthenticated. Intended for tests and
  * self-signed peers, not untrusted networks. Requests made after a change do not
  * reuse a connection from before it. An RSA key still has to be long enough, see
- * @ref r_http_client_set_min_rsa_bits.
+ * @ref r_http_client_set_min_rsa_bits, and a certificate with a @c keyUsage has to be for
+ * what the handshake does with its key, see @ref RTLSCertVerifyCb.
  */
 R_API void r_http_client_set_insecure (RHttpClient * client, rboolean insecure);
 /** @brief Whether certificate verification is disabled (see @ref r_http_client_set_insecure). */

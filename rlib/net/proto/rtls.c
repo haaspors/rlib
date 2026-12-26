@@ -197,6 +197,21 @@ r_tls_sign_schemes (rboolean tls13, RTLSSignatureScheme schemes[R_TLS_SIGN_SCHEM
   return ret;
 }
 
+/* A certificate without a keyUsage is good for anything. */
+static rboolean
+r_tls_cert_allows (const RCryptoCert * cert, RX509KeyUsage usage)
+{
+  const ruint ku = r_crypto_x509_cert_key_usage (cert);
+
+  return ku == R_X509_KEY_USAGE_NONE || (ku & usage) != 0;
+}
+
+rboolean
+r_tls_cert_can_sign (const RCryptoCert * cert)
+{
+  return r_tls_cert_allows (cert, R_X509_KEY_USAGE_DIGITAL_SIGNATURE);
+}
+
 RTLSSignatureScheme
 r_tls_sign_scheme_choose (const RCryptoCert * cert, rboolean tls13,
     const ruint8 * list, rsize count)
@@ -205,6 +220,8 @@ r_tls_sign_scheme_choose (const RCryptoCert * cert, rboolean tls13,
   RTLSSignatureScheme scheme, best = r_tls_sign_scheme_for_key (key, tls13);
   rsize i;
 
+  if (!r_tls_cert_can_sign (cert))
+    return R_TLS_SIGN_SCHEME_NONE;
   if (list == NULL)
     return best;
 
@@ -229,12 +246,14 @@ r_tls_cert_fits_key_exchange (const RCryptoCert * cert, RKeyExchangeType kx)
   switch (kx) {
     case R_KEY_EXCHANGE_ECDHE_ECDSA:
       /* EdDSA too (RFC 8422 5.10). */
-      return algo == R_CRYPTO_ALGO_ECDSA || algo == R_CRYPTO_ALGO_ED25519 || algo == R_CRYPTO_ALGO_ED448;
+      return (algo == R_CRYPTO_ALGO_ECDSA || algo == R_CRYPTO_ALGO_ED25519 || algo == R_CRYPTO_ALGO_ED448) &&
+          r_tls_cert_can_sign (cert);
     case R_KEY_EXCHANGE_ECDHE_RSA:
-      return algo == R_CRYPTO_ALGO_RSA;
+      return algo == R_CRYPTO_ALGO_RSA && r_tls_cert_can_sign (cert);
     case R_KEY_EXCHANGE_RSA:
       /* The client encrypts with the key, which one for RSASSA-PSS alone isn't for. */
-      return algo == R_CRYPTO_ALGO_RSA && r_rsa_key_get_pss (cert->pk) == NULL;
+      return algo == R_CRYPTO_ALGO_RSA && r_rsa_key_get_pss (cert->pk) == NULL &&
+          r_tls_cert_allows (cert, R_X509_KEY_USAGE_KEY_ENCIPHERMENT);
     default:
       return TRUE;
   }
