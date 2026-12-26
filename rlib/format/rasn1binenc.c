@@ -854,21 +854,6 @@ r_asn1_read_hexpair (const rchar ** str, const rchar * end, ruint8 * byte)
   return TRUE;
 }
 
-static rboolean
-r_asn1_is_utf8 (const rchar * str, rsize size)
-{
-  const rchar * end = str + size;
-  rchar * ptr;
-
-  /* It stops at a NUL. */
-  for (; str < end; str = ptr + 1) {
-    if (r_utf8_validate (str, (rssize)RPOINTER_TO_SIZE (end - str), &ptr) != R_UNICODE_OK)
-      return FALSE;
-  }
-
-  return TRUE;
-}
-
 /* A value that is written as text. @str ends up at the '+' after it, or at @end. */
 static RAsn1EncoderStatus
 r_asn1_bin_encoder_add_name_string (RAsn1BinEncoder * enc, const rchar ** str, const rchar * end)
@@ -900,7 +885,7 @@ r_asn1_bin_encoder_add_name_string (RAsn1BinEncoder * enc, const rchar ** str, c
     }
   }
   /* A space at the end is escaped, too. */
-  if (space || !r_asn1_is_utf8 ((const rchar *)value, size))
+  if (space || r_utf8_validate ((const rchar *)value, (rssize)size, NULL) != R_UNICODE_OK)
     ret = R_ASN1_ENCODER_INVALID_ARG;
   if (ret == R_ASN1_ENCODER_OK)
     ret = r_asn1_bin_encoder_add_utf8_string (enc, (const rchar *)value, (rssize)size);
