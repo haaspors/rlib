@@ -226,8 +226,20 @@ r_task_queue_free (RTaskQueue * queue)
       r_thread_pool_unref (queue->pool);
     }
 
+    /* The dependencies go first, or a chain of tasks is freed from its end, each one
+     * within the other. */
     for (i = 0; i < queue->ctxcount; i++) {
-      r_queue_free (queue->ctx[i].q, r_task_unref);
+      RTask * task;
+
+      while ((task = r_queue_pop (queue->ctx[i].q)) != NULL) {
+        RSList * dep = task->dep;
+
+        task->dep = NULL;
+        r_slist_destroy_full (dep, r_task_unref);
+        r_task_unref (task);
+      }
+
+      r_queue_free (queue->ctx[i].q, NULL);
       r_cond_clear (&queue->ctx[i].cond);
       r_mutex_clear (&queue->ctx[i].mutex);
     }
