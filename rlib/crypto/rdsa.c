@@ -222,14 +222,15 @@ r_dsa_pub_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
   ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
 
   /* SubjectPublicKeyInfo ::= SEQUENCE {
-   *   AlgorithmIdentifier { dsaEncryption, Dss-Parms { p, q, g } },
+   *   AlgorithmIdentifier { dsaEncryption, Dss-Parms { p, q, g } OPTIONAL },
    *   BIT STRING (INTEGER y)  -- DSAPublicKey, RFC 3279 §2.3.2 */
   if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) != R_ASN1_ENCODER_OK)
     return ret;
 
   if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
     r_asn1_bin_encoder_add_oid_rawsz (enc, R_X9CM_OID_DSA);
-    if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
+    if (!(r_mpint_iszero (&pk->p) && r_mpint_iszero (&pk->q) && r_mpint_iszero (&pk->g)) &&
+        r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
       r_asn1_bin_encoder_add_integer_mpint (enc, &pk->p);
       r_asn1_bin_encoder_add_integer_mpint (enc, &pk->q);
       r_asn1_bin_encoder_add_integer_mpint (enc, &pk->g);
