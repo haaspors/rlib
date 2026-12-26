@@ -267,8 +267,10 @@ R_API RHttpRequest * r_http_request_new_with_uri (RHttpMethod method,
  *
  * The URI of the request has its host from the @c Host field, of which there can be
  * only one, and its path and query from the target. If the target is a URI itself,
- * that is the one, whatever the @c Host. The path is empty for @c * and for
- * @c CONNECT, and the host for a request of HTTP/1.0 that has none (RFC 9112 3.2).
+ * that is the one, whatever the @c Host. Otherwise its scheme is @c http, as a buffer
+ * doesn't tell if there was TLS (RFC 9112 3.3); an @ref RHttpServer knows. The path is
+ * empty for @c * and for @c CONNECT, and the host for a request of HTTP/1.0 that has
+ * none (RFC 9112 3.2).
  * A host is a name or an address, and is that still when it is decoded: there is no
  * request from one with a @c %2F or a @c %3A in it.
  *

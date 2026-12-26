@@ -1140,9 +1140,9 @@ r_http_uri_new_take (rchar * escaped, RUri ** uri)
   return *uri != NULL ? R_HTTP_OK : oom ? R_HTTP_OOM : R_HTTP_INVALID_URI;
 }
 
-/* The URI that is asked for, from the form of the target (RFC 9112 3.2). */
+/* The URI that is asked for, from the form of the target (RFC 9112 3.2 and 3.3). */
 static RHttpError
-r_http_request_create_uri (RHttpMethod method, const RStrChunk * target,
+r_http_request_create_uri (RHttpMethod method, const RStrChunk * target, rboolean secure,
     const rchar * host, rsize hostsize, RUri ** uri)
 {
   const rchar * path = target->str, * end = path + target->size;
@@ -1171,7 +1171,8 @@ r_http_request_create_uri (RHttpMethod method, const RStrChunk * target,
     return r_http_uri_new_take (escaped, uri);
   }
 
-  if ((str = r_strprintf ("http://%.*s%.*s", (int) hostsize, host, (int) (end - path), path)) == NULL)
+  if ((str = r_strprintf ("%s://%.*s%.*s", secure ? "https" : "http",
+          (int) hostsize, host, (int) (end - path), path)) == NULL)
     return R_HTTP_OOM;
   escaped = r_uri_escape_str (str, -1, NULL);
   r_free (str);
@@ -1231,6 +1232,13 @@ RHttpRequest *
 r_http_request_new_from_buffer (RBuffer * buf, RHttpError * err,
     RBuffer ** remainder)
 {
+  return r_http_request_new_from_connection (buf, FALSE, err, remainder);
+}
+
+RHttpRequest *
+r_http_request_new_from_connection (RBuffer * buf, rboolean secure,
+    RHttpError * err, RBuffer ** remainder)
+{
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
   RHttpRequest * ret = NULL;
   RHttpError res;
@@ -1247,7 +1255,7 @@ r_http_request_new_from_buffer (RBuffer * buf, RHttpError * err,
 
     if ((res = r_http_request_parse (info.data, info.size,
           &method, &target, &host, &hostsize, &hdroff, &hdrsize)) == R_HTTP_OK) {
-      if ((res = r_http_request_create_uri (method, &target, host, hostsize, &uri)) != R_HTTP_OK) {
+      if ((res = r_http_request_create_uri (method, &target, secure, host, hostsize, &uri)) != R_HTTP_OK) {
         /* there is no request without it */
       } else if ((ret = r_mem_new (RHttpRequest)) != NULL) {
         ret->method = method;

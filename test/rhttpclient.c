@@ -656,6 +656,77 @@ RTEST (rhttpclient, loop_stopped, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* Answers with the URI it is asked for. */
+static RHttpResponse *
+r_test_http_uri_handler (rpointer data, RHttpRequest * req,
+    RSocketAddress * addr, RHttpServer * server)
+{
+  RHttpResponse * res;
+  RBuffer * buf;
+  RUri * uri;
+  rchar * str;
+
+  (void) data;
+  (void) addr;
+  (void) server;
+
+  r_assert_cmpptr ((uri = r_http_request_get_uri (req)), !=, NULL);
+  r_assert_cmpptr ((str = r_uri_get_escaped (uri)), !=, NULL);
+  r_uri_unref (uri);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((res = r_http_response_new (req, R_HTTP_STATUS_OK, NULL, NULL, NULL)), !=, NULL);
+  r_http_response_set_body_buffer_full (res, buf, "text/plain", -1, TRUE);
+  r_buffer_unref (buf);
+  return res;
+}
+
+static const struct {
+  const rchar * scheme, * host;
+} r_test_http_origins[] = {
+  { "http", "127.0.0.1" },
+  { "https", "127.0.0.1" },
+};
+
+/* The handler gets the URI that the client asked for. */
+THREADS_RTEST_LOOP (rhttpclient, uri_of_handler, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_origins))
+{
+  const rchar * scheme = r_test_http_origins[__i].scheme, * host = r_test_http_origins[__i].host;
+  REvLoop * loop;
+  RHttpServer * srv;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RHttpResponse * res;
+  RSocketAddress * addr;
+  RHttpClientResult result;
+  rchar * uri, * body;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  srv = r_strcmp (scheme, "https") == 0 ?
+      r_test_http_client_server_tls (loop, "/", R_HTTP_STATUS_OK, &addr) :
+      r_test_http_client_server (loop, "/", R_HTTP_STATUS_OK, &addr);
+  r_assert_cmpptr (srv, !=, NULL);
+  r_assert (r_http_server_set_handler (srv, "/uri", -1, r_test_http_uri_handler, NULL, NULL));
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+
+  r_assert_cmpptr ((uri = r_strprintf ("%s://%s:%u/uri?q", scheme, host,
+          (ruint) r_socket_address_ipv4_get_port (addr))), !=, NULL);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, uri, NULL, NULL)), !=, NULL);
+  res = r_test_http_send_uri (loop, client, req, &result);
+  r_http_request_unref (req);
+  r_assert_cmpint (result, ==, R_HTTP_CLIENT_OK);
+  r_assert_cmpint (r_http_response_get_status (res), ==, R_HTTP_STATUS_OK);
+  r_assert_cmpstr ((body = r_http_response_get_body (res, NULL)), ==, uri);
+  r_free (body);
+  r_free (uri);
+  r_http_response_unref (res);
+
+  r_socket_address_unref (addr);
+  r_test_http_client_teardown (loop, client, srv);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* Stopping a server whose connection is idle but still open (the keepalive case)
  * must force-close it and report it -- distinct from stopping mid-request. */
 RTEST (rhttpclient, server_stop_idle, RTEST_FAST | RTEST_SYSTEM)

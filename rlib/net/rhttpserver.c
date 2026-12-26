@@ -633,7 +633,8 @@ r_http_client_ctx_parse (RHttpClientCtx * ctx)
     if (ctx->inbuf == NULL)
       return;
 
-    if ((ctx->req = r_http_request_new_from_buffer (ctx->inbuf, &err, &rest)) == NULL) {
+    if ((ctx->req = r_http_request_new_from_connection (ctx->inbuf, ctx->tls != NULL,
+            &err, &rest)) == NULL) {
       if (rest != NULL)         /* another reference to inbuf */
         r_buffer_unref (rest);
 
