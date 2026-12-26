@@ -138,6 +138,7 @@ typedef struct {
   rboolean peer_use_candidate;/* controlled: peer nominated this pair */
   ruint8 tid[R_STUN_TRANSACTION_ID_SIZE];
   rboolean has_tid;           /* FALSE until the PRNG delivers an id */
+  RRtcIceRole role;           /* the one that our in-flight check claims */
   ruint nsent;
 
   RRtcIceTransport * ice;     /* borrowed back-pointer for the timer cb */
@@ -753,7 +754,7 @@ r_rtc_ice_add_pair (RRtcIceTransport * ice, RRtcIceCandidate * local,
 
 static RBuffer *
 r_rtc_ice_build_check (RRtcIceTransport * ice, const RRtcIceCandidate * local,
-    const ruint8 * tid, rboolean nominate)
+    const ruint8 * tid, RRtcIceRole role, rboolean nominate)
 {
   RBuffer * ret;
   rchar * user;
@@ -785,7 +786,7 @@ r_rtc_ice_build_check (RRtcIceTransport * ice, const RRtcIceCandidate * local,
       tlv.value = prio;
       r_stun_msg_add_attribute (&ctx, &tlv);
 
-      tlv.type = ice->role == R_RTC_ICE_ROLE_CONTROLLING ?
+      tlv.type = role == R_RTC_ICE_ROLE_CONTROLLING ?
           R_STUN_ATTR_TYPE_ICE_CONTROLLING : R_STUN_ATTR_TYPE_ICE_CONTROLLED;
       tlv.len = sizeof (tb);
       tlv.value = tb;
@@ -889,13 +890,14 @@ r_rtc_ice_transmit_check (RRtcIceTransport * ice, RRtcIceCheckPair * pair,
 
   if (fresh) {
     pair->has_tid = FALSE;
+    pair->role = ice->role;
     pair->nsent = 0;
   }
   if (!pair->has_tid)
     pair->has_tid = r_rtc_ice_new_tid (ice, pair->tid);
 
   if (pair->has_tid &&
-      (buf = r_rtc_ice_build_check (ice, pair->local, pair->tid, pair->nominating)) != NULL) {
+      (buf = r_rtc_ice_build_check (ice, pair->local, pair->tid, pair->role, pair->nominating)) != NULL) {
     if (pair->conn != NULL)
       r_rtc_ice_tcp_send (pair->conn, buf);
     else if (pair->alloc != NULL)
@@ -2039,7 +2041,8 @@ r_rtc_ice_consent_ask (rpointer data, REvLoop * loop)
   ice->consent_open &= ~(1u << i);
   if (R_UNLIKELY (!r_rtc_ice_new_tid (ice, ice->consent_tids[i])))
     return;
-  if ((buf = r_rtc_ice_build_check (ice, ice->selected.local, ice->consent_tids[i], FALSE)) != NULL) {
+  ice->consent_roles[i] = ice->role;
+  if ((buf = r_rtc_ice_build_check (ice, ice->selected.local, ice->consent_tids[i], ice->role, FALSE)) != NULL) {
     ice->consent_open |= 1u << i;
     ice->consent_next = (i + 1) % R_RTC_ICE_CONSENT_REQUESTS;
     r_rtc_ice_transport_send (ice, buf);
@@ -2299,12 +2302,20 @@ r_rtc_ice_get_error_code (rconstpointer msg)
   return code;
 }
 
-/* A 487 Role Conflict: the peer kept the role we tried (RFC 8445 7.2.5.1). */
+/* A 487 Role Conflict: the peer keeps the role that our request claimed (RFC 8445 7.2.5.1). We
+ * can have switched since then, for another response or for a check of the peer. */
 static void
-r_rtc_ice_switch_role (RRtcIceTransport * ice)
+r_rtc_ice_role_conflict (RRtcIceTransport * ice, RRtcIceRole claimed)
 {
-  ice->role = ice->role == R_RTC_ICE_ROLE_CONTROLLING ?
+  ruint64 tiebreaker;
+
+  if (ice->role != claimed)
+    return;
+
+  ice->role = claimed == R_RTC_ICE_ROLE_CONTROLLING ?
       R_RTC_ICE_ROLE_CONTROLLED : R_RTC_ICE_ROLE_CONTROLLING;
+  if (R_LIKELY (r_prng_fill (ice->prng, (ruint8 *) &tiebreaker, sizeof (tiebreaker))))
+    ice->tiebreaker = tiebreaker;
   R_LOG_INFO ("RtcIceTransport %p got 487, switched role", ice);
   r_rtc_ice_recompute_priorities (ice);
 }
@@ -2342,7 +2353,7 @@ r_rtc_ice_consent_response (RRtcIceTransport * ice, rconstpointer msg, const RRt
   else if ((code = r_rtc_ice_get_error_code (msg)) == 403)
     r_rtc_ice_consent_lost (ice);
   else if (code == 487)
-    r_rtc_ice_switch_role (ice);
+    r_rtc_ice_role_conflict (ice, ice->consent_roles[i]);
   return TRUE;
 }
 
@@ -2385,7 +2396,7 @@ r_rtc_ice_handle_binding_response (RRtcIceTransport * ice, rconstpointer msg,
 
     if (err) {
       if (r_rtc_ice_get_error_code (msg) == 487) {
-        r_rtc_ice_switch_role (ice);
+        r_rtc_ice_role_conflict (ice, pair->role);
         pair->nominating = FALSE;
         r_rtc_ice_transmit_check (ice, pair, TRUE);
       } else {
