@@ -575,6 +575,7 @@ r_sdp_msg_set_originator (RSdpMsg * msg,
     const rchar * addrtype, rssize atsize, const rchar * addr, rssize asize)
 {
   if (R_UNLIKELY (msg == NULL)) return R_SDP_INVAL;
+  if (R_UNLIKELY (addr != NULL && (nettype == NULL || addrtype == NULL))) return R_SDP_INVAL;
 
   {
     const RStrReplace strs[] = {
@@ -673,7 +674,7 @@ r_sdp_msg_set_connection_full (RSdpMsg * msg,
     ruint ttl, ruint addrcount)
 {
   if (R_UNLIKELY (msg == NULL)) return R_SDP_INVAL;
-  if (R_UNLIKELY (addr == NULL)) return R_SDP_INVAL;
+  if (R_UNLIKELY (nettype == NULL || addrtype == NULL || addr == NULL)) return R_SDP_INVAL;
 
   return r_sdp_conn_set (&msg->conn, nettype, ntsize, addrtype, atsize, addr, asize,
       ttl, addrcount);
@@ -887,6 +888,7 @@ r_sdp_msg_add_media (RSdpMsg * msg, RSdpMedia * media)
 
   if (R_UNLIKELY (msg == NULL)) return R_SDP_INVAL;
   if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
+  if (R_UNLIKELY (media->type == NULL || media->proto == NULL)) return R_SDP_INVAL;
 
   if ((ret = r_sdp_array_take (&msg->media,
           r_sdp_media_ref (media), r_sdp_media_unref)) == R_SDP_OK && msg->jsep) {
@@ -987,6 +989,8 @@ r_sdp_media_new_full (const rchar * type, rssize tsize,
     ruint port, ruint portcount, const rchar * proto, rssize psize)
 {
   RSdpMedia * ret;
+
+  if (R_UNLIKELY (type == NULL || proto == NULL)) return NULL;
 
   if ((ret = r_sdp_media_new ()) != NULL) {
     ret->port = port;
@@ -1105,7 +1109,7 @@ r_sdp_media_add_connection_full (RSdpMedia * media,
   RSdpConn * conn;
 
   if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
-  if (R_UNLIKELY (addr == NULL)) return R_SDP_INVAL;
+  if (R_UNLIKELY (nettype == NULL || addrtype == NULL || addr == NULL)) return R_SDP_INVAL;
 
   if (R_UNLIKELY ((conn = r_mem_new0 (RSdpConn)) == NULL))
     return R_SDP_OOM;

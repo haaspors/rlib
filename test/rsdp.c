@@ -1180,6 +1180,45 @@ RTEST_LOOP (rsdp, add_ice_candidate_raw_related, RTEST_FAST, 0, R_N_ELEMENTS (r_
 }
 RTEST_END;
 
+/* What a line can't be written without */
+RTEST (rsdp, msg_missing_fields, RTEST_FAST)
+{
+  RSdpMsg * msg;
+  RSdpMedia * m;
+
+  r_assert_cmpptr ((msg = r_sdp_msg_new ()), !=, NULL);
+
+  r_assert_cmpint (r_sdp_msg_set_originator (msg, "alice", -1, "0", -1, "0", -1,
+        NULL, 0, "IP4", -1, "192.0.2.1", -1), ==, R_SDP_INVAL);
+  r_assert_cmpint (r_sdp_msg_set_originator (msg, "alice", -1, "0", -1, "0", -1,
+        "IN", -1, NULL, 0, "192.0.2.1", -1), ==, R_SDP_INVAL);
+  r_assert_cmpint (r_sdp_msg_set_originator (msg, "alice", -1, "0", -1, "0", -1,
+        NULL, 0, NULL, 0, NULL, 0), ==, R_SDP_OK);
+
+  r_assert_cmpint (r_sdp_msg_set_connection_full (msg,
+        NULL, 0, "IP4", -1, "192.0.2.1", -1, 0, 1), ==, R_SDP_INVAL);
+  r_assert_cmpint (r_sdp_msg_set_connection_full (msg,
+        "IN", -1, NULL, 0, "192.0.2.1", -1, 0, 1), ==, R_SDP_INVAL);
+  r_assert_cmpint (r_sdp_msg_set_connection_full (msg,
+        "IN", -1, "IP4", -1, NULL, 0, 0, 1), ==, R_SDP_INVAL);
+
+  r_assert_cmpptr (r_sdp_media_new_full (NULL, 0, 9, 1, "RTP/AVP", -1), ==, NULL);
+  r_assert_cmpptr (r_sdp_media_new_full ("audio", -1, 9, 1, NULL, 0), ==, NULL);
+
+  r_assert_cmpptr ((m = r_sdp_media_new ()), !=, NULL);
+  r_assert_cmpint (r_sdp_media_add_connection_full (m,
+        NULL, 0, "IP4", -1, "192.0.2.1", -1, 0, 1), ==, R_SDP_INVAL);
+  r_assert_cmpint (r_sdp_media_add_connection_full (m,
+        "IN", -1, NULL, 0, "192.0.2.1", -1, 0, 1), ==, R_SDP_INVAL);
+  r_assert_cmpint (r_sdp_media_add_connection_full (m,
+        "IN", -1, "IP4", -1, NULL, 0, 0, 1), ==, R_SDP_INVAL);
+  r_assert_cmpint (r_sdp_msg_add_media (msg, m), ==, R_SDP_INVAL);
+  r_sdp_media_unref (m);
+
+  r_sdp_msg_unref (msg);
+}
+RTEST_END;
+
 RTEST (rsdp, msg_repeat_and_time_zone, RTEST_FAST)
 {
   /* SDP from RFC 4566 section 5.10 (Time Zones) plus the corresponding

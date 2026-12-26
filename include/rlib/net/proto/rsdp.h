@@ -145,7 +145,12 @@ R_API RBuffer * r_sdp_msg_to_buffer (const RSdpMsg * msg);
 /** @brief Set the protocol version ("v="). */
 R_API RSdpResult r_sdp_msg_set_version (RSdpMsg * msg,
     const rchar * ver, rssize size);
-/** @brief Set the originator ("o=") line from its component fields. */
+/**
+ * @brief Set the originator ("o=") line from its component fields.
+ *
+ * A field that is @c NULL gets a default, but an @p addr must have a @p nettype and an
+ * @p addrtype, or it's @ref R_SDP_INVAL.
+ */
 R_API RSdpResult r_sdp_msg_set_originator (RSdpMsg * msg,
     const rchar * username, rssize usize,
     const rchar * sid, rssize sidsize, const rchar * sver, rssize sversize,
@@ -174,7 +179,10 @@ R_API RSdpResult r_sdp_msg_clear_connection (RSdpMsg * msg, rboolean def);
 /** @brief Set a session-level unicast connection ("c=") for @p addr. */
 #define r_sdp_msg_set_connection_unicast(msg, addr)                           \
   r_sdp_msg_set_connection_full (msg, addr, 0, 1)
-/** @brief Set the session-level connection ("c=") from its component fields. */
+/**
+ * @brief Set the session-level connection ("c=") from its component fields.
+ * @return @ref R_SDP_OK, @ref R_SDP_INVAL if a field is @c NULL, or @ref R_SDP_OOM.
+ */
 R_API RSdpResult r_sdp_msg_set_connection_full (RSdpMsg * msg,
     const rchar * nettype, rssize nsize,
     const rchar * addrtype, rssize atsize, const rchar * addr, rssize asize,
@@ -196,17 +204,24 @@ R_API RSdpResult r_sdp_msg_set_key (RSdpMsg * msg,
 /** @brief Append a session-level attribute ("a=key:value"). */
 R_API RSdpResult r_sdp_msg_add_attribute (RSdpMsg * msg,
     const rchar * key, rssize ksize, const rchar * value, rssize vsize);
-/** @brief Append a media ("m=") section; takes a reference on @p media. */
+/**
+ * @brief Append a media ("m=") section; takes a reference on @p media.
+ *
+ * Media from @ref r_sdp_media_new has no type and protocol to write, and is @ref R_SDP_INVAL.
+ */
 R_API RSdpResult r_sdp_msg_add_media (RSdpMsg * msg, RSdpMedia * media);
 
 
-/** @brief Allocate an empty media section. */
+/** @brief Allocate an empty media section, which can't be added to a message. */
 R_API RSdpMedia * r_sdp_media_new (void) R_ATTR_MALLOC;
 /** @brief Allocate a media section pre-filled for WebRTC / JSEP over DTLS with the given mid and direction. */
 R_API RSdpMedia * r_sdp_media_new_jsep_dtls (
     const rchar * type, rssize tsize, const rchar * mid, rssize msize,
     RSdpMediaDirection md) R_ATTR_MALLOC;
-/** @brief Allocate a media section from its "m=" component fields. */
+/**
+ * @brief Allocate a media section from its "m=" component fields.
+ * @return The media, or @c NULL when out of memory or if @p type or @p proto is @c NULL.
+ */
 R_API RSdpMedia * r_sdp_media_new_full (const rchar * type, rssize tsize,
     ruint port, ruint portcount, const rchar * proto, rssize psize) R_ATTR_MALLOC;
 /** @brief Increase the reference count of @p media. */
@@ -229,7 +244,10 @@ R_API RSdpResult r_sdp_media_add_fmt (RSdpMedia * media,
 /** @brief Add a media-level connection ("c=") from a socket address. */
 R_API RSdpResult r_sdp_media_add_connection_addr (RSdpMedia * media,
     RSocketAddress * addr, ruint ttl, ruint addrcount);
-/** @brief Add a media-level connection ("c=") from its component fields. */
+/**
+ * @brief Add a media-level connection ("c=") from its component fields.
+ * @return @ref R_SDP_OK, @ref R_SDP_INVAL if a field is @c NULL, or @ref R_SDP_OOM.
+ */
 R_API RSdpResult r_sdp_media_add_connection_full (RSdpMedia * media,
     const rchar * nettype, rssize nsize,
     const rchar * addrtype, rssize atsize, const rchar * addr, rssize asize,
