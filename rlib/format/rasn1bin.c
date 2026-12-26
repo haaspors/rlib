@@ -348,36 +348,43 @@ r_asn1_string_chars_valid (const ruint8 * p, rsize len, rboolean (* ok) (ruint8)
   return TRUE;
 }
 
+static rboolean
+r_asn1_string_has_nul (const ruint8 * p, rsize len, rsize width)
+{
+  static const ruint8 nul[4] = { 0, 0, 0, 0 };
+  rsize i;
+
+  for (i = 0; i + width <= len; i += width) {
+    if (r_memcmp (p + i, nul, width) == 0)
+      return TRUE;
+  }
+
+  return FALSE;
+}
+
 RAsn1DecoderStatus
 r_asn1_bin_tlv_parse_string (const RAsn1BinTLV * tlv, rchar ** str)
 {
+  rboolean valid = TRUE;
+  rsize width = 1;
+
   if (R_UNLIKELY (tlv == NULL || str == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
 
   switch (R_ASN1_BIN_TLV_ID_TAG (tlv)) {
-    /* UTF8String: X.680 requires the encoded value to be valid UTF-8.
-     * Validate the bytes before strdup'ing them. */
+    /* X.680 requires the encoded value to be valid UTF-8. */
     case R_ASN1_ID_UTF8_STRING:
-      if (r_utf8_validate ((const rchar *)tlv->value, (rssize)tlv->len,
-            NULL) != R_UNICODE_OK)
-        return R_ASN1_DECODER_PARSE_ERROR;
-      *str = r_strdup_size ((const rchar *) tlv->value, (rssize) tlv->len);
+      valid = r_utf8_validate ((const rchar *)tlv->value, (rssize)tlv->len, NULL) == R_UNICODE_OK;
       break;
     /* Restricted byte-encoded types: enforce their character sets. */
     case R_ASN1_ID_NUMERIC_STRING:
-      if (!r_asn1_string_chars_valid (tlv->value, tlv->len, r_asn1_is_numeric_char))
-        return R_ASN1_DECODER_PARSE_ERROR;
-      *str = r_strdup_size ((const rchar *) tlv->value, (rssize) tlv->len);
+      valid = r_asn1_string_chars_valid (tlv->value, tlv->len, r_asn1_is_numeric_char);
       break;
     case R_ASN1_ID_PRINTABLE_STRING:
-      if (!r_asn1_string_chars_valid (tlv->value, tlv->len, r_asn1_is_printable_char))
-        return R_ASN1_DECODER_PARSE_ERROR;
-      *str = r_strdup_size ((const rchar *) tlv->value, (rssize) tlv->len);
+      valid = r_asn1_string_chars_valid (tlv->value, tlv->len, r_asn1_is_printable_char);
       break;
     case R_ASN1_ID_IA5_STRING:
-      if (!r_asn1_string_chars_valid (tlv->value, tlv->len, r_asn1_is_ia5_char))
-        return R_ASN1_DECODER_PARSE_ERROR;
-      *str = r_strdup_size ((const rchar *) tlv->value, (rssize) tlv->len);
+      valid = r_asn1_string_chars_valid (tlv->value, tlv->len, r_asn1_is_ia5_char);
       break;
     /* Looser / deprecated byte-encoded types pass through verbatim. */
     case R_ASN1_ID_T61_STRING:
@@ -385,17 +392,27 @@ r_asn1_bin_tlv_parse_string (const RAsn1BinTLV * tlv, rchar ** str)
     case R_ASN1_ID_GRAPHIC_STRING:
     case R_ASN1_ID_VISIBLE_STRING:
     case R_ASN1_ID_GENERAL_STRING:
-      *str = r_strdup_size ((const rchar *) tlv->value, (rssize) tlv->len);
       break;
     case R_ASN1_ID_BMP_STRING:
-      *str = r_asn1_bmp_string_to_utf8 (tlv->value, tlv->len);
+      width = 2;
       break;
     case R_ASN1_ID_UNIVERSAL_STRING:
-      *str = r_asn1_universal_string_to_utf8 (tlv->value, tlv->len);
+      width = 4;
       break;
     default:
       return R_ASN1_DECODER_WRONG_TYPE;
   }
+
+  /* Up to a NUL it would be another string, such as the name of someone else. */
+  if (R_UNLIKELY (!valid || r_asn1_string_has_nul (tlv->value, tlv->len, width)))
+    return R_ASN1_DECODER_PARSE_ERROR;
+
+  if (width == 1)
+    *str = r_strdup_size ((const rchar *) tlv->value, (rssize) tlv->len);
+  else if (width == 2)
+    *str = r_asn1_bmp_string_to_utf8 (tlv->value, tlv->len);
+  else
+    *str = r_asn1_universal_string_to_utf8 (tlv->value, tlv->len);
 
   return (*str != NULL) ? R_ASN1_DECODER_OK : R_ASN1_DECODER_OOM;
 }
