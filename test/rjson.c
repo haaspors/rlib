@@ -611,6 +611,18 @@ RTEST (rjson, serialize_number_not_finite, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson, parse_buffer_empty, RTEST_FAST)
+{
+  RBuffer * buf;
+  RJsonResult res;
+
+  r_assert_cmpptr ((buf = r_buffer_new ()), !=, NULL);
+  r_assert_cmpptr (r_json_parse_buffer (buf, &res), ==, NULL);
+  r_assert_cmpint (res, ==, R_JSON_INVAL);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 RTEST (rjson, value_new, RTEST_FAST)
 {
   static const struct {
