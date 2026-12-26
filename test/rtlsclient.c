@@ -9065,6 +9065,34 @@ RTEST_LOOP_F (rtlsclient, tls13_server_cipher_preference, RTEST_FAST, 0, R_N_ELE
 }
 RTEST_END;
 
+/* A 1.2 server that prefers a suite of 1.3 leaves it alone, though the client has it too. */
+static const struct { RTLSCipherSuite second; RKeyExchangeType kx; } r_test_srv12_suites[] = {
+  { R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, R_KEY_EXCHANGE_ECDHE_RSA },
+  { R_TLS_CS_RSA_WITH_AES_128_GCM_SHA256, R_KEY_EXCHANGE_RSA },
+  { R_TLS_CS_AES_256_GCM_SHA384, R_KEY_EXCHANGE_NULL },   /* none */
+};
+
+RTEST_LOOP_F (rtlsclient, tls12_server_prefers_tls13_suite, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls13_versions) * R_N_ELEMENTS (r_test_srv12_suites))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls13_versions);
+
+  fixture->force_suite = R_TLS_CS_AES_128_GCM_SHA256;
+  fixture->second_suite = r_test_srv12_suites[left].second;
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server, R_TLS_VERSION_TLS_1_2,
+        R_TLS_VERSION_TLS_1_2), ==, R_TLS_ERROR_OK);
+  r_test_tls_handshake (fixture, version);
+
+  if (r_test_srv12_suites[left].kx != R_KEY_EXCHANGE_NULL) {
+    r_assert (fixture->srv_hs_done && fixture->cli_hs_done);
+    r_assert_cmpint (r_tls_server_get_cipher_suite (fixture->server)->key_exchange, ==, r_test_srv12_suites[left].kx);
+  } else {
+    r_assert (!fixture->srv_hs_done && !fixture->cli_hs_done);
+    r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+  }
+}
+RTEST_END;
+
 /* The client offers SNI; the server's selection callback sees the name and
  * installs a per-name certificate, which the client then receives. */
 RTEST_F (rtlsclient, sni_selects_cert, RTEST_FAST)
