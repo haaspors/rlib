@@ -936,16 +936,14 @@ r_http_uri_has_scheme (const RUri * uri, const rchar * scheme)
 ruint16
 r_http_uri_get_port (const RUri * uri)
 {
-  ruint16 port = r_uri_get_port (uri);
+  rsize size;
 
-  if (port == 0) {
-    if (r_http_uri_has_scheme (uri, "https"))
-      port = 443;
-    else if (r_http_uri_has_scheme (uri, "http"))
-      port = 80;
-  }
-
-  return port;
+  r_uri_get_port_ptr (uri, &size);
+  if (size > 0)
+    return r_uri_get_port (uri);
+  if (r_http_uri_has_scheme (uri, "https"))
+    return 443;
+  return r_http_uri_has_scheme (uri, "http") ? 80 : 0;
 }
 
 /* The forms of a target are in RFC 9112 3.2. @host is what goes in the Host field. */

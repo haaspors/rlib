@@ -262,8 +262,8 @@ R_API rboolean r_http_client_request_to_addr (RHttpClient * client, RHttpRequest
  * loop thread), then connects to the first resolved address. An @c https scheme
  * terminates the connection with TLS (see @ref r_http_client_set_trust_store
  * for certificate verification). When the URI omits the port it defaults to 80 for @c http and
- * 443 for @c https; a missing host, or a URI with no port and a scheme that is
- * neither @c http nor @c https, is rejected.
+ * 443 for @c https; a missing host, a port that isn't from 1 to 65535, or a URI with no port
+ * and a scheme that is neither @c http nor @c https, is rejected.
  *
  * @param client The client.
  * @param req    The request to send; its URI selects the target.

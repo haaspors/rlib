@@ -118,7 +118,8 @@ R_API rchar * r_uri_get_userinfo (const RUri * uri) R_ATTR_MALLOC;
 R_API rchar * r_uri_get_hostname_port (const RUri * uri) R_ATTR_MALLOC;
 /** @brief Host component only, without the brackets of an IPv6 address. */
 R_API rchar * r_uri_get_hostname (const RUri * uri) R_ATTR_MALLOC;
-/** @brief Port number, or 0 if absent. */
+/** @brief Port number, or 0 if there is none or what is there isn't a number up to 65535.
+ *  The two can be told apart with @ref r_uri_get_port_ptr. */
 R_API ruint16 r_uri_get_port (const RUri * uri);
 /** @brief Path component. */
 R_API rchar * r_uri_get_path (const RUri * uri) R_ATTR_MALLOC;

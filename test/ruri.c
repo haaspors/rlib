@@ -154,6 +154,34 @@ RTEST_LOOP (ruri, hostname_port, RTEST_FAST, 0, R_N_ELEMENTS (r_test_uri_hosts))
 }
 RTEST_END;
 
+static const struct {
+  const rchar * uri;
+  ruint16 port;
+} r_test_uri_ports[] = {
+  { "http://host:1/", 1 },
+  { "http://[::1]:65535", 65535 },
+  { "http://host:0080?q", 80 },
+  { "http://host:0/", 0 },
+  { "http://host:/", 0 },
+  { "http://host", 0 },
+  { "http://host:65536/", 0 },
+  { "http://host:99999/", 0 },
+  { "http://host:18446744073709551696/", 0 },     /* 2^64 + 80 */
+  { "http://host:80abc/", 0 },
+  { "http://host:+80/", 0 },
+  { "http://host:%38%30/", 0 },
+};
+
+RTEST_LOOP (ruri, port, RTEST_FAST, 0, R_N_ELEMENTS (r_test_uri_ports))
+{
+  RUri * uri;
+
+  r_assert_cmpptr ((uri = r_uri_new_escaped (r_test_uri_ports[__i].uri, -1)), !=, NULL);
+  r_assert_cmpuint (r_uri_get_port (uri), ==, r_test_uri_ports[__i].port);
+  r_uri_unref (uri);
+}
+RTEST_END;
+
 RTEST (ruri, new_http, RTEST_FAST)
 {
   RUri * uri;
