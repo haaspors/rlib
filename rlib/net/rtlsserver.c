@@ -3278,11 +3278,23 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
         preferred, &psize);
   }
 
+  /* What we sign is the ServerKeyExchange of an ECDHE suite. An absent extension
+   * means no constraint. */
+  server->cv_scheme = R_TLS_SIGN_SCHEME_NONE;
+  if (server->cert != NULL) {
+    server->cv_scheme = r_tls_server_find_ext (server, R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS, &hsext) ?
+        r_tls_sign_scheme_choose (server->cert, FALSE,
+            hsext.data + sizeof (ruint16), r_tls_hello_ext_sign_scheme_count (&hsext)) :
+        r_tls_sign_scheme_choose (server->cert, FALSE, NULL, 0);
+  }
+
   /* Drop ECDHE suites from the preference list when the client offered no
-   * curve we can do an ephemeral exchange on, so the filter falls back to a
-   * static-RSA suite rather than selecting an unusable ECDHE one. */
+   * curve we can do an ephemeral exchange on, or no signature that we can make,
+   * so the filter falls back to a static-RSA suite rather than selecting an
+   * unusable ECDHE one. */
   {
-    rboolean have_curve = r_tls_server_nego_ecdhe_curve (server, &server->ecdhe_curve);
+    rboolean can_ecdhe = r_tls_server_nego_ecdhe_curve (server, &server->ecdhe_curve) &&
+        server->cv_scheme != R_TLS_SIGN_SCHEME_NONE;
     rsize w = 0, k;
 
     for (k = 0; k < psize; k++) {
@@ -3295,9 +3307,8 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
 
       if (!r_tls_cert_fits_key_exchange (server->cert, kx))
         continue;
-      /* Ephemeral suites need a curve the client offered. */
       if ((kx == R_KEY_EXCHANGE_ECDHE_RSA || kx == R_KEY_EXCHANGE_ECDHE_ECDSA) &&
-          !have_curve)
+          !can_ecdhe)
         continue;
 
       preferred[w++] = preferred[k];
@@ -3337,8 +3348,6 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
   server->dtls_srtp_profile = R_SRTP_CS_NONE;
   server->alpn_selected = NULL;
   server->max_fragment = 0;
-  if (server->ecdhe)
-    server->cv_scheme = r_tls_sign_scheme_choose (server->cert, FALSE, NULL, 0);
   if ((r = r_tls_server_nego_record_size_limit (server)) != R_TLS_ERROR_OK)
     return r;
   r_tls_server_nego_cert_exts (server);
@@ -3371,13 +3380,6 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
         break;
       case R_TLS_EXT_TYPE_EXTENDED_MASTER_SECRET:
         server->support_ext_master_secret = TRUE;
-        break;
-      case R_TLS_EXT_TYPE_SIGNATURE_ALGORITHMS:
-        /* What we sign is the ServerKeyExchange of an ECDHE suite. An absent
-         * extension means no constraint. */
-        if (server->ecdhe && (server->cv_scheme = r_tls_sign_scheme_choose (server->cert, FALSE,
-                hsext.data + sizeof (ruint16), r_tls_hello_ext_sign_scheme_count (&hsext))) == R_TLS_SIGN_SCHEME_NONE)
-          return R_TLS_ERROR_HANDSHAKE_FAILURE;
         break;
       case R_TLS_EXT_TYPE_APPLICATION_LAYER_PROTOCOL_NEGOTIATION:
         /* Select the first of our configured protocols the client also offered
