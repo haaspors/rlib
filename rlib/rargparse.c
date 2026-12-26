@@ -829,7 +829,7 @@ r_arg_option_parser_int (const rchar ** str, int * val)
     return R_ARG_PARSE_ERROR;
 
   value = r_str_to_int (*str, str, 0, &error);
-  if (error != R_STR_PARSE_OK || *str == 0)
+  if (error != R_STR_PARSE_OK)
     return R_ARG_PARSE_VALUE_ERROR;
 
   if (val != NULL)
@@ -847,7 +847,7 @@ r_arg_option_parser_int64 (const rchar ** str, rint64 * val)
     return R_ARG_PARSE_ERROR;
 
   value = r_str_to_int64 (*str, str, 0, &error);
-  if (error != R_STR_PARSE_OK || *str == 0)
+  if (error != R_STR_PARSE_OK)
     return R_ARG_PARSE_VALUE_ERROR;
 
   if (val != NULL)
@@ -865,7 +865,7 @@ r_arg_option_parser_double (const rchar ** str, rdouble * val)
     return R_ARG_PARSE_ERROR;
 
   value = r_str_to_double (*str, str, &error);
-  if (error != R_STR_PARSE_OK || *str == 0)
+  if (error != R_STR_PARSE_OK)
     return R_ARG_PARSE_VALUE_ERROR;
 
   if (val != NULL)
@@ -1105,7 +1105,7 @@ r_arg_parse_ctx_append_option (RArgParseCtx * ctx, const RArgOptionEntry * entry
 
 static RArgParseResult
 r_arg_parser_parse_option_ctx (RArgParser * parser, RArgParseCtx * ctx,
-    RArgOptionEntry * entry, const rchar ** arg, int * argc, const rchar *** argv)
+    RArgOptionEntry * entry, const rchar ** arg, rboolean cluster, int * argc, const rchar *** argv)
 {
   RArgParseResult ret = R_ARG_PARSE_ERROR;
   const rchar * str;
@@ -1126,6 +1126,7 @@ r_arg_parser_parse_option_ctx (RArgParser * parser, RArgParseCtx * ctx,
       str = *arg;
     } else if (*argc > 0) {
       str = **argv;
+      cluster = FALSE;
     } else {
       r_arg_parser_set_error (parser, "option '--%s' requires a value", entry->longarg);
       return R_ARG_PARSE_ERROR;
@@ -1151,6 +1152,10 @@ r_arg_parser_parse_option_ctx (RArgParser * parser, RArgParseCtx * ctx,
         r_assert_not_reached ();
         break;
     }
+
+    /* More options may follow the value of one in a cluster, such as -n5v. */
+    if (ret == R_ARG_PARSE_OK && *end != 0 && !cluster)
+      ret = R_ARG_PARSE_VALUE_ERROR;
 
     if (ret == R_ARG_PARSE_OK) {
       if (arg != NULL && *arg != NULL && **arg != 0) {
@@ -1189,7 +1194,7 @@ r_arg_parser_parse_short_option (RArgParser * parser, RArgParseCtx * ctx,
     (*arg)++;
     if (**arg == '=')
       (*arg)++;
-    return r_arg_parser_parse_option_ctx (parser, ctx, entry, arg, argc, argv);
+    return r_arg_parser_parse_option_ctx (parser, ctx, entry, arg, TRUE, argc, argv);
   } else if ((ctx->flags & R_ARG_PARSE_FLAG_ALLOW_UNKNOWN) == 0) {
     r_arg_parser_set_error (parser, "unrecognized option '-%c'", **arg);
     return R_ARG_PARSE_UNKNOWN_OPTION;
@@ -1210,7 +1215,7 @@ r_arg_parser_parse_long_option (RArgParser * parser, RArgParseCtx * ctx,
     if (**arg == '=')
       (*arg)++;
 
-    return r_arg_parser_parse_option_ctx (parser, ctx, entry, arg, argc, argv);
+    return r_arg_parser_parse_option_ctx (parser, ctx, entry, arg, FALSE, argc, argv);
   } else if ((ctx->flags & R_ARG_PARSE_FLAG_ALLOW_UNKNOWN) == 0) {
     const rchar * eq = r_strchr (*arg, (int)'=');
     int nlen = (eq != NULL) ? (int)(eq - *arg) : (int)r_strlen (*arg);
@@ -1462,7 +1467,7 @@ r_arg_parser_parse_positionals (RArgParser * parser, RArgParseCtx * ctx,
         }
         return R_ARG_PARSE_ERROR;
     }
-    if (parsed != R_ARG_PARSE_OK) {
+    if (parsed != R_ARG_PARSE_OK || *end != 0) {
       rchar * pname = r_arg_positional_usage_name (entry);
       r_arg_parser_set_error (parser, "invalid value '%s' for argument '%s'",
           str, pname);
