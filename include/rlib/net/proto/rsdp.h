@@ -178,7 +178,18 @@ R_API RSdpResult r_sdp_msg_add_phone (RSdpMsg * msg,
 R_API RSdpResult r_sdp_msg_clear_connection (RSdpMsg * msg, rboolean def);
 /** @brief Set a session-level unicast connection ("c=") for @p addr. */
 #define r_sdp_msg_set_connection_unicast(msg, addr)                           \
-  r_sdp_msg_set_connection_full (msg, addr, 0, 1)
+  r_sdp_msg_set_connection_addr (msg, addr, 0, 1)
+/**
+ * @brief Set the session-level connection ("c=") from a socket address.
+ * @param msg       Target SDP message.
+ * @param addr      IPv4 or IPv6 address, of which the port isn't used.
+ * @param ttl       TTL of an IPv4 multicast address, or 0.
+ * @param addrcount Number of contiguous addresses from @p addr and up, which is 1 for unicast.
+ * @return @ref R_SDP_OK, @ref R_SDP_INVAL if @p msg is @c NULL or @p addr isn't such an address,
+ *   or @ref R_SDP_OOM with the connection unchanged.
+ */
+R_API RSdpResult r_sdp_msg_set_connection_addr (RSdpMsg * msg,
+    const RSocketAddress * addr, ruint ttl, ruint addrcount);
 /**
  * @brief Set the session-level connection ("c=") from its component fields.
  * @return @ref R_SDP_OK, @ref R_SDP_INVAL if a field is @c NULL, or @ref R_SDP_OOM.

@@ -1180,6 +1180,47 @@ RTEST_LOOP (rsdp, add_ice_candidate_raw_related, RTEST_FAST, 0, R_N_ELEMENTS (r_
 }
 RTEST_END;
 
+static void
+r_test_sdp_msg_assert_has (const RSdpMsg * msg, const rchar * line)
+{
+  RBuffer * buf;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+
+  r_assert_cmpptr ((buf = r_sdp_msg_to_buffer (msg)), !=, NULL);
+  r_assert (r_buffer_map (buf, &info, R_MEM_MAP_READ));
+  r_assert_cmpint (r_str_idx_of_str ((const rchar *) info.data, info.size, line, -1), >=, 0);
+  r_buffer_unmap (buf, &info);
+  r_buffer_unref (buf);
+}
+
+RTEST (rsdp, msg_connection_from_address, RTEST_FAST)
+{
+  RSdpMsg * msg;
+  RSocketAddress * ip4, * ip6;
+
+  r_assert_cmpptr ((msg = r_sdp_msg_new ()), !=, NULL);
+  r_assert_cmpptr ((ip4 = r_socket_address_ipv4_new_from_string ("192.0.2.1", 4242)), !=, NULL);
+  r_assert_cmpptr ((ip6 = r_socket_address_ipv6_new_from_string ("2001:db8::1", 4242)), !=, NULL);
+
+  r_assert_cmpint (r_sdp_msg_set_connection_unicast (NULL, ip4), ==, R_SDP_INVAL);
+  r_assert_cmpint (r_sdp_msg_set_connection_unicast (msg, NULL), ==, R_SDP_INVAL);
+
+  r_assert_cmpint (r_sdp_msg_set_connection_unicast (msg, ip4), ==, R_SDP_OK);
+  r_test_sdp_msg_assert_has (msg, "\r\nc=IN IP4 192.0.2.1\r\n");
+  r_assert_cmpint (r_sdp_msg_set_connection_unicast (msg, ip6), ==, R_SDP_OK);
+  r_test_sdp_msg_assert_has (msg, "\r\nc=IN IP6 2001:db8::1\r\n");
+  r_socket_address_unref (ip4);
+  r_socket_address_unref (ip6);
+
+  r_assert_cmpptr ((ip4 = r_socket_address_ipv4_new_from_string ("233.252.0.1", 0)), !=, NULL);
+  r_assert_cmpint (r_sdp_msg_set_connection_addr (msg, ip4, 127, 3), ==, R_SDP_OK);
+  r_test_sdp_msg_assert_has (msg, "\r\nc=IN IP4 233.252.0.1/127/3\r\n");
+  r_socket_address_unref (ip4);
+
+  r_sdp_msg_unref (msg);
+}
+RTEST_END;
+
 /* What a line can't be written without */
 RTEST (rsdp, msg_missing_fields, RTEST_FAST)
 {
@@ -1578,6 +1619,12 @@ r_test_sdp_set_connection (RTestSdpBuild * b)
 }
 
 static RSdpResult
+r_test_sdp_set_connection_addr (RTestSdpBuild * b)
+{
+  return r_sdp_msg_set_connection_unicast (b->msg, b->addr);
+}
+
+static RSdpResult
 r_test_sdp_add_bandwidth (RTestSdpBuild * b)
 {
   return r_sdp_msg_add_bandwidth (b->msg, "CT", -1, 1);
@@ -1708,6 +1755,7 @@ RTEST_LOOP (rsdp, build_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdp_o
     { r_test_sdp_add_email, 9 },
     { r_test_sdp_add_phone, 9 },
     { r_test_sdp_set_connection, 2 },
+    { r_test_sdp_set_connection_addr, 2 },
     { r_test_sdp_add_bandwidth, 9 },
     { r_test_sdp_add_time, 9 },
     { r_test_sdp_add_time_repeat, 9 },
