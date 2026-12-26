@@ -1458,6 +1458,130 @@ RTEST_LOOP (rrtcsessiondescription, from_sdp_fingerprints, RTEST_FAST, 0, R_N_EL
 }
 RTEST_END;
 
+#define R_TEST_RTC_TLS_ID       "abc3de65cddef001be82"
+
+static const struct {
+  const rchar * id;
+  rssize size;
+  RRtcError err;
+} r_test_rtc_tls_ids[] = {
+  { R_TEST_RTC_TLS_ID, -1, R_RTC_OK },
+  { R_TEST_RTC_TLS_ID " and more", 20, R_RTC_OK },
+  { "+/-_AZaz0123456789+/-_", -1, R_RTC_OK },
+  { NULL, 0, R_RTC_OK },
+  { R_TEST_RTC_TLS_ID, 19, R_RTC_INVAL },
+  { "", -1, R_RTC_INVAL },
+  { "abc3de65cddef001be8=", -1, R_RTC_INVAL },
+  { "abc3de65cddef001be8 ", -1, R_RTC_INVAL },
+  { "abc3de65cddef001be8\xe5", -1, R_RTC_INVAL },
+};
+
+/* What isn't one leaves it as it was. */
+RTEST_LOOP (rrtcsessiondescription, set_tls_id, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_tls_ids))
+{
+  static const rchar before[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  RRtcTransportInfo * trans;
+  rchar * want;
+
+  r_assert_cmpptr ((trans = r_rtc_transport_info_new_full ("audio", -1, NULL, FALSE)), !=, NULL);
+  r_assert_cmpint (r_rtc_transport_set_tls_id (trans, before, -1), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_transport_set_tls_id (trans, r_test_rtc_tls_ids[__i].id,
+        r_test_rtc_tls_ids[__i].size), ==, r_test_rtc_tls_ids[__i].err);
+  want = r_test_rtc_tls_ids[__i].err != R_RTC_OK ? r_strdup (before) :
+    r_strdup_size (r_test_rtc_tls_ids[__i].id, r_test_rtc_tls_ids[__i].size);
+  r_assert_cmpstr (trans->rtp.dtls.tlsid, ==, want);
+  r_assert_cmpstr (trans->rtcp.dtls.tlsid, ==, want);
+  r_free (want);
+  r_rtc_transport_info_unref (trans);
+}
+RTEST_END;
+
+RTEST (rrtcsessiondescription, set_tls_id_size, RTEST_FAST)
+{
+  RRtcTransportInfo * trans;
+  rchar id[256];
+
+  r_memset (id, 'x', sizeof (id));
+  r_assert_cmpptr ((trans = r_rtc_transport_info_new ("audio", -1)), !=, NULL);
+  r_assert_cmpint (r_rtc_transport_set_tls_id (trans, id, 255), ==, R_RTC_OK);
+  r_assert_cmpuint (r_strlen (trans->rtp.dtls.tlsid), ==, 255);
+  r_assert_cmpint (r_rtc_transport_set_tls_id (trans, id, 256), ==, R_RTC_INVAL);
+  r_rtc_transport_info_unref (trans);
+}
+RTEST_END;
+
+static rboolean
+r_test_rtc_no_random (ruint64 * out, rpointer user)
+{
+  (void) out;
+  (void) user;
+  return FALSE;
+}
+
+RTEST (rrtcsessiondescription, set_tls_id_random, RTEST_FAST)
+{
+  RRtcTransportInfo * trans;
+  RPrng * prng, * dead;
+  rchar * first;
+
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((dead = r_prng_new_custom (r_test_rtc_no_random, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((trans = r_rtc_transport_info_new ("audio", -1)), !=, NULL);
+  r_assert_cmpint (r_rtc_transport_set_tls_id_random (trans, prng), ==, R_RTC_OK);
+  r_assert_cmpptr ((first = r_strdup (trans->rtp.dtls.tlsid)), !=, NULL);
+  r_assert_cmpuint (r_strlen (first), ==, 24);
+
+  r_assert_cmpint (r_rtc_transport_set_tls_id_random (trans, NULL), ==, R_RTC_INVAL);
+  r_assert_cmpint (r_rtc_transport_set_tls_id_random (trans, dead), ==, R_RTC_INCOMPLETE);
+  r_assert_cmpstr (trans->rtp.dtls.tlsid, ==, first);
+  r_assert_cmpint (r_rtc_transport_set_tls_id_random (trans, prng), ==, R_RTC_OK);
+  r_assert_cmpstr (trans->rtp.dtls.tlsid, !=, first);
+
+  r_free (first);
+  r_rtc_transport_info_unref (trans);
+  r_prng_unref (dead);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
+static const struct {
+  const rchar * group, * mux;
+} r_test_rtc_tls_id_lines[] = {
+  { "", "" }, { "", "a=rtcp-mux\r\n" }, { "a=group:BUNDLE a b\r\n", "a=rtcp-mux\r\n" },
+};
+
+/* It is for RTCP as well if that has a transport of its own, and for all of a bundle. */
+RTEST_LOOP (rrtcsessiondescription, from_sdp_tls_id, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_tls_id_lines))
+{
+  RRtcSessionDescription * sd;
+  RRtcTransportInfo * trans;
+  RRtcMediaLineInfo * mline;
+  RRtcError err;
+  RBuffer * buf;
+  rchar * str;
+  const rboolean bundled = *r_test_rtc_tls_id_lines[__i].group != 0;
+
+  r_assert_cmpptr ((str = r_strprintf ("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n%s"
+          "m=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:a\r\n%sa=setup:active\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\n"
+          "a=tls-id:" R_TEST_RTC_TLS_ID "\r\n"
+          "m=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:b\r\n%sa=setup:active\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\n",
+          r_test_rtc_tls_id_lines[__i].group, r_test_rtc_tls_id_lines[__i].mux, r_test_rtc_tls_id_lines[__i].mux)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_ANSWER, buf, &err)), !=, NULL);
+
+  r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line (sd, "a", -1)), !=, NULL);
+  r_assert_cmpptr ((trans = r_rtc_session_description_get_transport (sd, mline->trans)), !=, NULL);
+  r_assert_cmpstr (trans->rtp.dtls.tlsid, ==, R_TEST_RTC_TLS_ID);
+  r_assert_cmpstr (trans->rtcp.dtls.tlsid, ==, *r_test_rtc_tls_id_lines[__i].mux != 0 ? NULL : R_TEST_RTC_TLS_ID);
+  r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line (sd, "b", -1)), !=, NULL);
+  r_assert_cmpptr ((trans = r_rtc_session_description_get_transport (sd, mline->trans)), !=, NULL);
+  r_assert_cmpstr (trans->rtp.dtls.tlsid, ==, bundled ? R_TEST_RTC_TLS_ID : NULL);
+
+  r_rtc_session_description_unref (sd);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 /* What becomes of a description that is read and written, after its s= line. */
 static const struct {
   const rchar * sdp, * written;
@@ -1468,6 +1592,20 @@ static const struct {
     "t=0 0\r\n"
     "m=audio 9 UDP/TLS/RTP/SAVP 0\r\nc=IN IP4 0.0.0.0\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\na=setup:active\r\na=mid:a\r\na=sendrecv\r\n"
     "m=audio 9 UDP/TLS/RTP/SAVP 0\r\nc=IN IP4 0.0.0.0\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\na=setup:active\r\na=mid:b\r\na=sendrecv\r\n" },
+  /* The session can't have a=tls-id, nor can media without DTLS */
+  { "t=0 0\r\na=tls-id:" R_TEST_RTC_TLS_ID "\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:a\r\na=tls-id:" R_TEST_RTC_TLS_ID "\r\na=setup:active\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:b\r\na=tls-id:short\r\na=setup:active\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:c\r\na=setup:active\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\n"
+    "m=audio 9 RTP/AVP 0\r\na=mid:d\r\na=tls-id:" R_TEST_RTC_TLS_ID "\r\n",
+    "t=0 0\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVP 0\r\nc=IN IP4 0.0.0.0\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\na=setup:active\r\na=tls-id:" R_TEST_RTC_TLS_ID "\r\na=mid:a\r\na=sendrecv\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVP 0\r\nc=IN IP4 0.0.0.0\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\na=setup:active\r\na=mid:b\r\na=sendrecv\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVP 0\r\nc=IN IP4 0.0.0.0\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\na=setup:active\r\na=mid:c\r\na=sendrecv\r\n"
+    "m=audio 9 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:d\r\na=sendrecv\r\n" },
+  /* Nor can what has no fingerprint that could be used */
+  { "t=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:a\r\na=tls-id:" R_TEST_RTC_TLS_ID "\r\na=setup:active\r\na=fingerprint:md5 01\r\n",
+    "t=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n" },
   { "t=0 0\r\nm=audio 9 RTP/AVP 0\r\na=mid:a\r\na=rtcp-mux\r\na=rtcp-mux-only\r\na=rtcp-rsize\r\n",
     "t=0 0\r\nm=audio 9 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n"
     "a=rtcp-mux\r\na=rtcp-mux-only\r\na=rtcp-rsize\r\n" },
@@ -1950,6 +2088,7 @@ static const rchar sdp_fingerprints[] =
   "a=setup:active\r\n"
   "a=fingerprint:sha-256 02\r\n"
   "a=fingerprint:sha-256 03\r\n"
+  "a=tls-id:" R_TEST_RTC_TLS_ID "\r\n"
   "a=mid:a\r\n"
   "a=sendrecv\r\n";
 
@@ -2229,6 +2368,14 @@ r_test_rtc_set_dtls (RRtcSessionDescription * sd, RRtcTransportInfo * trans, RSo
   return r_rtc_transport_set_dtls_parameters (trans, R_RTC_ROLE_SERVER, R_MSG_DIGEST_TYPE_SHA1, "AA:BB", -1);
 }
 
+static RRtcError
+r_test_rtc_set_tls_id (RRtcSessionDescription * sd, RRtcTransportInfo * trans, RSocketAddress * addr)
+{
+  (void) sd;
+  (void) addr;
+  return r_rtc_transport_set_tls_id (trans, R_TEST_RTC_TLS_ID, -1);
+}
+
 /* Without rtcp-mux they are for the transport of RTCP as well. */
 RTEST (rrtcsessiondescription, set_parameters_without_rtcp_mux, RTEST_FAST)
 {
@@ -2250,7 +2397,7 @@ RTEST_END;
 
 static RRtcError (* const r_test_rtc_setters[]) (RRtcSessionDescription *, RRtcTransportInfo *, RSocketAddress *) = {
   r_test_rtc_set_originator, r_test_rtc_set_connection, r_test_rtc_set_session_name,
-  r_test_rtc_set_ice, r_test_rtc_set_dtls
+  r_test_rtc_set_ice, r_test_rtc_set_dtls, r_test_rtc_set_tls_id
 };
 
 /* What can't be replaced as a whole stays as it was. */

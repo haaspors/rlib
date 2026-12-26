@@ -71,13 +71,19 @@ typedef struct {
  * ones are of a kind that isn't known, or that RFC 8122 section 5 forbids (MD2
  * and MD5).
  *
- * Neither the role nor the fingerprints are read without an @c a=setup.
+ * @c tlsid names the DTLS association (RFC 8842). A later offer or answer with
+ * another value wants a new association, which takes new transports. So does one
+ * with another role or other fingerprints, also if @c tlsid is the same, and with
+ * another address if there is no @c tlsid.
+ *
+ * None of it is read without an @c a=setup.
  */
 typedef struct {
   RRtcRole role;        /**< @brief DTLS role of the one whose description it is, so the other one has the opposite. */
   RMsgDigestType md;    /**< @brief Digest algorithm of @c fingerprint. */
   rchar * fingerprint;  /**< @brief Certificate fingerprint, or @c NULL. */
   rchar ** more;        /**< @brief Further ones with the same digest, @c NULL terminated, or @c NULL. */
+  rchar * tlsid;        /**< @brief Identifier of the DTLS association (@c a=tls-id), or @c NULL. */
 } RRtcDtlsTransportParameters;
 
 /* FIXME: Add RRtcRtpSdesTransportParameters */
@@ -145,6 +151,34 @@ R_API RRtcError r_rtc_transport_set_ice_parameters_random (RRtcTransportInfo * t
  */
 R_API RRtcError r_rtc_transport_set_dtls_parameters (RRtcTransportInfo * trans,
     RRtcRole role, RMsgDigestType md, const rchar * fingerprint, rssize size);
+/**
+ * @brief Set our identifier of the DTLS association of @p trans
+ * (@c a=tls-id, RFC 8842 section 4).
+ *
+ * Give it the one that the previous description had as long as the DTLS
+ * association stays. It is only written along with the DTLS parameters.
+ *
+ * @param trans The transport.
+ * @param id    20 to 255 letters, digits and any of @c "+/-_", or @c NULL for
+ *              none, which is what an answer must have if the offer had none.
+ * @param size  Size of @p id, or -1 if it is zero-terminated.
+ * @return @ref R_RTC_OK, @ref R_RTC_INVAL if @p id is something else, or
+ *   @ref R_RTC_OOM; @p trans is unchanged then.
+ */
+R_API RRtcError r_rtc_transport_set_tls_id (RRtcTransportInfo * trans,
+    const rchar * id, rssize size);
+/**
+ * @brief Set a random identifier on @p trans using @p prng, for a new DTLS
+ * association.
+ * @param trans The transport.
+ * @param prng  A cryptographic one like @c r_prng_new_crypto, as RFC 8842
+ *              section 4 needs the identifier to be strongly random.
+ * @return @ref R_RTC_OK, @ref R_RTC_INCOMPLETE if @p prng failed,
+ *   @ref R_RTC_INVAL if it is @c NULL, or @ref R_RTC_OOM; @p trans is unchanged
+ *   then.
+ */
+R_API RRtcError r_rtc_transport_set_tls_id_random (RRtcTransportInfo * trans,
+    RPrng * prng);
 
 /** @brief Transport protocol of a media line. */
 typedef enum {
