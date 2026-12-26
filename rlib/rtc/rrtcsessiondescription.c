@@ -23,6 +23,7 @@
 
 #include <rlib/rtc/rrtcsessiondescription.h>
 
+#include <rlib/charset/rascii.h>
 #include <rlib/rassert.h>
 #include <rlib/rbase64.h>
 #include <rlib/rmem.h>
@@ -163,11 +164,13 @@ r_rtc_transport_info_free (RRtcTransportInfo * trans)
   r_free (trans->rtcp.ice.pwd);
   r_free (trans->rtcp.dtls.fingerprint);
   r_strv_free (trans->rtcp.dtls.more);
+  r_free (trans->rtcp.dtls.tlsid);
 
   r_free (trans->rtp.ice.ufrag);
   r_free (trans->rtp.ice.pwd);
   r_free (trans->rtp.dtls.fingerprint);
   r_strv_free (trans->rtp.dtls.more);
+  r_free (trans->rtp.dtls.tlsid);
 
   r_free (trans);
 }
@@ -246,6 +249,47 @@ r_rtc_transport_set_dtls_parameters (RRtcTransportInfo * trans,
   trans->rtp.dtls.more = trans->rtcp.dtls.more = NULL;
 
   return R_RTC_OK;
+}
+
+/* RFC 8842 section 4 */
+static rboolean
+r_rtc_is_tls_id (const rchar * id, rsize size)
+{
+  rsize i;
+
+  if (size < 20 || size > 255)
+    return FALSE;
+  for (i = 0; i < size; i++) {
+    if (!r_ascii_isalnum (id[i]) && id[i] != '+' && id[i] != '/' && id[i] != '-' && id[i] != '_')
+      return FALSE;
+  }
+  return TRUE;
+}
+
+RRtcError
+r_rtc_transport_set_tls_id (RRtcTransportInfo * trans, const rchar * id, rssize size)
+{
+  const RStrReplace strs[] = {
+    { &trans->rtp.dtls.tlsid,   id, size },
+    { &trans->rtcp.dtls.tlsid,  id, size },
+  };
+
+  if (R_UNLIKELY (id != NULL && !r_rtc_is_tls_id (id, size < 0 ? r_strlen (id) : (rsize) size)))
+    return R_RTC_INVAL;
+
+  return r_str_replace_all (strs, R_N_ELEMENTS (strs)) ? R_RTC_OK : R_RTC_OOM;
+}
+
+RRtcError
+r_rtc_transport_set_tls_id_random (RRtcTransportInfo * trans, RPrng * prng)
+{
+  rchar id[24];   /* 6 bits each, and it has to have 120 */
+
+  if (R_UNLIKELY (prng == NULL)) return R_RTC_INVAL;
+  if (!r_prng_fill_base64 (prng, id, sizeof (id)))
+    return R_RTC_INCOMPLETE;
+
+  return r_rtc_transport_set_tls_id (trans, id, sizeof (id));
 }
 
 
@@ -811,6 +855,11 @@ r_rtc_session_description_parse_sdp_transport (RRtcTransportInfo * trans,
       r_rtc_session_description_parse_sdp_fingerprint (&trans->rtp.dtls, media->attrib, media->acount, oom);
     else
       r_rtc_session_description_parse_sdp_fingerprint (&trans->rtp.dtls, sdp->attrib, sdp->acount, oom);
+
+    /* This one is for media only. */
+    if ((cur = r_sdp_media_buf_attrib_find (media, "tls-id", -1, NULL)) != NULL &&
+        r_rtc_is_tls_id (cur->str, cur->size))
+      trans->rtp.dtls.tlsid = r_rtc_str_chunk_dup (cur, oom);
   }
 
   if (!trans->rtcpmux) {
@@ -818,6 +867,7 @@ r_rtc_session_description_parse_sdp_transport (RRtcTransportInfo * trans,
       { &trans->rtcp.ice.ufrag,         trans->rtp.ice.ufrag,         -1 },
       { &trans->rtcp.ice.pwd,           trans->rtp.ice.pwd,           -1 },
       { &trans->rtcp.dtls.fingerprint,  trans->rtp.dtls.fingerprint,  -1 },
+      { &trans->rtcp.dtls.tlsid,        trans->rtp.dtls.tlsid,        -1 },
     };
 
     *oom |= !r_str_replace_all (strs, R_N_ELEMENTS (strs));
@@ -1286,6 +1336,7 @@ static void
 r_rtc_sdp_media_add_transport (RSdpMedia * media, const RRtcTransportInfo * trans,
     RRtcMediaLineInfo * mline, rboolean * oom)
 {
+  RSdpResult res = R_SDP_INVAL;
   rsize i;
 
   /* ICE candidates */
@@ -1312,20 +1363,21 @@ r_rtc_sdp_media_add_transport (RSdpMedia * media, const RRtcTransportInfo * tran
   /* DTLS params */
   switch (trans->rtp.dtls.role) {
     case R_RTC_ROLE_AUTO:
-      *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTPASS,
-          trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
+      res = r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTPASS,
+          trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1);
       break;
     case R_RTC_ROLE_SERVER:
-      *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_PASSIVE,
-          trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
+      res = r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_PASSIVE,
+          trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1);
       break;
     case R_RTC_ROLE_CLIENT:
-      *oom |= r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTIVE,
-          trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1) == R_SDP_OOM;
+      res = r_sdp_media_add_dtls_setup (media, R_SDP_CONN_ROLE_ACTIVE,
+          trans->rtp.dtls.md, trans->rtp.dtls.fingerprint, -1);
       break;
     default:
       break;
   }
+  *oom |= res == R_SDP_OOM;
   for (i = 0; trans->rtp.dtls.more != NULL && trans->rtp.dtls.more[i] != NULL; i++) {
     rchar * val;
 
@@ -1336,6 +1388,10 @@ r_rtc_sdp_media_add_transport (RSdpMedia * media, const RRtcTransportInfo * tran
     } else {
       *oom = TRUE;
     }
+  }
+  if (res == R_SDP_OK && trans->rtp.dtls.tlsid != NULL) {
+    *oom |= r_sdp_media_add_attribute (media,
+        R_STR_WITH_SIZE_ARGS ("tls-id"), trans->rtp.dtls.tlsid, -1) == R_SDP_OOM;
   }
 }
 
