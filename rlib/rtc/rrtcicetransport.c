@@ -3509,7 +3509,11 @@ r_rtc_ice_transport_set_remote_credentials (RRtcIceTransport * ice,
 
   strs[0].dst = &ice->rufrag; strs[0].src = ufrag; strs[0].size = usize;
   strs[1].dst = &ice->rpwd;   strs[1].src = pwd;   strs[1].size = psize;
-  return r_str_replace_all (strs, R_N_ELEMENTS (strs)) ? R_RTC_OK : R_RTC_OOM;
+  if (R_UNLIKELY (!r_str_replace_all (strs, R_N_ELEMENTS (strs))))
+    return R_RTC_OOM;
+
+  r_rtc_ice_schedule_checks (ice);    /* of the candidates that came first */
+  return R_RTC_OK;
 }
 
 typedef struct {

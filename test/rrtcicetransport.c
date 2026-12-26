@@ -2179,7 +2179,15 @@ test_ice_id_step (TestIceIdCtx * ctx)
 }
 
 static void
-test_ice_id_setup_full (TestIceIdCtx * ctx, REvUDPBufferFunc recv, rpointer data,
+test_ice_id_set_credentials (TestIceIdCtx * ctx)
+{
+  r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (ctx->ice,
+          R_STR_WITH_SIZE_ARGS ("peer"), R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD)), ==, R_RTC_OK);
+}
+
+/* The credentials of the peer are yet to come. */
+static void
+test_ice_id_setup_late (TestIceIdCtx * ctx, REvUDPBufferFunc recv, rpointer data,
     rboolean raw)
 {
   RSocketAddress * lo;
@@ -2203,13 +2211,19 @@ test_ice_id_setup_full (TestIceIdCtx * ctx, REvUDPBufferFunc recv, rpointer data
 
   r_rtc_ice_transport_set_on_local_candidate (ctx->ice, test_srflx_on_candidate, &ctx->obs);
   r_assert_cmpint (r_rtc_ice_transport_set_role (ctx->ice, R_RTC_ICE_ROLE_CONTROLLING), ==, R_RTC_OK);
-  r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (ctx->ice,
-          R_STR_WITH_SIZE_ARGS ("peer"), R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD)), ==, R_RTC_OK);
   r_assert_cmpint (r_rtc_ice_transport_gather_host_candidates (ctx->ice,
           test_ice_only_loopback, NULL), ==, R_RTC_OK);
   r_assert_cmpint (raw ? r_rtc_crypto_transport_start (ctx->raw, ctx->loop) :
       r_rtc_ice_transport_start (ctx->ice, ctx->loop), ==, R_RTC_OK);
   r_assert_cmpptr ((ctx->addr = r_rtc_ice_transport_get_local_address (ctx->ice)), !=, NULL);
+}
+
+static void
+test_ice_id_setup_full (TestIceIdCtx * ctx, REvUDPBufferFunc recv, rpointer data,
+    rboolean raw)
+{
+  test_ice_id_setup_late (ctx, recv, data, raw);
+  test_ice_id_set_credentials (ctx);
 }
 
 static void
@@ -2379,6 +2393,28 @@ test_check_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
   test_ice_send (udp, addr, resp, size);
   r_buffer_unmap (buf, &info);
 }
+
+/* The checks wait for the credentials, but for nothing else. */
+RTEST (rrtcicetransport, credentials_after_candidate, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestCheckIdState st = { .fail_from = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+  ruint i;
+
+  test_ice_id_setup_late (ctx, test_check_id_responder, &st, TRUE);
+  test_ice_id_add_remote (ctx, ctx->udpaddr);
+  test_ice_id_step (ctx);
+  r_assert_cmpuint (st.requests, ==, 0);
+
+  test_ice_id_set_credentials (ctx);
+  for (i = 0; i < 8 &&
+      r_rtc_ice_transport_get_state (ctx->ice) != R_RTC_ICE_STATE_CONNECTED; i++)
+    test_ice_id_step (ctx);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
+
+  test_ice_id_teardown (ctx);
+}
+RTEST_END;
 
 static const struct { ruint from; rboolean recovers; } test_check_failures[] = {
   { 0, TRUE }, { 1, TRUE }, { 0, FALSE }, { 1, FALSE }
