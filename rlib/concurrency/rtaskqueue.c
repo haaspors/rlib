@@ -154,6 +154,7 @@ r_task_cancel (RTask * task, rboolean wait_if_running)
     awaited = task->awaited;
     r_cond_broadcast (&task->queue->wait_cond);
     r_mutex_unlock (&task->queue->wait_mutex);
+    r_cond_broadcast (&(ctx)->cond);
   }
   r_mutex_unlock (&(ctx)->mutex);
   if (awaited)
@@ -590,7 +591,8 @@ r_task_queue_ctx_pop_locked (RTQCtx * ctx)
    * deps satisfied ?? */
   if ((t = r_queue_peek (ctx->q)) != NULL) {
     RSList * it;
-    for (it = t->dep; it != NULL; it = it->next) {
+    /* One that was cancelled isn't run, so it waits for nothing. */
+    for (it = t->dep; it != NULL && r_atomic_uint_load (&t->state) == R_TASK_QUEUED; it = it->next) {
       dep = it->data;
       if (r_atomic_uint_load (&dep->state) < R_TASK_DONE)
         return NULL;
