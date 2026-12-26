@@ -21,6 +21,7 @@
 #include "rcrypto-backend-private.h"
 #include "../format/rasn1-private.h"
 
+#include <rlib/charset/rascii.h>
 #include <rlib/crypto/rdh.h>
 #include <rlib/crypto/rdsa.h>
 #include <rlib/crypto/recc.h>
@@ -257,7 +258,8 @@ r_crypto_key_decode_bin_dsa_pub (const ruint8 * keydata, rsize size)
 RCryptoKey *
 r_crypto_key_import_ssh_public_key (const rchar * data, rsize size)
 {
-  const rchar * next;
+  const rchar * next, * end;
+  ruint8 * keydata;
   RCryptoKey * ret = NULL;
 
   if (R_UNLIKELY (data == NULL))
@@ -266,12 +268,14 @@ r_crypto_key_import_ssh_public_key (const rchar * data, rsize size)
   if (size == 0)
     size = r_strlen (data);
 
-  if ((next = r_strnchr (data, ' ', size)) != NULL) {
-    ruint8 * keydata;
+  /* A comment may follow, and its words can be valid Base64. */
+  end = data + size;
+  for (next = data; next < end && r_ascii_isspace (*next);) next++;
+  while (next < end && *next != 0 && !r_ascii_isspace (*next)) next++;
+  while (next < end && r_ascii_isspace (*next)) next++;
+  for (size = 0; next + size < end && next[size] != 0 && !r_ascii_isspace (next[size]);) size++;
 
-    size -= (++next - data);
-    if ((keydata = r_base64_decode_dup (next, size, &size)) == NULL)
-      return NULL;
+  if ((keydata = r_base64_decode_dup (next, size, &size)) != NULL) {
     if (size > sizeof (ruint32)) {
       /* Read length big-endian byte-by-byte (no alignment assumption
        * on the malloc return, even though malloc typically aligns). */

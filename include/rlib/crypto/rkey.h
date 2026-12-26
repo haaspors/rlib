@@ -210,10 +210,18 @@ R_API RCryptoResult r_crypto_key_to_asn1 (const RCryptoKey * key, RAsn1BinEncode
 /** @brief Shorthand alias for @c r_crypto_key_to_asn1. */
 #define r_crypto_key_export r_crypto_key_to_asn1
 
-/** @brief Load an SSH-format public key from @p file (RFC 4716). */
+/** @brief Like @ref r_crypto_key_import_ssh_public_key, with the contents of @p file. */
 R_API RCryptoKey * r_crypto_key_import_ssh_public_key_file (const rchar * file);
-/** @brief Like @c _import_ssh_public_key_file but parses from an
- *  in-memory buffer. */
+/**
+ * @brief Load an SSH public key of one line, as in OpenSSH's @c .pub files.
+ *
+ * That is @c ssh-rsa or @c ssh-dss, a space, the key in Base64 (RFC 4253 section 6.6), and
+ * maybe white space and a comment, which isn't read.
+ *
+ * @param data  The line. What follows it isn't read.
+ * @param size  Bytes in @p data, or 0 to fall back to @c r_strlen.
+ * @return The key, or @c NULL if there is none that rlib can read.
+ */
 R_API RCryptoKey * r_crypto_key_import_ssh_public_key (const rchar * data, rsize size);
 /**
  * @brief Decode the @c SubjectPublicKeyInfo (RFC 5280) at @p tlv.
