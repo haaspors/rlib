@@ -1,6 +1,7 @@
 #include "config.h"
 #include <rlib/rcrypto.h>
 #include "oomhook.h"
+#include "wipewitness.h"
 
 #include "wycheproof_rsa_oaep.h"
 #include "wycheproof_rsa_pkcs1.h"
@@ -1613,6 +1614,23 @@ r_test_rsa_assert_export (const RCryptoKey * key, const ruint8 * der, rsize size
   r_free (out);
 }
 
+/* There is nothing written then, not a part of it either. */
+static void
+r_test_rsa_assert_no_export (const RCryptoKey * key)
+{
+  RAsn1BinEncoder * enc;
+  ruint8 * out;
+  rsize outsize = 0;
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_crypto_key_to_asn1 (key, enc), ==, R_CRYPTO_NOT_AVAILABLE);
+  out = r_asn1_bin_encoder_get_data (enc, &outsize);
+  r_assert_cmpuint (outsize, ==, 0);
+  r_free (out);
+  r_asn1_bin_encoder_unref (enc);
+  r_assert_cmpptr (r_pem_write_private_key_dup (key, 64, NULL), ==, NULL);
+}
+
 static const struct { rint32 version; rboolean three, loads; } r_test_rsa_versions[] = {
   { 0, FALSE, TRUE }, { 1, TRUE, TRUE }, { 2, FALSE, FALSE }, { 2, TRUE, FALSE }, { -1, FALSE, FALSE },
 };
@@ -1623,11 +1641,10 @@ RTEST_LOOP (rrsa, private_key_version, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rsa_v
   const rboolean three = r_test_rsa_versions[__i].three;
   RAsn1BinDecoder * dec;
   RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
-  RAsn1BinEncoder * enc;
   RCryptoKey * keys[2], * plain;
   rmpint v[R_N_ELEMENTS (r_test_rsa_uneven)];
-  ruint8 * der, * alone, in[1280 / 8], expected[sizeof (in)], out[sizeof (in)];
-  rsize i, k, size, alonesize;
+  ruint8 * der, in[1280 / 8], expected[sizeof (in)], out[sizeof (in)];
+  rsize i, k, size;
 
   der = r_test_rsa_private_key_der (r_test_rsa_versions[__i].version, three, &size);
   r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
@@ -1646,11 +1663,6 @@ RTEST_LOOP (rrsa, private_key_version, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rsa_v
   for (i = 0; i < R_N_ELEMENTS (v); i++)
     r_mpint_clear (&v[i]);
 
-  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
-  r_assert_cmpint (r_crypto_key_to_asn1 (plain, enc), ==, R_CRYPTO_OK);
-  r_assert_cmpptr ((alone = r_asn1_bin_encoder_get_data (enc, &alonesize)), !=, NULL);
-  r_asn1_bin_encoder_unref (enc);
-
   r_memset (in, 0x2a, sizeof (in));
   i = sizeof (expected);
   r_assert_cmpint (r_rsa_raw_decrypt (plain, in, k, expected, &i), ==, R_CRYPTO_OK);
@@ -1664,11 +1676,213 @@ RTEST_LOOP (rrsa, private_key_version, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rsa_v
       continue;
     r_assert_cmpint (r_rsa_raw_decrypt (keys[i], in, k, out, &outsize), ==, R_CRYPTO_OK);
     r_assert_cmpmemsize (out, outsize, ==, expected, k);
-    r_test_rsa_assert_export (keys[i], three ? alone : der, three ? alonesize : size);
+    if (three)
+      r_test_rsa_assert_no_export (keys[i]);
+    else
+      r_test_rsa_assert_export (keys[i], der, size);
     r_crypto_key_unref (keys[i]);
   }
-  r_free (alone);
   r_free (der);
+}
+RTEST_END;
+
+/* Writes key, and checks that what is read has its n, e and d, and the CRT values that belong
+ * to them (RFC 8017 section 3.2). */
+static void
+r_test_rsa_assert_export_is_whole (const RCryptoKey * key)
+{
+  static rboolean (* const getters[]) (const RCryptoKey *, rmpint *) = {
+    r_rsa_pub_key_get_n, r_rsa_pub_key_get_e, r_rsa_priv_key_get_d, r_rsa_priv_key_get_p,
+    r_rsa_priv_key_get_q, r_rsa_priv_key_get_dp, r_rsa_priv_key_get_dq, r_rsa_priv_key_get_qp,
+  };
+  RCryptoKey * read;
+  rchar * pem;
+  rmpint v[R_N_ELEMENTS (getters)], t, m;
+  rsize i;
+
+  r_assert_cmpptr ((pem = r_pem_write_private_key_dup (key, 64, NULL)), !=, NULL);
+  r_assert_cmpptr ((read = r_pem_parse_key_from_data (pem, -1, NULL, 0)), !=, NULL);
+  r_free (pem);
+
+  r_mpint_init (&t);
+  r_mpint_init (&m);
+  for (i = 0; i < R_N_ELEMENTS (v); i++) {
+    r_mpint_init (&v[i]);
+    r_assert (getters[i] (read, &v[i]));
+    if (i <= D) {
+      r_assert (getters[i] (key, &t));
+      r_assert_cmpint (r_mpint_cmp (&v[i], &t), ==, 0);
+    }
+  }
+  r_crypto_key_unref (read);
+
+  r_assert_cmpint (r_mpint_cmp_i32 (&v[Q], 1), >, 0);
+  r_assert_cmpint (r_mpint_cmp (&v[P], &v[Q]), >, 0);
+  r_assert (r_mpint_mul (&t, &v[P], &v[Q]));
+  r_assert_cmpint (r_mpint_cmp (&t, &v[N]), ==, 0);
+  for (i = P; i <= Q; i++) {
+    r_assert (r_mpint_sub_i32 (&m, &v[i], 1));
+    r_assert_cmpint (r_mpint_cmp (&v[i + DP - P], &m), <, 0);
+    r_assert (r_mpint_mulmod (&t, &v[E], &v[i + DP - P], &m));
+    r_assert_cmpint (r_mpint_cmp_i32 (&t, 1), ==, 0);
+  }
+  r_assert_cmpint (r_mpint_cmp (&v[QP], &v[P]), <, 0);
+  r_assert (r_mpint_mulmod (&t, &v[QP], &v[Q], &v[P]));
+  r_assert_cmpint (r_mpint_cmp_i32 (&t, 1), ==, 0);
+
+  r_mpint_clear (&t);
+  r_mpint_clear (&m);
+  for (i = 0; i < R_N_ELEMENTS (v); i++)
+    r_mpint_clear (&v[i]);
+}
+
+/* One of n, e and d alone, or with a value left out, is written with all of them. */
+RTEST (rrsa, export_without_crt_values, RTEST_FAST)
+{
+  rmpint v[R_N_ELEMENTS (r_test_rsa_uneven)];
+  RCryptoKey * key;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (v); i++)
+    r_mpint_init_str (&v[i], r_test_rsa_uneven[i], NULL, 16);
+
+  r_assert_cmpptr ((key = r_rsa_priv_key_new (&v[N], &v[E], &v[D])), !=, NULL);
+  r_test_rsa_assert_export_is_whole (key);
+  /* The key itself is as it was. */
+  r_assert (r_rsa_priv_key_get_p (key, &v[P]));
+  r_assert (r_mpint_iszero (&v[P]));
+  r_crypto_key_unref (key);
+
+  r_mpint_clear (&v[P]);
+  r_mpint_init_str (&v[P], r_test_rsa_uneven[P], NULL, 16);
+  for (i = P; i < R_N_ELEMENTS (v); i++) {
+    r_assert_cmpptr ((key = r_rsa_priv_key_new_full (0, &v[N], &v[E], &v[D], i == P ? NULL : &v[P],
+            i == Q ? NULL : &v[Q], i == DP ? NULL : &v[DP], i == DQ ? NULL : &v[DQ], i == QP ? NULL : &v[QP])), !=, NULL);
+    r_test_rsa_assert_export_is_whole (key);
+    r_crypto_key_unref (key);
+  }
+
+  /* This d isn't the inverse of e. */
+  r_assert (r_mpint_add_i32 (&v[D], &v[D], 2));
+  r_assert_cmpptr ((key = r_rsa_priv_key_new (&v[N], &v[E], &v[D])), !=, NULL);
+  r_test_rsa_assert_no_export (key);
+  r_crypto_key_unref (key);
+
+  for (i = 0; i < R_N_ELEMENTS (v); i++)
+    r_mpint_clear (&v[i]);
+}
+RTEST_END;
+
+static const struct {
+  const rchar * p, * q, * e;
+} r_test_rsa_primes[] = {
+  /* p - 1 and q - 1 have one factor of two each, two, twenty, or twenty and one */
+  { "0x9600a35a099950df", "0x90c192cfd3ac94af", "65537" },
+  { "0x8141c3583517c6b5", "0xd9e5d1f0809d7b45", "65537" },
+  { "0x9d1de2a05d100001", "0xfa529ba3fe300001", "65537" },
+  { "0x9d1de2a05d100001", "0x9600a35a099950df", "65537" },
+  /* One in three bases has a factor of n */
+  { "0xb", "0x3", "3" },
+  /* No product of primes below 312 finds these: each is a square modulo both, or modulo neither */
+  { "0xdd63908e61f4a4c986811d16b660532d7c0df02f0c0def129b96ab1137073d9f4bc7498be483134151de40f97e81f8a2e45bc00d7",
+    "0x1bac7211cc3e949930d023a2d6cc0a65af81be05e181bde25372d56226e0e7b3e978e9317c9062682a3bc81f2fd03f145c8b7801af",
+    "65537" },
+};
+
+RTEST_LOOP (rrsa, export_finds_primes, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rsa_primes))
+{
+  RCryptoKey * key;
+  rmpint p, q, n, e, d, m[2];
+  rsize i, j;
+
+  r_mpint_init_str (&p, r_test_rsa_primes[__i].p, NULL, 16);
+  r_mpint_init_str (&q, r_test_rsa_primes[__i].q, NULL, 16);
+  r_mpint_init_str (&e, r_test_rsa_primes[__i].e, NULL, 10);
+  r_mpint_init (&n);
+  r_mpint_init (&d);
+  r_mpint_init (&m[0]);
+  r_mpint_init (&m[1]);
+  r_assert (r_mpint_mul (&n, &p, &q));
+  r_assert (r_mpint_sub_i32 (&p, &p, 1) && r_mpint_sub_i32 (&q, &q, 1));
+
+  /* d can be the inverse of e modulo either (RFC 8017 section 3.2) */
+  r_assert (r_mpint_mul (&m[0], &p, &q));
+  r_assert (r_mpint_lcm (&m[1], &p, &q));
+  for (i = 0; i < R_N_ELEMENTS (m); i++) {
+    r_assert (r_mpint_invmod (&d, &e, &m[i]));
+    r_assert_cmpptr ((key = r_rsa_priv_key_new (&n, &e, &d)), !=, NULL);
+    /* The bases are random. */
+    for (j = 0; j < 8; j++)
+      r_test_rsa_assert_export_is_whole (key);
+    r_crypto_key_unref (key);
+    r_mpint_clear (&m[i]);
+  }
+
+  r_mpint_clear (&p);
+  r_mpint_clear (&q);
+  r_mpint_clear (&n);
+  r_mpint_clear (&e);
+  r_mpint_clear (&d);
+}
+RTEST_END;
+
+RTEST (rrsa, export_wipes_primes, RTEST_FAST)
+{
+  rmpint v[R_N_ELEMENTS (r_test_rsa_uneven)];
+  RCryptoKey * key;
+  rchar * pem;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (v); i++)
+    r_mpint_init_str (&v[i], r_test_rsa_uneven[i], NULL, 16);
+  r_assert_cmpptr ((key = r_rsa_priv_key_new (&v[N], &v[E], &v[D])), !=, NULL);
+  /* The larger prime is the one that is written first. */
+  r_assert_cmpint (r_mpint_cmp (&v[P], &v[Q]), <, 0);
+  r_assert (r_mpint_invmod (&v[QP], &v[P], &v[Q]));
+
+  r_wipe_witness_install ();
+  pem = r_pem_write_private_key_dup (key, 64, NULL);
+  r_wipe_witness_uninstall ();
+
+  r_assert_cmpptr (pem, !=, NULL);
+  for (i = P; i < R_N_ELEMENTS (v); i++) {
+    r_assert_cmpuint (r_mpint_digits_used (&v[i]), >=, 8);
+    r_assert (!r_wipe_witness_freed_contains ((const ruint8 *)v[i].data, 8 * sizeof (rmpint_digit)));
+  }
+
+  r_free (pem);
+  r_crypto_key_unref (key);
+  for (i = 0; i < R_N_ELEMENTS (v); i++)
+    r_mpint_clear (&v[i]);
+}
+RTEST_END;
+
+/* A modulus that is a prime, or that takes too long to use, isn't looked at forever. */
+RTEST (rrsa, export_without_primes_to_find, RTEST_FAST)
+{
+  ruint8 buf[2056];
+  RCryptoKey * key;
+  rmpint n, e, d;
+
+  /* 2^127 - 1, and an e and d with a product of 1 modulo n - 1 */
+  r_mpint_init_str (&n, "0x7fffffffffffffffffffffffffffffff", NULL, 16);
+  r_mpint_init_str (&e, "5", NULL, 10);
+  r_mpint_init (&d);
+  r_assert (r_mpint_sub_i32 (&d, &n, 1));
+  r_assert (r_mpint_invmod (&d, &e, &d));
+  r_assert_cmpptr ((key = r_rsa_priv_key_new (&n, &e, &d)), !=, NULL);
+  r_test_rsa_assert_no_export (key);
+  r_crypto_key_unref (key);
+
+  r_memset (buf, 0xff, sizeof (buf));
+  r_mpint_set_binary (&n, buf, sizeof (buf));
+  r_assert_cmpptr ((key = r_rsa_priv_key_new (&n, &e, &d)), !=, NULL);
+  r_test_rsa_assert_no_export (key);
+  r_crypto_key_unref (key);
+
+  r_mpint_clear (&n);
+  r_mpint_clear (&e);
+  r_mpint_clear (&d);
 }
 RTEST_END;
 
@@ -2520,6 +2734,46 @@ RTEST_LOOP (rrsa, key_new_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oom
 
   for (i = 0; i < R_N_ELEMENTS (r_test_rsa_uneven); i++)
     r_mpint_clear (&v[i]);
+}
+RTEST_END;
+
+RTEST_LOOP (rrsa, export_out_of_memory, RTEST_SLOW, 0, R_N_ELEMENTS (r_test_oom_maxes))
+{
+  RCryptoKey * key;
+  RAsn1BinEncoder * enc;
+  ruint8 * expected, * out;
+  rsize size, outsize;
+  ruint n = 0, failed;
+  RCryptoResult ret;
+
+  r_assert_cmpptr ((key = r_test_rsa_1024_key_new ()), !=, NULL);
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_assert_cmpint (r_crypto_key_to_asn1 (key, enc), ==, R_CRYPTO_OK);
+  r_assert_cmpptr ((expected = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+
+  r_test_oom_install ();
+  r_test_oom_max = r_test_oom_maxes[__i];
+  do {
+    r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+    r_test_oom_arm (n);
+    ret = r_crypto_key_to_asn1 (key, enc);
+    failed = r_test_oom_disarm ();
+    if (failed == 0 || ret == R_CRYPTO_OK) {
+      r_assert_cmpint (ret, ==, R_CRYPTO_OK);
+      r_assert_cmpptr ((out = r_asn1_bin_encoder_get_data (enc, &outsize)), !=, NULL);
+      r_assert_cmpmemsize (out, outsize, ==, expected, size);
+      r_free (out);
+    } else {
+      r_assert_cmpint (ret, ==, R_CRYPTO_ERROR);
+    }
+    r_asn1_bin_encoder_unref (enc);
+    n += 1 + n / 16;
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+
+  r_free (expected);
+  r_crypto_key_unref (key);
 }
 RTEST_END;
 

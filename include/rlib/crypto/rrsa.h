@@ -126,6 +126,7 @@ R_API RCryptoKey * r_rsa_pub_key_new_binary (rconstpointer n, rsize nsize,
  * The CRT components (@c p, @c q, @c dp, @c dq, @c qp) are left
  * unset; private operations will use the slower @c (n, d) path.
  * For CRT-accelerated keys use @ref r_rsa_priv_key_new_full.
+ * @ref r_crypto_key_to_asn1 computes them when it writes the key.
  *
  * @param n  Modulus, odd.
  * @param e  Public exponent, odd, at least 3 and less than @p n.
@@ -172,7 +173,8 @@ R_API RCryptoKey * r_rsa_priv_key_new_binary (rconstpointer n, rsize nsize,
  * @brief Decode an RSA private key from an ASN.1 RSAPrivateKey TLV
  * (PKCS#1 §A.1.2).
  *
- * One with more than two primes gives a key without any, as @ref r_rsa_priv_key_new does.
+ * One with more than two primes gives a key without any, as @ref r_rsa_priv_key_new does,
+ * and that can't be written again.
  *
  * Used by the PEM and X.509 import paths (see @c rpem.h and
  * @c rx509.h) to materialise an @ref RCryptoKey from a DER blob.

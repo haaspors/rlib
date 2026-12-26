@@ -339,7 +339,10 @@ R_API_HIDDEN const REccOps * r_ecc_builtin_ops (void);
  * them apart, and otherwise behaves as for PKCS#1 v1.5.
  * Every op may ignore prng, which otherwise draws blinding and padding.
  * generate makes a key of exactly bits with public exponent e into the
- * initialised k; it may ignore prng, and FALSE means no key. */
+ * initialised k; it may ignore prng, and FALSE means no key.
+ * find_primes computes the initialised p to qp of k, with p > q, from a private
+ * key's n, e and d; n and d of k may be NULL. It gives NOT_AVAILABLE if n isn't the
+ * product of two primes, or d doesn't belong to e. */
 typedef struct {
   const rmpint * n;
   const rmpint * e;
@@ -373,6 +376,8 @@ typedef struct {
   RCryptoKeyBackend base;
   rboolean (*generate) (rsize bits, const rmpint * e, RPrng * prng,
       const RRsaKeyGen * k);
+  RCryptoResult (*find_primes) (const rmpint * n, const rmpint * e, const rmpint * d,
+      const RRsaKeyGen * k);
   rboolean (*setup) (rpointer state, const RRsaKeyParams * params);
   RCryptoResult (*public_op) (rconstpointer state, const ruint8 * in,
       ruint8 * out, rsize size);
@@ -398,6 +403,10 @@ typedef struct {
       const RRsaOaepParams * oaep, const ruint8 * in, rsize size,
       ruint8 * out, rsize * outsize);
 } RRsaOps;
+
+/* How many random bases find_primes tries. Each finds the primes with a chance of a half or
+ * more, but there are primes that none of the small numbers finds. */
+#define R_RSA_FIND_PRIMES_TRIES       64
 
 #ifdef R_CRYPTO_BACKEND_OPENSSL
 R_API_HIDDEN const RRsaOps * r_rsa_openssl_ops (void);

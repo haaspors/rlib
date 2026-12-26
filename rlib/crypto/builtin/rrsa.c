@@ -831,9 +831,83 @@ r_rsa_builtin_generate (rsize bits, const rmpint * e, RPrng * prng,
   return pq_gcd;
 }
 
+/* SP 800-56B appendix C.1. e * d - 1 is 2^t * r, and a multiple of the order of g. So squaring
+ * g^r ends at 1, and what came before is a square root of 1. If it isn't n - 1 it is 1 modulo one
+ * of the primes. */
+static RCryptoResult
+r_rsa_builtin_find_primes (const rmpint * n, const rmpint * e, const rmpint * d,
+    const RRsaKeyGen * k)
+{
+  const ruint bits = r_mpint_bits_used (n) + r_mpint_bits_used (e);
+  const rsize size = (r_mpint_bits_used (n) + 7) / 8;
+  rmpint m, r, g, x, y, n_1, p_1, q_1;
+  RPrng * prng;
+  ruint8 * buf;
+  rboolean ok, found = FALSE;
+  ruint32 j, t = 0;
+  rsize i;
+
+  if ((prng = r_prng_new_crypto ()) == NULL)
+    return R_CRYPTO_ERROR;
+  buf = r_alloca (size);
+  r_mpint_init_secure (&m);
+  r_mpint_init_secure (&r);
+  r_mpint_init_secure (&g);
+  r_mpint_init_secure (&x);
+  r_mpint_init_secure (&y);
+  r_mpint_init_secure (&n_1);
+  r_mpint_init_secure (&p_1);
+  r_mpint_init_secure (&q_1);
+
+  if ((ok = r_mpint_mul (&m, e, d) && r_mpint_sub_i32 (&m, &m, 1) && r_mpint_sub_i32 (&n_1, n, 1))) {
+    t = r_mpint_ctz (&m);
+    ok = r_mpint_shr (&r, &m, t);
+  }
+
+  for (i = 0; ok && !found && i < R_RSA_FIND_PRIMES_TRIES; i++) {
+    ok = r_prng_fill (prng, buf, size);
+    r_mpint_set_binary (&g, buf, size);
+    ok = ok && r_mpint_mod (&g, &g, n) && r_mpint_expmod_ct (&y, &g, &r, n, bits);
+    for (j = 0; ok && j < t && r_mpint_cmp_i32 (&y, 1) != 0 && r_mpint_cmp (&y, &n_1) != 0; j++) {
+      r_mpint_set (&x, &y);
+      ok = r_mpint_mulmod (&y, &y, &y, n);
+    }
+    if (r_mpint_cmp_i32 (&y, 1) == 0)
+      found = j > 0;
+    else if (r_mpint_cmp (&y, &n_1) != 0) /* d is wrong, or n and the base share a factor. */
+      ok = ok && r_mpint_gcd (&g, &g, n) && r_mpint_cmp_i32 (&g, 1) != 0;
+  }
+
+  ok = ok && found && r_mpint_sub_i32 (&x, &x, 1) &&
+    r_mpint_gcd (&x, &x, n) && r_mpint_div (&y, NULL, n, &x);
+  if (ok) {
+    r_mpint_set (k->p, r_mpint_cmp (&x, &y) > 0 ? &x : &y);
+    r_mpint_set (k->q, r_mpint_cmp (&x, &y) > 0 ? &y : &x);
+  }
+
+  /* RFC 8017 section 3.2: e * dp is 1 modulo p - 1, and so for q. Not if there are more primes. */
+  ok = ok && r_mpint_sub_i32 (&p_1, k->p, 1) && r_mpint_sub_i32 (&q_1, k->q, 1) &&
+    r_mpint_mod (&g, &m, &p_1) && r_mpint_iszero (&g) &&
+    r_mpint_mod (&g, &m, &q_1) && r_mpint_iszero (&g) &&
+    r_mpint_mod (k->dp, d, &p_1) && r_mpint_mod (k->dq, d, &q_1) &&
+    r_mpint_invmod (k->qp, k->q, k->p);
+
+  r_mpint_clear (&m);
+  r_mpint_clear (&r);
+  r_mpint_clear (&g);
+  r_mpint_clear (&x);
+  r_mpint_clear (&y);
+  r_mpint_clear (&n_1);
+  r_mpint_clear (&p_1);
+  r_mpint_clear (&q_1);
+  r_prng_unref (prng);
+  return ok ? R_CRYPTO_OK : R_CRYPTO_NOT_AVAILABLE;
+}
+
 static const RRsaOps g__r_rsa_builtin_ops = {
   { sizeof (RRsaBuiltin), NULL },
   r_rsa_builtin_generate,
+  r_rsa_builtin_find_primes,
   r_rsa_builtin_setup,
   r_rsa_builtin_public_op,
   r_rsa_builtin_private_op,

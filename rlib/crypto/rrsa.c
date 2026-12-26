@@ -150,31 +150,6 @@ r_rsa_pub_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
   return ret;
 }
 
-static RCryptoResult
-r_rsa_priv_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
-{
-  ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
-  if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
-    const RRsaPrivKey * pk = (const RRsaPrivKey *)key;
-    if (r_asn1_bin_encoder_add_integer_i32 (enc, pk->ver) == R_ASN1_ENCODER_OK &&
-        r_asn1_bin_encoder_add_integer_mpint (enc, &pk->pub.n) == R_ASN1_ENCODER_OK &&
-        r_asn1_bin_encoder_add_integer_mpint (enc, &pk->pub.e) == R_ASN1_ENCODER_OK &&
-        r_asn1_bin_encoder_add_integer_mpint (enc, &pk->d) == R_ASN1_ENCODER_OK &&
-        r_asn1_bin_encoder_add_integer_mpint (enc, &pk->p) == R_ASN1_ENCODER_OK &&
-        r_asn1_bin_encoder_add_integer_mpint (enc, &pk->q) == R_ASN1_ENCODER_OK &&
-        r_asn1_bin_encoder_add_integer_mpint (enc, &pk->dp) == R_ASN1_ENCODER_OK &&
-        r_asn1_bin_encoder_add_integer_mpint (enc, &pk->dq) == R_ASN1_ENCODER_OK &&
-        r_asn1_bin_encoder_add_integer_mpint (enc, &pk->qp) == R_ASN1_ENCODER_OK) {
-      r_asn1_bin_encoder_end_constructed (enc);
-      return R_CRYPTO_OK;
-    }
-
-    r_asn1_bin_encoder_end_constructed (enc); /* end and discard? */
-  }
-
-  return R_CRYPTO_ERROR;
-}
-
 static void
 r_rsa_pub_key_free (rpointer data)
 {
@@ -222,6 +197,53 @@ r_rsa_key_costs_too_much (const RRsaPubKey * pub)
 
   return bits > R_RSA_MAX_MODULUS_BITS ||
     (bits > R_RSA_MAX_BITS_ANY_EXPONENT && r_mpint_bits_used (&pub->e) > 64);
+}
+
+/* RSAPrivateKey (RFC 8017 appendix A.1.2) has all of the values, so what the key came without is
+ * computed. Readers take a zero for a prime, and then can't use the key. */
+static RCryptoResult
+r_rsa_priv_key_export (const RCryptoKey * key, RAsn1BinEncoder * enc)
+{
+  const ruint8 id = R_ASN1_ID (R_ASN1_ID_UNIVERSAL, R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_SEQUENCE);
+  const RRsaPrivKey * pk = (const RRsaPrivKey *)key;
+  const ruint failures = r_mem_failures ();
+  const rmpint * values[] = {
+    &pk->pub.n, &pk->pub.e, &pk->d, &pk->p, &pk->q, &pk->dp, &pk->dq, &pk->qp,
+  };
+  rmpint crt[5];
+  const RRsaKeyGen k = { NULL, NULL, &crt[0], &crt[1], &crt[2], &crt[3], &crt[4] };
+  RCryptoResult ret = R_CRYPTO_OK;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (crt); i++)
+    r_mpint_init_secure (&crt[i]);
+
+  if (r_mpint_iszero (&pk->p) || r_mpint_iszero (&pk->q) || r_mpint_iszero (&pk->dp) ||
+      r_mpint_iszero (&pk->dq) || r_mpint_iszero (&pk->qp)) {
+    ret = r_rsa_key_costs_too_much (&pk->pub) ? R_CRYPTO_NOT_AVAILABLE :
+      r_rsa_ops ()->find_primes (&pk->pub.n, &pk->pub.e, &pk->d, &k);
+    if (ret != R_CRYPTO_OK && r_mem_failures () != failures)
+      ret = R_CRYPTO_ERROR;
+    for (i = 0; i < R_N_ELEMENTS (crt); i++)
+      values[R_N_ELEMENTS (values) - R_N_ELEMENTS (crt) + i] = &crt[i];
+  }
+
+  if (ret == R_CRYPTO_OK) {
+    ret = R_CRYPTO_ERROR;
+    if (r_asn1_bin_encoder_begin_constructed (enc, id, 0) == R_ASN1_ENCODER_OK) {
+      if (r_asn1_bin_encoder_add_integer_i32 (enc, pk->ver) == R_ASN1_ENCODER_OK) {
+        for (i = 0; i < R_N_ELEMENTS (values) &&
+            r_asn1_bin_encoder_add_integer_mpint (enc, values[i]) == R_ASN1_ENCODER_OK; i++);
+        if (i == R_N_ELEMENTS (values))
+          ret = R_CRYPTO_OK;
+      }
+      r_asn1_bin_encoder_end_constructed (enc);
+    }
+  }
+
+  for (i = 0; i < R_N_ELEMENTS (crt); i++)
+    r_mpint_clear (&crt[i]);
+  return ret;
 }
 
 /* RFC 8017, sections 3.1 and 3.2, for both e and d: their product is 1 modulo an even
