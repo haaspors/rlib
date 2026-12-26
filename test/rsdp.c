@@ -1073,6 +1073,36 @@ RTEST_LOOP (rsdp, find_grouping_whole_mid, RTEST_FAST, 0, R_N_ELEMENTS (r_test_s
 }
 RTEST_END;
 
+/* The attributes of format 96 aren't those of format 9. */
+RTEST (rsdp, fmt_specific_attrib_whole_fmt, RTEST_FAST)
+{
+  static const rchar text[] =
+    "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+    "m=audio 9 RTP/AVP 9 96\r\n"
+    "a=rtpmap:96 opus/48000/2\r\n"
+    "a=fmtp:96 useinbandfec=1\r\n"
+    "a=rtcp-fb:96 nack\r\n"
+    "a=rtcp-fb:9 ccm fir\r\n";
+  RBuffer * buf;
+  RSdpBuf sdp;
+  RStrChunk a;
+  rsize start = 0;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (text))), !=, NULL);
+  r_assert_cmpint (r_sdp_buffer_map (&sdp, buf), ==, R_SDP_OK);
+
+  r_assert_cmpint (r_sdp_buf_media_rtpmap_for_fmt_idx (&sdp, 0, 0, &a), ==, R_SDP_NOT_FOUND);
+  r_assert_cmpint (r_sdp_buf_media_fmtp_for_fmt_idx (&sdp, 0, 0, &a), ==, R_SDP_NOT_FOUND);
+  r_assert_cmpint (r_sdp_buf_media_rtcpfb_for_fmt_idx (&sdp, 0, 0, &a, &start), ==, R_SDP_OK);
+  r_assert_cmpstrn ("ccm fir", ==, a.str, a.size);
+  r_assert_cmpint (r_sdp_buf_media_rtpmap_for_fmt_idx (&sdp, 0, 1, &a), ==, R_SDP_OK);
+  r_assert_cmpstrn ("opus/48000/2", ==, a.str, a.size);
+
+  r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 RTEST (rsdp, connection_to_socket_address, RTEST_FAST)
 {
   RBuffer * buf;

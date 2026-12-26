@@ -22,6 +22,7 @@
 #include "rsdp-private.h"
 #include "../rnet-private.h"
 
+#include <rlib/charset/rascii.h>
 #include <rlib/data/rptrarray.h>
 #include <rlib/data/rstring.h>
 
@@ -2234,7 +2235,8 @@ r_sdp_media_buf_fmtidx_specific_attrib (const RSdpMediaBuf * media,
   for (i = (start != NULL ? *start : 0); i < media->acount; i++) {
     if (r_str_kv_is_key (&media->attrib[i], field, fsize)) {
       if (media->attrib[i].val.size > media->fmt[fmtidx].size &&
-          r_strncmp (media->attrib[i].val.str, media->fmt[fmtidx].str, media->fmt[fmtidx].size) == 0) {
+          r_strncmp (media->attrib[i].val.str, media->fmt[fmtidx].str, media->fmt[fmtidx].size) == 0 &&
+          r_ascii_isspace (media->attrib[i].val.str[media->fmt[fmtidx].size])) {
         attrib->str = r_sdp_skip_ws ((rchar *)media->attrib[i].val.str + media->fmt[fmtidx].size,
             media->attrib[i].val.str + media->attrib[i].val.size);
         attrib->size = media->attrib[i].val.size -
