@@ -1203,6 +1203,103 @@ RTEST_LOOP (rrtcsessiondescription, connection_from_sdp_to_sdp, RTEST_FAST, 0, R
 }
 RTEST_END;
 
+/* The connection of the session is for the media that have none of their own. */
+static const struct {
+  const rchar * session, * media;
+  ruint16 port;
+  const rchar * addr;
+  rboolean sessionconn;
+  const rchar * written;                /* for the media */
+} r_test_rtc_media_connections[] = {
+  { "", "", 4242, NULL, FALSE, "c=IN IP4 0.0.0.0\r\n" },
+  { "c=IN IP4 192.0.2.1\r\n", "", 4242, NULL, TRUE, "" },
+  { "c=IN IP4 192.0.2.1\r\n", "", 0, NULL, TRUE, "" },
+  { "c=IN IP4 host.example.com\r\n", "", 4242, NULL, TRUE, "" },
+  { "c=IN IP4 233.252.0.1/127\r\n", "", 4242, NULL, TRUE, "" },
+  { "c=IN IP6 ff00::db8:0:101/3\r\n", "", 4242, NULL, TRUE, "" },
+  { "", "c=IN IP4 192.0.2.2\r\n", 4242, "192.0.2.2:4242", FALSE, "c=IN IP4 192.0.2.2\r\n" },
+  { "c=IN IP4 192.0.2.1\r\n", "c=IN IP4 192.0.2.2\r\n", 4242, "192.0.2.2:4242", FALSE, "c=IN IP4 192.0.2.2\r\n" },
+  { "c=IN IP4 192.0.2.1\r\n", "c=IN IP4 host.example.com\r\n", 4242, NULL, FALSE, "c=IN IP4 0.0.0.0\r\n" },
+  { "c=IN IP4 192.0.2.1\r\n", "c=IN IP4 192.0.2.2\r\nc=IN IP4 192.0.2.3\r\n", 4242, NULL, FALSE, "c=IN IP4 0.0.0.0\r\n" },
+};
+
+#define R_TEST_RTC_SDP_MLINE  "m=audio %u UDP/TLS/RTP/SAVPF 0\r\n%s"
+
+static void
+r_test_rtc_session_description_assert_media (RRtcSessionDescription * sd,
+    const rchar * session, ruint16 port, const rchar * media)
+{
+  RRtcError err;
+  RBuffer * out;
+  rchar * str;
+
+  r_assert_cmpptr ((str = r_strprintf (R_TEST_RTC_SDP_HEAD R_TEST_RTC_SDP_MLINE "a=", session, port, media)), !=, NULL);
+  r_assert_cmpptr ((out = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_assert_cmpbufmem (out, 0, r_strlen (str), ==, str, r_strlen (str));
+  r_buffer_unref (out);
+  r_free (str);
+}
+
+static RRtcSessionDescription *
+r_test_rtc_session_description_new_with_media (const rchar * session, ruint16 port, const rchar * media)
+{
+  RRtcSessionDescription * sd;
+  RRtcError err;
+  RBuffer * buf;
+  rchar * str;
+
+  r_assert_cmpptr ((str = r_strprintf (R_TEST_RTC_SDP_HEAD R_TEST_RTC_SDP_MLINE "a=mid:audio\r\na=rtcp-mux\r\n",
+          session, port, media)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_buffer_unref (buf);
+  return sd;
+}
+
+RTEST_LOOP (rrtcsessiondescription, media_connection, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_media_connections))
+{
+  const rchar * session = r_test_rtc_media_connections[__i].session;
+  const ruint16 port = r_test_rtc_media_connections[__i].port;
+  RRtcSessionDescription * sd;
+  RRtcTransportInfo * trans;
+  rchar * str;
+
+  sd = r_test_rtc_session_description_new_with_media (session, port, r_test_rtc_media_connections[__i].media);
+  r_assert_cmpptr ((trans = r_rtc_session_description_get_transport (sd, "audio")), !=, NULL);
+  r_assert_cmpint (trans->sessionconn, ==, r_test_rtc_media_connections[__i].sessionconn);
+  r_assert_cmpuint (trans->port, ==, port);
+  str = trans->addr != NULL ? r_socket_address_to_str (trans->addr) : NULL;
+  r_assert_cmpstr (str, ==, r_test_rtc_media_connections[__i].addr);
+  r_free (str);
+
+  r_test_rtc_session_description_assert_media (sd, session, port, r_test_rtc_media_connections[__i].written);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
+RTEST (rrtcsessiondescription, media_connection_of_session_changes, RTEST_FAST)
+{
+  RRtcSessionDescription * sd;
+  RRtcTransportInfo * trans;
+
+  sd = r_test_rtc_session_description_new_with_media ("c=IN IP4 192.0.2.1\r\n", 4242, "");
+  r_assert_cmpint (r_rtc_session_description_set_connection_full (sd,
+        "IN", -1, "IP4", -1, "192.0.2.77", -1), ==, R_RTC_OK);
+  r_test_rtc_session_description_assert_media (sd, "c=IN IP4 192.0.2.77\r\n", 4242, "");
+
+  /* Without one the media needs its own */
+  r_assert_cmpint (r_rtc_session_description_set_connection_full (sd, NULL, 0, NULL, 0, NULL, 0), ==, R_RTC_OK);
+  r_test_rtc_session_description_assert_media (sd, "", 4242, "c=IN IP4 0.0.0.0\r\n");
+
+  r_assert_cmpptr ((trans = r_rtc_session_description_get_transport (sd, "audio")), !=, NULL);
+  r_assert_cmpptr ((trans->addr = r_socket_address_ipv4_new_from_string ("192.0.2.9", 5000)), !=, NULL);
+  r_test_rtc_session_description_assert_media (sd, "", 5000, "c=IN IP4 192.0.2.9\r\n");
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
 RTEST (rrtcsessiondescription, set_connection, RTEST_FAST)
 {
   RRtcSessionDescription * sd;
