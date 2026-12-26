@@ -1378,11 +1378,12 @@ r_rtc_sdp_media_add_transport (RSdpMedia * media, const RRtcTransportInfo * tran
       break;
   }
   *oom |= res == R_SDP_OOM;
-  for (i = 0; trans->rtp.dtls.more != NULL && trans->rtp.dtls.more[i] != NULL; i++) {
+  for (i = 0; res == R_SDP_OK && trans->rtp.dtls.more != NULL && trans->rtp.dtls.more[i] != NULL; i++) {
+    const rchar * md = r_msg_digest_type_string (trans->rtp.dtls.md);
     rchar * val;
 
-    if (R_LIKELY ((val = r_strprintf ("%s %s", r_msg_digest_type_string (trans->rtp.dtls.md),
-              trans->rtp.dtls.more[i])) != NULL)) {
+    if (R_LIKELY ((val = r_strprintf ("%s %s", md, trans->rtp.dtls.more[i])) != NULL)) {
+      r_ascii_make_upper (val + r_strlen (md) + 1, -1);
       *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("fingerprint"), val, -1) == R_SDP_OOM;
       r_free (val);
     } else {

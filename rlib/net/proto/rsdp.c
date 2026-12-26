@@ -1479,6 +1479,7 @@ r_sdp_media_add_dtls_setup (RSdpMedia * media, RSdpConnRole role,
 
   if (R_UNLIKELY ((val = r_strprintf ("%s %.*s", strtype, (int)fsize, fingerprint)) == NULL))
     return R_SDP_OOM;
+  r_ascii_make_upper (val + r_strlen (strtype) + 1, -1);
 
   if ((ret = r_sdp_media_add_attribute (media,
           R_STR_WITH_SIZE_ARGS ("fingerprint"), val, -1)) == R_SDP_OK) {

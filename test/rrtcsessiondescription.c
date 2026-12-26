@@ -1458,6 +1458,34 @@ RTEST_LOOP (rrtcsessiondescription, from_sdp_fingerprints, RTEST_FAST, 0, R_N_EL
 }
 RTEST_END;
 
+/* RFC 8122 section 5: in upper case, whatever they were given in. */
+RTEST (rrtcsessiondescription, to_sdp_fingerprints, RTEST_FAST)
+{
+  static const rchar sdp[] = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:a\r\na=setup:active\r\n"
+    "a=fingerprint:sha-256 ab:01\r\na=fingerprint:sha-256 cd:02\r\na=fingerprint:sha-256 EF:03\r\n";
+  static const rchar * const written[] = {
+    "a=fingerprint:sha-256 AB:01\r\n", "a=fingerprint:sha-256 CD:02\r\n", "a=fingerprint:sha-256 EF:03\r\n"
+  };
+  RRtcSessionDescription * sd;
+  RRtcError err;
+  RBuffer * buf;
+  rchar * str;
+  rsize i, size;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (sdp, r_strlen (sdp))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_ANSWER, buf, &err)), !=, NULL);
+  r_buffer_unref (buf);
+  r_assert_cmpptr ((buf = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+  r_assert_cmpptr ((str = r_buffer_extract_dup_all (buf, &size)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (written); i++)
+    r_assert_cmpptr (r_str_ptr_of_str (str, size, written[i], -1), !=, NULL);
+  r_free (str);
+  r_buffer_unref (buf);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
 #define R_TEST_RTC_TLS_ID       "abc3de65cddef001be82"
 
 static const struct {
