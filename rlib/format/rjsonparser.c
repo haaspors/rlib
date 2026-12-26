@@ -561,10 +561,13 @@ r_json_scan_ctx_parse_object_foreach_field (const RJsonScanCtx * ctx,
 
   while ((ret = r_json_scan_ctx_parse_object_field (&next, &key, &val, NULL)) == R_JSON_OK) {
     eptr = NULL;
-    switch ((res = func (ctx->parser, &key, &val, &eptr, user))) {
+    res = func != NULL ? func (ctx->parser, &key, &val, &eptr, user) : R_JSON_CONTINUE;
+    switch (res) {
       case R_JSON_CONTINUE:
         if (eptr == NULL) {
           eptr = r_json_scan_ctx_endptr (&val, &ret);
+          if (ret != R_JSON_OK)
+            return ret;
         } else if (eptr < (rchar *)ctx->parser->info.data ||
             eptr > (rchar *)ctx->parser->info.data + ctx->parser->info.size) {
           return R_JSON_OUT_OF_RANGE;
@@ -589,12 +592,10 @@ r_json_scan_ctx_parse_object_foreach_field (const RJsonScanCtx * ctx,
   }
 
   if (ret == R_JSON_END) {
-    eptr = next.data.str + 1;
+    if (endptr != NULL)
+      *endptr = next.data.str + 1;
     ret = R_JSON_OK;
   }
-
-  if (endptr != NULL)
-    *endptr = eptr;
 
   return ret;
 }
@@ -660,10 +661,13 @@ r_json_scan_ctx_parse_array_foreach_value (const RJsonScanCtx * ctx,
 
   while ((ret = r_json_scan_ctx_parse_array_value (&next, &val, NULL)) == R_JSON_OK) {
     eptr = NULL;
-    switch ((res = func (ctx->parser, NULL, &val, &eptr, user))) {
+    res = func != NULL ? func (ctx->parser, NULL, &val, &eptr, user) : R_JSON_CONTINUE;
+    switch (res) {
       case R_JSON_CONTINUE:
         if (eptr == NULL) {
           eptr = r_json_scan_ctx_endptr (&val, &ret);
+          if (ret != R_JSON_OK)
+            return ret;
         } else if (eptr < (rchar *)ctx->parser->info.data ||
             eptr > (rchar *)ctx->parser->info.data + ctx->parser->info.size) {
           return R_JSON_OUT_OF_RANGE;
@@ -688,12 +692,10 @@ r_json_scan_ctx_parse_array_foreach_value (const RJsonScanCtx * ctx,
   }
 
   if (ret == R_JSON_END) {
-    eptr = next.data.str + 1;
+    if (endptr != NULL)
+      *endptr = next.data.str + 1;
     ret = R_JSON_OK;
   }
-
-  if (endptr != NULL)
-    *endptr = eptr;
 
   return ret;
 }

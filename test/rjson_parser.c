@@ -310,6 +310,77 @@ RTEST (rjson_parser, scan_broken_container, RTEST_FAST)
 }
 RTEST_END;
 
+static RJsonItResult
+r_test_json_count_cb (const RJsonParser * parser, const RStrChunk * key,
+    const RJsonScanCtx * value, rchar ** endptr, rpointer user)
+{
+  (void) parser;
+  (void) key;
+  (void) value;
+  (void) endptr;
+
+  (*(ruint *)user)++;
+  return R_JSON_CONTINUE;
+}
+
+RTEST (rjson_parser, skip_nested_container, RTEST_FAST)
+{
+  static const rchar doc[] = "{\"a\":[1,{\"b\":[]},[2]],\"c\":{\"d\":{}},\"e\":3}";
+  static const rchar arr[] = "[[1],{\"a\":[2]},3] ";
+  static const struct {
+    const rchar * json;
+    RJsonResult res;
+  } broken[] = {
+    { "[\"abc",       R_JSON_STRING_NOT_TERMINATED },
+    { "[[\"abc",      R_JSON_STRING_NOT_TERMINATED },
+    { "[1",           R_JSON_WRONG_TYPE },
+    { "[1,[2",        R_JSON_WRONG_TYPE },
+    { "[1x]",         R_JSON_NUMBER_NOT_PARSED },
+  };
+  RJsonParser * parser;
+  RJsonScanCtx ctx = R_JSON_SCAN_CTX_INIT, value = R_JSON_SCAN_CTX_INIT;
+  RStrChunk name = R_STR_CHUNK_INIT;
+  RJsonResult res;
+  rchar * endptr = NULL;
+  ruint count = 0;
+  rsize i;
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS (doc))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpptr (r_json_scan_ctx_endptr (&ctx, &res), ==, doc + sizeof (doc) - 1);
+  r_assert_cmpint (res, ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_object_field (&ctx, &name, &value), ==, R_JSON_OK);
+  r_assert_cmpint (r_str_chunk_cmp (&name, R_STR_WITH_SIZE_ARGS ("a")), ==, 0);
+  r_assert_cmpint (r_json_scan_ctx_scan_object_field (&ctx, &name, &value), ==, R_JSON_OK);
+  r_assert_cmpint (r_str_chunk_cmp (&name, R_STR_WITH_SIZE_ARGS ("c")), ==, 0);
+  r_assert_cmpint (r_json_scan_ctx_scan_object_field (&ctx, &name, &value), ==, R_JSON_OK);
+  r_assert_cmpint (r_str_chunk_cmp (&name, R_STR_WITH_SIZE_ARGS ("e")), ==, 0);
+  r_assert_cmpint (r_json_scan_ctx_scan_object_field (&ctx, &name, &value), ==, R_JSON_END);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS (arr))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_parse_array_foreach_value (&ctx,
+        r_test_json_count_cb, &count, &endptr), ==, R_JSON_OK);
+  r_assert_cmpuint (count, ==, 3);
+  r_assert_cmpptr (endptr, ==, arr + sizeof (arr) - 2);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+
+  for (i = 0; i < R_N_ELEMENTS (broken); i++) {
+    r_assert_cmpptr ((parser = r_json_parser_new (broken[i].json, r_strlen (broken[i].json))), !=, NULL);
+    r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+    r_assert_cmpint (r_json_scan_ctx_parse_array_foreach_value (&ctx,
+          r_test_json_count_cb, &count, NULL), ==, broken[i].res);
+    r_assert_cmpptr (r_json_scan_ctx_endptr (&ctx, &res), ==, NULL);
+    r_assert_cmpint (res, ==, broken[i].res);
+    r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+    r_json_parser_unref (parser);
+  }
+}
+RTEST_END;
+
 RTEST (rjson_parser, empty_container_endptr, RTEST_FAST)
 {
   RJsonParser * parser;

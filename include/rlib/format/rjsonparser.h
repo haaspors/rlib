@@ -98,7 +98,8 @@ typedef enum {
  * @param parser  Owning parser.
  * @param key     Field key, or @c NULL when iterating arrays.
  * @param value   Cursor pointing at the entry's value.
- * @param endptr  Optional out-pointer: caller-updated parse position.
+ * @param endptr  Out-pointer that may be set to what follows the value. Left
+ *                alone, the value is skipped.
  * @param user    Opaque user pointer passed through from the call site.
  * @return @ref R_JSON_CONTINUE to keep going, @ref R_JSON_STOP to break.
  */
@@ -137,7 +138,7 @@ R_API RJsonResult r_json_scan_ctx_scan_object_field (RJsonScanCtx * ctx,
 /** @brief Non-advancing variant of @ref r_json_scan_ctx_scan_object_field. */
 R_API RJsonResult r_json_scan_ctx_parse_object_field (const RJsonScanCtx * ctx,
     RStrChunk * key, RJsonScanCtx * value, rchar ** endptr);
-/** @brief Iterate every field via @p func. */
+/** @brief Iterate every field via @p func, or skip them all if it is @c NULL. */
 R_API RJsonResult r_json_scan_ctx_parse_object_foreach_field (const RJsonScanCtx * ctx,
     RJsonParserItFunc func, rpointer user, rchar ** endptr);
 /** @} */
@@ -150,7 +151,7 @@ R_API RJsonResult r_json_scan_ctx_scan_array_value (RJsonScanCtx * ctx,
 /** @brief Non-advancing variant of @ref r_json_scan_ctx_scan_array_value. */
 R_API RJsonResult r_json_scan_ctx_parse_array_value (const RJsonScanCtx * ctx,
     RJsonScanCtx * value, rchar ** endptr);
-/** @brief Iterate every array entry via @p func. */
+/** @brief Iterate every array entry via @p func, or skip them all if it is @c NULL. */
 R_API RJsonResult r_json_scan_ctx_parse_array_foreach_value (const RJsonScanCtx * ctx,
     RJsonParserItFunc func, rpointer user, rchar ** endptr);
 /** @} */
