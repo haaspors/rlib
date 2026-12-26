@@ -497,27 +497,51 @@ RTEST (rasn1der, parse_time_out_of_range, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST (rasn1der, parse_time_heap_buffer, RTEST_FAST)
+/* Only what is in the element is read, and only digits are taken for numbers. */
+RTEST (rasn1der, parse_time_syntax, RTEST_FAST)
 {
-  /* Decode UTC_TIME from a heap buffer so the encoded byte after the
-   * last digit is NOT zero-initialized. r_strscanf uses vsscanf which
-   * expects a NUL-terminated string; this probes whether the time
-   * parser reads past tlv->value + tlv->len. */
-  static const ruint8 encoded[] = { 0x17, 0x0A,
-      '9', '6', '0', '4', '2', '2', '1', '0', '0', '0' };
-  ruint8 * buf = r_memdup (encoded, sizeof (encoded));
-  RAsn1BinDecoder * dec;
-  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
-  ruint64 t = 0;
+  static const struct { ruint8 id; const rchar * str; RAsn1DecoderStatus res; ruint64 expected; } cases[] = {
+    { R_ASN1_ID_UTC_TIME,         "9604221000",            R_ASN1_DECODER_OK, 830167200 },
+    { R_ASN1_ID_UTC_TIME,         "9604221000+0130",       R_ASN1_DECODER_OK, 830161800 },
+    { R_ASN1_ID_UTC_TIME,         "960422100",             R_ASN1_DECODER_OVERFLOW, 0 },
+    { R_ASN1_ID_UTC_TIME,         "",                      R_ASN1_DECODER_OVERFLOW, 0 },
+    { R_ASN1_ID_UTC_TIME,         "25 1 1 1 1 1Z",         R_ASN1_DECODER_OVERFLOW, 0 },
+    { R_ASN1_ID_UTC_TIME,         "25+1+1+1+1+1Z",         R_ASN1_DECODER_OVERFLOW, 0 },
+    { R_ASN1_ID_UTC_TIME,         "2501011010 1Z",         R_ASN1_DECODER_OVERFLOW, 0 },
+    { R_ASN1_ID_UTC_TIME,         "250101101001+ 1 1",     R_ASN1_DECODER_OVERFLOW, 0 },
+    { R_ASN1_ID_UTC_TIME,         "250101101001 0100",     R_ASN1_DECODER_WRONG_TYPE, 0 },
+    { R_ASN1_ID_UTC_TIME,         "250101101001ZZ",        R_ASN1_DECODER_OVERFLOW, 0 },
+    { R_ASN1_ID_GENERALIZED_TIME, "20250101",              R_ASN1_DECODER_OVERFLOW, 0 },
+    { R_ASN1_ID_GENERALIZED_TIME, " 202 1 1 1Z",           R_ASN1_DECODER_OVERFLOW, 0 },
+    { R_ASN1_ID_GENERALIZED_TIME, "2025010110",            R_ASN1_DECODER_PARSE_ERROR, 0 },
+    { R_ASN1_ID_GENERALIZED_TIME, "202501011001",          R_ASN1_DECODER_PARSE_ERROR, 0 },
+    { R_ASN1_ID_GENERALIZED_TIME, "20250101100101",        R_ASN1_DECODER_PARSE_ERROR, 0 },
+    { R_ASN1_ID_GENERALIZED_TIME, "20250101100101.5",      R_ASN1_DECODER_PARSE_ERROR, 0 },
+    { R_ASN1_ID_GENERALIZED_TIME, "20250101100101.Z",      R_ASN1_DECODER_OVERFLOW, 0 },
+    { R_ASN1_ID_GENERALIZED_TIME, "2025010110010Z",        R_ASN1_DECODER_OVERFLOW, 0 },
+    { R_ASN1_ID_GENERALIZED_TIME, "20250101100101.5Z",     R_ASN1_DECODER_OK, 1735725661 },
+    { R_ASN1_ID_GENERALIZED_TIME, "20250101100101.0625-0100", R_ASN1_DECODER_OK, 1735729261 },
+  };
+  rsize i;
 
-  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER,
-          buf, sizeof (encoded))), !=, NULL);
-  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
-  r_assert (R_ASN1_BIN_TLV_ID_IS_TAG (&tlv, R_ASN1_ID_UTC_TIME));
-  r_assert_cmpint (r_asn1_bin_tlv_parse_time (&tlv, &t), ==, R_ASN1_DECODER_OK);
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    const rsize size = r_strlen (cases[i].str);
+    ruint8 * buf = r_malloc (size + 2);
+    RAsn1BinDecoder * dec;
+    RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+    ruint64 t = 0;
 
-  r_asn1_bin_decoder_unref (dec);
-  r_free (buf);
+    r_assert_cmpptr (buf, !=, NULL);
+    buf[0] = cases[i].id;
+    buf[1] = (ruint8)size;
+    r_memcpy (buf + 2, cases[i].str, size);
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, buf, size + 2)), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_assert_cmpint (r_asn1_bin_tlv_parse_time (&tlv, &t), ==, cases[i].res);
+    r_assert_cmpuint (t, ==, cases[i].expected);
+    r_asn1_bin_decoder_unref (dec);
+    r_free (buf);
+  }
 }
 RTEST_END;
 
