@@ -74,6 +74,7 @@ r_rtc_ice_candidate_new_full (const rchar * foundation, rssize fsize,
 {
   RRtcIceCandidate * ret;
 
+  if (R_UNLIKELY (foundation == NULL)) return NULL;
   if (R_UNLIKELY (type > R_RTC_ICE_CANDIDATE_LAST)) return NULL;
   if (R_UNLIKELY (component > R_RTC_ICE_COMPONENT_LAST)) return NULL;
   if (R_UNLIKELY (proto > R_RTC_ICE_PROTO_LAST)) return NULL;
@@ -82,8 +83,7 @@ r_rtc_ice_candidate_new_full (const rchar * foundation, rssize fsize,
   if ((ret = r_mem_new (RRtcIceCandidate)) != NULL) {
     r_ref_init (ret, r_rtc_ice_candidate_free);
 
-    if (R_UNLIKELY ((ret->foundation = r_strdup_size (foundation, fsize)) == NULL &&
-          foundation != NULL)) {
+    if (R_UNLIKELY ((ret->foundation = r_strdup_size (foundation, fsize)) == NULL)) {
       r_free (ret);
       return NULL;
     }
