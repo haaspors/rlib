@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "rhttp-private.h"
+#include "../rnet-private.h"
 #include "../../ruri-private.h"
 
 #include <rlib/charset/rascii.h>
@@ -1070,23 +1071,58 @@ r_http_request_fields_check (const rchar * p, const rchar * end)
   }
 }
 
+/* The size of the name at @p, or 0 (RFC 3986 3.2.2). What is percent-encoded in it has to
+ * be of a name too, as the URI gives its host decoded. */
+static rsize
+r_http_host_name_size (const rchar * p, const rchar * end)
+{
+  const rchar * host = p;
+
+  for (; p < end && *p != ':'; p++) {
+    rchar c = *p;
+
+    if (c == '%') {
+      rint8 hi, lo;
+
+      if (end - p < 3 || (hi = r_ascii_xdigit_value (p[1])) < 0 || (lo = r_ascii_xdigit_value (p[2])) < 0)
+        return 0;
+      p += 2;
+      if (hi >= 8)
+        continue;   /* of a character in UTF-8 */
+      c = (rchar) ((hi << 4) | lo);
+    }
+    if (!r_ascii_isalnum (c) && (c == 0 || r_str_idx_of_c (R_STR_WITH_SIZE_ARGS ("-._~!$&'()*+,;="), c) < 0))
+      return 0;
+  }
+
+  return (rsize) (p - host);
+}
+
+/* The size of the address at @p with its brackets, or 0. */
+static rsize
+r_http_host_ipv6_size (const rchar * p, const rchar * end)
+{
+  rchar str[sizeof ("ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255")];
+  ruint8 addr[16];
+  rsize size = 0;
+
+  while (++p < end && (r_ascii_isxdigit (*p) || *p == ':' || *p == '.') && size < sizeof (str) - 1)
+    str[size++] = *p;
+  str[size] = 0;
+
+  return p < end && *p == ']' && r_socket_address_parse_ipv6 (str, addr) ? size + 2 : 0;
+}
+
 /* A host, and maybe a port (RFC 9110 7.2). Anything else in it would become a part of
  * the user, the path or the query of the URI. */
 static rboolean
 r_http_is_host (const rchar * p, const rchar * end)
 {
-  const rchar * host = p;
+  rsize size = p < end && *p == '[' ? r_http_host_ipv6_size (p, end) : r_http_host_name_size (p, end);
 
-  if (p < end && *p == '[') {
-    while (++p < end && (r_ascii_isalnum (*p) || *p == ':' || *p == '.'));
-    if (p == end || *p++ != ']')
-      return FALSE;
-  } else {
-    while (p < end && (r_ascii_isalnum (*p) ||
-          (*p != 0 && r_str_idx_of_c (R_STR_WITH_SIZE_ARGS ("-._~%!$&'()*+,;="), *p) >= 0))) p++;
-  }
-  if (p == host)
+  if (size == 0)
     return FALSE;
+  p += size;
 
   if (p < end && *p == ':')
     while (++p < end && r_ascii_isdigit (*p));
