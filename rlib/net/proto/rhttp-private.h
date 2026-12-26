@@ -44,6 +44,10 @@ typedef struct {
   rsize size, alloc;      /* of what is decoded */
 } RHttpChunkDecoder;
 
+R_API_HIDDEN rboolean r_http_uri_has_scheme (const RUri * uri, const rchar * scheme);
+/* The port in @uri, or the default one of http or https, or 0. */
+R_API_HIDDEN ruint16 r_http_uri_get_port (const RUri * uri);
+
 /* As r_http_request_new_from_buffer, and @secure says if @buf is from a connection with TLS. */
 R_API_HIDDEN RHttpRequest * r_http_request_new_from_connection (RBuffer * buf,
     rboolean secure, RHttpError * err, RBuffer ** remainder) R_ATTR_MALLOC;
