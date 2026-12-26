@@ -2145,6 +2145,181 @@ static const struct { const rchar * pem, * other; } r_test_pem_whole_keys[] = {
   { pem_ed448_pkcs8, pem_ed448_spki }, { pem_ed448_spki, pem_ed448_pkcs8 },
 };
 
+/* Where the identifiers are in DER, also of the one element that an OCTET STRING or a BIT STRING
+ * may have in it. */
+static rsize
+r_test_pem_find_identifiers (const ruint8 * der, rsize size, rsize * pos, rsize max)
+{
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT, up;
+  RAsn1DecoderStatus st;
+  rsize n = 0;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
+  for (st = r_asn1_bin_decoder_next (dec, &tlv); st == R_ASN1_DECODER_OK;) {
+    r_assert_cmpuint (n, <, max);
+    pos[n++] = (rsize)(tlv.start - der);
+    up = tlv;
+    if (r_asn1_bin_decoder_into (dec, &tlv) != R_ASN1_DECODER_OK)
+      st = r_asn1_bin_decoder_next (dec, &tlv);
+    else if (R_ASN1_BIN_TLV_ID_PC (&up) == R_ASN1_ID_PRIMITIVE && tlv.value + tlv.len != up.value + up.len)
+      st = r_asn1_bin_decoder_out (dec, &tlv);
+    while (st == R_ASN1_DECODER_EOC)
+      st = r_asn1_bin_decoder_out (dec, &tlv);
+  }
+  r_assert_cmpint (st, ==, R_ASN1_DECODER_EOS);
+  r_asn1_bin_decoder_unref (dec);
+
+  return n;
+}
+
+/* The key of DER, in a PEM block of the type that @pem has. */
+static RCryptoKey *
+r_test_pem_key_of_der (const rchar * pem, const ruint8 * der, rsize size, const rchar * pass)
+{
+  const rchar * end = r_strstr (pem, "-----END");
+  rchar * base64, * str;
+  RCryptoKey * key;
+
+  r_assert_cmpptr (end, !=, NULL);
+  r_assert_cmpptr ((base64 = r_base64_encode_dup (der, size, NULL)), !=, NULL);
+  r_assert_cmpptr ((str = r_strprintf ("%.*s\n%s\n%s", (int)(r_strchr (pem, '\n') - pem), pem, base64, end)), !=, NULL);
+  key = r_pem_parse_key_from_data (str, -1, pass, pass != NULL ? r_strlen (pass) : 0);
+  r_free (base64);
+  r_free (str);
+  return key;
+}
+
+/* How many of its elements are of no use to rlib: the NULL that is the parameters of an algorithm
+ * without any, and the public key in an ECPrivateKey. */
+static const struct { const rchar * pem, * passphrase; rsize skipped; } r_test_pem_identifiers[] = {
+  { pem_rsa_privkey, NULL, 0 },
+  { pem_rsa_pubkey, NULL, 1 },
+  { pem_rsa_pss_sha256, NULL, 0 },
+  { pem_rsa_pss_sha256_pub, NULL, 0 },
+  { pem_dsa_privkey, NULL, 0 },
+  { pem_dsa_pkcs8, NULL, 0 },
+  { pem_dsa_pkcs8_pub, NULL, 0 },
+  { pem_dh_pkcs8, NULL, 0 },
+  { pem_dh_pkcs8_pub, NULL, 0 },
+  { pem_dh_x942, NULL, 0 },
+  { pem_dh_x942_pub, NULL, 0 },
+  { pem_ec_p256_pkcs8, NULL, 2 },
+  { pem_ec_p256_spki, NULL, 0 },
+  { pem_ec_p256_no_public, NULL, 0 },
+  { pem_ed25519_pkcs8, NULL, 0 },
+  { pem_ed25519_spki, NULL, 0 },
+  { pem_ed448_pkcs8, NULL, 0 },
+  { pem_ed448_spki, NULL, 0 },
+  { pem_pkcs8_aes128_sha1, "test123", 0 },
+  { pem_pkcs8_aes256_sha256, "test123", 1 },
+};
+
+/* An element of another class, or a constructed one that has to be primitive, is another one. */
+RTEST_LOOP (rcryptopem, key_identifiers, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_identifiers))
+{
+  static const ruint8 bits[] = { R_ASN1_ID_CONSTRUCTED, R_ASN1_ID_APPLICATION, R_ASN1_ID_CONTEXT };
+  const rchar * pem = r_test_pem_identifiers[__i].pem, * pass = r_test_pem_identifiers[__i].passphrase;
+  RPemParser * parser;
+  RPemBlock * block;
+  RCryptoKey * key;
+  ruint8 * der;
+  rsize pos[32], size, n, i, j, loads, skipped = 0;
+
+  r_assert_cmpptr ((parser = r_pem_parser_new (pem, -1)), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert_cmpptr ((der = r_pem_block_decode_base64 (block, &size)), !=, NULL);
+  r_pem_block_unref (block);
+  r_pem_parser_unref (parser);
+
+  r_assert_cmpptr ((key = r_test_pem_key_of_der (pem, der, size, pass)), !=, NULL);
+  r_crypto_key_unref (key);
+  n = r_test_pem_find_identifiers (der, size, pos, R_N_ELEMENTS (pos));
+  for (i = 0; i < n; i++) {
+    for (j = loads = 0; j < R_N_ELEMENTS (bits); j++) {
+      der[pos[i]] ^= bits[j];
+      if ((key = r_test_pem_key_of_der (pem, der, size, pass)) != NULL) {
+        r_crypto_key_unref (key);
+        loads++;
+      }
+      der[pos[i]] ^= bits[j];
+    }
+    r_assert (loads == 0 || loads == R_N_ELEMENTS (bits));
+    if (loads > 0)
+      skipped++;
+  }
+  r_assert_cmpuint (skipped, ==, r_test_pem_identifiers[__i].skipped);
+  r_free (der);
+}
+RTEST_END;
+
+/* What follows the salt and the iterations of PBKDF2, and whether they are of an indefinite length */
+static const struct { const rchar * hex; rboolean indefinite, loads; } r_test_pem_pbkdf2_params[] = {
+  { "", FALSE, TRUE },
+  /* keyLength, a prf, and both */
+  { "020110", FALSE, TRUE },
+  { "300c06082a864886f70d02070500", FALSE, TRUE },
+  { "020110300c06082a864886f70d02070500", FALSE, TRUE },
+  { "0000", TRUE, TRUE },
+  { "0201100000", TRUE, TRUE },
+  { "300c06082a864886f70d020705000000", TRUE, TRUE },
+  /* a NULL in place of them, and after them */
+  { "0500", FALSE, FALSE },
+  { "0201100500", FALSE, FALSE },
+  { "300c06082a864886f70d020705000500", FALSE, FALSE },
+  { "05000000", TRUE, FALSE },
+  { "300c06082a864886f70d0207050005000000", TRUE, FALSE },
+  /* keyLength twice, and after the prf */
+  { "020110020110", FALSE, FALSE },
+  { "300c06082a864886f70d02070500020110", FALSE, FALSE },
+  /* an element that is cut short */
+  { "057f", FALSE, FALSE },
+  { "020110057f", FALSE, FALSE },
+};
+
+RTEST_LOOP (rcryptopem, pkcs8_pbkdf2_params, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_pbkdf2_params))
+{
+  static const rsize end = 56;  /* of the iterations */
+  RPemParser * parser;
+  RPemBlock * block;
+  RCryptoKey * key;
+  ruint8 * der, * params, * all;
+  rsize size, add = 0;
+
+  r_assert_cmpptr ((parser = r_pem_parser_new (pem_pkcs8_aes128_sha1, -1)), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert_cmpptr ((der = r_pem_block_decode_base64 (block, &size)), !=, NULL);
+  params = r_str_hex_mem (r_test_pem_pbkdf2_params[__i].hex, &add);
+
+  r_assert_cmpptr ((all = r_malloc (size + add)), !=, NULL);
+  r_memcpy (all, der, end);
+  if (add > 0)
+    r_memcpy (all + end, params, add);
+  r_memcpy (all + end + add, der + end, size - end);
+
+  /* EncryptedPrivateKeyInfo, AlgorithmIdentifier, PBES2-params, keyDerivationFunc, PBKDF2-params */
+  r_assert_cmphex (all[1], ==, 0x82);
+  size += add;
+  all[2] = (ruint8) ((size - 4) >> 8);
+  all[3] = (ruint8) ((size - 4) & 0xff);
+  all[5] = (ruint8) (all[5] + add);
+  all[18] = (ruint8) (all[18] + add);
+  all[20] = (ruint8) (all[20] + add);
+  all[33] = r_test_pem_pbkdf2_params[__i].indefinite ? 0x80 : (ruint8) (all[33] + add);
+
+  key = r_test_pem_key_of_der (pem_pkcs8_aes128_sha1, all, size, "test123");
+  r_assert_cmpint (key != NULL, ==, r_test_pem_pbkdf2_params[__i].loads);
+  if (key != NULL)
+    r_crypto_key_unref (key);
+
+  r_free (all);
+  r_free (params);
+  r_free (der);
+  r_pem_block_unref (block);
+  r_pem_parser_unref (parser);
+}
+RTEST_END;
+
 static rchar *
 r_test_pem_write_key_dup (const RCryptoKey * key)
 {

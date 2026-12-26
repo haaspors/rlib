@@ -508,6 +508,9 @@ r_dsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 {
   RDsaPrivKey * ret;
 
+  if (R_UNLIKELY (dec == NULL || tlv == NULL))
+    return NULL;
+
   if ((ret = r_mem_new0 (RDsaPrivKey)) != NULL) {
     r_dsa_priv_key_init (&ret->pub.key, 0);
     r_mpint_init (&ret->pub.p);
@@ -516,18 +519,18 @@ r_dsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     r_mpint_init (&ret->pub.y);
     r_mpint_init_secure (&ret->x);
 
-    if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_i32 (tlv, &ret->ver) != R_ASN1_DECODER_OK ||
+    if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE) ||
+        !r_crypto_asn1_read_i32 (tlv, &ret->ver) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->pub.p) != R_ASN1_DECODER_OK ||
+        !r_crypto_asn1_read_mpint (tlv, &ret->pub.p) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->pub.q) != R_ASN1_DECODER_OK ||
+        !r_crypto_asn1_read_mpint (tlv, &ret->pub.q) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->pub.g) != R_ASN1_DECODER_OK ||
+        !r_crypto_asn1_read_mpint (tlv, &ret->pub.g) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->pub.y) != R_ASN1_DECODER_OK ||
+        !r_crypto_asn1_read_mpint (tlv, &ret->pub.y) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->x) != R_ASN1_DECODER_OK) {
+        !r_crypto_asn1_read_mpint (tlv, &ret->x)) {
       r_crypto_key_unref ((RCryptoKey *)ret);
       ret = NULL;
     } else {

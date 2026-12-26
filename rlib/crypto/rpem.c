@@ -674,6 +674,7 @@ r_pem_decrypt_pkcs8 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
   ruint keybits = 0;
   ruint8 key[32];
   ruint8 ivbuf[16];
+  RAsn1DecoderStatus st;
   RCryptoCipher * cipher;
   ruint8 * plain;
   ruint8 pad;
@@ -683,11 +684,11 @@ r_pem_decrypt_pkcs8 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
     return NULL;
 
   /* encryptionAlgorithm AlgorithmIdentifier, then its algorithm OID. */
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return NULL;
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return NULL;
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
       !r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_PBES2))
     return NULL;
 
@@ -695,54 +696,50 @@ r_pem_decrypt_pkcs8 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
    * Descend into keyDerivationFunc and check it is PBKDF2. */
   if (r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK)
     return NULL;
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return NULL;
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return NULL;
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
       !r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_PBKDF2))
     return NULL;
 
   /* PBKDF2-params { salt, iterationCount, keyLength OPT, prf OPT }. */
   if (r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK)
     return NULL;
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return NULL;
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OCTET_STRING))
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OCTET_STRING))
     return NULL;  /* salt CHOICE 'otherSource' is unsupported */
   salt = tlv->value;
   saltlen = tlv->len;
   if (r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
+      !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER) ||
       r_asn1_bin_tlv_parse_integer_u32 (tlv, &iterations) != R_ASN1_DECODER_OK ||
       iterations == 0)
     return NULL;
-  for (;;) {
-    RAsn1DecoderStatus st = r_asn1_bin_decoder_next (dec, tlv);
-    if (st != R_ASN1_DECODER_OK)
-      break;
-    if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER)) {
-      continue;  /* keyLength: key size is taken from the AES scheme below */
-    } else if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE)) {
-      if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
-        return NULL;
-      if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
-          !r_pem_pbes2_prf_md (tlv, &prf))
-        return NULL;
-      r_asn1_bin_decoder_out (dec, tlv);
-      break;  /* prf is the last PBKDF2-params field */
-    } else {
-      break;
-    }
+  st = r_asn1_bin_decoder_next (dec, tlv);
+  if (st == R_ASN1_DECODER_OK && R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER))
+    st = r_asn1_bin_decoder_next (dec, tlv);  /* keyLength: the AES scheme below gives the key size */
+  if (st == R_ASN1_DECODER_OK && !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_EOC)) {
+    if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE) ||
+        !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
+        !r_pem_pbes2_prf_md (tlv, &prf))
+      return NULL;
+    st = r_asn1_bin_decoder_out (dec, tlv);
   }
+  if (st != R_ASN1_DECODER_EOC &&
+      !(st == R_ASN1_DECODER_OK && R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_EOC)))
+    return NULL;
 
   /* Ascend out of PBKDF2-params and keyDerivationFunc; the second out
    * lands on encryptionScheme (the sibling of keyDerivationFunc). */
   r_asn1_bin_decoder_out (dec, tlv);
   if (r_asn1_bin_decoder_out (dec, tlv) != R_ASN1_DECODER_OK)
     return NULL;
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return NULL;
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
     return NULL;
   if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_OID_AES_128_CBC))
     keybits = 128;
@@ -753,7 +750,7 @@ r_pem_decrypt_pkcs8 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
   else
     return NULL;
   if (r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-      !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OCTET_STRING) ||
+      !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OCTET_STRING) ||
       tlv->len != sizeof (ivbuf))
     return NULL;
   iv = tlv->value;
@@ -764,7 +761,7 @@ r_pem_decrypt_pkcs8 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
   r_asn1_bin_decoder_out (dec, tlv);
   if (r_asn1_bin_decoder_out (dec, tlv) != R_ASN1_DECODER_OK)
     return NULL;
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OCTET_STRING))
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OCTET_STRING))
     return NULL;
   ciphertext = tlv->value;
   ctlen = tlv->len;

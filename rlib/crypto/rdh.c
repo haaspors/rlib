@@ -635,14 +635,14 @@ r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   /* DHPrivateKey ::= SEQUENCE { ver INTEGER, p INTEGER, g INTEGER, x INTEGER,
    *   q INTEGER OPTIONAL }
    * Caller positioned the decoder at the wrapping SEQUENCE. */
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
-      r_asn1_bin_tlv_parse_integer_i32 (tlv, &ret->ver) != R_ASN1_DECODER_OK ||
+  if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE) ||
+      !r_crypto_asn1_read_i32 (tlv, &ret->ver) ||
       r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-      r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->pub.p) != R_ASN1_DECODER_OK ||
+      !r_crypto_asn1_read_mpint (tlv, &ret->pub.p) ||
       r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-      r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->pub.g) != R_ASN1_DECODER_OK ||
+      !r_crypto_asn1_read_mpint (tlv, &ret->pub.g) ||
       r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-      r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->x) != R_ASN1_DECODER_OK) {
+      !r_crypto_asn1_read_mpint (tlv, &ret->x)) {
     r_dh_priv_key_free (ret);
     return NULL;
   }
@@ -650,7 +650,7 @@ r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   status = r_asn1_bin_decoder_next (dec, tlv);
   if (status != R_ASN1_DECODER_EOC && !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_EOC) &&
       (status != R_ASN1_DECODER_OK ||
-       r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->pub.q) != R_ASN1_DECODER_OK ||
+       !r_crypto_asn1_read_mpint (tlv, &ret->pub.q) ||
        !r_dh_x_is_below_q (&ret->pub.p, &ret->pub.q, &ret->x))) {
     r_dh_priv_key_free (ret);
     return NULL;
