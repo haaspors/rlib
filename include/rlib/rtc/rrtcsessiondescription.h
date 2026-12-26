@@ -336,8 +336,9 @@ R_API RRtcError r_rtc_session_description_take_media_line (RRtcSessionDescriptio
  *
  * It needs an originator, a session name, a media line and a transport. There doesn't have to be
  * a connection, but one with an address needs its network and address type and a count as well.
- * @return The SDP, or @c NULL with @ref R_RTC_INCOMPLETE if any of these is missing, or
- *   @ref R_RTC_OOM.
+ * @return The SDP, or @c NULL with @ref R_RTC_INCOMPLETE if any of these or the transport of a
+ *   media line is missing, @ref R_RTC_INVALID_MEDIA if the type or protocol of a media line isn't
+ *   one that is known here, or @ref R_RTC_OOM.
  */
 R_API RBuffer * r_rtc_session_description_to_sdp (RRtcSessionDescription * sd, RRtcError * err);
 

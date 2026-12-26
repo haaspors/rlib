@@ -1343,6 +1343,36 @@ RTEST (rrtcsessiondescription, set_connection, RTEST_FAST)
 }
 RTEST_END;
 
+/* A media line that can't be written is not left out in silence. */
+static const struct {
+  const rchar * media;
+  RRtcError err;
+} r_test_rtc_unwritable_media[] = {
+  { "m=image 4242 UDP/TLS/RTP/SAVPF 0\r\na=mid:a\r\n",  R_RTC_INVALID_MEDIA },
+  { "m=audio 4242 udptl t38\r\na=mid:a\r\n",            R_RTC_INVALID_MEDIA },
+  { "a=group:BUNDLE x a\r\nm=audio 4242 UDP/TLS/RTP/SAVPF 0\r\na=mid:a\r\n", R_RTC_INCOMPLETE },
+};
+
+RTEST_LOOP (rrtcsessiondescription, media_not_written, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_unwritable_media))
+{
+  RRtcSessionDescription * sd;
+  RRtcError err;
+  RBuffer * buf;
+  rchar * str;
+
+  r_assert_cmpptr ((str = r_strprintf (R_TEST_RTC_SDP_HEAD "%s", "",
+          r_test_rtc_unwritable_media[__i].media)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_buffer_unref (buf);
+
+  r_assert_cmpptr (r_rtc_session_description_to_sdp (sd, &err), ==, NULL);
+  r_assert_cmpint (err, ==, r_test_rtc_unwritable_media[__i].err);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
 RTEST (rrtcsessiondescription, new_from_sdp_to_sdp_symetric, RTEST_FAST)
 {
   RRtcSessionDescription * sd;
