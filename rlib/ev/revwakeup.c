@@ -146,6 +146,7 @@ r_ev_wakeup_init (REvWakeup * wakeup, REvLoop * loop, RDestroyNotify notify)
 #ifdef R_OS_UNIX
     r_io_unix_set_cloexec (pipefd[0], TRUE);
     r_io_unix_set_cloexec (pipefd[1], TRUE);
+    r_io_unix_set_nonblocking (pipefd[1], TRUE);
 #endif
 #else
 #error No wakeup mechanism available?
@@ -196,10 +197,13 @@ r_ev_wakeup_signal (REvWakeup * wakeup)
 {
 #if defined (R_OS_WIN32)
   char b = 1;
-  return send ((SOCKET)(ruintptr) wakeup->signal_handle, &b, 1, 0) == 1;
+  /* If there is no room for more, there is enough for the loop to wake up. */
+  return send ((SOCKET)(ruintptr) wakeup->signal_handle, &b, 1, 0) == 1 ||
+      WSAGetLastError () == WSAEWOULDBLOCK;
 #else
   ruint64 buf = 1;
-  return r_io_write (wakeup->signal_handle, &buf, sizeof (ruint64)) == sizeof (ruint64);
+  return r_io_write (wakeup->signal_handle, &buf, sizeof (ruint64)) == sizeof (ruint64) ||
+      errno == EAGAIN;
 #endif
 }
 
