@@ -195,13 +195,16 @@ R_API RJsonResult r_json_array_add_value (RJsonValue * array, RJsonValue * value
  *  @{ */
 /** @brief Number of fields in an object. */
 R_API rsize r_json_value_get_object_field_count (const RJsonValue * value);
-/** @brief Return the @p idx-th field name (NUL-terminated, borrowed). */
+/** @brief Return the @p idx-th field name (NUL-terminated, borrowed). A name
+ *  may have U+0000 in it: @ref r_json_value_foreach_object_field gives the
+ *  name as a value, for @ref r_json_value_get_string_size. */
 R_API const rchar * r_json_value_get_object_field_name (RJsonValue * value, rsize idx);
 /** @brief Return the @p idx-th field value (owned reference; @ref
  *  r_json_value_unref when done). */
 R_API RJsonValue * r_json_value_get_object_field_value (RJsonValue * value, rsize idx);
 /** @brief Look up a field by name (owned reference, @c NULL if absent;
- *  @ref r_json_value_unref when done). */
+ *  @ref r_json_value_unref when done). A name with U+0000 in it can't be
+ *  looked up. */
 R_API RJsonValue * r_json_value_get_object_field (RJsonValue * value, const rchar * key);
 /** @brief Iterate every field, calling @p func with the key and value. */
 R_API void r_json_value_foreach_object_field (RJsonValue * value, RKeyValueFunc func, rpointer user);
@@ -216,8 +219,20 @@ R_API void r_json_value_foreach_array_value (RJsonValue * value, RFunc func, rpo
 R_API int r_json_value_get_number_int (const RJsonValue * value);
 /** @brief Return a number-typed value as @c double. */
 R_API rdouble r_json_value_get_number_double (const RJsonValue * value);
-/** @brief Return the string's contents (NUL-terminated, borrowed). */
+/**
+ * @brief Return the string's contents (NUL-terminated, borrowed).
+ *
+ * A JSON string may have U+0000 in it, and then goes on after the first
+ * NUL: @ref r_json_value_get_string_size tells.
+ */
 R_API const rchar * r_json_value_get_string (const RJsonValue * value);
+/**
+ * @brief Size of the string's contents in bytes, without the NUL that
+ * ends it.
+ * @param value String value.
+ * @return Size in bytes, or @c 0 if @p value isn't a string.
+ */
+R_API rsize r_json_value_get_string_size (const RJsonValue * value);
 /** @brief Return a fresh quoted JSON string literal (e.g. @c "\"hi\""),
  *  or @c NULL if @p value isn't a string or isn't valid UTF-8, or when out
  *  of memory. */

@@ -431,6 +431,52 @@ RTEST (rjson, serialize_long_non_ascii, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson, string_with_nul, RTEST_FAST)
+{
+  static const rchar json[] = "{\"a\\u0000b\":\"\\u0000\",\"a\":\"x\\u0000y\",\"ab\":1}";
+  RJsonValue * v, * f, * s;
+  RBuffer * buf;
+  RJsonResult res;
+
+  r_assert_cmpptr ((v = r_json_parse (R_STR_WITH_SIZE_ARGS (json), &res)), !=, NULL);
+
+  /* The field "a" isn't the first one, whose name goes on after a NUL. */
+  r_assert_cmpptr ((f = r_json_value_get_object_field (v, "a")), !=, NULL);
+  r_assert_cmpuint (r_json_value_get_string_size (f), ==, 3);
+  r_assert_cmpmem (r_json_value_get_string (f), ==, "x\0y", 4);
+  r_json_value_unref (f);
+  r_assert_cmpptr ((f = r_json_value_get_object_field (v, "ab")), !=, NULL);
+  r_assert_cmpint (r_json_value_get_number_int (f), ==, 1);
+  r_json_value_unref (f);
+
+  r_assert_cmpptr ((buf = r_json_value_to_buffer (v, R_JSON_COMPACT, &res)), !=, NULL);
+  r_assert_cmpbufsstr (buf, 0, -1, ==, json);
+  r_buffer_unref (buf);
+
+  r_assert_cmpuint (r_json_value_get_string_size (v), ==, 0);
+  r_assert_cmpuint (r_json_value_get_string_size (NULL), ==, 0);
+  r_json_value_unref (v);
+
+  r_assert_cmpptr ((s = r_json_string_new_unescaped ("a\0b", 3)), !=, NULL);
+  r_assert_cmpuint (r_json_value_get_string_size (s), ==, 3);
+  r_assert_cmpptr ((buf = r_json_value_to_buffer (s, R_JSON_COMPACT, &res)), !=, NULL);
+  r_assert_cmpbufsstr (buf, 0, -1, ==, "\"a\\u0000b\"");
+  r_buffer_unref (buf);
+  r_json_value_unref (s);
+}
+RTEST_END;
+
+RTEST (rjson, string_unescape_bom, RTEST_FAST)
+{
+  RJsonValue * v;
+
+  /* U+FEFF and U+FFFE are no byte order marks inside of a string. */
+  r_assert_cmpptr ((v = r_json_string_new ("\\ufeff\\ufffe", -1, NULL)), !=, NULL);
+  r_assert_cmpstr (r_json_value_get_string (v), ==, "\xef\xbb\xbf\xef\xbf\xbe");
+  r_json_value_unref (v);
+}
+RTEST_END;
+
 RTEST (rjson, serialize_control_chars, RTEST_FAST)
 {
   RJsonValue * v;
