@@ -597,6 +597,18 @@ RTEST_LOOP (rjson_parser, parse_and_write_out_of_memory, RTEST_FAST, 0, R_N_ELEM
     r_assert_cmpint (buf == NULL, ==, failed > 0);
     r_assert_cmpint (res, ==, failed > 0 ? R_JSON_OOM : R_JSON_OK);
   } while (failed > 0);
+
+  n = 0;
+  do {
+    RJsonValue * f;
+
+    r_test_oom_arm (n++);
+    f = r_json_value_get_object_field (v, "c");
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (f == NULL, ==, failed > 0);
+    if (f != NULL)
+      r_json_value_unref (f);
+  } while (failed > 0);
   r_test_oom_uninstall ();
 
   r_assert_cmpbufsstr (buf, 0, -1, ==, doc);
