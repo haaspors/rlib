@@ -1485,6 +1485,31 @@ RTEST (rrtc, fake_ice_transport, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrtc, fake_ice_transport_alone, RTEST_FAST)
+{
+  RPrng * prng;
+  RRtcSession * session;
+  RRtcIceTransport * a, * b;
+  RRtcCryptoTransport * raw;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((session = r_rtc_session_new (prng)), !=, NULL);
+  r_assert_cmpint (r_rtc_ice_transport_create_fake_pair (&a, &b), ==, R_RTC_OK);
+  r_assert_cmpptr ((raw = r_rtc_session_create_raw_transport (session, b)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_dup ("ping", 4)), !=, NULL);
+
+  r_rtc_ice_transport_unref (a);
+  r_assert_cmpint (r_rtc_crypto_transport_send (raw, buf), ==, R_RTC_WRONG_STATE);
+
+  r_buffer_unref (buf);
+  r_rtc_crypto_transport_unref (raw);
+  r_rtc_ice_transport_unref (b);
+  r_rtc_session_unref (session);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 RTEST_F (rrtc, listener_dispatches_codec_pt_with_no_encoding, RTEST_FAST)
 {
   /* update_receiver populated recv_ptmap by walking params->codecs but
