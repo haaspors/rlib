@@ -237,7 +237,8 @@ R_API rsize r_json_value_get_array_size (const RJsonValue * value);
 R_API RJsonValue * r_json_value_get_array_value (RJsonValue * value, rsize idx);
 /** @brief Iterate every array entry, calling @p func with the value. */
 R_API void r_json_value_foreach_array_value (RJsonValue * value, RFunc func, rpointer user);
-/** @brief Return a number-typed value rounded / truncated to @c int. */
+/** @brief Return a number-typed value truncated to @c int, or the nearest one
+ *  if it is out of range. @c 0 if it is a NaN. */
 R_API int r_json_value_get_number_int (const RJsonValue * value);
 /** @brief Return a number-typed value as @c double. */
 R_API rdouble r_json_value_get_number_double (const RJsonValue * value);
