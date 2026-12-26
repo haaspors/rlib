@@ -308,6 +308,8 @@ r_crypto_x509_authority_key_id (RCryptoX509Cert * cert,
 
   (void) critical; /* Warning if critical is TRUE! */
 
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_X509_SEQUENCE_ID))
+    return FALSE;
   if ((st = r_asn1_bin_decoder_into (dec, tlv)) != R_ASN1_DECODER_OK)
     return st == R_ASN1_DECODER_EOC;
   if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | 0)) {
@@ -329,8 +331,8 @@ r_crypto_x509_authority_key_id (RCryptoX509Cert * cert,
       return FALSE;
     r_asn1_bin_decoder_next (dec, tlv);
   }
-  r_asn1_bin_decoder_out (dec, tlv);
-  return TRUE;
+
+  return r_x509_leave (dec, tlv);
 }
 
 static rboolean
