@@ -183,3 +183,66 @@ RTEST_LOOP (rcryptokey, public_key_params, RTEST_FAST, 0, R_N_ELEMENTS (r_test_k
   }
 }
 RTEST_END;
+
+/* A PrivateKeyInfo for P-256 with an ECPrivateKey that has @more after its scalar */
+static ruint8 *
+r_test_key_ec_pkcs8 (const rchar * scalar, const rchar * more, rsize * size)
+{
+  static const rchar algo[] = "301306072a8648ce3d020106082a8648ce3d030107";
+  const ruint scalarsize = (ruint)(r_strlen (scalar) / 2);
+  const ruint inner = 3 + 2 + scalarsize + (ruint)(r_strlen (more) / 2);
+  rchar * hex;
+  ruint8 * ret;
+
+  r_assert_cmpuint (inner, <, 0x80 - 28);
+  r_assert_cmpptr ((hex = r_strprintf ("30%02x020100%s04%02x30%02x02010104%02x%s%s",
+          3 + 21 + 2 + 2 + inner, algo, 2 + inner, inner, scalarsize, scalar, more)), !=, NULL);
+  r_assert_cmpptr ((ret = r_str_hex_mem (hex, size)), !=, NULL);
+  r_free (hex);
+  return ret;
+}
+
+static RCryptoKey *
+r_test_key_private_of_der (const ruint8 * der, rsize size)
+{
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RCryptoKey * ret;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  ret = r_crypto_key_from_asn1_private_key (dec, &tlv);
+  r_asn1_bin_decoder_unref (dec);
+  return ret;
+}
+
+static const struct { const rchar * more; rboolean loads; } r_test_key_ec_curves[] = {
+  /* no parameters, the same curve, and what comes after them */
+  { "", TRUE },
+  { "a00a06082a8648ce3d030107", TRUE },
+  { "a10403020004", TRUE },
+  /* P-384, an OID that is no curve, an INTEGER, nothing, and one that is cut short */
+  { "a00706052b81040022", FALSE },
+  { "a00506032b6570", FALSE },
+  { "a003020101", FALSE },
+  { "a000", FALSE },
+  { "a00a06082a8648ce3d0301", FALSE },
+};
+
+/* The curve is in the algorithm, and may be in the ECPrivateKey as well. */
+RTEST_LOOP (rcryptokey, ec_private_key_curves, RTEST_FAST, 0, R_N_ELEMENTS (r_test_key_ec_curves))
+{
+  RCryptoKey * key;
+  ruint8 * der;
+  rsize size;
+
+  der = r_test_key_ec_pkcs8 ("0102", r_test_key_ec_curves[__i].more, &size);
+  key = r_test_key_private_of_der (der, size);
+  r_assert_cmpint (key != NULL, ==, r_test_key_ec_curves[__i].loads);
+  if (key != NULL) {
+    r_assert_cmpint (r_ecc_key_get_curve (key), ==, R_ECURVE_ID_SECP256R1);
+    r_crypto_key_unref (key);
+  }
+  r_free (der);
+}
+RTEST_END;

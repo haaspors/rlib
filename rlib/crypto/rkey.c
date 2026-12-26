@@ -506,7 +506,7 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 }
 
 /* Decode an ECPrivateKey SEQUENCE (RFC 5915) at the current decoder
- * position.  Caller is responsible for the surrounding into / out, just
+ * position.  A curve that it names has to be @curve, unless that is NONE.  Caller is responsible for the surrounding into / out, just
  * like the RSA/DSA equivalents -- this helper does a single into to
  * step inside the SEQUENCE and returns without a matching out. */
 RCryptoKey *
@@ -516,6 +516,8 @@ r_ecc_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
   const ruint8 * scalar;
   rsize size;
   rint32 ec_ver = 0;
+  REcurveID named;
+  RAsn1DecoderStatus st;
 
   /* ECPrivateKey SEQUENCE { INTEGER version, OCTET STRING scalar,
    *   [0] OID curve OPTIONAL, [1] BIT STRING pubkey OPTIONAL } */
@@ -526,11 +528,17 @@ r_ecc_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
       tlv->len > 0) {
     scalar = tlv->value;
     size = tlv->len;
-    if (curve == R_ECURVE_ID_NONE &&
-        (r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-         !r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 0) ||
-         !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
-         !r_ecurve_id_from_oid (&curve, tlv->value, tlv->len)))
+    st = r_asn1_bin_decoder_next (dec, tlv);
+    if (st == R_ASN1_DECODER_OK &&
+        R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 0)) {
+      if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
+          !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
+          !r_ecurve_id_from_oid (&named, tlv->value, tlv->len) ||
+          (curve != R_ECURVE_ID_NONE && curve != named))
+        return NULL;
+      curve = named;
+    }
+    if (R_ASN1_DECODER_STATUS_ERROR (st) || curve == R_ECURVE_ID_NONE)
       return NULL;
     return is_ecdh
         ? r_ecdh_priv_key_new (curve, NULL, 0, scalar, size)
