@@ -644,6 +644,7 @@ static ruint8 *
 r_test_trust_dup_tbs (const RTestTrustCert * spec, const RTestTrustCert * issuer, rboolean ca, rsize * size)
 {
   RAsn1BinEncoder * enc;
+  const rchar * ext, * end;
   ruint8 * ret;
 
   r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
@@ -664,8 +665,15 @@ r_test_trust_dup_tbs (const RTestTrustCert * spec, const RTestTrustCert * issuer
   /* basicConstraints, critical, cA TRUE */
   if (ca && (spec->ext == NULL || !r_str_has_prefix (spec->ext, "0603551d13")))
     r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, "0603551d13" "0101ff" "040530030101ff");
-  if (spec->ext != NULL)
-    r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, spec->ext);
+  for (ext = spec->ext; ext != NULL; ext = *end != 0 ? end + 1 : NULL) {
+    rchar * hex;
+
+    if ((end = r_strchr (ext, ';')) == NULL)
+      end = ext + r_strlen (ext);
+    r_assert_cmpptr ((hex = r_strndup (ext, (rsize)(end - ext))), !=, NULL);
+    r_test_trust_add_hex (enc, R_TEST_TRUST_SEQUENCE, hex);
+    r_free (hex);
+  }
   if (spec->names != NULL) {
     r_test_trust_begin_extension (enc, R_ID_CE_OID_SUBJECT_ALT_NAME);
     r_test_trust_add_names (enc, spec->names, 0);
@@ -740,7 +748,7 @@ r_test_trust_cert_new (const RTestTrustCert * spec, const RTestTrustCert * issue
 /* Verify the certificates at @spec, each of which is issued by the next one. The last one is
  * issued by itself, and is the anchor. */
 static RTrustResult
-r_test_trust_verify_made (const RTestTrustCert * spec, ruint count)
+r_test_trust_verify_made_for (const RTestTrustCert * spec, ruint count, RX509ExtKeyUsage eku)
 {
   RCryptoCert * chain[4];
   RTrustStore * store = r_test_store_with (NULL);
@@ -752,12 +760,18 @@ r_test_trust_verify_made (const RTestTrustCert * spec, ruint count)
     chain[i] = r_test_trust_cert_new (&spec[i], &spec[MIN (i + 1, count - 1)], i > 0);
 
   r_assert (r_trust_store_add_cert (store, chain[count - 1]));
-  ret = r_trust_store_verify (store, chain, MAX (count - 1, 1), RTEST_NOW, R_X509_EXT_KEY_USAGE_NONE);
+  ret = r_trust_store_verify (store, chain, MAX (count - 1, 1), RTEST_NOW, eku);
 
   for (i = 0; i < count; i++)
     r_crypto_cert_unref (chain[i]);
   r_trust_store_unref (store);
   return ret;
+}
+
+static RTrustResult
+r_test_trust_verify_made (const RTestTrustCert * spec, ruint count)
+{
+  return r_test_trust_verify_made_for (spec, count, R_X509_EXT_KEY_USAGE_NONE);
 }
 
 /* One more extension in a certificate, and what is said to it whichever certificate it is in. */
@@ -1094,6 +1108,71 @@ RTEST_LOOP (rtruststore, name_constraints_path, RTEST_FAST, 0, R_N_ELEMENTS (r_t
 {
   r_assert_cmpint (r_test_trust_verify_made (r_test_trust_paths[__i].spec, r_test_trust_paths[__i].count), ==,
       r_test_trust_paths[__i].res);
+}
+RTEST_END;
+
+/* extendedKeyUsage and keyUsage */
+#define R_TEST_TRUST_EKU(n)         "0603551d25" "040c300a06082b060105050703" n
+#define R_TEST_TRUST_EKU_ANY        "0603551d25" "0408300606" "04551d2500"
+#define R_TEST_TRUST_EKU_OTHER      "0603551d25" "0406300406" "022a03"
+#define R_TEST_TRUST_KU(bits)       "0603551d0f" "0101ff" "0404030200" bits
+
+/* extensions of a leaf, of an intermediate and of an anchor, and whether they may do together what
+ * is asked for */
+static const struct { const rchar * ext[3]; ruint eku; RTrustResult res; } r_test_trust_purposes[] = {
+  { { R_TEST_TRUST_EKU ("01"), NULL, NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("01"), NULL, NULL }, R_X509_EXT_KEY_USAGE_CLIENT_AUTH, R_TRUST_BAD_USAGE },
+  { { NULL, NULL, NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_BAD_USAGE },
+  /* An intermediate and an anchor without the purpose, also if theirs is unknown */
+  { { R_TEST_TRUST_EKU ("01"), R_TEST_TRUST_EKU ("01"), R_TEST_TRUST_EKU ("01") }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("01"), R_TEST_TRUST_EKU ("02"), NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU ("01"), NULL, R_TEST_TRUST_EKU ("02") }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU ("01"), R_TEST_TRUST_EKU_OTHER, NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU ("01"), NULL, R_TEST_TRUST_EKU_OTHER }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU_OTHER, NULL, NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_BAD_USAGE },
+  /* Any purpose */
+  { { R_TEST_TRUST_EKU_ANY, R_TEST_TRUST_EKU_ANY, R_TEST_TRUST_EKU_ANY }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU_ANY, R_TEST_TRUST_EKU ("02"), NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU_ANY, NULL, NULL }, R_X509_EXT_KEY_USAGE_ANY, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("01"), NULL, NULL }, R_X509_EXT_KEY_USAGE_ANY, R_TRUST_BAD_USAGE },
+  /* Nothing is asked for */
+  { { R_TEST_TRUST_EKU ("01"), R_TEST_TRUST_EKU ("02"), R_TEST_TRUST_EKU_OTHER }, R_X509_EXT_KEY_USAGE_NONE, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("01") ";" R_TEST_TRUST_KU ("04"), NULL, NULL }, R_X509_EXT_KEY_USAGE_NONE, R_TRUST_OK },
+  /* One of two, which has to be the same one for all */
+  { { R_TEST_TRUST_EKU ("01"), R_TEST_TRUST_EKU ("01"), NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH | R_X509_EXT_KEY_USAGE_CLIENT_AUTH, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("01"), R_TEST_TRUST_EKU ("02"), NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH | R_X509_EXT_KEY_USAGE_CLIENT_AUTH, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU_ANY, R_TEST_TRUST_EKU ("01"), R_TEST_TRUST_EKU ("02") }, R_X509_EXT_KEY_USAGE_SERVER_AUTH | R_X509_EXT_KEY_USAGE_CLIENT_AUTH, R_TRUST_BAD_USAGE },
+  /* keyUsage: digitalSignature, nonRepudiation, keyEncipherment, keyAgreement, keyCertSign, and the first and the last */
+  { { R_TEST_TRUST_EKU ("01") ";" R_TEST_TRUST_KU ("80"), NULL, NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("01") ";" R_TEST_TRUST_KU ("40"), NULL, NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU ("01") ";" R_TEST_TRUST_KU ("20"), NULL, NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("01") ";" R_TEST_TRUST_KU ("08"), NULL, NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("01") ";" R_TEST_TRUST_KU ("04"), NULL, NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU ("01") ";" R_TEST_TRUST_KU ("84"), NULL, NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU_ANY ";" R_TEST_TRUST_KU ("04"), NULL, NULL }, R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU ("02") ";" R_TEST_TRUST_KU ("80"), NULL, NULL }, R_X509_EXT_KEY_USAGE_CLIENT_AUTH, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("02") ";" R_TEST_TRUST_KU ("20"), NULL, NULL }, R_X509_EXT_KEY_USAGE_CLIENT_AUTH, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU ("02") ";" R_TEST_TRUST_KU ("08"), NULL, NULL }, R_X509_EXT_KEY_USAGE_CLIENT_AUTH, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("03") ";" R_TEST_TRUST_KU ("80"), NULL, NULL }, R_X509_EXT_KEY_USAGE_CODE_SIGNING, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("03") ";" R_TEST_TRUST_KU ("40"), NULL, NULL }, R_X509_EXT_KEY_USAGE_CODE_SIGNING, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU ("04") ";" R_TEST_TRUST_KU ("40"), NULL, NULL }, R_X509_EXT_KEY_USAGE_EMAIL_PROTECTION, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("04") ";" R_TEST_TRUST_KU ("20"), NULL, NULL }, R_X509_EXT_KEY_USAGE_EMAIL_PROTECTION, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("08") ";" R_TEST_TRUST_KU ("40"), NULL, NULL }, R_X509_EXT_KEY_USAGE_TIME_STAMPING, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("08") ";" R_TEST_TRUST_KU ("20"), NULL, NULL }, R_X509_EXT_KEY_USAGE_TIME_STAMPING, R_TRUST_BAD_USAGE },
+  { { R_TEST_TRUST_EKU ("09") ";" R_TEST_TRUST_KU ("80"), NULL, NULL }, R_X509_EXT_KEY_USAGE_OCSP_SIGNING, R_TRUST_OK },
+  { { R_TEST_TRUST_EKU ("09") ";" R_TEST_TRUST_KU ("08"), NULL, NULL }, R_X509_EXT_KEY_USAGE_OCSP_SIGNING, R_TRUST_BAD_USAGE },
+};
+
+RTEST_LOOP (rtruststore, purposes, RTEST_FAST, 0, R_N_ELEMENTS (r_test_trust_purposes))
+{
+  RTestTrustCert spec[] = { { "CN=x", NULL, NULL, NULL, 0 }, { "CN=ca", NULL, NULL, NULL, 0 },
+    { "CN=root", NULL, NULL, NULL, 0 } };
+  const RX509ExtKeyUsage eku = (RX509ExtKeyUsage)r_test_trust_purposes[__i].eku;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (spec); i++)
+    spec[i].ext = r_test_trust_purposes[__i].ext[i];
+  r_assert_cmpint (r_test_trust_verify_made_for (spec, R_N_ELEMENTS (spec), eku), ==, r_test_trust_purposes[__i].res);
 }
 RTEST_END;
 

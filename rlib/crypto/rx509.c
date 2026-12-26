@@ -69,6 +69,7 @@ typedef struct {
 
   RX509KeyUsage keyUsage;
   RX509ExtKeyUsage extKeyUsage;
+  rboolean hasextKeyUsage;          /* of any purposes, also ones that aren't in extKeyUsage */
   RSList * policies;
   rboolean ca;
   rboolean haspathLen;              /* pathLenConstraint present in basicConstraints */
@@ -500,6 +501,7 @@ r_crypto_x509_ext_key_usage (RCryptoX509Cert * cert,
   if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID))
     return FALSE;
 
+  cert->hasextKeyUsage = TRUE;
   /* ExtKeyUsageSyntax ::= SEQUENCE OF KeyPurposeId; visit every OID. */
   do {
     if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
@@ -1822,6 +1824,12 @@ r_crypto_x509_cert_path_len (const RCryptoCert * cert)
 {
   const RCryptoX509Cert * x = (const RCryptoX509Cert *)cert;
   return x->haspathLen ? x->pathLen : -1;
+}
+
+rboolean
+r_crypto_x509_cert_has_ext_key_usage (const RCryptoCert * cert)
+{
+  return ((const RCryptoX509Cert *)cert)->hasextKeyUsage;
 }
 
 rboolean

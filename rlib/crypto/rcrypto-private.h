@@ -108,6 +108,9 @@ R_API_HIDDEN rboolean r_crypto_cert_is_same (const RCryptoCert * a, const RCrypt
  * (RFC 5280 section 4.2). */
 R_API_HIDDEN rboolean r_crypto_x509_cert_has_unprocessed (const RCryptoCert * cert);
 
+/* Whether @cert has an extendedKeyUsage. It can be of purposes that RX509ExtKeyUsage lacks only. */
+R_API_HIDDEN rboolean r_crypto_x509_cert_has_ext_key_usage (const RCryptoCert * cert);
+
 /* Whether the names of @cert are ones that the nameConstraints of @ca let it issue for. It takes
  * from @budget about what there is to compare, and says no when there is nothing left of it. */
 R_API_HIDDEN rboolean r_crypto_x509_cert_names_allowed (const RCryptoCert * cert,
