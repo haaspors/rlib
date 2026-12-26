@@ -1270,6 +1270,32 @@ RTEST (rcryptopem, unencrypted_privkey_der_wiped, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rcryptopem, asn1_decoder_wipes_privkey, RTEST_FAST)
+{
+  RPemParser * parser;
+  RPemBlock * block;
+  RAsn1BinDecoder * dec;
+  ruint8 * der, needle[32];
+  rsize size;
+
+  r_assert_cmpptr ((parser = r_pem_parser_new (pem_rsa_privkey, sizeof (pem_rsa_privkey))), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert_cmpptr ((der = r_pem_block_decode_base64 (block, &size)), !=, NULL);
+  r_assert_cmpuint (size, >, 2 * sizeof (needle));
+  r_memcpy (needle, der + size - 2 * sizeof (needle), sizeof (needle));
+  r_free (der);
+
+  r_wipe_witness_install ();
+  r_assert_cmpptr ((dec = r_pem_block_get_asn1_decoder (block)), !=, NULL);
+  r_asn1_bin_decoder_unref (dec);
+  r_wipe_witness_uninstall ();
+  r_assert (!r_wipe_witness_freed_contains (needle, sizeof (needle)));
+
+  r_pem_block_unref (block);
+  r_pem_parser_unref (parser);
+}
+RTEST_END;
+
 /* PKCS#8 DSA key: p, q and g are algorithm parameters and the private key is
  * x alone. Generated with openssl genpkey, pkey -pubout and
  * pkcs8 -topk8 -v2 aes-256-cbc -passout pass:test123 */

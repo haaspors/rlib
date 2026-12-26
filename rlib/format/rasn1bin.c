@@ -860,6 +860,9 @@ static void
 r_asn1_bin_decoder_free (RAsn1BinDecoder * dec)
 {
   r_slist_destroy_full (dec->stack, r_free);
+  /* It can be a private key. */
+  if (dec->free != NULL)
+    r_memclear_secure (dec->free, dec->size);
   r_free (dec->free);
   if (dec->file != NULL)
     r_mem_file_unref (dec->file);
