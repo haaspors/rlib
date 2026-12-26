@@ -982,6 +982,22 @@ r_http_request_new (RHttpMethod method,
   return ret;
 }
 
+/* The host and port to tell the server. The zone of an IPv6 address only means something
+ * to this end (RFC 6874 4). */
+static rchar *
+r_http_uri_get_host (const RUri * uri)
+{
+  rsize size;
+  const rchar * host = r_uri_get_hostname_port_ptr (uri, &size), * end = host + size;
+  const rchar * zone, * bracket;
+
+  if (size > 0 && *host == '[' && (zone = r_str_ptr_of_c (host, size, '%')) != NULL &&
+      (bracket = r_str_ptr_of_c (zone, end - zone, ']')) != NULL)
+    return r_strprintf ("%.*s%.*s", (int)(zone - host), host, (int)(end - bracket), bracket);
+
+  return r_strndup (host, size);
+}
+
 RHttpRequest *
 r_http_request_new_with_uri (RHttpMethod method,
     RUri * uri, const rchar * ver, RHttpError * err)
@@ -998,17 +1014,17 @@ r_http_request_new_with_uri (RHttpMethod method,
     ver = "1.1";
 
   if ((ret = r_mem_new (RHttpRequest)) != NULL) {
-    const rchar * hp;
-    rsize hpsize;
+    rchar * host = r_http_uri_get_host (uri);
 
     r_http_msg_init ((RHttpMsg *)ret, (RDestroyNotify)r_http_request_free,
         r_http_create_request_line (method, uri, ver), NULL, NULL);
     ret->method = method;
     ret->uri = r_uri_ref (uri);
-    if ((hp = r_uri_get_hostname_port_ptr (uri, &hpsize)) != NULL && hpsize > 0)
-      r_http_msg_add_header ((RHttpMsg *)ret, "Host", 4, hp, hpsize);
-    else
+    if (host != NULL && *host != 0)
+      r_http_msg_add_header ((RHttpMsg *)ret, "Host", 4, host, -1);
+    else if (host != NULL)
       ret->msg.hdr = r_http_create_empty_header_buffer ();
+    r_free (host);
     if (R_UNLIKELY (ret->msg.start == NULL || ret->msg.hdr == NULL)) {
       if (err != NULL) *err = R_HTTP_OOM;
       r_http_request_unref (ret);
