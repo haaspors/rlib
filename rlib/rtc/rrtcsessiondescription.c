@@ -1230,10 +1230,6 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
       *oom |= r_sdp_media_add_ice_credentials (media, trans->rtp.ice.ufrag, -1,
           trans->rtp.ice.pwd, -1) == R_SDP_OOM;
     }
-    if (trans->rtp.ice.lite) {
-      *oom |= r_sdp_media_add_attribute (media,
-          R_STR_WITH_SIZE_ARGS ("ice-lite"), NULL, 0) == R_SDP_OOM;
-    }
     /* DTLS params */
     switch (trans->rtp.dtls.role) {
       case R_RTC_ROLE_AUTO:
@@ -1441,6 +1437,7 @@ r_rtc_session_description_to_sdp (RRtcSessionDescription * sd, RRtcError * err)
   RBuffer * ret = NULL;
   RRtcError reterr = R_RTC_OK;
   RSd2SdpCtx ctx = { sd, NULL, FALSE };
+  rboolean lite = FALSE;
   rchar * tmp;
   rsize i;
 
@@ -1486,6 +1483,13 @@ r_rtc_session_description_to_sdp (RRtcSessionDescription * sd, RRtcError * err)
       ctx.oom |= r_sdp_msg_add_media (ctx.msg, media) == R_SDP_OOM;
       r_sdp_media_unref (media);
     }
+    lite |= r_rtc_session_description_get_media_line_transport (sd, mline)->rtp.ice.lite;
+  }
+
+  /* Of the session only, as it is the whole agent that is lite (RFC 8839 section 5.3) */
+  if (lite) {
+    ctx.oom |= r_sdp_msg_add_attribute (ctx.msg,
+        R_STR_WITH_SIZE_ARGS ("ice-lite"), NULL, 0) == R_SDP_OOM;
   }
 
   r_hash_table_foreach (sd->transport, _gather_bundle_to_sdp, &ctx);

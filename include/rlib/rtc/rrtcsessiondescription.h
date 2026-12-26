@@ -58,7 +58,7 @@ R_BEGIN_DECLS
 typedef struct {
   rchar * ufrag;        /**< @brief ICE username fragment. */
   rchar * pwd;          /**< @brief ICE password. */
-  rboolean lite;        /**< @brief @c TRUE for an ICE-lite endpoint. */
+  rboolean lite;        /**< @brief @c TRUE for an ICE-lite endpoint. That is written for the whole session if one transport has it. */
 } RRtcIceTransportParameters;
 
 /** @brief DTLS transport parameters (role and certificate fingerprint). */
