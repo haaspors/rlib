@@ -865,7 +865,7 @@ r_json_scan_ctx_parse_number (const RJsonScanCtx * ctx, RStrChunk * str, rchar *
 
     if (ptr == end || *ptr == ',' || *ptr == '}' || *ptr == ']') {
       if (endptr != NULL)
-        *endptr = ptr;
+        *endptr = r_str_chunk_end (str);
       return R_JSON_OK;
     }
   }
