@@ -141,6 +141,45 @@ r_trust_check_ca (const RCryptoCert * ca, ruint64 now, ruint ncabelow)
   return R_TRUST_OK;
 }
 
+/* Those of the @purposes (RX509ExtKeyUsage) that @ca may issue for. One that says nothing issues for
+ * all of them. */
+static ruint
+r_trust_ca_purposes (const RCryptoCert * ca, ruint purposes)
+{
+  const ruint eku = r_crypto_x509_cert_ext_key_usage (ca);
+
+  return !r_crypto_x509_cert_has_ext_key_usage (ca) || (eku & R_X509_EXT_KEY_USAGE_ANY) != 0 ?
+      purposes : purposes & eku;
+}
+
+/* Those of the @purposes that @leaf has, and that its keyUsage is consistent with (RFC 5280 section
+ * 4.2.1.12). */
+static ruint
+r_trust_leaf_purposes (const RCryptoCert * leaf, ruint purposes)
+{
+  static const struct { ruint purpose, usage; } usages[] = {
+    { R_X509_EXT_KEY_USAGE_SERVER_AUTH, R_X509_KEY_USAGE_DIGITAL_SIGNATURE |
+        R_X509_KEY_USAGE_KEY_ENCIPHERMENT | R_X509_KEY_USAGE_KEY_AGREEMENT },
+    { R_X509_EXT_KEY_USAGE_CLIENT_AUTH, R_X509_KEY_USAGE_DIGITAL_SIGNATURE | R_X509_KEY_USAGE_KEY_AGREEMENT },
+    { R_X509_EXT_KEY_USAGE_CODE_SIGNING, R_X509_KEY_USAGE_DIGITAL_SIGNATURE },
+    { R_X509_EXT_KEY_USAGE_EMAIL_PROTECTION, R_X509_KEY_USAGE_DIGITAL_SIGNATURE | R_X509_KEY_USAGE_NON_REPUDIATION |
+        R_X509_KEY_USAGE_KEY_ENCIPHERMENT | R_X509_KEY_USAGE_KEY_AGREEMENT },
+    { R_X509_EXT_KEY_USAGE_TIME_STAMPING, R_X509_KEY_USAGE_DIGITAL_SIGNATURE | R_X509_KEY_USAGE_NON_REPUDIATION },
+    { R_X509_EXT_KEY_USAGE_OCSP_SIGNING, R_X509_KEY_USAGE_DIGITAL_SIGNATURE | R_X509_KEY_USAGE_NON_REPUDIATION },
+  };
+  const ruint eku = r_crypto_x509_cert_ext_key_usage (leaf), ku = r_crypto_x509_cert_key_usage (leaf);
+  rsize i;
+
+  if ((eku & R_X509_EXT_KEY_USAGE_ANY) == 0)
+    purposes &= eku;
+  for (i = 0; i < R_N_ELEMENTS (usages) && ku != R_X509_KEY_USAGE_NONE; i++) {
+    if ((ku & usages[i].usage) == 0)
+      purposes &= ~usages[i].purpose;
+  }
+
+  return purposes;
+}
+
 /* Checks what @issuer vouches for @cert with, and @issuer as a CA. */
 static RTrustResult
 r_trust_check_issuer (const RTrustCerts * store, const RCryptoCert * cert,
@@ -158,6 +197,7 @@ typedef struct {
   const RCryptoCert * cert;
   ruint below;
   ruint ncabelow;
+  ruint purposes;           /* that all of the path is good for, of those that are asked for */
 } RTrustPathCert;
 
 /* Whether @issuer may issue for the names in all of the path that ends at @idx (RFC 5280 section
@@ -189,16 +229,14 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
     count = R_TRUST_MAX_CHAIN;
 
   /* Leaf checks: validity, critical extensions and -- when a purpose is required -- a matching
-   * extendedKeyUsage (an absent EKU is rejected when a purpose is demanded). */
+   * extendedKeyUsage (an absent EKU is rejected when a purpose is demanded) and keyUsage. */
   if (!r_trust_cert_time_valid (chain[0], now))
     return R_TRUST_EXPIRED;
   if (r_crypto_x509_cert_has_unprocessed (chain[0]))
     return R_TRUST_UNPROCESSED;
-  if (required_eku != R_X509_EXT_KEY_USAGE_NONE) {
-    RX509ExtKeyUsage eku = r_crypto_x509_cert_ext_key_usage (chain[0]);
-    if (!(eku & (required_eku | R_X509_EXT_KEY_USAGE_ANY)))
-      return R_TRUST_BAD_USAGE;
-  }
+  reached[0].purposes = r_trust_leaf_purposes (chain[0], required_eku);
+  if (required_eku != R_X509_EXT_KEY_USAGE_NONE && reached[0].purposes == 0)
+    return R_TRUST_BAD_USAGE;
 
   na = r_ptr_array_size (store->anchors);
 
@@ -212,6 +250,7 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
     const RCryptoCert * cur = reached[i].cert;
     RTrustResult res;
     rboolean self;
+    ruint purposes;
 
     /* A trust anchor that issued cur ends the path. */
     for (ai = 0; ai < na; ai++) {
@@ -221,17 +260,20 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
         continue;
       /* The anchor is trusted by inclusion, so a missing CA flag / keyUsage
        * on it is not fatal -- only the length of its key, its validity,
-       * critical extensions, pathLen and name constraints bound the path, and
-       * how it signed. */
+       * critical extensions, pathLen, name constraints and purposes bound the
+       * path, and how it signed. */
       /* One that is cur itself issues nothing else in the path. */
       if ((self = r_crypto_cert_is_same (cur, a)))
         res = r_trust_check_ca (a, now, reached[i].ncabelow);
       else
         res = r_trust_check_issuer (store, cur, a, now, reached[i].ncabelow);
       if (res == R_TRUST_OK || res == R_TRUST_NOT_CA || res == R_TRUST_BAD_USAGE) {
-        if (self || r_trust_names_allowed (reached, i, a, &budget))
+        if (required_eku != R_X509_EXT_KEY_USAGE_NONE && r_trust_ca_purposes (a, reached[i].purposes) == 0)
+          res = R_TRUST_BAD_USAGE;
+        else if (self || r_trust_names_allowed (reached, i, a, &budget))
           return R_TRUST_OK;
-        res = R_TRUST_NAME_CONSTRAINT;
+        else
+          res = R_TRUST_NAME_CONSTRAINT;
       }
       if (ret == R_TRUST_UNTRUSTED)
         ret = res;
@@ -243,6 +285,9 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
         continue;
 
       res = r_trust_check_issuer (store, cur, chain[j], now, reached[i].ncabelow);
+      purposes = r_trust_ca_purposes (chain[j], reached[i].purposes);
+      if (res == R_TRUST_OK && required_eku != R_X509_EXT_KEY_USAGE_NONE && purposes == 0)
+        res = R_TRUST_BAD_USAGE;
       if (res == R_TRUST_OK && !r_trust_names_allowed (reached, i, chain[j], &budget))
         res = R_TRUST_NAME_CONSTRAINT;
       /* A weak signature and a name that isn't allowed are the fault of cur, or of what is below
@@ -252,6 +297,7 @@ r_trust_certs_verify (RTrustStore * base, RCryptoCert * const * chain,
       if (res == R_TRUST_OK) {
         reached[n].cert = chain[j];
         reached[n].below = i;
+        reached[n].purposes = purposes;
         /* What a CA issues to itself doesn't count (RFC 5280 section 4.2.1.9). */
         reached[n++].ncabelow = reached[i].ncabelow + (r_crypto_x509_cert_is_self_issued (chain[j]) ? 0 : 1);
       } else if (ret == R_TRUST_UNTRUSTED) {
