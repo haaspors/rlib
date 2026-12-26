@@ -144,7 +144,7 @@ R_API RRtcError r_rtc_crypto_transport_close (RRtcCryptoTransport * crypto);
  * can use it to tell a failure from a close.
  *
  * ICE that finds no path isn't seen here, as a new candidate can still bring one:
- * the transport is connecting then. See @c r_rtc_ice_transport_get_state.
+ * the transport is connecting then. See @c r_rtc_ice_transport_set_on_state_change.
  */
 R_API RRtcCryptoState r_rtc_crypto_transport_get_state (const RRtcCryptoTransport * crypto);
 

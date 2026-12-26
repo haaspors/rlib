@@ -86,6 +86,28 @@ r_rtc_ice_timer_clear (RRtcIceTimer * timer, REvLoop * loop)
   timer->entry = NULL;
 }
 
+/* From the loop, as the state changes in the middle of what a callback may put an end to. */
+static void
+r_rtc_ice_tell_state (rpointer data, REvLoop * loop)
+{
+  RRtcIceTransport * ice = data;
+  (void) loop;
+
+  ice->state_timer.armed = FALSE;
+  if (ice->on_state != NULL && ice->told_state != ice->state) {
+    ice->told_state = ice->state;
+    ice->on_state (ice->on_state_data, ice, ice->state);
+  }
+}
+
+static void
+r_rtc_ice_set_state (RRtcIceTransport * ice, RRtcIceState state)
+{
+  ice->state = state;
+  if (ice->on_state != NULL && !ice->state_timer.armed)
+    r_rtc_ice_timer_arm (&ice->state_timer, ice->loop, 0);
+}
+
 typedef struct RRtcIceTcpConn RRtcIceTcpConn;
 typedef struct RRtcIceTurnAlloc RRtcIceTurnAlloc;
 
@@ -280,7 +302,7 @@ r_rtc_ice_drop_conn (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
     ice->selected_conn = NULL;
     ice->send = NULL;
     if (ice->state == R_RTC_ICE_STATE_CONNECTED)
-      ice->state = R_RTC_ICE_STATE_DISCONNECTED;
+      r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_DISCONNECTED);
   }
   for (i = r_ptr_array_size (ice->checks); i > 0; i--) {
     RRtcIceCheckPair * pair = r_ptr_array_get (ice->checks, i - 1);
@@ -317,6 +339,7 @@ r_rtc_ice_transport_free (RRtcIceTransport * ice)
 
   r_rtc_ice_timer_clear (&ice->ta_timer, ice->loop);
   r_rtc_ice_timer_clear (&ice->redial_timer, ice->loop);
+  r_rtc_ice_timer_clear (&ice->state_timer, ice->loop);
   if (ice->checks != NULL)    r_ptr_array_unref (ice->checks);
   if (ice->srflx != NULL)     r_ptr_array_unref (ice->srflx);
   if (ice->turn != NULL)      r_ptr_array_unref (ice->turn);
@@ -375,6 +398,7 @@ r_rtc_ice_transport_new (RPrng * prng,
     ret->tcpconns = r_ptr_array_new ();
     if (R_UNLIKELY (!r_rtc_ice_timer_init (&ret->ta_timer, r_rtc_ice_ta_tick, ret) ||
           !r_rtc_ice_timer_init (&ret->redial_timer, r_rtc_ice_redial, ret) ||
+          !r_rtc_ice_timer_init (&ret->state_timer, r_rtc_ice_tell_state, ret) ||
           (ufrag != NULL && ret->ufrag == NULL) || (pwd != NULL && ret->pwd == NULL) ||
           ret->candidateSockets == NULL || ret->bindAddrs == NULL ||
           ret->remote == NULL || ret->checks == NULL || ret->srflx == NULL ||
@@ -801,7 +825,7 @@ r_rtc_ice_maybe_failed (RRtcIceTransport * ice)
   }
 
   R_LOG_INFO ("RtcIceTransport %p all checks failed", ice);
-  ice->state = R_RTC_ICE_STATE_FAILED;
+  r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_FAILED);
 }
 
 /* Something new to try may still make a pair usable. */
@@ -810,7 +834,7 @@ r_rtc_ice_checking (RRtcIceTransport * ice)
 {
   if (ice->state == R_RTC_ICE_STATE_NEW ||
       (ice->state == R_RTC_ICE_STATE_FAILED && !ice->nominated))
-    ice->state = R_RTC_ICE_STATE_CHECKING;
+    r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_CHECKING);
 }
 
 /* TRUE if @pair has a new connection between the selected candidates. One of
@@ -1964,7 +1988,7 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
 static void
 r_rtc_ice_use_pair (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
 {
-  ice->state = R_RTC_ICE_STATE_CONNECTED;
+  r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_CONNECTED);
   ice->redials = 0;
   if (ice->selected.local != NULL)
     r_rtc_ice_candidate_unref (ice->selected.local);
@@ -2598,7 +2622,7 @@ r_rtc_ice_transport_setup_udp (RRtcIceTransport * ice, RRtcIceCandidate * candid
       }
       r_rtc_ice_set_socket (ice, candidate, udp);
       if (ice->state == R_RTC_ICE_STATE_NEW)
-        ice->state = R_RTC_ICE_STATE_CHECKING;
+        r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_CHECKING);
       r_rtc_ice_pair_local_with_remotes (ice, candidate, udp);
     } else {
       r_ev_udp_unref (udp);
@@ -2679,7 +2703,7 @@ r_rtc_ice_transport_setup_tcp_passive (RRtcIceTransport * ice,
 
   r_rtc_ice_set_socket (ice, candidate, tcp);
   if (ice->state == R_RTC_ICE_STATE_NEW)
-    ice->state = R_RTC_ICE_STATE_CHECKING;
+    r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_CHECKING);
   return R_RTC_OK;
 }
 
@@ -2793,7 +2817,7 @@ r_rtc_ice_schedule_redial (RRtcIceTransport * ice)
 
   if (ice->redials == R_RTC_ICE_CHECK_MAX_SENDS) {
     R_LOG_INFO ("RtcIceTransport %p can't get its TCP connection back", ice);
-    ice->state = R_RTC_ICE_STATE_FAILED;
+    r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_FAILED);
     return;
   }
 
@@ -2907,6 +2931,7 @@ r_rtc_ice_transport_close (RRtcIceTransport * ice)
    * running, or a packet sent later, would use a freed one. */
   r_rtc_ice_timer_cancel (&ice->ta_timer, ice->loop);
   r_rtc_ice_timer_cancel (&ice->redial_timer, ice->loop);
+  r_rtc_ice_timer_cancel (&ice->state_timer, ice->loop);
   r_ptr_array_clear (ice->checks);
   r_ptr_array_clear (ice->srflx);
   r_ptr_array_clear (ice->turn);
@@ -3190,6 +3215,18 @@ RRtcIceState
 r_rtc_ice_transport_get_state (const RRtcIceTransport * ice)
 {
   return ice->state;
+}
+
+RRtcError
+r_rtc_ice_transport_set_on_state_change (RRtcIceTransport * ice,
+    RRtcIceStateCb cb, rpointer data)
+{
+  if (R_UNLIKELY (ice == NULL)) return R_RTC_INVAL;
+
+  ice->on_state = cb;
+  ice->on_state_data = data;
+  ice->told_state = ice->state;
+  return R_RTC_OK;
 }
 
 static void
