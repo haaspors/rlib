@@ -73,7 +73,12 @@ typedef struct RRtcCryptoTransport RRtcCryptoTransport;
  * A DTLS client begins the handshake once ICE is connected.
  */
 R_API RRtcError r_rtc_crypto_transport_start (RRtcCryptoTransport * crypto, REvLoop * loop);
-/** @brief Close the crypto transport and tear down DTLS / SRTP state. */
+/**
+ * @brief Close the crypto transport, along with its ICE transport.
+ *
+ * A DTLS peer is told with a close_notify once the handshake is done, also when
+ * the last reference is dropped without closing it first.
+ */
 R_API RRtcError r_rtc_crypto_transport_close (RRtcCryptoTransport * crypto);
 
 /**
