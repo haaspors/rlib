@@ -223,6 +223,38 @@ RTEST (rrtcicecandidate, ipv6, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  const rchar * value;
+  const rchar * expected;       /* NULL if it isn't a candidate */
+} r_test_rtc_ice_numbers[] = {
+  { "foo 1 udp 010000 127.0.0.1 01337 typ host", "foo 1 udp 10000 127.0.0.1 1337 typ host" },
+  { "foo 1 udp 100 127.0.0.1 65535 typ host",    "foo 1 udp 100 127.0.0.1 65535 typ host" },
+  { "foo 1 udp 100 127.0.0.1 65536 typ host",    NULL },
+  { "foo 1 udp 100 127.0.0.1 -1 typ host",       NULL },
+  { "foo 1 udp 100 127.0.0.1 0x10 typ host",     NULL },
+  { "foo 1 udp 100 127.0.0.1 port typ host",     NULL },
+  { "foo 1 udp 0x10 127.0.0.1 1337 typ host",    NULL },
+  { "foo 1 udp pri 127.0.0.1 1337 typ host",     NULL },
+  { "foo 1 udp 99999999999999999999 127.0.0.1 1337 typ host", NULL },
+};
+
+RTEST_LOOP (rrtcicecandidate, new_from_sdp_numbers, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_ice_numbers))
+{
+  RRtcIceCandidate * cand;
+  rchar * tmp;
+
+  cand = r_rtc_ice_candidate_new_from_sdp_attrib_value (r_test_rtc_ice_numbers[__i].value, -1);
+  if (r_test_rtc_ice_numbers[__i].expected != NULL) {
+    r_assert_cmpptr (cand, !=, NULL);
+    r_assert_cmpstr ((tmp = r_rtc_ice_candidate_to_string (cand)), ==, r_test_rtc_ice_numbers[__i].expected);
+    r_free (tmp);
+    r_rtc_ice_candidate_unref (cand);
+  } else {
+    r_assert_cmpptr (cand, ==, NULL);
+  }
+}
+RTEST_END;
+
 RTEST (rrtcicecandidate, new_from_sdp_whitespace, RTEST_FAST)
 {
   RRtcIceCandidate * cand;
