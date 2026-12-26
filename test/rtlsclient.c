@@ -11338,7 +11338,7 @@ static const struct {
   { R_TEST_TLS_CERT_RSA_PSS_SHA384, R_TLS_SIGN_SCHEME_RSA_PSS_PSS_SHA256, FALSE, FALSE },
 };
 
-/* The server signs with a scheme that the client lists, or gives up. */
+/* The server signs with a scheme that the client lists, or gives up if every suite needs one. */
 RTEST_LOOP_F (rtlsclient, tls_server_sign_scheme, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_versions) * R_N_ELEMENTS (r_test_tls_listed))
 {
   rsize left = __i;
@@ -11347,6 +11347,10 @@ RTEST_LOOP_F (rtlsclient, tls_server_sign_scheme, RTEST_FAST, 0, R_N_ELEMENTS (r
   RTestTls12Tap tap;
   RBuffer * buf;
 
+  if (!r_test_tls_is_13 (version)) {
+    fixture->force_suite = r_test_tls_certs[r_test_tls_listed[left].kind].rsa ?
+        r_test_tls12_suites[0].rsa : r_test_tls12_suites[0].ecdsa;
+  }
   r_test_tls12_tap_start (fixture, &tap, version, r_test_tls_listed[left].kind, 0);
   r_assert_cmpptr ((buf = r_queue_peek (&fixture->cli_out)), !=, NULL);
   r_test_tls_list_sign_schemes (buf, r_test_tls_listed[left].listed, r_test_tls_listed[left].listed);
@@ -11365,6 +11369,36 @@ RTEST_LOOP_F (rtlsclient, tls_server_sign_scheme, RTEST_FAST, 0, R_N_ELEMENTS (r
   r_assert_cmpint (fixture->srv_error, ==, !ok);
   if (!ok)
     r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE);
+}
+RTEST_END;
+
+static const RTLSSignatureScheme r_test_tls12_unusable_schemes[] = {
+  R_TLS_SIGN_SCHEME_RSA_PKCS1_SHA1, R_TLS_SIGN_SCHEME_ECDSA_SECP256R1_SHA256,
+};
+
+/* The suite has to go with the signatures that the client lists (RFC 5246 7.4.3), and static
+ * RSA has none. */
+RTEST_LOOP_F (rtlsclient, tls12_static_rsa_without_sign_scheme, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions) * R_N_ELEMENTS (r_test_tls12_unusable_schemes))
+{
+  rsize left = __i;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_tls12_versions);
+  RTLSSignatureScheme listed = r_test_tls12_unusable_schemes[left];
+  const RTLSCipherSuiteInfo * info;
+  RBuffer * buf;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  fixture->force_suite = R_TLS_CS_ECDHE_RSA_WITH_AES_128_GCM_SHA256;
+  fixture->second_suite = R_TLS_CS_RSA_WITH_AES_128_CBC_SHA;
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  fixture->force_suite = R_TLS_CS_NONE;     /* the server has its defaults */
+
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_test_tls_list_sign_schemes (buf, listed, listed);
+  r_test_tls_deliver_buffer (fixture, TRUE, buf);
+  r_buffer_unref (buf);
+  r_assert (!fixture->srv_error);
+  r_assert_cmpptr ((info = r_tls_server_get_cipher_suite (fixture->server)), !=, NULL);
+  r_assert_cmphex (info->suite, ==, R_TLS_CS_RSA_WITH_AES_128_CBC_SHA);
 }
 RTEST_END;
 
