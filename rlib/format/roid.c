@@ -114,7 +114,7 @@ r_asn1_oid_is_dot (const ruint32 * oid, rsize oidlen,
     return FALSE;
 
   if ((oiddot = r_asn1_oid_to_dot (oid, oidlen)) != NULL) {
-    ret = r_strcmp (oiddot, dot) == 0;
+    ret = r_strlen (oiddot) == (rsize)dotsize && r_strncmp (oiddot, dot, dotsize) == 0;
     r_free (oiddot);
   } else {
     ret = FALSE;
@@ -136,7 +136,11 @@ r_asn1_oid_has_dot_prefix (const ruint32 * oid, rsize oidlen,
     return FALSE;
 
   if ((oiddot = r_asn1_oid_to_dot (oid, oidlen)) != NULL) {
-    ret = r_strncmp (oiddot, dot, dotsize) == 0;
+    const rsize len = r_strlen (oiddot);
+
+    /* 1.2.84 isn't a prefix of 1.2.840 */
+    ret = len >= (rsize)dotsize && r_strncmp (oiddot, dot, dotsize) == 0 &&
+        (len == (rsize)dotsize || oiddot[dotsize] == '.');
     r_free (oiddot);
   } else {
     ret = FALSE;
