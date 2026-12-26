@@ -243,6 +243,7 @@ R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_bit_string_bits (const RAsn1BinTLV
  * | T61String, VideotexString, VisibleString, GeneralString, GraphicString | As it is; the bytes aren't checked. |
  *
  * A string with a NUL in it is an @c R_ASN1_DECODER_PARSE_ERROR, whatever its type.
+ * One that BER has in parts, a constructed one, is @c R_ASN1_DECODER_WRONG_TYPE.
  */
 R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_string (const RAsn1BinTLV * tlv,
     rchar ** str);
