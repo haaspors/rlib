@@ -681,6 +681,9 @@ RJsonResult
 r_json_scan_ctx_parse_object_foreach_field (const RJsonScanCtx * ctx,
     RJsonParserItFunc func, rpointer user, rchar ** endptr)
 {
+  if (R_UNLIKELY (ctx == NULL))
+    return R_JSON_INVAL;
+
   return r_json_scan_ctx_foreach_field_at (ctx, 0, func, user, endptr);
 }
 
@@ -710,9 +713,9 @@ r_json_scan_ctx_parse_array_value (const RJsonScanCtx * ctx,
 {
   RJsonResult ret;
 
-  if (R_UNLIKELY (ctx == NULL || ctx->type != R_JSON_TYPE_ARRAY || value == NULL))
+  if (R_UNLIKELY (ctx == NULL || value == NULL))
     return R_JSON_INVAL;
-  if (R_UNLIKELY (ctx->data.size == 0))
+  if (R_UNLIKELY (ctx->type != R_JSON_TYPE_ARRAY || ctx->data.size == 0))
     return R_JSON_WRONG_TYPE;
 
   if (*ctx->data.str == '[' || *ctx->data.str == ',') {
@@ -798,6 +801,9 @@ RJsonResult
 r_json_scan_ctx_parse_array_foreach_value (const RJsonScanCtx * ctx,
     RJsonParserItFunc func, rpointer user, rchar ** endptr)
 {
+  if (R_UNLIKELY (ctx == NULL))
+    return R_JSON_INVAL;
+
   return r_json_scan_ctx_foreach_value_at (ctx, 0, func, user, endptr);
 }
 
@@ -916,8 +922,10 @@ r_json_scan_ctx_parse_string (const RJsonScanCtx * ctx, RStrChunk * str, rchar *
 {
   rsize idx;
 
-  if (R_UNLIKELY (ctx == NULL || ctx->type != R_JSON_TYPE_STRING || str == NULL))
+  if (R_UNLIKELY (ctx == NULL || str == NULL))
     return R_JSON_INVAL;
+  if (R_UNLIKELY (ctx->type != R_JSON_TYPE_STRING))
+    return R_JSON_WRONG_TYPE;
 
   str->str = (rchar *)ctx->data.str + 1;
   str->size = ctx->data.size - 1;
