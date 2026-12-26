@@ -893,6 +893,57 @@ RTEST (rstr, to_number_size_out_of_memory, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rstr, to_int64_out_of_range, RTEST_FAST)
+{
+  /* Some of these are larger than what there was before the last digit, even modulo 2^64. */
+  static const struct { const rchar * str; ruint base; rboolean i64, u64; } cases[] = {
+    { "9223372036854775807", 10, TRUE, TRUE },            { "9223372036854775808", 10, FALSE, TRUE },
+    { "18446744073709551615", 10, FALSE, TRUE },          { "18446744073709551616", 10, FALSE, FALSE },
+    { "18446744073709551619", 10, FALSE, FALSE },         { "30000000000000000000", 10, FALSE, FALSE },
+    { "36893488147419103232", 10, FALSE, FALSE },         { "99999999999999999999999", 10, FALSE, FALSE },
+    { "000000000000000000000000000001", 10, TRUE, TRUE }, { "0xffffffffffffffff", 0, FALSE, TRUE },
+    { "0x10000000000000000", 0, FALSE, FALSE },           { "0x7000000000000000f", 16, FALSE, FALSE },
+    { "1777777777777777777777", 8, FALSE, TRUE },         { "2000000000000000000000", 8, FALSE, FALSE },
+    { "3w5e11264sgsf", 36, FALSE, TRUE },                 { "3w5e11264sgsg", 36, FALSE, FALSE },
+    { "zzzzzzzzzzzzzz", 36, FALSE, FALSE },
+  };
+  RStrParse res;
+  const rchar * e;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    const rsize size = r_strlen (cases[i].str);
+    rchar neg[40] = "-";
+    rint64 s;
+    ruint64 u;
+
+    s = r_str_to_int64_size (cases[i].str, (rssize)size, &e, cases[i].base, &res);
+    r_assert_cmpint (res, ==, cases[i].i64 ? R_STR_PARSE_OK : R_STR_PARSE_RANGE);
+    r_assert_cmpptr (e, ==, cases[i].str + size);
+    if (!cases[i].i64)
+      r_assert_cmpint (s, ==, RINT64_MAX);
+    u = r_str_to_uint64 (cases[i].str, &e, cases[i].base, &res);
+    r_assert_cmpint (res, ==, cases[i].u64 ? R_STR_PARSE_OK : R_STR_PARSE_RANGE);
+    r_assert_cmpptr (e, ==, cases[i].str + size);
+    if (!cases[i].u64)
+      r_assert_cmpuint (u, ==, RUINT64_MAX);
+
+    r_strcpy (neg + 1, cases[i].str);
+    s = r_str_to_int64 (neg, &e, cases[i].base, &res);
+    r_assert_cmpptr (e, ==, neg + size + 1);
+    if (!cases[i].u64) {
+      r_assert_cmpint (res, ==, R_STR_PARSE_RANGE);
+      r_assert_cmpint (s, ==, RINT64_MIN);
+    }
+  }
+  r_assert_cmpint (r_str_to_int64 ("-9223372036854775808", &e, 10, &res), ==, RINT64_MIN);
+  r_assert_cmpint (res, ==, R_STR_PARSE_OK);
+  r_assert_cmpint (r_str_to_int8 ("1234x", &e, 10, &res), ==, RINT8_MAX);
+  r_assert_cmpint (res, ==, R_STR_PARSE_RANGE);
+  r_assert_cmpint (*e, ==, 'x');
+}
+RTEST_END;
+
 RTEST (rstr, to_int_size_ends_anywhere, RTEST_FAST)
 {
   static const struct { const rchar * str; rsize size; ruint base; rint32 expected; rsize used; RStrParse res; } cases[] = {
