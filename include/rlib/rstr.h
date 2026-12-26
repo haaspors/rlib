@@ -84,6 +84,7 @@ typedef enum {
   R_STR_PARSE_OK,        /**< Parse succeeded. */
   R_STR_PARSE_RANGE,     /**< Value parsed but is outside the target type's range. */
   R_STR_PARSE_INVAL,     /**< Input was malformed or no digits were consumed. */
+  R_STR_PARSE_OOM,       /**< No memory for a copy of a long floating-point number. */
 } RStrParse;
 
 
@@ -524,8 +525,12 @@ R_API int     r_strvscanf (const rchar * str, const rchar * fmt, va_list args) R
 /**
  * @brief Parse a double-precision float from @p str.
  *
- * Accepts the same syntax as the C runtime's @c strtod. *@p res
- * (when non-NULL) is set as for the integer parsers.
+ * Accepts the same syntax as the C runtime's @c strtod in the @c "C"
+ * locale: the decimal point is a '.', whatever locale is set. *@p res
+ * (when non-NULL) is set as for the integer parsers, with
+ * @c R_STR_PARSE_RANGE and an infinity for a number that is too large.
+ * One that is too small for full precision is @c R_STR_PARSE_OK. A long
+ * number may need memory to be read, and is @c R_STR_PARSE_OOM without it.
  */
 R_API rdouble r_str_to_double (const rchar * str, const rchar ** endptr, RStrParse * res);
 /** @brief Single-precision counterpart of r_str_to_double. */
