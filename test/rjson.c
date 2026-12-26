@@ -611,6 +611,27 @@ RTEST (rjson, serialize_number_not_finite, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson, number_int, RTEST_FAST)
+{
+  static const struct {
+    rdouble v;
+    int i;
+  } cases[] = {
+    { 1.9, 1 }, { -1.9, -1 }, { 3e9, RINT_MAX }, { -3e9, RINT_MIN },
+    { (rdouble)RINT_MAX, RINT_MAX }, { (rdouble)RINT_MIN, RINT_MIN },
+    { RDOUBLE_INFINITY, RINT_MAX }, { -RDOUBLE_INFINITY, RINT_MIN }, { RDOUBLE_NAN, 0 },
+  };
+  RJsonValue * v;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    r_assert_cmpptr ((v = r_json_number_new_double (cases[i].v)), !=, NULL);
+    r_assert_cmpint (r_json_value_get_number_int (v), ==, cases[i].i);
+    r_json_value_unref (v);
+  }
+}
+RTEST_END;
+
 RTEST (rjson, serialize_nested_tabs, RTEST_FAST)
 {
   RJsonValue * outer, * inner, * s;

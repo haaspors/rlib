@@ -809,7 +809,13 @@ r_json_value_get_number_int (const RJsonValue * value)
 {
   if (value != NULL && value->type == R_JSON_TYPE_NUMBER) {
     const RJsonNumber * number = (const RJsonNumber *)value;
-    return (int)number->v;
+
+    if (number->v >= (rdouble)RINT_MAX)
+      return RINT_MAX;
+    if (number->v <= (rdouble)RINT_MIN)
+      return RINT_MIN;
+    if (!r_double_isnan (number->v))
+      return (int)number->v;
   }
 
   return 0;
