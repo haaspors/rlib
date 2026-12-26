@@ -2016,6 +2016,14 @@ r_rtc_ice_select_pair (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
     ice->ready (ice->data, ice);
 }
 
+/* For the attributes of a message whose integrity is verified. It doesn't cover what comes after
+ * it, which anyone could have added (RFC 8489 section 9). */
+static rboolean
+r_rtc_ice_next_signed_attr (rconstpointer msg, RStunAttrTLV * tlv)
+{
+  return tlv->type != R_STUN_ATTR_TYPE_MESSAGE_INTEGRITY && r_stun_attr_tlv_next (msg, tlv);
+}
+
 /* Verify a message's short-term-credential MESSAGE-INTEGRITY against @pwd
  * (our local password for inbound requests, the remote password for the
  * responses to our checks). */
@@ -2082,7 +2090,7 @@ r_rtc_ice_handle_binding_request (RRtcIceTransport * ice, rconstpointer msg,
         uname = (const rchar *) tlv.value;
         uname_len = tlv.len;
       }
-    } while (r_stun_attr_tlv_next (msg, &tlv));
+    } while (r_rtc_ice_next_signed_attr (msg, &tlv));
   }
 
   /* The peer's USERNAME is "<our-ufrag>:<their-ufrag>"; reject the check when
@@ -2223,7 +2231,7 @@ r_rtc_ice_handle_binding_response (RRtcIceTransport * ice, rconstpointer msg,
         do {
           if (etlv.type == R_STUN_ATTR_TYPE_ERROR_CODE)
             code = r_stun_attr_tlv_parse_error_code (msg, &etlv);
-        } while (r_stun_attr_tlv_next (msg, &etlv));
+        } while (r_rtc_ice_next_signed_attr (msg, &etlv));
       }
       if (code == 487) {
         ice->role = ice->role == R_RTC_ICE_ROLE_CONTROLLING ?
