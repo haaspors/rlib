@@ -645,6 +645,20 @@ r_rtc_ice_local_for_sock (RRtcIceTransport * ice, rpointer sock)
   return lookup.local;
 }
 
+static rboolean r_rtc_ice_addr_same_ip (const RSocketAddress * a,
+    const RSocketAddress * b);
+
+/* A link-local address has a scope when something comes from it, but not when it was
+ * signalled. It doesn't tell two of them apart, as each local candidate has just one link. */
+static rboolean
+r_rtc_ice_addr_is_equal (const RSocketAddress * a, const RSocketAddress * b)
+{
+  if (r_socket_address_get_family (a) != R_SOCKET_FAMILY_IPV6)
+    return r_socket_address_is_equal (a, b);
+  return r_rtc_ice_addr_same_ip (a, b) &&
+      r_socket_address_ipv6_get_port (a) == r_socket_address_ipv6_get_port (b);
+}
+
 static RRtcIceCheckPair *
 r_rtc_ice_find_pair (RRtcIceTransport * ice, RRtcIceCandidate * local,
     RSocketAddress * remote_addr)
@@ -654,7 +668,7 @@ r_rtc_ice_find_pair (RRtcIceTransport * ice, RRtcIceCandidate * local,
   for (i = 0, c = r_ptr_array_size (ice->checks); i < c; i++) {
     RRtcIceCheckPair * pair = r_ptr_array_get (ice->checks, i);
     if (pair->local == local &&
-        r_socket_address_is_equal (pair->remote->addr, remote_addr))
+        r_rtc_ice_addr_is_equal (pair->remote->addr, remote_addr))
       return pair;
   }
   return NULL;
@@ -799,9 +813,6 @@ r_rtc_ice_checking (RRtcIceTransport * ice)
     ice->state = R_RTC_ICE_STATE_CHECKING;
 }
 
-static rboolean r_rtc_ice_addr_same_ip (const RSocketAddress * a,
-    const RSocketAddress * b);
-
 /* TRUE if @pair has a new connection between the selected candidates. One of
  * the agents dialed again, so it has lost the one it had, even if we haven't
  * noticed. A peer that dials us does so from a new port. */
@@ -811,7 +822,7 @@ r_rtc_ice_is_reconnect (const RRtcIceTransport * ice, const RRtcIceCheckPair * p
   if (pair->conn == NULL || !pair->conn->late || pair->local != ice->selected.local)
     return FALSE;
   return pair->conn->remotecand != NULL ?
-      r_socket_address_is_equal (pair->remote->addr, ice->selected.remote->addr) :
+      r_rtc_ice_addr_is_equal (pair->remote->addr, ice->selected.remote->addr) :
       r_rtc_ice_addr_same_ip (pair->remote->addr, ice->selected.remote->addr);
 }
 
@@ -2254,6 +2265,33 @@ r_rtc_ice_deliver (RRtcIceTransport * ice, RBuffer * buf)
     ice->packet (ice->data, buf, ice);
 }
 
+/* It has a pair if it was signalled, or once it has sent a check, which only the peer can. */
+static rboolean
+r_rtc_ice_is_peer (const RRtcIceTransport * ice, const RRtcIceSrc * src)
+{
+  rsize i, c;
+
+  for (i = 0, c = r_ptr_array_size (ice->checks); i < c; i++) {
+    const RRtcIceCheckPair * pair = r_ptr_array_get (ice->checks, i);
+
+    if (pair->conn == src->conn && pair->alloc == src->alloc &&
+        (pair->udp == src->udp || pair->alloc != NULL) &&
+        r_rtc_ice_addr_is_equal (pair->remote->addr, src->addr))
+      return TRUE;
+  }
+  return FALSE;
+}
+
+/* What isn't STUN is for the layer above, but anyone can send to us. */
+static void
+r_rtc_ice_deliver_from (RRtcIceTransport * ice, RBuffer * buf, const RRtcIceSrc * src)
+{
+  if (r_rtc_ice_is_peer (ice, src))
+    r_rtc_ice_deliver (ice, buf);
+  else
+    R_LOG_DEBUG ("RtcIceTransport %p packet isn't from the peer (dropped)", ice);
+}
+
 /* Dispatch a relayed payload (@plen bytes, apparently from @peer) as if it
  * had arrived directly from the peer over the relay: a STUN message goes
  * through the STUN path, anything else to the application. */
@@ -2272,13 +2310,14 @@ r_rtc_ice_turn_dispatch_payload (RRtcIceTransport * ice, RRtcIceTurnAlloc * allo
     RMemMapInfo info = R_MEM_MAP_INFO_INIT;
 
     if (r_buffer_map (inner, &info, R_MEM_MAP_READ)) {
+      RRtcIceSrc src = { alloc->udp, NULL, alloc->cand, peer, alloc };
+
       if (r_stun_is_valid_msg (info.data, info.size)) {
-        RRtcIceSrc src = { alloc->udp, NULL, alloc->cand, peer, alloc };
         r_rtc_ice_handle_stun (ice, info.data, &src);
         r_buffer_unmap (inner, &info);
       } else {
         r_buffer_unmap (inner, &info);
-        r_rtc_ice_deliver (ice, inner);
+        r_rtc_ice_deliver_from (ice, inner, &src);
       }
     }
     r_buffer_unref (inner);
@@ -2380,8 +2419,9 @@ r_rtc_ice_transport_udp_packet_cb (rpointer data,
     r_rtc_ice_handle_stun (ice, info.data, &src);
     r_buffer_unmap (buf, &info);
   } else {
+    RRtcIceSrc src = { evudp, NULL, NULL, addr, NULL };
     r_buffer_unmap (buf, &info);
-    r_rtc_ice_deliver (ice, buf);
+    r_rtc_ice_deliver_from (ice, buf, &src);
   }
   r_rtc_ice_transport_unref (ice);
 }
@@ -2401,13 +2441,14 @@ r_rtc_ice_tcp_dispatch (RRtcIceTcpConn * conn, const ruint8 * data, rsize size)
     return;
 
   if (r_buffer_map (buf, &info, R_MEM_MAP_READ)) {
+    RRtcIceSrc src = { NULL, conn, conn->local, conn->remote, NULL };
+
     if (r_stun_is_valid_msg (info.data, info.size)) {
-      RRtcIceSrc src = { NULL, conn, conn->local, conn->remote, NULL };
       r_rtc_ice_handle_stun (ice, info.data, &src);
       r_buffer_unmap (buf, &info);
     } else {
       r_buffer_unmap (buf, &info);
-      r_rtc_ice_deliver (ice, buf);
+      r_rtc_ice_deliver_from (ice, buf, &src);
     }
   }
   r_buffer_unref (buf);
@@ -2720,7 +2761,7 @@ r_rtc_ice_tcp_conn_exists (RRtcIceTransport * ice, RRtcIceCandidate * local,
   for (i = 0, c = r_ptr_array_size (ice->tcpconns); i < c; i++) {
     RRtcIceTcpConn * conn = r_ptr_array_get (ice->tcpconns, i);
     if (conn->local == local && conn->remote != NULL &&
-        r_socket_address_is_equal (conn->remote, remote_addr))
+        r_rtc_ice_addr_is_equal (conn->remote, remote_addr))
       return TRUE;
   }
   return FALSE;
