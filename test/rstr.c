@@ -80,6 +80,45 @@ RTEST (rstr, cmp, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rstr, cmp_size_all, RTEST_FAST)
+{
+  static const rchar a[] = "foo\0bar", b[] = "foo\0baz", c[] = "FOO\0BAR";
+
+  r_assert_cmpint (r_strcmp_size (a, sizeof (a), a, sizeof (a)), ==, 0);
+  r_assert_cmpint (r_strcmp_size (a, sizeof (a), b, sizeof (b)), <, 0);
+  r_assert_cmpint (r_strcmp_size (b, sizeof (b), a, sizeof (a)), >, 0);
+  r_assert_cmpint (r_strcasecmp_size (a, sizeof (a), c, sizeof (c)), ==, 0);
+  r_assert_cmpint (r_strcasecmp_size (c, sizeof (c), b, sizeof (b)), <, 0);
+  r_assert_cmpint (r_strcasecmp_size (b, sizeof (b), c, sizeof (c)), >, 0);
+
+  /* A difference in length that isn't an int. */
+  r_assert_cmpint (r_strcmp_size (a, 1, a, RSSIZE_MAX), <, 0);
+  r_assert_cmpint (r_strcmp_size (a, RSSIZE_MAX, a, 1), >, 0);
+  r_assert_cmpint (r_strcasecmp_size (a, 1, a, RSSIZE_MAX), <, 0);
+  r_assert_cmpint (r_strcasecmp_size (a, RSSIZE_MAX, a, 1), >, 0);
+}
+RTEST_END;
+
+RTEST (rstr, chunk_and_index_after_nul, RTEST_FAST)
+{
+  static rchar str[] = "xfo\0bar fo\0baz";
+  static const rchar sub[] = "fo\0baz", upper[] = "FO\0BAZ", other[] = "fo\0bar";
+  const RStrChunk chunk = { str + 8, 6 };
+  const RStrKV kv = { { str + 8, 6 }, { str + 1, 6 } };
+
+  r_assert_cmpint (r_str_idx_of_str (str, sizeof (str) - 1, sub, 6), ==, 8);
+  r_assert_cmpint (r_str_idx_of_str (str, sizeof (str) - 1, upper, 6), ==, -1);
+  r_assert_cmpint (r_str_idx_of_str_case (str, sizeof (str) - 1, upper, 6), ==, 8);
+  r_assert_cmpint (r_str_idx_of_str_case (str, sizeof (str) - 2, upper, 6), ==, -1);
+  r_assert_cmpint (r_str_chunk_casecmp (&chunk, upper, 6), ==, 0);
+  r_assert_cmpint (r_str_chunk_casecmp (&chunk, other, 6), !=, 0);
+  r_assert (r_str_kv_is_key (&kv, sub, 6));
+  r_assert (!r_str_kv_is_key (&kv, other, 6));
+  r_assert (r_str_kv_is_value (&kv, other, 6));
+  r_assert (!r_str_kv_is_value (&kv, sub, 6));
+}
+RTEST_END;
+
 RTEST (rstr, casecmp_locale, RTEST_FAST)
 {
   /* I isn't i in the first ones, and the last has letters above ASCII in single bytes. */

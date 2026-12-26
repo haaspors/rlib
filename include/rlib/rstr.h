@@ -133,8 +133,8 @@ R_API rsize r_strlen (const rchar * str);
  * or positive result indicates @p a < @p b, @p a == @p b or
  * @p a > @p b respectively. The @c casecmp variants compare
  * case-insensitively in the ASCII range, whatever locale is set. The @c _size variants take
- * explicit lengths instead of requiring NUL termination; pass -1 on
- * either side to fall back to @c r_strlen.
+ * explicit lengths instead of requiring NUL termination, and compare what is
+ * after a NUL too; pass -1 on either side to fall back to @c r_strlen.
  * @{
  */
 
