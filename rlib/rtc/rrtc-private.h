@@ -36,6 +36,7 @@
 #include <rlib/net/rtlsserver.h>
 #include <rlib/net/rtlsclient.h>
 #include <rlib/net/rsrtp.h>
+#include <rlib/net/proto/rstun.h>
 
 #include <rlib/data/rhashtable.h>
 #include <rlib/data/rptrarray.h>
@@ -265,6 +266,9 @@ typedef struct {
   rboolean armed;
 } RRtcIceTimer;
 
+/* As many as are sent in the time that it takes for the consent to expire. */
+#define R_RTC_ICE_CONSENT_REQUESTS  8
+
 struct RRtcIceTransport {
   RRef ref;
 
@@ -302,6 +306,11 @@ struct RRtcIceTransport {
   RRtcIceTimer ta_timer;  /* Ta-paced connectivity-check scheduler */
   RRtcIceTimer redial_timer; /* next attempt to get selected_conn back */
   ruint redials;          /* attempts since it was lost */
+  RRtcIceTimer consent_timer; /* next request for the consent of the peer */
+  RRtcIceTimer expiry_timer; /* until the consent that we have expires */
+  ruint8 consent_tids[R_RTC_ICE_CONSENT_REQUESTS][R_STUN_TRANSACTION_ID_SIZE];
+  ruint consent_next;     /* the index in there for the next one */
+  ruint consent_open;     /* a bit for each that hasn't had its response */
   rboolean nominated;     /* a pair has been selected + ready fired */
 
   RRtcIceCandidateCb on_candidate; /* fired for each gathered srflx candidate */
@@ -319,6 +328,8 @@ R_API_HIDDEN RRtcIceTransport * r_rtc_ice_transport_new (RPrng * prng,
 R_API_HIDDEN RRtcError r_rtc_ice_transport_send (RRtcIceTransport * ice, RBuffer * buf);
 /* So that the ready callback has been, if there was one. A fake pair never calls it. */
 #define r_rtc_ice_transport_is_connected(ice) ((ice)->nominated || (ice)->send != NULL)
+/* It was connected, and doesn't try to be again. */
+#define r_rtc_ice_transport_is_lost(ice) ((ice)->nominated && (ice)->state == R_RTC_ICE_STATE_FAILED)
 #define r_rtc_ice_transport_clear_cb(ice) r_rtc_ice_transport_set_cb (ice, NULL, NULL, NULL, NULL, NULL)
 static inline void
 r_rtc_ice_transport_set_cb (RRtcIceTransport * ice,

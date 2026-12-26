@@ -51,6 +51,10 @@
  * @ref r_rtc_ice_transport_start / @ref r_rtc_ice_transport_close to run
  * it. Its lifecycle is reported via @ref RRtcIceState.
  *
+ * Once it is connected it keeps asking the peer for its consent to be sent to
+ * (RFC 7675). A peer that hasn't responded for 30 seconds is gone, and nothing
+ * more is sent to it.
+ *
  * @{
  */
 
@@ -68,9 +72,10 @@ typedef enum {
   R_RTC_ICE_STATE_CHECKING,           /**< Running connectivity checks. */
   R_RTC_ICE_STATE_CONNECTED,          /**< A usable pair was found. */
   R_RTC_ICE_STATE_COMPLETED,          /**< Checks finished on all components. */
-  R_RTC_ICE_STATE_DISCONNECTED,       /**< Connectivity lost; may recover. */
+  R_RTC_ICE_STATE_DISCONNECTED,       /**< The TCP connection is lost; fails if there is no new one for some time. */
   R_RTC_ICE_STATE_FAILED,             /**< Checks failed; no usable pair, unless a new candidate or
-                                       * the peer brings one. */
+                                       * the peer brings one. Or the peer is gone, which is final
+                                       * unless there is a new TCP connection to it. */
   R_RTC_ICE_STATE_CLOSED,             /**< Transport closed. */
 } RRtcIceState;
 
@@ -108,8 +113,12 @@ R_API RRtcError r_rtc_ice_transport_close (RRtcIceTransport * ice);
  * A transport connected over TCP is disconnected when it loses the connection,
  * and nothing can be sent. With an active candidate it dials the peer again,
  * and fails if several attempts don't work; with a passive one it waits for the
- * peer to dial. It is connected again once a check over the new connection
- * has succeeded.
+ * peer to dial, and fails after 30 seconds. It is connected again once a check
+ * over the new connection has succeeded.
+ *
+ * When the peer doesn't consent to be sent to any longer, which is when it has not
+ * responded for 30 seconds or says so, a transport connected over UDP fails for
+ * good. One connected over TCP drops the connection, and goes on as above.
  */
 R_API RRtcIceState r_rtc_ice_transport_get_state (const RRtcIceTransport * ice);
 
