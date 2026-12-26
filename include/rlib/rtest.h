@@ -69,6 +69,13 @@
  * test runner source file; it expands to a @c main that parses the
  * standard CLI options (@c -f, @c -p, @c --heavy, etc.) and prints
  * a summary via @c r_test_report_print.
+ *
+ * **Environment:** read when a run starts.
+ *  - @c RTIMEOUT_MULTIPLIER - multiply the timeout of every test by this
+ *    number, from 1 to 65535. For what makes tests slow: a sanitizer,
+ *    an emulator or a slow machine.
+ *  - @c RNOTIMEOUT - if set, tests have no timeout.
+ *  - @c RNOFORK - if set, tests run in the process of the runner.
  */
 
 R_BEGIN_DECLS
@@ -76,7 +83,8 @@ R_BEGIN_DECLS
 /**
  * @brief Default per-test timeout (multiplied by the test's base
  * @c R_TEST_TYPE_* value to scale with FAST / SLOW / INTEGR / SYSTEM).
- * Override at compile time by @c \#define-ing before including rlib.
+ * Override at compile time by @c \#define-ing before including rlib,
+ * or multiply it with @c RTIMEOUT_MULTIPLIER in the environment of a run.
  */
 #ifndef RTEST_TIMEOUT
 #define RTEST_TIMEOUT   (4*R_SECOND)
@@ -95,7 +103,7 @@ R_BEGIN_DECLS
  * so deadlocked stress tests get reported by rtest's own per-test
  * timer instead of hanging the suite until meson's outer timeout
  * kills the runner. Override at compile time if a stress test
- * legitimately needs longer.
+ * legitimately needs longer. @c RTIMEOUT_MULTIPLIER applies to it too.
  */
 #ifndef RTEST_STRESS_TIMEOUT
 #define RTEST_STRESS_TIMEOUT  (30*R_SECOND)
