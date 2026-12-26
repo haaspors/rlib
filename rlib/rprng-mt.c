@@ -89,7 +89,7 @@ r_prng_new_mt_with_seed_array (const ruint64 * array, rsize size)
   RPrng * ret;
 
   if ((ret = r_prng_new_mt_with_seed (RUINT64_CONSTANT (19650218))) != NULL) {
-    ruint64 i, j, k;
+    rsize i, j, k;
 
     k = MAX (RPRNG_MT_SIZE, size);
     for (i = 1, j = 0; k > 0; k--) {
