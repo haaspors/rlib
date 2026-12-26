@@ -1110,13 +1110,20 @@ r_rtc_media_line_info_type_token (const RRtcMediaLineInfo * mline)
   return mline->typestr != NULL && *mline->typestr != 0 ? mline->typestr : NULL;
 }
 
-/* The token of the protocol to write, or NULL if there is none. */
+/* The token of the protocol to write, or NULL if there is none. The given one goes first,
+ * as an answer needs the very protocol of the offer (RFC 9429 section 5.1.2), unless the
+ * protocol was changed since. */
 static const rchar *
 r_rtc_media_line_info_proto_token (const RRtcMediaLineInfo * mline)
 {
-  if (mline->proto != R_RTC_PROTO_NONE)
-    return r_rtc_protocol_to_string (mline->proto, mline->protoflags);
-  return mline->protostr != NULL && *mline->protostr != 0 ? mline->protostr : NULL;
+  RRtcProtocolFlags flags;
+
+  if (mline->protostr != NULL && *mline->protostr != 0 &&
+      r_rtc_protocol_from_string (mline->protostr, -1, &flags) == mline->proto &&
+      flags == mline->protoflags)
+    return mline->protostr;
+
+  return r_rtc_protocol_to_string (mline->proto, mline->protoflags);
 }
 
 /* Whether the formats to write are the codecs, rather than those that are there as text. */
