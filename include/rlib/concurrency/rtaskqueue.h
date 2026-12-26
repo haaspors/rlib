@@ -54,8 +54,8 @@ R_BEGIN_DECLS
  *
  * Each task is refcounted and one-shot. Tasks may declare
  * dependencies on other tasks; the queue only dispatches a task
- * once every dep has finished. @ref r_task_cancel removes a task
- * from the queue (optionally waiting if it has already started),
+ * once every dep has finished. @ref r_task_cancel keeps a task from
+ * being run (optionally waiting if it has already started),
  * @ref r_task_wait blocks until completion.
  *
  * @{
@@ -69,7 +69,9 @@ typedef struct RTaskQueue RTaskQueue;
  * @brief Task entry-point signature.
  *
  * @param data  Opaque payload supplied at task creation.
- * @param queue Queue dispatching this task.
+ * @param queue Queue dispatching this task. It is there until the task
+ *              returns, but a reference to it can only be taken while
+ *              something else has one.
  * @param task  The task being run (useful for spawning continuations).
  */
 typedef void (*RTaskFunc) (rpointer data, RTaskQueue * queue, RTask * task);
@@ -85,6 +87,11 @@ typedef void (*RTaskFunc) (rpointer data, RTaskQueue * queue, RTask * task);
  * additional @ref RTask pointers; @p dep is required, the rest are
  * optional. @p task will not be dispatched until every listed
  * dependency has finished (cancelled deps also satisfy the wait).
+ *
+ * The tasks of a group are started in the order they were added. If @p task is
+ * queued already, it must not depend on a later one in its group, nor on one that
+ * waits for such a task, or none of them is run. Another thread must not be adding
+ * @p task to its queue at the same time.
  *
  * @return @c TRUE if all deps were attached, @c FALSE if one of them
  *         hasn't been dispatched yet or belongs to another queue, or if
@@ -238,7 +245,7 @@ R_API RTask * r_task_queue_add_full_v (RTaskQueue * queue, ruint group,
     RTaskFunc func, rpointer data, RDestroyNotify datanotify,
     va_list args) R_ATTR_WARN_UNUSED_RESULT;
 
-/** @brief Number of tasks currently queued but not yet running. */
+/** @brief Number of tasks that no thread has got to yet, also if cancelled. */
 R_API rsize r_task_queue_queued_tasks (const RTaskQueue * queue);
 /** @brief Number of worker groups in @p queue. */
 R_API ruint r_task_queue_group_count (const RTaskQueue * queue);
