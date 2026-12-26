@@ -122,6 +122,17 @@ r_rtc_ice_candidate_new (const rchar * foundation, rssize fsize,
   return ret;
 }
 
+/* A number is all of its token, and is in decimal also with a 0 ahead of it. */
+static rboolean
+r_rtc_ice_chunk_to_uint64 (const RStrChunk * chunk, ruint64 max, ruint64 * val)
+{
+  const rchar * end;
+  RStrParse res;
+
+  *val = r_str_to_uint64_size (chunk->str, (rssize)chunk->size, &end, 10, &res);
+  return res == R_STR_PARSE_OK && end == r_str_chunk_end (chunk) && *val <= max;
+}
+
 RRtcIceCandidate *
 r_rtc_ice_candidate_new_from_sdp_attrib_value (const rchar * value, rssize size)
 {
@@ -147,8 +158,7 @@ r_rtc_ice_candidate_new_from_sdp_attrib_value_full (const rchar * value, rssize 
     RRtcIceComponent comp;
     RRtcIceProtocol proto;
     RRtcIceCandidateType type;
-    ruint64 pri;
-    ruint16 port;
+    ruint64 pri, port;
 
     switch (res->token[2].chunk.str[0]) {
       case '1':
@@ -168,8 +178,9 @@ r_rtc_ice_candidate_new_from_sdp_attrib_value_full (const rchar * value, rssize 
     else
       goto parse_error;
 
-    pri = r_str_to_uint64 (res->token[6].chunk.str, NULL, 0, NULL);
-    port = r_str_to_uint16 (res->token[10].chunk.str, NULL, 0, NULL);
+    if (!r_rtc_ice_chunk_to_uint64 (&res->token[6].chunk, RUINT64_MAX, &pri) ||
+        !r_rtc_ice_chunk_to_uint64 (&res->token[10].chunk, RUINT16_MAX, &port))
+      goto parse_error;
 
     if (r_str_chunk_casecmp (&res->token[12].chunk, R_STR_WITH_SIZE_ARGS ("host")) == 0)
       type = R_RTC_ICE_CANDIDATE_HOST;
@@ -183,7 +194,7 @@ r_rtc_ice_candidate_new_from_sdp_attrib_value_full (const rchar * value, rssize 
       goto parse_error;
 
     if ((addr = r_socket_address_new_from_str_chunk (&res->token[8].chunk,
-            R_SOCKET_FAMILY_NONE, port, oom)) == NULL)
+            R_SOCKET_FAMILY_NONE, (ruint16)port, oom)) == NULL)
       goto parse_error;
     ret = r_rtc_ice_candidate_new_full (res->token[0].chunk.str, res->token[0].chunk.size,
         pri, comp, proto, addr, type);

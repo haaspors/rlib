@@ -113,7 +113,11 @@ R_API RRtcIceCandidate * r_rtc_ice_candidate_new (
     const rchar * foundation, rssize fsize, ruint64 pri, RRtcIceComponent component,
     RRtcIceProtocol proto, const rchar * ip, ruint16 port,
     RRtcIceCandidateType type) R_ATTR_MALLOC;
-/** @brief Parse an SDP @c candidate attribute @p value into a new candidate. */
+/**
+ * @brief Parse an SDP @c candidate attribute @p value into a new candidate.
+ * @return The candidate, or @c NULL when out of memory or if @p value isn't one with an IP
+ * address, UDP or TCP, component 1 or 2 and numbers that are in range.
+ */
 R_API RRtcIceCandidate * r_rtc_ice_candidate_new_from_sdp_attrib_value (
     const rchar * value, rssize size) R_ATTR_MALLOC;
 
