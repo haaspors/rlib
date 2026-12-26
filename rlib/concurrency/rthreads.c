@@ -664,6 +664,22 @@ r_thread_free (RThread * thread)
 }
 
 #ifdef RLIB_HAVE_THREADS
+/* The one that made a thread may not have stored its handle yet when that starts, so a
+ * thread doesn't use what is stored for itself. */
+#if defined (R_OS_WIN32)
+static HANDLE
+r_thread_handle (const RThread * thread)
+{
+  return thread == r_tss_get (&g__r_thread_self) ? GetCurrentThread () : thread->thread;
+}
+#elif defined (HAVE_PTHREAD_H)
+static pthread_t
+r_thread_handle (const RThread * thread)
+{
+  return thread == r_tss_get (&g__r_thread_self) ? pthread_self () : thread->thread;
+}
+#endif
+
 #if defined (R_OS_WIN32)
 static ruint __stdcall
 #else
@@ -692,7 +708,7 @@ r_thread_trampoline (rpointer data)
     /* mingw / other Windows compilers: no SEH to swallow the exception, and a
      * thread name is only a debugging nicety, so skip it. */
 #elif defined (HAVE_PTHREAD_SETNAME_NP_WITH_TID)
-    pthread_setname_np (thread->thread, thread->name);
+    pthread_setname_np (r_thread_handle (thread), thread->name);
 #elif defined (HAVE_PTHREAD_SETNAME_NP_WITHOUT_TID)
     pthread_setname_np (thread->name);
 #elif defined (HAVE_SYS_PRCTL_H) && defined (PR_SET_NAME)
@@ -876,7 +892,7 @@ r_thread_kill (RThread * thread, int sig)
   (void)sig;
   return ENOSYS;
 #elif defined (HAVE_PTHREAD_H)
-  return pthread_kill (thread->thread, sig);
+  return pthread_kill (r_thread_handle (thread), sig);
 #endif
 #else
   (void)thread;
@@ -933,8 +949,8 @@ r_thread_get_affinity (const RThread * thread, RBitset * cpuset)
 
   r_bitset_clear (cpuset);
   for (mask = 1; mask > 0; mask <<= 1) {
-    if ((old = SetThreadAffinityMask (thread->thread, mask)) != 0) {
-      SetThreadAffinityMask (thread->thread, old);
+    if ((old = SetThreadAffinityMask (r_thread_handle (thread), mask)) != 0) {
+      SetThreadAffinityMask (r_thread_handle (thread), old);
 #if RLIB_SIZEOF_VOID_P == 8
       return r_bitset_set_u64_at (cpuset, old, 0);
 #elif RLIB_SIZEOF_VOID_P == 4
@@ -956,7 +972,7 @@ r_thread_get_affinity (const RThread * thread, RBitset * cpuset)
   r_bitset_clear (cpuset);
   csetsize = CPU_ALLOC_SIZE (MAX (cpuset->bits, CPU_SETSIZE));
   cset = r_alloca0 (csetsize);
-  if (pthread_getaffinity_np (thread->thread, csetsize, cset) == 0) {
+  if (pthread_getaffinity_np (r_thread_handle (thread), csetsize, cset) == 0) {
     rsize i = 0;
     for (; i < cpuset->bits; i++) {
       if (!r_bitset_set_bit (cpuset, i, CPU_ISSET (i, cset)))
@@ -972,7 +988,7 @@ r_thread_get_affinity (const RThread * thread, RBitset * cpuset)
 
   /* FIXME: This is just bogus! OSX doesn't have proper API for affinity */
   r_bitset_clear (cpuset);
-  if ((mach_thread = pthread_mach_thread_np (thread->thread)) != 0) {
+  if ((mach_thread = pthread_mach_thread_np (r_thread_handle (thread))) != 0) {
     thread_affinity_policy_data_t data = { THREAD_AFFINITY_TAG_NULL };
     mach_msg_type_number_t count = THREAD_AFFINITY_POLICY_COUNT;
     boolean_t def = FALSE;
@@ -1012,7 +1028,7 @@ r_thread_set_affinity (RThread * thread, const RBitset * cpuset)
 #else
 #error "weird windows architecture!"
 #endif
-  return SetThreadAffinityMask (thread->thread, mask) != 0;
+  return SetThreadAffinityMask (r_thread_handle (thread), mask) != 0;
 #elif defined (HAVE_PTHREAD_SETAFFINITY_NP)
   rsize csetsize;
   cpu_set_t * cset;
@@ -1027,7 +1043,7 @@ r_thread_set_affinity (RThread * thread, const RBitset * cpuset)
     if (r_bitset_is_bit_set (cpuset, i))
       CPU_SET (i, cset);
   }
-  return pthread_setaffinity_np (thread->thread, csetsize, cset) == 0;
+  return pthread_setaffinity_np (r_thread_handle (thread), csetsize, cset) == 0;
 #elif defined (HAVE_MACH_THREAD_POLICY_H)
   mach_port_t mach_thread;
 
@@ -1036,7 +1052,7 @@ r_thread_set_affinity (RThread * thread, const RBitset * cpuset)
 
   /* FIXME: This is also bogus! OSX doesn't have proper API for affinity */
   if (r_bitset_popcount (cpuset) == r_sys_cpu_logical_count ()) {
-    if ((mach_thread = pthread_mach_thread_np (thread->thread)) != 0) {
+    if ((mach_thread = pthread_mach_thread_np (r_thread_handle (thread))) != 0) {
       thread_affinity_policy_data_t data = { THREAD_AFFINITY_TAG_NULL };
 
       thread_policy_set (mach_thread, THREAD_AFFINITY_POLICY,
