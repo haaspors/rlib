@@ -95,6 +95,7 @@ struct RHttpClientReqCtx {
   rboolean retried;       /* a stale-connection retry has already happened */
   rboolean sent;          /* the server may have the request */
   rboolean answered;      /* the server has sent something for it */
+  rboolean canceled;      /* to be finished by r_http_client_cancel */
   rboolean finished;
 };
 
@@ -1122,12 +1123,47 @@ r_http_client_request (RHttpClient * client, RHttpRequest * req,
     return TRUE;
   }
   /* The queued task keeps the resolve alive until the callback fires; we
-   * don't retain the handle (the request can't be cancelled mid-resolve). */
+   * don't retain the handle (a resolve can't be stopped). */
   r_ev_resolve_unref (resolve);
 
   return TRUE;
 }
 
+
+
+rboolean
+r_http_client_cancel (RHttpClient * client, RHttpRequest * req)
+{
+  RHttpClientReqCtx * ctx;
+  rboolean defer, ret = FALSE;
+  rsize i;
+
+  if (R_UNLIKELY (client == NULL)) return FALSE;
+
+  /* A callback may make new requests, which aren't meant, and cancel others itself. */
+  for (i = 0; i < r_ptr_array_size (client->reqs); i++) {
+    ctx = r_ptr_array_get (client->reqs, i);
+    if (!ctx->finished && (req == NULL || ctx->req == req))
+      ctx->canceled = ret = TRUE;
+  }
+
+  /* Outside of the loop there is no callback of the socket to wait for, and the loop
+   * may never run again. */
+  defer = r_ev_loop_current () == client->loop;
+  r_http_client_ref (client);
+  for (i = 0; i < r_ptr_array_size (client->reqs); ) {
+    ctx = r_ptr_array_get (client->reqs, i);
+    if (ctx->canceled && !ctx->finished) {
+      r_http_client_req_complete (ctx, R_HTTP_CLIENT_CANCELED, defer);
+      i = 0;
+    } else {
+      i++;
+    }
+  }
+  r_http_client_unref (client);
+
+  return ret;
+}
 
 
 static void
