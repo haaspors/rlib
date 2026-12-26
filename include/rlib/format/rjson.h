@@ -79,7 +79,7 @@ typedef enum {
   R_JSON_WRONG_TYPE,                    /**< Value didn't match requested accessor. */
   R_JSON_NUMBER_NOT_PARSED,             /**< Failed to parse number literal. */
   R_JSON_STRING_NOT_TERMINATED,         /**< Unterminated string literal. */
-  R_JSON_FAILED_TO_UNESCAPE_STRING,     /**< Invalid escape sequence. */
+  R_JSON_FAILED_TO_UNESCAPE_STRING,     /**< Invalid escape sequence, or a string to write that isn't valid UTF-8. */
   R_JSON_OBJECT_FIELD_NOT_PARSED,       /**< Couldn't parse an object key:value field. */
   R_JSON_RESULT_LAST                    /**< Sentinel. */
 } RJsonResult;
@@ -125,6 +125,9 @@ R_API RJsonValue * r_json_parse_buffer (RBuffer * buf, RJsonResult * res);
  * @param value Tree to serialise.
  * @param flags Bitmask of @ref RJsonFlags.
  * @param res   Optional out-pointer for the @ref RJsonResult.
+ * @return New @c RBuffer, or @c NULL on failure. A string or field name
+ *         that isn't valid UTF-8 fails the whole tree, with
+ *         @ref R_JSON_FAILED_TO_UNESCAPE_STRING.
  */
 R_API RBuffer * r_json_value_to_buffer (const RJsonValue * value,
     RJsonFlags flags, RJsonResult * res);
@@ -215,7 +218,9 @@ R_API int r_json_value_get_number_int (const RJsonValue * value);
 R_API rdouble r_json_value_get_number_double (const RJsonValue * value);
 /** @brief Return the string's contents (NUL-terminated, borrowed). */
 R_API const rchar * r_json_value_get_string (const RJsonValue * value);
-/** @brief Return a fresh quoted JSON string literal (e.g. @c "\"hi\""). */
+/** @brief Return a fresh quoted JSON string literal (e.g. @c "\"hi\""),
+ *  or @c NULL if @p value isn't a string or isn't valid UTF-8, or when out
+ *  of memory. */
 R_API rchar * r_json_value_get_string_quoted (const RJsonValue * value);
 /** @brief @c TRUE if @p value is the @c true singleton. */
 R_API rboolean r_json_value_is_true (const RJsonValue * value);

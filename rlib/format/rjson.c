@@ -210,8 +210,9 @@ typedef struct {
 
   int indent;
   rboolean oom;
+  RJsonResult res;
 } RJsonAppendCtx;
-#define R_JSON_APPEND_CTX_INIT(flags)   { flags, NULL, 0, FALSE }
+#define R_JSON_APPEND_CTX_INIT(flags)   { flags, NULL, 0, FALSE, R_JSON_OK }
 
 typedef void (*RJsonValueAppendFunc) (RJsonAppendCtx * ctx, const RJsonValue * value);
 static void r_json_append_ctx_value (RJsonAppendCtx * ctx, const RJsonValue * value);
@@ -303,9 +304,11 @@ static void
 r_json_append_ctx_string (RJsonAppendCtx * ctx, const RJsonValue * value)
 {
   const RJsonString * string = (const RJsonString *)value;
+  RJsonResult res;
 
   ctx->oom |= r_string_append_c (ctx->str, '"') == 0;
-  ctx->oom |= r_json_str_escape (ctx->str, string->v, string->len) == R_JSON_OOM;
+  if ((res = r_json_str_escape (ctx->str, string->v, string->len)) != R_JSON_OK)
+    ctx->res = res;
   ctx->oom |= r_string_append_c (ctx->str, '"') == 0;
 }
 
@@ -351,7 +354,7 @@ static RJsonResult
 r_json_value_append_output (const RJsonValue * value, RJsonAppendCtx * ctx)
 {
   r_json_append_ctx_value (ctx, value);
-  return R_LIKELY (!ctx->oom) ? R_JSON_OK : R_JSON_OOM;
+  return R_LIKELY (!ctx->oom) ? ctx->res : R_JSON_OOM;
 }
 
 RBuffer *
@@ -792,11 +795,11 @@ r_json_value_get_string_quoted (const RJsonValue * value)
     RString * str;
 
     if ((str = r_string_new_sized ((string->len * 2) + 4)) != NULL) {
-      rboolean oom = r_string_append_c (str, '"') == 0;
+      rboolean failed = r_string_append_c (str, '"') == 0;
 
-      oom |= r_json_str_escape (str, string->v, string->len) == R_JSON_OOM;
-      oom |= r_string_append_c (str, '"') == 0;
-      if (R_UNLIKELY (oom)) {
+      failed |= r_json_str_escape (str, string->v, string->len) != R_JSON_OK;
+      failed |= r_string_append_c (str, '"') == 0;
+      if (R_UNLIKELY (failed)) {
         r_string_free (str);
         return NULL;
       }
