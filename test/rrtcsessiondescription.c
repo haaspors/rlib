@@ -1759,6 +1759,10 @@ RTEST (rrtcsessiondescription, protocol_string, RTEST_FAST)
   r_assert_cmpuint (flags, ==, R_RTC_PROTO_FLAGS_SAVPF);
   r_assert_cmpint (r_rtc_protocol_from_string (R_STR_WITH_SIZE_ARGS ("TCP/TLS/RTP/SAVPF"), &flags), ==, R_RTC_PROTO_RTP);
   r_assert_cmpuint (flags, ==, R_RTC_PROTO_FLAGS_SAVPF);
+  r_assert_cmpint (r_rtc_protocol_from_string (R_STR_WITH_SIZE_ARGS ("TCP/DTLS/RTP/SAVP"), &flags), ==, R_RTC_PROTO_RTP);
+  r_assert_cmpuint (flags, ==, R_RTC_PROTO_FLAGS_SAVP);
+  r_assert_cmpint (r_rtc_protocol_from_string (R_STR_WITH_SIZE_ARGS ("TCP/DTLS/RTP/SAVPF"), &flags), ==, R_RTC_PROTO_RTP);
+  r_assert_cmpuint (flags, ==, R_RTC_PROTO_FLAGS_SAVPF);
 
   /* SCTP / data channel. */
   r_assert_cmpint (r_rtc_protocol_from_string (R_STR_WITH_SIZE_ARGS ("UDP/DTLS/SCTP"), &flags), ==, R_RTC_PROTO_SCTP);
@@ -1770,6 +1774,8 @@ RTEST (rrtcsessiondescription, protocol_string, RTEST_FAST)
   r_assert_cmpint (r_rtc_protocol_from_string (R_STR_WITH_SIZE_ARGS ("RTP/XYZ"), &flags), ==, R_RTC_PROTO_NONE);
   r_assert_cmpint (r_rtc_protocol_from_string (R_STR_WITH_SIZE_ARGS ("UDP/TLS/FOO/SAVPF"), &flags), ==, R_RTC_PROTO_NONE);
   r_assert_cmpint (r_rtc_protocol_from_string (R_STR_WITH_SIZE_ARGS ("DTLS/RTP"), &flags), ==, R_RTC_PROTO_NONE);
+  r_assert_cmpint (r_rtc_protocol_from_string (R_STR_WITH_SIZE_ARGS ("TCP/DTLS/RTP"), &flags), ==, R_RTC_PROTO_NONE);
+  r_assert_cmpint (r_rtc_protocol_from_string (R_STR_WITH_SIZE_ARGS ("TCP/DTLS/RTP/XYZ"), &flags), ==, R_RTC_PROTO_NONE);
 
   /* to_string round-trips the supported profiles. */
   r_assert_cmpstr (r_rtc_protocol_to_string (R_RTC_PROTO_RTP, R_RTC_PROTO_FLAGS_SAVPF), ==, "UDP/TLS/RTP/SAVPF");
