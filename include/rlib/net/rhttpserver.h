@@ -99,7 +99,9 @@ typedef struct RHttpServer RHttpServer;
 /**
  * @brief Request handler; returns the response to send.
  * @param data   User pointer registered with the handler.
- * @param req    The incoming request.
+ * @param req    The incoming request. Its URI (@ref r_http_request_get_uri) has the scheme
+ *               @c https if it came in on a connection with TLS, unless the client sent
+ *               a whole URI with another one (RFC 9112 3.3).
  * @param addr   Peer address.
  * @param server The server dispatching the request.
  */

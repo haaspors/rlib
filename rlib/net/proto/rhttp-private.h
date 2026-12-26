@@ -44,6 +44,10 @@ typedef struct {
   rsize size, alloc;      /* of what is decoded */
 } RHttpChunkDecoder;
 
+/* As r_http_request_new_from_buffer, and @secure says if @buf is from a connection with TLS. */
+R_API_HIDDEN RHttpRequest * r_http_request_new_from_connection (RBuffer * buf,
+    rboolean secure, RHttpError * err, RBuffer ** remainder) R_ATTR_MALLOC;
+
 R_API_HIDDEN rboolean r_http_msg_is_http_1_1 (RHttpMsg * msg);
 /* TRUE if chunked is the only transfer coding, so that the body is what the message
  * is about once it is decoded. */
