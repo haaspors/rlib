@@ -1639,6 +1639,16 @@ RTEST (rstr, hex_mem, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rstr, ascii_isspace, RTEST_FAST)
+{
+  static const rchar space[] = " \t\n\v\f\r";
+  ruint i;
+
+  for (i = 0; i < 256; i++)
+    r_assert_cmpint (r_ascii_isspace ((rchar)i), ==, i != 0 && r_strchr (space, (int)i) != NULL);
+}
+RTEST_END;
+
 RTEST (rstr, ascii_xdigit_value, RTEST_FAST)
 {
   rchar i;
