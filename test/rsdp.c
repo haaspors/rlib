@@ -567,6 +567,45 @@ RTEST_LOOP (rsdp, connection_numbers, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdp_co
 }
 RTEST_END;
 
+/* Each of these is the last line, and nothing ends it. */
+static const struct { const rchar * line; RSdpResult ret; ruint port, portcount; } r_test_sdp_media_ports[] = {
+  { "m=audio 0 RTP/AVP 0",        R_SDP_OK, 0, 1 },
+  { "m=audio 65535 RTP/AVP 0",    R_SDP_OK, 65535, 1 },
+  { "m=audio 49170/2 RTP/AVP 0",  R_SDP_OK, 49170, 2 },
+  { "m=audio 65536 RTP/AVP 0",    R_SDP_BAD_DATA, 0, 0 },
+  { "m=audio -1 RTP/AVP 0",       R_SDP_BAD_DATA, 0, 0 },
+  { "m=audio x RTP/AVP 0",        R_SDP_BAD_DATA, 0, 0 },
+  { "m=audio 49170/0 RTP/AVP 0",  R_SDP_BAD_DATA, 0, 0 },
+  { "m=audio 49170/-2 RTP/AVP 0", R_SDP_BAD_DATA, 0, 0 },
+  { "m=audio 49170/ RTP/AVP 0",   R_SDP_BAD_DATA, 0, 0 },
+  { "m=audio 49170/ 3 0",         R_SDP_BAD_DATA, 0, 0 },
+  { "m=audio 5/ 3",               R_SDP_BAD_DATA, 0, 0 },
+};
+
+RTEST_LOOP (rsdp, media_ports, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdp_media_ports))
+{
+  static const rchar head[] = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n";
+  const rchar * line = r_test_sdp_media_ports[__i].line;
+  const rsize size = R_STR_SIZEOF (head) + r_strlen (line);
+  RBuffer * buf;
+  RSdpBuf sdp;
+  rchar * str;
+
+  /* No NUL either, so that what is read past the end isn't in the buffer */
+  r_assert_cmpptr ((str = r_malloc (size)), !=, NULL);
+  r_memcpy (str, head, R_STR_SIZEOF (head));
+  r_memcpy (str + R_STR_SIZEOF (head), line, r_strlen (line));
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, size)), !=, NULL);
+  r_assert_cmpint (r_sdp_buffer_map (&sdp, buf), ==, r_test_sdp_media_ports[__i].ret);
+  if (r_test_sdp_media_ports[__i].ret == R_SDP_OK) {
+    r_assert_cmpuint (r_sdp_buf_media_port (&sdp, 0), ==, r_test_sdp_media_ports[__i].port);
+    r_assert_cmpuint (r_sdp_buf_media_portcount (&sdp, 0), ==, r_test_sdp_media_ports[__i].portcount);
+    r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
+  }
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 RTEST (rsdp, last_line_no_newline, RTEST_FAST)
 {
   RBuffer * buf;
