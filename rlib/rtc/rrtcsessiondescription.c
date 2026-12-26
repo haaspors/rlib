@@ -162,10 +162,12 @@ r_rtc_transport_info_free (RRtcTransportInfo * trans)
   r_free (trans->rtcp.ice.ufrag);
   r_free (trans->rtcp.ice.pwd);
   r_free (trans->rtcp.dtls.fingerprint);
+  r_strv_free (trans->rtcp.dtls.more);
 
   r_free (trans->rtp.ice.ufrag);
   r_free (trans->rtp.ice.pwd);
   r_free (trans->rtp.dtls.fingerprint);
+  r_strv_free (trans->rtp.dtls.more);
 
   r_free (trans);
 }
@@ -239,10 +241,14 @@ r_rtc_transport_set_dtls_parameters (RRtcTransportInfo * trans,
   if (R_UNLIKELY (!r_str_replace_all (strs, trans->rtcpmux ? 2 : 1))) return R_RTC_OOM;
   trans->rtp.dtls.role = role;
   trans->rtp.dtls.md = md;
+  r_strv_free (trans->rtp.dtls.more);
+  trans->rtp.dtls.more = NULL;
 
   if (trans->rtcpmux) {
     trans->rtcp.dtls.role = role;
     trans->rtcp.dtls.md = md;
+    r_strv_free (trans->rtcp.dtls.more);
+    trans->rtcp.dtls.more = NULL;
   }
 
   return R_RTC_OK;
@@ -730,6 +736,54 @@ ssrcs_done:
   return ret;
 }
 
+static RMsgDigestType
+r_rtc_sdp_split_fingerprint (const RStrChunk * val, RStrChunk * fingerprint)
+{
+  RStrChunk rest = *val, md;
+  RMsgDigestType type = R_MSG_DIGEST_TYPE_NONE;
+
+  if (r_str_chunk_split (&rest, " ", &md, fingerprint, NULL) == 2)
+    type = r_msg_digest_type_from_str (md.str, md.size);
+  return r_rtc_dtls_is_fingerprint_md (type) ? type : R_MSG_DIGEST_TYPE_NONE;
+}
+
+/* RFC 8122 section 5.1: there can be several, and those with the best hash are what counts. */
+static void
+r_rtc_session_description_parse_sdp_fingerprint (RRtcDtlsTransportParameters * dtls,
+    const RStrKV * attrib, rsize acount, rboolean * oom)
+{
+  const RStrChunk * cur;
+  RStrChunk f;
+  RMsgDigestType type;
+  rsize start, i, count = 0;
+
+  dtls->md = R_MSG_DIGEST_TYPE_NONE;
+  for (start = 0; (cur = r_sdp_attrib_find (attrib, acount,
+          R_STR_WITH_SIZE_ARGS ("fingerprint"), &start)) != NULL; start++) {
+    if ((type = r_rtc_sdp_split_fingerprint (cur, &f)) > dtls->md) {
+      dtls->md = type;
+      count = 0;
+    }
+    if (type == dtls->md)
+      count++;
+  }
+
+  if (dtls->md == R_MSG_DIGEST_TYPE_NONE)
+    return;
+  if (count > 1 && R_UNLIKELY ((dtls->more = r_mem_new0_n (rchar *, count)) == NULL)) {
+    *oom = TRUE;
+    return;
+  }
+
+  for (start = i = 0; i < count && !*oom && (cur = r_sdp_attrib_find (attrib, acount,
+          R_STR_WITH_SIZE_ARGS ("fingerprint"), &start)) != NULL; start++) {
+    if (r_rtc_sdp_split_fingerprint (cur, &f) != dtls->md)
+      continue;
+    *(i == 0 ? &dtls->fingerprint : &dtls->more[i - 1]) = r_rtc_str_chunk_dup (&f, oom);
+    i++;
+  }
+}
+
 static void
 r_rtc_session_description_parse_sdp_transport (RRtcTransportInfo * trans,
     RSdpMediaBuf * media, RSdpBuf * sdp, rboolean * oom)
@@ -759,14 +813,10 @@ r_rtc_session_description_parse_sdp_transport (RRtcTransportInfo * trans,
     else
       trans->rtp.dtls.role = R_RTC_ROLE_AUTO;
 
-    if ((cur = r_sdp_media_buf_attrib_find (media, "fingerprint", -1, NULL)) != NULL ||
-        (cur = r_sdp_buf_attrib_find (sdp, "fingerprint", -1, NULL)) != NULL) {
-      RStrChunk val = *cur, md, f;
-      if (r_str_chunk_split (&val, " ", &md, &f, NULL) == 2) {
-        if ((trans->rtp.dtls.md = r_msg_digest_type_from_str (md.str, md.size)) != R_MSG_DIGEST_TYPE_NONE)
-          trans->rtp.dtls.fingerprint = r_rtc_str_chunk_dup (&f, oom);
-      }
-    }
+    if (r_sdp_media_buf_has_attrib (media, "fingerprint", -1))
+      r_rtc_session_description_parse_sdp_fingerprint (&trans->rtp.dtls, media->attrib, media->acount, oom);
+    else
+      r_rtc_session_description_parse_sdp_fingerprint (&trans->rtp.dtls, sdp->attrib, sdp->acount, oom);
   }
 
   if (!trans->rtcpmux) {
@@ -781,6 +831,8 @@ r_rtc_session_description_parse_sdp_transport (RRtcTransportInfo * trans,
 
     trans->rtcp.dtls.role = trans->rtp.dtls.role;
     trans->rtcp.dtls.md   = trans->rtp.dtls.md;
+    *oom |= trans->rtp.dtls.more != NULL &&
+      (trans->rtcp.dtls.more = r_strv_copy (trans->rtp.dtls.more)) == NULL;
   }
 }
 
@@ -1279,6 +1331,17 @@ r_rtc_sdp_media_add_transport (RSdpMedia * media, const RRtcTransportInfo * tran
       break;
     default:
       break;
+  }
+  for (i = 0; trans->rtp.dtls.more != NULL && trans->rtp.dtls.more[i] != NULL; i++) {
+    rchar * val;
+
+    if (R_LIKELY ((val = r_strprintf ("%s %s", r_msg_digest_type_string (trans->rtp.dtls.md),
+              trans->rtp.dtls.more[i])) != NULL)) {
+      *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("fingerprint"), val, -1) == R_SDP_OOM;
+      r_free (val);
+    } else {
+      *oom = TRUE;
+    }
   }
 }
 

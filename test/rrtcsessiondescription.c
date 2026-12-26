@@ -1405,6 +1405,59 @@ RTEST_END;
 
 #define R_TEST_RTC_FINGERPRINT  "sha-256 DC:1A:C4:76:1E:FF:22:64:75:B8:66:87:F2:BC:D3:17:F5:04:6F:F8:D4:C6:01:36:F5:49:E6:4F:D5:BC:E9:49"
 
+static const struct {
+  const rchar * session, * media;
+  RMsgDigestType md;
+  const rchar * fingerprint, * more;
+} r_test_rtc_fingerprints[] = {
+  { "a=fingerprint:sha-1 01\r\na=fingerprint:sha-256 02\r\n", "", R_MSG_DIGEST_TYPE_SHA256, "02", NULL },
+  { "a=fingerprint:sha-256 01\r\na=fingerprint:sha-1 02\r\n", "", R_MSG_DIGEST_TYPE_SHA256, "01", NULL },
+  { "a=fingerprint:sha-1 01\r\na=fingerprint:SHA-512 02\r\na=fingerprint:sha-384 03\r\n", "", R_MSG_DIGEST_TYPE_SHA512, "02", NULL },
+  { "a=fingerprint:sha-256 01\r\na=fingerprint:sha-256 02\r\n", "", R_MSG_DIGEST_TYPE_SHA256, "01", "02" },
+  { "a=fingerprint:sha-256 01\r\na=fingerprint:sha-512 02\r\na=fingerprint:sha-256 03\r\n"
+    "a=fingerprint:sha-512 04\r\na=fingerprint:md5 05\r\na=fingerprint:sha-512 06\r\n", "", R_MSG_DIGEST_TYPE_SHA512, "02", "04 06" },
+  /* One of the media is instead of what the session has */
+  { "a=fingerprint:sha-512 01\r\n", "a=fingerprint:sha-1 02\r\na=fingerprint:sha-256 03\r\n", R_MSG_DIGEST_TYPE_SHA256, "03", NULL },
+  { "a=fingerprint:sha-512 01\r\n", "a=fingerprint:md5 02\r\n", R_MSG_DIGEST_TYPE_NONE, NULL, NULL },
+  { "a=fingerprint:md5 01\r\na=fingerprint:sha-1 02\r\na=fingerprint:md2 03\r\n", "", R_MSG_DIGEST_TYPE_SHA1, "02", NULL },
+  { "a=fingerprint:foobar 01\r\na=fingerprint:sha-1 02\r\na=fingerprint:sha-512\r\n", "", R_MSG_DIGEST_TYPE_SHA1, "02", NULL },
+  { "a=fingerprint:foobar 01\r\na=fingerprint:shake256 02\r\n", "", R_MSG_DIGEST_TYPE_NONE, NULL, NULL },
+  { "", "", R_MSG_DIGEST_TYPE_NONE, NULL, NULL },
+};
+
+RTEST_LOOP (rrtcsessiondescription, from_sdp_fingerprints, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_fingerprints))
+{
+  RRtcSessionDescription * sd;
+  RRtcTransportInfo * trans;
+  RRtcError err;
+  RBuffer * buf;
+  rchar * str, * joined, ** more[2];
+  rsize i;
+
+  r_assert_cmpptr ((str = r_strprintf ("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n%s"
+          "m=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:a\r\na=setup:active\r\n%s",
+          r_test_rtc_fingerprints[__i].session, r_test_rtc_fingerprints[__i].media)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_ANSWER, buf, &err)), !=, NULL);
+  r_assert_cmpptr ((trans = r_rtc_session_description_get_transport (sd, "a")), !=, NULL);
+  more[0] = trans->rtp.dtls.more;
+  more[1] = trans->rtcp.dtls.more;
+  r_assert_cmpint (trans->rtp.dtls.role, ==, R_RTC_ROLE_CLIENT);
+  r_assert_cmpint (trans->rtp.dtls.md, ==, r_test_rtc_fingerprints[__i].md);
+  r_assert_cmpstr (trans->rtp.dtls.fingerprint, ==, r_test_rtc_fingerprints[__i].fingerprint);
+  r_assert_cmpint (trans->rtcp.dtls.md, ==, r_test_rtc_fingerprints[__i].md);
+  r_assert_cmpstr (trans->rtcp.dtls.fingerprint, ==, r_test_rtc_fingerprints[__i].fingerprint);
+  for (i = 0; i < R_N_ELEMENTS (more); i++) {
+    joined = more[i] != NULL ? r_strv_join (more[i], " ") : NULL;
+    r_assert_cmpstr (joined, ==, r_test_rtc_fingerprints[__i].more);
+    r_free (joined);
+  }
+  r_rtc_session_description_unref (sd);
+  r_buffer_unref (buf);
+  r_free (str);
+}
+RTEST_END;
+
 /* What becomes of a description that is read and written, after its s= line. */
 static const struct {
   const rchar * sdp, * written;
@@ -1886,11 +1939,27 @@ static const rchar sdp_other_lines[] =
   "a=mid:fax\r\n"
   "a=sendrecv\r\n";
 
+static const rchar sdp_fingerprints[] =
+  "v=0\r\n"
+  "o=- 1 1 IN IP4 127.0.0.1\r\n"
+  "s=-\r\n"
+  "t=0 0\r\n"
+  "m=audio 9 UDP/TLS/RTP/SAVP 0\r\n"
+  "c=IN IP4 0.0.0.0\r\n"
+  "a=fingerprint:sha-256 01\r\n"
+  "a=setup:active\r\n"
+  "a=fingerprint:sha-256 02\r\n"
+  "a=fingerprint:sha-256 03\r\n"
+  "a=mid:a\r\n"
+  "a=sendrecv\r\n";
+
 static const struct {
   const rchar * sdp;
   rsize size;
   ruint oommax;                       /* how many fail before there is memory again */
 } r_test_rtc_to_sdp_oom[] = {
+  { R_STR_WITH_SIZE_ARGS (sdp_fingerprints), 1 },
+  { R_STR_WITH_SIZE_ARGS (sdp_fingerprints), RUINT_MAX },
   { R_STR_WITH_SIZE_ARGS (sdp_rlib_webrtc), 1 },
   { R_STR_WITH_SIZE_ARGS (sdp_rlib_webrtc), RUINT_MAX },
   { R_STR_WITH_SIZE_ARGS (sdp_other_lines), 1 },
@@ -2075,6 +2144,8 @@ static const struct {
   rsize size;
   ruint oommax;
 } r_test_rtc_from_sdp_oom[] = {
+  { R_STR_WITH_SIZE_ARGS (sdp_fingerprints), 1 },
+  { R_STR_WITH_SIZE_ARGS (sdp_fingerprints), RUINT_MAX },
   { R_STR_WITH_SIZE_ARGS (sdp_rlib_webrtc), 1 },
   { R_STR_WITH_SIZE_ARGS (sdp_rlib_webrtc), RUINT_MAX },
   { R_STR_WITH_SIZE_ARGS (sdp_other_lines), 1 },

@@ -163,6 +163,10 @@ R_API_HIDDEN RRtcError r_rtc_rtp_listener_notify_close (RRtcRtpListener * l,
     RRtcCryptoTransport * t);
 
 
+/* RFC 8122 section 5: MD2 and MD5 must not be used. What is left goes from the weakest up. */
+#define r_rtc_dtls_is_fingerprint_md(md)                                      \
+  ((md) >= R_MSG_DIGEST_TYPE_SHA1 && (md) <= R_MSG_DIGEST_TYPE_SHA512)
+
 struct RRtcCryptoTransport {
   RRef ref;
 
