@@ -20,6 +20,7 @@
 #include "rrtc-private.h"
 #include <rlib/rtc/rrtccryptotransport.h>
 
+#include <rlib/charset/rascii.h>
 #include <rlib/rassert.h>
 #include <rlib/rmem.h>
 #include <rlib/rstr.h>
@@ -66,6 +67,7 @@ r_rtc_dtls_transport_free (RRtcDtlsTransport * dtls)
   if (dtls->prng != NULL)
     r_prng_unref (dtls->prng);
 
+  r_free (dtls->fingerprints);
   r_free (dtls);
 }
 
@@ -156,6 +158,25 @@ r_rtc_dtls_cli_hs_done (rpointer data, rpointer session)
   else
     R_LOG_WARNING ("Couldn't export keying material for SRTP from DTLS err %d",
         (ruint)tlserr);
+}
+
+/* RFC 5763 section 5: whoever has another certificate isn't the one that was signalled. */
+static rboolean
+r_rtc_dtls_verify_cert (rpointer data, RCryptoCert * const * chain, ruint count)
+{
+  RRtcDtlsTransport * dtls = data;
+  rsize i, size = r_msg_digest_type_size (dtls->md);
+  ruint8 * digest = r_alloca (size);
+
+  if (count > 0 && r_crypto_cert_fingerprint (chain[0], digest, size, dtls->md, &size) == R_CRYPTO_OK) {
+    for (i = 0; i < dtls->fpcount; i++) {
+      if (r_memcmp (dtls->fingerprints + i * size, digest, size) == 0)
+        return TRUE;
+    }
+  }
+
+  R_LOG_WARNING ("RtcCryptoTransport %p certificate doesn't match the fingerprint", dtls);
+  return FALSE;
 }
 
 static void
@@ -295,6 +316,9 @@ r_rtc_dtls_transport_start (rpointer rtc, REvLoop * loop)
   RRtcDtlsTransport * dtls = rtc;
   const RRtcIceTransport * ice = dtls->crypto.ice;
 
+  if (R_UNLIKELY (dtls->fpcount == 0))
+    return R_RTC_INCOMPLETE;
+
   if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
     /* Without a path the ClientHello would be lost, and only be sent again after a second. */
     if (!ice->nominated && ice->send == NULL)
@@ -349,6 +373,57 @@ r_rtc_dtls_transport_send (rpointer rtc, RBuffer * buf)
   return ret;
 }
 
+/* RFC 8122 section 5 has it in upper case only, but the case says nothing. */
+static rboolean
+r_rtc_dtls_parse_fingerprint (const rchar * str, rsize size, ruint8 * digest, rsize dsize)
+{
+  rsize i;
+
+  if (size != 3 * dsize - 1)
+    return FALSE;
+
+  for (i = 0; i < dsize; i++, str += 3) {
+    if (!r_ascii_isxdigit (str[0]) || !r_ascii_isxdigit (str[1]) || (i + 1 < dsize && str[2] != ':'))
+      return FALSE;
+    digest[i] = (ruint8) (r_ascii_xdigit_value (str[0]) << 4 | r_ascii_xdigit_value (str[1]));
+  }
+
+  return TRUE;
+}
+
+RRtcError
+r_rtc_crypto_transport_add_remote_fingerprint (RRtcCryptoTransport * crypto,
+    RMsgDigestType md, const rchar * fingerprint, rssize size)
+{
+  RRtcDtlsTransport * dtls = (RRtcDtlsTransport *) crypto;
+  ruint8 * digest, * all;
+  rsize dsize, count;
+
+  if (R_UNLIKELY (crypto == NULL)) return R_RTC_INVAL;
+  if (R_UNLIKELY (fingerprint == NULL)) return R_RTC_INVAL;
+  if (R_UNLIKELY (crypto->start != r_rtc_dtls_transport_start)) return R_RTC_INVALID_TYPE;
+  if (R_UNLIKELY (crypto->loop != NULL)) return R_RTC_WRONG_STATE;
+  if (R_UNLIKELY (!r_rtc_dtls_is_fingerprint_md (md))) return R_RTC_INVAL;
+
+  dsize = r_msg_digest_type_size (md);
+  digest = r_alloca (dsize);
+  if (!r_rtc_dtls_parse_fingerprint (fingerprint, size < 0 ? r_strlen (fingerprint) : (rsize) size, digest, dsize))
+    return R_RTC_INVAL;
+
+  if (dtls->fpcount > 0 && md < dtls->md)
+    return R_RTC_OK;
+
+  count = md == dtls->md ? dtls->fpcount : 0;
+  if (R_UNLIKELY ((all = r_realloc (dtls->fingerprints, (count + 1) * dsize)) == NULL))
+    return R_RTC_OOM;
+  r_memcpy (all + count * dsize, digest, dsize);
+  dtls->fingerprints = all;
+  dtls->fpcount = count + 1;
+  dtls->md = md;
+
+  return R_RTC_OK;
+}
+
 RRtcCryptoTransport *
 r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
     RRtcCryptoRole role, RCryptoCert * cert, RCryptoKey * privkey)
@@ -360,7 +435,7 @@ r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
     r_rtc_dtls_buffer_out,
     r_rtc_dtls_buffer_appdata,
     r_rtc_dtls_error,
-    NULL,
+    r_rtc_dtls_verify_cert,
     r_rtc_dtls_closed,
     NULL,
   };
@@ -370,7 +445,7 @@ r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
     r_rtc_dtls_buffer_out,
     r_rtc_dtls_buffer_appdata,
     r_rtc_dtls_error,
-    NULL,
+    r_rtc_dtls_verify_cert,
     r_rtc_dtls_closed,
     NULL,
   };
@@ -400,6 +475,7 @@ r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
       ok = (ret->dtls.srv = r_tls_server_new (&srv_cbs, ret, NULL)) != NULL &&
         r_tls_server_set_version_range (ret->dtls.srv,
             R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3) == R_TLS_ERROR_OK &&
+        r_tls_server_set_client_cert_mode (ret->dtls.srv, R_TLS_CLIENT_CERT_MODE_REQUIRE) == R_TLS_ERROR_OK &&
         r_tls_server_set_cert (ret->dtls.srv, cert, privkey) != R_TLS_ERROR_OOM;
     }
     ret->prng = r_prng_ref (prng);

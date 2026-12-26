@@ -195,12 +195,19 @@ typedef struct  {
   } dtls;
   rboolean started;
   RPrng * prng;
+
+  RMsgDigestType md;
+  ruint8 * fingerprints;        /* one after the other, of what the peer's certificate can be */
+  rsize fpcount;
 } RRtcDtlsTransport;
 
 /* FALSE when out of memory, and then @ice isn't touched. */
 R_API_HIDDEN rboolean r_rtc_crypto_transport_init (rpointer rtc, RRtcIceTransport * ice,
     RRtcStart start, RRtcBufferCb recv, RRtcBufferSend send);
 R_API_HIDDEN void r_rtc_crypto_transport_clear (RRtcCryptoTransport * crypto);
+/* Not an error if it is started, as there can be several to use it. */
+R_API_HIDDEN RRtcError r_rtc_crypto_transport_ensure_started (RRtcCryptoTransport * crypto,
+    REvLoop * loop);
 R_API_HIDDEN RRtcCryptoTransport * r_rtc_crypto_transport_new_raw (
     RRtcIceTransport * ice);
 R_API_HIDDEN RRtcCryptoTransport * r_rtc_crypto_transport_new_dtls (
