@@ -769,7 +769,8 @@ r_crypto_x509_cert_v3_parse_extensions (RCryptoX509Cert * cert,
           !exttbl[i].func (cert, dec, tlv, critical))
         return FALSE;
       seen |= 1u << i;
-      r_asn1_bin_decoder_out (dec, tlv);
+      if (R_ASN1_DECODER_STATUS_ERROR (r_asn1_bin_decoder_out (dec, tlv)))
+        return FALSE;
       break;
     }
     if (i == R_N_ELEMENTS (exttbl)) {
@@ -873,7 +874,7 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
 
   /* X.509 Certificate */
   if (r_crypto_asn1_enter (dec, &tlv, R_X509_SEQUENCE_ID)) {
-    const ruint8 * tbs = tlv.start, * algo;
+    const ruint8 * tbs = tlv.start, * algo, * next;
     rsize tbssize = RPOINTER_TO_SIZE (tlv.value - tlv.start) + tlv.len, algosize;
     RMsgDigest * md;
 
@@ -922,7 +923,11 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
       if (r_asn1_bin_tlv_parse_distinguished_name (dec, &tlv, &cert->subject) != R_ASN1_DECODER_OK)
         goto beach;
       /* subjectPublicKeyInfo */
+      next = R_ASN1_BIN_TLV_NEXT (&tlv);
       if ((cert->cert.pk = r_crypto_key_from_asn1_public_key (dec, &tlv)) == NULL)
+        goto beach;
+      /* Something malformed after the key isn't the end of the TBSCertificate. */
+      if (tlv.start != (next < tbs + tbssize ? next : NULL))
         goto beach;
 
       if (cert->version > R_X509_VERSION_V1) {
