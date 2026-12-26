@@ -1315,5 +1315,8 @@ RTEST (rhttp, request_new_invalid, RTEST_FAST)
   err = R_HTTP_OK;
   r_assert_cmpptr (r_http_request_new (R_HTTP_METHOD_CONNECT, "https://:443", NULL, &err), ==, NULL);
   r_assert_cmpint (err, ==, R_HTTP_INVALID_URI);
+  err = R_HTTP_OK;
+  r_assert_cmpptr (r_http_request_new (R_HTTP_METHOD_CONNECT, "https://example.org:65536", NULL, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_HTTP_INVALID_URI);
 }
 RTEST_END;

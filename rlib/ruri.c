@@ -419,10 +419,17 @@ r_uri_get_hostname (const RUri * uri)
 ruint16
 r_uri_get_port (const RUri * uri)
 {
-  if (uri->port.size == 0)
-    return 0;
+  ruint port = 0;
+  rsize i;
 
-  return r_str_to_uint16 (uri->port.ptr, NULL, 10, NULL);
+  for (i = 0; i < uri->port.size; i++) {
+    if (!r_ascii_isdigit (uri->port.ptr[i]))
+      return 0;
+    if ((port = port * 10 + (ruint)(uri->port.ptr[i] - '0')) > RUINT16_MAX)
+      return 0;
+  }
+
+  return (ruint16)port;
 }
 
 rchar *

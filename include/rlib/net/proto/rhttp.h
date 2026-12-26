@@ -256,7 +256,8 @@ typedef struct RHttpRequest RHttpRequest;
  * - @c OPTIONS for a URI with neither a path nor a query asks about the whole server,
  *   with @c * for a target.
  * - @c CONNECT gets the host and port, and that is @ref R_HTTP_INVALID_URI without a host,
- *   or without a port if the scheme isn't @c http or @c https.
+ *   without a port if the scheme isn't @c http or @c https, or with one that isn't from 1
+ *   to 65535.
  *
  * The host and port go in the @c Host field, but not the zone of an IPv6 address.
  *

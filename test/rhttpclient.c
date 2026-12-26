@@ -349,10 +349,18 @@ THREADS_RTEST (rhttpclient, request_get_uri, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-/* A scheme that is neither http nor https with no explicit port has no usable
- * target: the request is rejected before it starts (FALSE), so notify is never
- * called. */
-RTEST (rhttpclient, request_uri_unsupported, RTEST_FAST | RTEST_SYSTEM)
+static const rchar * const r_test_http_no_target[] = {
+  "ftp://127.0.0.1/",
+  /* Not the default port, as there is one */
+  "http://127.0.0.1:0/",
+  "http://127.0.0.1:65536/",
+  "https://127.0.0.1:443x/",
+};
+
+/* A scheme that is neither http nor https with no explicit port, or something that isn't
+ * a port, has no usable target: the request is rejected before it starts (FALSE), so
+ * notify is never called. */
+RTEST_LOOP (rhttpclient, request_uri_unsupported, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_no_target))
 {
   REvLoop * loop;
   RClock * clock;
@@ -365,7 +373,7 @@ RTEST (rhttpclient, request_uri_unsupported, RTEST_FAST | RTEST_SYSTEM)
 
   r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
   r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
-          "ftp://127.0.0.1/", NULL, NULL)), !=, NULL);
+          r_test_http_no_target[__i], NULL, NULL)), !=, NULL);
 
   r_assert (!r_http_client_request (client, req, r_test_http_send_cb, NULL, NULL));
 
