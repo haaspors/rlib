@@ -248,10 +248,22 @@ typedef struct RHttpRequest RHttpRequest;
 /** @brief Drop a reference (alias for @ref r_ref_unref). */
 #define r_http_request_unref  r_ref_unref
 
-/** @brief Build a request from a method, target URI string and version. */
+/**
+ * @brief Build a request from a method, target URI string and version.
+ *
+ * The request line gets the path and the query of the URI, with @c / for one that has no
+ * path (RFC 9112 3.2.1). Its fragment isn't sent. The host and port go in the @c Host
+ * field, but not the zone of an IPv6 address.
+ *
+ * @param method The method.
+ * @param uri    The whole URI, as for @ref r_uri_new.
+ * @param ver    Version of HTTP, or @c NULL for 1.1.
+ * @param err    Optional out-pointer for the reason of a failure.
+ */
 R_API RHttpRequest * r_http_request_new (RHttpMethod method,
     const rchar * uri, const rchar * ver, RHttpError * err) R_ATTR_MALLOC;
-/** @brief Build a request from a method, parsed @ref RUri and version. */
+/** @brief Build a request from a method, parsed @ref RUri and version, see
+ *  @ref r_http_request_new. */
 R_API RHttpRequest * r_http_request_new_with_uri (RHttpMethod method,
     RUri * uri, const rchar * ver, RHttpError * err) R_ATTR_MALLOC;
 /**
