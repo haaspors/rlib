@@ -117,15 +117,28 @@ r_task_add_dep (RTask * task, RTask * dep, ...)
 rboolean
 r_task_add_dep_v (RTask * task, RTask * dep, va_list args)
 {
-  for (; dep != NULL; dep = va_arg (args, RTask *)) {
+  RMutex * mutex = NULL;
+  ruint state = r_atomic_uint_load (&task->state);
+  rboolean ret = TRUE;
+
+  if (R_UNLIKELY (state > R_TASK_QUEUED))
+    return FALSE;
+  /* Once it is queued, the threads of its group look at what it depends on. */
+  if (state == R_TASK_QUEUED) {
+    mutex = &task->queue->ctx[task->group].mutex;
+    r_mutex_lock (mutex);
+    ret = r_atomic_uint_load (&task->state) == R_TASK_QUEUED;
+  }
+
+  for (; ret && dep != NULL; dep = va_arg (args, RTask *)) {
     RSList * link;
 
-    if (R_UNLIKELY (dep->queue != task->queue))
-      return FALSE;
-    if (R_UNLIKELY (r_atomic_uint_load (&dep->state) < R_TASK_QUEUED))
-      return FALSE;
-    if (R_UNLIKELY ((link = r_slist_alloc_copy (dep)) == NULL))
-      return FALSE;
+    if (R_UNLIKELY (dep->queue != task->queue ||
+          r_atomic_uint_load (&dep->state) < R_TASK_QUEUED ||
+          (link = r_slist_alloc_copy (dep)) == NULL)) {
+      ret = FALSE;
+      break;
+    }
     r_task_ref (dep);
     task->dep = r_slist_prepend_link (task->dep, link);
     r_mutex_lock (&dep->queue->wait_mutex);
@@ -133,7 +146,10 @@ r_task_add_dep_v (RTask * task, RTask * dep, va_list args)
     r_mutex_unlock (&dep->queue->wait_mutex);
   }
 
-  return TRUE;
+  if (mutex != NULL)
+    r_mutex_unlock (mutex);
+
+  return ret;
 }
 
 rboolean
@@ -672,8 +688,11 @@ r_task_queue_queued_tasks (const RTaskQueue * queue)
   ruint i;
   rsize ret = 0;
 
-  for (i = 0; i < queue->ctxcount; i++)
+  for (i = 0; i < queue->ctxcount; i++) {
+    r_mutex_lock (&queue->ctx[i].mutex);
     ret += r_queue_size (queue->ctx[i].q);
+    r_mutex_unlock (&queue->ctx[i].mutex);
+  }
 
   return ret;
 }

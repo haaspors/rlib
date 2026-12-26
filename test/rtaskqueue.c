@@ -609,6 +609,78 @@ RTEST (rtaskqueue, cancel_first_in_group, RTEST_FAST)
 }
 RTEST_END;
 
+typedef struct {
+  rauint counter;
+  ruint seen;
+} RTestTQSeen;
+
+static void
+r_test_tq_see (rpointer data, RTaskQueue * tq, RTask * task)
+{
+  RTestTQSeen * s = data;
+  (void) tq;
+  (void) task;
+  s->seen = r_atomic_uint_load (&s->counter);
+}
+
+/* The threads of the group may start the task at any time. */
+RTEST (rtaskqueue, dep_of_queued_task, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * dep, * task;
+  RTestTQSeen s;
+  ruint i;
+
+  r_assert_cmpptr ((tq = r_task_queue_new (2, 2)), !=, NULL);
+  for (i = 0; i < 1000; i++) {
+    rboolean added;
+
+    r_atomic_uint_store (&s.counter, 0);
+    s.seen = 0;
+    r_assert_cmpptr ((dep = r_task_queue_add_full (tq, 0, simple_adder, (rpointer)&s.counter, NULL, NULL)), !=, NULL);
+    r_assert_cmpptr ((task = r_task_queue_add_full (tq, 1, r_test_tq_see, &s, NULL, NULL)), !=, NULL);
+    added = r_task_add_dep (task, dep, NULL);
+    r_assert (r_task_wait (task));
+    r_assert (r_task_wait (dep));
+    if (added)
+      r_assert_cmpuint (s.seen, ==, 1);
+    r_assert (!r_task_add_dep (task, dep, NULL));
+    r_task_unref (task);
+    r_task_unref (dep);
+  }
+  r_task_queue_unref (tq);
+}
+RTEST_END;
+
+RTEST (rtaskqueue, queued_tasks, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * task;
+  RTestTQRunning r;
+  ruint i;
+
+  r_atomic_uint_store (&r.started, 0);
+  r_atomic_uint_store (&r.go, 0);
+  r_atomic_uint_store (&r.seen, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (2, 1)), !=, NULL);
+  r_assert_cmpuint (r_task_queue_queued_tasks (tq), ==, 0);
+  r_assert_cmpptr ((task = r_task_queue_add_full (tq, 0, r_test_tq_running_task, &r, NULL, NULL)), !=, NULL);
+  r_test_tq_wait_for (&r.started);
+  for (i = 0; i < r_task_queue_group_count (tq); i++) {
+    RTask * t;
+    r_assert_cmpptr ((t = r_task_queue_add_full (tq, i, simple_adder, (rpointer)&r.seen, NULL, task, NULL)), !=, NULL);
+    r_task_unref (t);
+    r_assert_cmpuint (r_task_queue_queued_tasks (tq), ==, i + 1);
+  }
+
+  r_atomic_uint_store (&r.go, 1);
+  while (r_task_queue_queued_tasks (tq) > 0)
+    r_thread_yield ();
+  r_task_unref (task);
+  r_task_queue_unref (tq);
+}
+RTEST_END;
+
 /* Nobody would tell the queue that a task in another one has finished. */
 RTEST (rtaskqueue, dep_in_other_queue, RTEST_FAST)
 {
