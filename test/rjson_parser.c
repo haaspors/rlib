@@ -154,6 +154,34 @@ RTEST (rjson_parser, number, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson_parser, number_too_large, RTEST_FAST)
+{
+  static const rchar doc[] = "[1e999,2]";
+  RJsonParser * parser;
+  RJsonScanCtx ctx = R_JSON_SCAN_CTX_INIT, value = R_JSON_SCAN_CTX_INIT;
+  RStrChunk str = R_STR_CHUNK_INIT;
+  RJsonResult res;
+  rdouble d;
+  int i;
+
+  /* It is JSON, so its text can be had, and what follows it. */
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS (doc))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (&ctx, &value), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_parse_number (&value, &str, NULL), ==, R_JSON_OK);
+  r_assert_cmpint (r_str_chunk_cmp (&str, R_STR_WITH_SIZE_ARGS ("1e999")), ==, 0);
+  r_assert_cmpint (r_json_scan_ctx_parse_number_double (&value, &d, NULL), ==, R_JSON_NUMBER_NOT_PARSED);
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (&ctx, &value), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_parse_number_int (&value, &i, NULL), ==, R_JSON_OK);
+  r_assert_cmpint (i, ==, 2);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+
+  r_assert_cmpptr (r_json_parse (R_STR_WITH_SIZE_ARGS (doc), &res), ==, NULL);
+  r_assert_cmpint (res, ==, R_JSON_NUMBER_NOT_PARSED);
+}
+RTEST_END;
+
 RTEST (rjson_parser, number_endptr, RTEST_FAST)
 {
   static const rchar doc[] = "[-1.5e3 \n, 2 ]";
