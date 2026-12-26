@@ -133,6 +133,7 @@ struct REvLoop {
   RQueue active;
   RQueue chg;
   RQueue held;
+  RQueue ends;
 };
 
 static void
@@ -189,6 +190,7 @@ r_ev_loop_setup (REvLoop * loop, RClock * clock, RTaskQueue * tq)
   r_queue_init (&loop->active);
   r_queue_init (&loop->chg);
   r_queue_init (&loop->held);
+  r_queue_init (&loop->ends);
 
   loop->clock = clock;
   loop->ts = r_clock_get_time (loop->clock);
@@ -361,9 +363,9 @@ r_ev_io_get_iocbq_events (REvIO * evio)
 /* The links are a part of the watcher, as the loop would go on polling for what was stopped
  * if there was no memory for one. */
 static void
-r_ev_io_link (RQueue * q, RList * lnk, REvIO * evio)
+r_ev_io_link (RQueue * q, RList * lnk, rpointer data)
 {
-  lnk->data = evio;
+  lnk->data = data;
   lnk->next = NULL;
   if ((lnk->prev = q->tail) != NULL)
     q->tail->next = lnk;
@@ -967,9 +969,30 @@ r_ev_loop_outstanding_events (REvLoop * loop)
 }
 
 rboolean
+r_ev_loop_is_stopping (const REvLoop * loop)
+{
+  return loop->stop_request;
+}
+
+rboolean
 r_ev_loop_has_ended (const REvLoop * loop)
 {
   return loop->ended;
+}
+
+void
+r_ev_loop_add_end (REvLoop * loop, REvLoopEnd * end, void (*func) (rpointer data), rpointer data)
+{
+  end->func = func;
+  end->data = data;
+  r_ev_io_link (&loop->ends, &end->lnk, end);
+}
+
+void
+r_ev_loop_remove_end (REvLoop * loop, REvLoopEnd * end)
+{
+  if (end->lnk.data != NULL)
+    r_ev_io_unlink (&loop->ends, &end->lnk);
 }
 
 /* What is queued may hold a socket, and that holds the loop. It is called rather than
@@ -979,6 +1002,7 @@ static void
 r_ev_loop_end (REvLoop * loop)
 {
   REvIO * evio;
+  REvLoopEnd * end;
 
   loop->ended = loop->ending = TRUE;
   r_cbqueue_call_pop (&loop->bcbs);
@@ -991,6 +1015,10 @@ r_ev_loop_end (REvLoop * loop)
   while (loop->iocp_inflight > 0 && r_ev_loop_io_wait (loop, R_CLOCK_TIME_INFINITE) > 0)
     ;
 #endif
+  while ((end = r_queue_peek (&loop->ends)) != NULL) {
+    r_ev_loop_remove_end (loop, end);
+    end->func (end->data);
+  }
 
   do {
     r_ev_loop_move_done_callbacks (loop);

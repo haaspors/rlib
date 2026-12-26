@@ -56,8 +56,23 @@ R_API_HIDDEN void r_ev_loop_add_entry_later (REvLoop * loop, RClockEntry * entry
 /* Tasks with a done that it hasn't got to yet. */
 R_API_HIDDEN ruint r_ev_loop_task_count (REvLoop * loop);
 
+/* From r_ev_loop_stop on. The round that the loop finishes can't watch another socket. */
+R_API_HIDDEN rboolean r_ev_loop_is_stopping (const REvLoop * loop);
 /* A loop that was stopped finishes what it has, but takes nothing more. */
 R_API_HIDDEN rboolean r_ev_loop_has_ended (const REvLoop * loop);
+
+/* For who has something under way that a loop which ends won't finish. @func is called once,
+ * when what was sent has gone out, and can still close sockets. All of it is up to the owner,
+ * who removes it before it is freed. */
+typedef struct {
+  RList lnk;
+  void (*func) (rpointer data);
+  rpointer data;
+} REvLoopEnd;
+
+R_API_HIDDEN void r_ev_loop_add_end (REvLoop * loop, REvLoopEnd * end,
+    void (*func) (rpointer data), rpointer data);
+R_API_HIDDEN void r_ev_loop_remove_end (REvLoop * loop, REvLoopEnd * end);
 
 /* I/O readiness event bits (reactor backends: epoll / kqueue / rpoll). */
 typedef enum {

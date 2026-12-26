@@ -2199,6 +2199,258 @@ THREADS_RTEST (rhttpclient, cancel_resolving, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* A request ends with its loop, whatever it waits for, and lets go of it. */
+RTEST_LOOP (rhttpclient, loop_stopped_during_request, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_unfinished))
+{
+  const rchar * answer = r_test_http_unfinished[__i].answer;
+  REvLoop * loop;
+  RClock * clock;
+  RTestRawServer * raw;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RSocketAddress * addr;
+  RTestHttpOutcome o;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  raw = r_test_raw_server_new (loop, answer, r_strlen (answer), &addr);
+  raw->stay = TRUE;
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_test_http_client_start (loop, clock, client, r_test_http_unfinished[__i].uri, addr, &o);
+  r_assert_cmpuint (o.delivered, ==, 0);
+
+  r_ev_loop_stop (loop);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_assert_cmpuint (o.delivered, ==, 1);
+  r_assert_cmpuint (o.notified, ==, 1);
+  r_assert_cmpint (o.result, ==, R_HTTP_CLIENT_CANCELED);
+  r_assert_cmpuint (r_ref_refcount (client), ==, 1);
+
+  /* None can be started now, also without a timeout for it. */
+  r_http_client_set_request_timeout (client, 0);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, "http://127.0.0.1/", NULL, NULL)), !=, NULL);
+  r_assert (!r_http_client_request_to_addr (client, req, addr,
+        r_test_http_outcome_cb, &o, r_test_http_outcome_notify));
+  r_assert (!r_http_client_request (client, req, r_test_http_outcome_cb, &o, r_test_http_outcome_notify));
+  r_http_request_unref (req);
+  r_assert_cmpuint (o.delivered, ==, 1);
+  r_assert_cmpuint (o.notified, ==, 1);
+
+  r_socket_address_unref (addr);
+  r_http_client_unref (client);
+  r_test_raw_server_free (raw);
+  r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
+THREADS_RTEST (rhttpclient, loop_stopped_while_resolving, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestHttpResolving r;
+
+  r_test_http_resolving_begin (&r, NULL);
+  r_ev_loop_stop (r.loop);
+  r_ev_loop_run (r.loop, R_EV_LOOP_RUN_LOOP);
+  r_test_http_resolving_end (&r, R_HTTP_CLIENT_CANCELED);
+}
+RTEST_END;
+
+static void
+r_test_http_stop (rpointer data, REvLoop * loop)
+{
+  (void) data;
+  r_ev_loop_stop (loop);
+}
+
+static const rchar * const r_test_http_connecting[] = { "http://127.0.0.1/", "https://127.0.0.1/" };
+
+/* The loop finishes the round in which it is stopped, and that may have the connection. */
+RTEST_LOOP (rhttpclient, loop_stopped_while_connecting, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_connecting))
+{
+  REvLoop * loop;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RSocketAddress * addr;
+  RSocket * listener;
+  RTestHttpOutcome o = { R_HTTP_CLIENT_OK, 0, 0 };
+
+  listener = r_test_http_listen_blocking (&addr);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET, r_test_http_connecting[__i], NULL, NULL)), !=, NULL);
+  r_assert (r_http_client_request_to_addr (client, req, addr,
+        r_test_http_outcome_cb, &o, r_test_http_outcome_notify));
+  r_http_request_unref (req);
+
+  r_assert (r_ev_loop_add_callback (loop, TRUE, r_test_http_stop, NULL, NULL));
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_assert_cmpuint (o.delivered, ==, 1);
+  r_assert_cmpuint (o.notified, ==, 1);
+  r_assert_cmpint (o.result, ==, R_HTTP_CLIENT_CANCELED);
+
+  r_http_client_unref (client);
+  r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  r_ev_loop_unref (loop);
+  r_socket_address_unref (addr);
+  r_socket_unref (listener);
+}
+RTEST_END;
+
+static rboolean
+r_test_http_stop_prepare (rpointer data, REvLoop * loop)
+{
+  (void) data;
+  r_ev_loop_stop (loop);
+  return FALSE;
+}
+
+static void
+r_test_http_resolver_idle (rpointer data, RTaskQueue * queue, RTask * task)
+{
+  (void) data;
+  (void) queue;
+  (void) task;
+}
+
+/* ... or the address. */
+THREADS_RTEST (rhttpclient, loop_stopped_as_resolved, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestHttpResolving r;
+  RTask * task;
+
+  r_test_http_resolving_begin (&r, NULL);
+  r_atomic_uint_store (&r.go, 1);
+  r_assert_cmpptr ((task = r_task_queue_add (r.tq, r_test_http_resolver_idle, NULL, NULL)), !=, NULL);
+  r_assert (r_task_wait (task));
+  r_task_unref (task);
+
+  r_assert (r_ev_loop_add_prepare (r.loop, r_test_http_stop_prepare, NULL, NULL));
+  r_ev_loop_run (r.loop, R_EV_LOOP_RUN_LOOP);
+  r_test_http_resolving_end (&r, R_HTTP_CLIENT_CANCELED);
+}
+RTEST_END;
+
+typedef struct {
+  RHttpClient * client;
+  RHttpRequest * req;
+  RSocketAddress * addr;
+  RTestHttpOutcome o, late;
+} RTestHttpSendStop;
+
+static void
+r_test_http_send_and_stop (rpointer data, REvLoop * loop)
+{
+  RTestHttpSendStop * s = data;
+
+  r_assert (r_http_client_request_to_addr (s->client, s->req, s->addr,
+        r_test_http_outcome_cb, &s->o, r_test_http_outcome_notify));
+  r_ev_loop_stop (loop);
+  r_assert (!r_http_client_request_to_addr (s->client, s->req, s->addr,
+        r_test_http_outcome_cb, &s->late, r_test_http_outcome_notify));
+}
+
+/* One that isn't sent again, and one that is */
+static const RHttpMethod r_test_http_send_method[] = { R_HTTP_METHOD_POST, R_HTTP_METHOD_PUT };
+
+/* What the socket doesn't take at once isn't sent any more, also on a connection that was
+ * there already. */
+RTEST_LOOP (rhttpclient, loop_stopped_while_sending, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_send_method))
+{
+  static const rchar answer[] = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx";
+  const rsize size = 16 * 1024 * 1024;
+  RTestHttpSendStop s;
+  REvLoop * loop;
+  RClock * clock;
+  RTestRawServer * raw;
+  RTestHttpOutcome first;
+  RBuffer * body;
+  rpointer mem;
+
+  r_memclear (&s, sizeof (s));
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  raw = r_test_raw_server_new (loop, answer, sizeof (answer) - 1, &s.addr);
+  raw->stay = TRUE;
+  r_assert_cmpptr ((s.client = r_http_client_new (loop)), !=, NULL);
+  r_test_http_client_start (loop, clock, s.client, "http://127.0.0.1/", s.addr, &first);
+  while (first.notified == 0)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (first.result, ==, R_HTTP_CLIENT_OK);
+
+  r_assert_cmpptr ((mem = r_malloc0 (size)), !=, NULL);
+  r_assert_cmpptr ((body = r_buffer_new_take (mem, size)), !=, NULL);
+  r_assert_cmpptr ((s.req = r_http_request_new (r_test_http_send_method[__i], "http://127.0.0.1/", NULL, NULL)), !=, NULL);
+  r_assert_cmpint (r_http_request_set_body_buffer (s.req, body), ==, R_HTTP_OK);
+  r_buffer_unref (body);
+  r_assert (r_ev_loop_add_callback (loop, FALSE, r_test_http_send_and_stop, &s, NULL));
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_assert_cmpuint (s.o.delivered, ==, 1);
+  r_assert_cmpuint (s.o.notified, ==, 1);
+  r_assert_cmpint (s.o.result, ==, R_HTTP_CLIENT_CANCELED);
+  r_assert_cmpuint (s.late.delivered, ==, 0);
+  r_assert_cmpuint (s.late.notified, ==, 0);
+
+  r_http_request_unref (s.req);
+  r_socket_address_unref (s.addr);
+  r_http_client_unref (s.client);
+  r_test_raw_server_free (raw);
+  r_assert_cmpuint (r_ref_refcount (loop), ==, 1);
+  r_ev_loop_unref (loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
+typedef struct {
+  REvLoop * loop;
+  RHttpClient * client, * second;
+  RHttpRequest * req;
+  RSocketAddress * addr;
+  RTestHttpOutcome o;
+} RTestHttpLast;
+
+/* Everything goes while the loop ends: the clients that are still to be told, too. */
+static void
+r_test_http_last_cb (rpointer data, RHttpResponse * res,
+    RHttpClientResult result, RHttpClient * client)
+{
+  RTestHttpLast * l = data;
+
+  r_test_http_outcome_cb (&l->o, res, result, client);
+  r_assert (!r_http_client_request_to_addr (client, l->req, l->addr, r_test_http_last_cb, l, NULL));
+  r_assert_cmpptr (client, ==, l->client);
+  r_http_client_unref (l->client);
+  r_http_client_unref (l->second);
+}
+
+RTEST (rhttpclient, freed_as_loop_ends, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestHttpLast l;
+  RSocket * listener;
+
+  r_memclear (&l, sizeof (l));
+  listener = r_test_http_listen_blocking (&l.addr);
+  r_assert_cmpptr ((l.loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((l.client = r_http_client_new (l.loop)), !=, NULL);
+  r_assert_cmpptr ((l.second = r_http_client_new (l.loop)), !=, NULL);
+  r_assert_cmpptr ((l.req = r_http_request_new (R_HTTP_METHOD_GET, "http://127.0.0.1/", NULL, NULL)), !=, NULL);
+  r_assert (r_http_client_request_to_addr (l.client, l.req, l.addr, r_test_http_last_cb, &l, NULL));
+
+  r_ev_loop_stop (l.loop);
+  r_ev_loop_run (l.loop, R_EV_LOOP_RUN_LOOP);
+  r_assert_cmpuint (l.o.delivered, ==, 1);
+  r_assert_cmpint (l.o.result, ==, R_HTTP_CLIENT_CANCELED);
+  r_assert_cmpuint (r_ref_refcount (l.loop), ==, 1);
+
+  r_ev_loop_unref (l.loop);
+  r_http_request_unref (l.req);
+  r_socket_address_unref (l.addr);
+  r_socket_unref (listener);
+}
+RTEST_END;
+
 /* Whether the request can't be started or fails at once, nothing keeps it. */
 RTEST (rhttpclient, request_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 {
