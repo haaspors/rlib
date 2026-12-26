@@ -1330,9 +1330,7 @@ r_sdp_media_add_ice_candidate_raw (RSdpMedia * media,
       (int)fsize, foundation, componentid, (int)transize, transport, pri,
       (int)asize, addr, port, (int)typesize, type);
   if (raddr != NULL && rasize > 0)
-    r_sdp_writer_add (&w, " raddr %.*s", (int)rasize, raddr);
-  if (rport > 0)
-    r_sdp_writer_add (&w, " %"RUINT16_FMT, rport);
+    r_sdp_writer_add (&w, " raddr %.*s rport %"RUINT16_FMT, (int)rasize, raddr, rport);
   if (extension != NULL && esize > 0)
     r_sdp_writer_add (&w, " %.*s", (int)esize, extension);
 
