@@ -19,6 +19,52 @@
  * 65535, component 1. The exact value only affects pair ordering here. */
 #define TEST_ICE_HOST_PRI  (((ruint64) 126 << 24) | ((ruint64) 65535 << 8) | 255)
 
+/* The test and the peer it plays always have memory. */
+static rpointer
+test_ice_oom_suspend (void)
+{
+  rpointer thread = r_tss_get (&r_test_oom_armed);
+
+  r_tss_set (&r_test_oom_armed, NULL);
+  return thread;
+}
+
+/* Runs the loop for as long as it takes @hops packets, each an answer to the one before,
+ * to arrive. A datagram that is sent after them arrives after them, however long that is. */
+static void
+test_ice_run_hops (REvLoop * loop, ruint hops)
+{
+  rpointer thread = test_ice_oom_suspend ();
+  RSocketAddress * addr;
+  RSocket * s;
+  RSocketStatus res;
+  ruint8 mark = 0;
+  rsize size;
+
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+  r_assert_cmpptr ((s = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_DATAGRAM, R_SOCKET_PROTOCOL_UDP)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (s, addr, FALSE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_socket_get_local_address (s)), !=, NULL);
+
+  r_tss_set (&r_test_oom_armed, thread);
+  for (; hops > 0; hops--) {
+    /* What is to be sent waits for the loop, and would be behind. */
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_assert_cmpint (r_socket_send_to (s, addr, &mark, sizeof (mark), &size), ==, R_SOCKET_OK);
+    while ((res = r_socket_receive (s, &mark, sizeof (mark), &size)) == R_SOCKET_WOULD_BLOCK)
+      r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_assert_cmpint (res, ==, R_SOCKET_OK);
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+
+  test_ice_oom_suspend ();
+  r_socket_address_unref (addr);
+  r_socket_unref (s);
+  r_tss_set (&r_test_oom_armed, thread);
+}
+
 static RRtcIceCandidate *
 test_ice_host_candidate (const rchar * foundation, RSocketAddress * addr)
 {
@@ -344,8 +390,7 @@ RTEST (rrtcicetransport, username_ufrag_rejected, RTEST_FAST | RTEST_SYSTEM)
 
   /* Wrong local ufrag -> no answer. */
   test_send_check (peer, addr, "wrong:puf", "apassword01234567");
-  for (i = 0; i < 40; i++)
-    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+  test_ice_run_hops (loop, 2);
   r_assert_cmpuint (obs.responses, ==, 0);
 
   /* Correct local ufrag -> answered. */
@@ -862,8 +907,7 @@ RTEST (rrtcicetransport, tcp_peer_close_disconnects, RTEST_FAST | RTEST_SYSTEM)
   r_rtc_crypto_transport_unref (rb);
   r_rtc_ice_transport_unref (b);
   r_rtc_session_unref (sb);
-  for (i = 0; i < 32 &&
-      r_rtc_ice_transport_get_state (a) == R_RTC_ICE_STATE_CONNECTED; i++)
+  while (r_rtc_ice_transport_get_state (a) == R_RTC_ICE_STATE_CONNECTED)
     r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
 
   /* a saw the reset, cleared its selected connection, and did not crash. */
@@ -1878,9 +1922,9 @@ RTEST (rrtcicetransport, turn_channel_bind_lost, RTEST_FAST | RTEST_SYSTEM)
           "user", "pass"), ==, R_RTC_OK);
 
   /* Let what was sent arrive and be answered, then skip to the next timer. */
-  for (i = 0; i < 1000 && st.channel == 0; i++) {
-    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
-    if (i % 10 == 9 && (next = r_clock_first_timeout (clock)) != R_CLOCK_TIME_INFINITE)
+  for (i = 0; i < 100 && st.channel == 0; i++) {
+    test_ice_run_hops (loop, 4);
+    if (st.channel == 0 && (next = r_clock_first_timeout (clock)) != R_CLOCK_TIME_INFINITE)
       r_test_clock_update_time (clock, next);
   }
   r_assert_cmpint (r_rtc_ice_transport_get_state (ice), ==, R_RTC_ICE_STATE_CONNECTED);
@@ -2151,7 +2195,6 @@ typedef struct {
   RSocketAddress * addr;    /* of the transport */
   REvUDP * udp;             /* the server or peer it talks to */
   RSocketAddress * udpaddr;
-  ruint marks;              /* datagrams udp got from itself */
   TestSrflxObserver obs;
 } TestIceIdCtx;
 
@@ -2159,25 +2202,14 @@ typedef struct {
 static rboolean
 test_ice_id_accept (TestIceIdCtx * ctx, RSocketAddress * addr)
 {
-  if (r_socket_address_is_equal (addr, ctx->udpaddr))
-    ctx->marks++;
   return r_socket_address_is_equal (addr, ctx->addr);
 }
 
-/* Let what was sent arrive and be answered. The clock doesn't move by itself,
- * so wait for datagrams sent after it, however long they take. */
+/* Let what was sent arrive and be answered. The clock doesn't move by itself. */
 static void
 test_ice_id_run (TestIceIdCtx * ctx)
 {
-  ruint hops, i, marks;
-
-  for (hops = 0; hops < 4; hops++) {
-    marks = ctx->marks;
-    test_ice_send (ctx->udp, ctx->udpaddr, (const ruint8 *) "mark", 4);
-    for (i = 0; i < 1000 && ctx->marks == marks; i++)
-      r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
-    r_assert_cmpuint (ctx->marks, >, marks);
-  }
+  test_ice_run_hops (ctx->loop, 4);
 }
 
 /* Skip to the next timer, and let what it sends arrive and be answered. */
@@ -3062,49 +3094,6 @@ RTEST (rrtcicetransport, turn_forged_response, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
-/* The test and the peer it plays always have memory. */
-static rpointer
-test_ice_oom_suspend (void)
-{
-  rpointer thread = r_tss_get (&r_test_oom_armed);
-
-  r_tss_set (&r_test_oom_armed, NULL);
-  return thread;
-}
-
-/* As test_ice_id_step, but what is sent and received may be lost. */
-static void
-test_ice_oom_run (TestIceIdCtx * ctx)
-{
-  ruint hops, i, marks;
-
-  for (hops = 0; hops < 4; hops++) {
-    marks = ctx->marks;
-    for (i = 0; i < 2000 && ctx->marks == marks; i++) {
-      if (i % 20 == 0) {
-        rpointer thread = test_ice_oom_suspend ();
-        test_ice_send (ctx->udp, ctx->udpaddr, (const ruint8 *) "mark", 4);
-        r_tss_set (&r_test_oom_armed, thread);
-      }
-      /* On Windows a socket waits before it tries to receive again. */
-      if (i % 100 == 99)
-        r_test_clock_update_time (ctx->clock, r_clock_get_time (ctx->clock) + 100 * R_MSECOND);
-      r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
-    }
-    r_assert_cmpuint (ctx->marks, >, marks);
-  }
-}
-
-static void
-test_ice_oom_step (TestIceIdCtx * ctx)
-{
-  RClockTime next;
-
-  if ((next = r_clock_first_timeout (ctx->clock)) != R_CLOCK_TIME_INFINITE)
-    r_test_clock_update_time (ctx->clock, next);
-  test_ice_oom_run (ctx);
-}
-
 static void
 test_turn_oom_responder (rpointer data, RBuffer * buf, RSocketAddress * addr, REvUDP * udp)
 {
@@ -3177,14 +3166,18 @@ RTEST_LOOP (rrtcicetransport, relay_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0,
       test_ice_oom_add_peer (ctx, cand);
     for (i = 0; i < 40 &&
         r_rtc_ice_transport_get_state (ctx->ice) != R_RTC_ICE_STATE_CONNECTED; i++)
-      test_ice_oom_step (ctx);
+      test_ice_id_step (ctx);
     failed = r_test_oom_disarm ();
     r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
     r_assert_cmpuint (ctx->obs.count, ==, 1);
     r_assert (r_socket_address_is_equal (ctx->obs.addr, st.chan.relayed));
 
     test_turn_id_send_media (&st);
-    test_ice_oom_run (ctx);
+    test_ice_id_run (ctx);
+    /* A socket that had no memory waits before it tries to receive again. If that isn't the one
+     * the media goes to, it is closed while it waits. */
+    while (st.media == 0)
+      test_ice_id_step (ctx);
     r_assert_cmpuint (st.media, ==, 1);
 
     r_rtc_ice_transport_close (ctx->ice);
@@ -3199,7 +3192,8 @@ RTEST_LOOP (rrtcicetransport, relay_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0,
 }
 RTEST_END;
 
-static const ruint test_ice_oommax[] = { 1, 8 };
+/* A request that isn't sent seven times is given up. */
+static const ruint test_ice_oommax[] = { 1, 6 };
 
 RTEST_LOOP (rrtcicetransport, srflx_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_oommax))
 {
@@ -3218,10 +3212,10 @@ RTEST_LOOP (rrtcicetransport, srflx_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0,
     r_test_oom_arm (n++);
     while ((err = r_rtc_ice_transport_gather_srflx_candidates (ctx->ice, ctx->udpaddr)) != R_RTC_OK)
       r_assert_cmpint (err, ==, R_RTC_OOM);
-    for (i = 0; i < 6 && ctx->obs.count == 0; i++)
-      test_ice_oom_step (ctx);
+    for (i = 0; i < 20 && ctx->obs.count == 0; i++)
+      test_ice_id_step (ctx);
     failed = r_test_oom_disarm ();
-    test_ice_oom_step (ctx);
+    test_ice_id_step (ctx);
     r_assert_cmpuint (ctx->obs.count, ==, 1);
     r_assert_cmpint (ctx->obs.type, ==, R_RTC_ICE_CANDIDATE_SRFLX);
     r_assert (r_socket_address_is_equal (ctx->obs.addr, ctx->addr));
@@ -4809,6 +4803,8 @@ test_ice_tcp_oom_use (TestIceTcpCtx * ctx, REvTCP * tcp)
   ctx->tcp = tcp;
   ctx->closed = FALSE;
   ctx->rxlen = 0;
+  /* Or what it sends could wait for longer than the hops. */
+  r_assert (r_socket_set_option (r_ev_tcp_get_socket (tcp), IPPROTO_TCP, TCP_NODELAY, 1));
   r_assert (r_ev_tcp_recv_start (tcp, NULL, test_ice_tcp_oom_recv, ctx, NULL));
   r_tss_set (&r_test_oom_armed, thread);
 }
@@ -4839,13 +4835,11 @@ test_ice_tcp_oom_add_remote (TestIceTcpCtx * ctx, RRtcIceCandidate * cand)
     r_assert_cmpint (err, ==, R_RTC_OOM);
 }
 
-/* Whichever side dials gets a connection if there is none, and the peer nominates the pair.
- * On this system what is sent over the loopback has arrived when the call returns. */
+/* Whichever side dials gets a connection if there is none, and the peer nominates the pair. */
 static void
 test_ice_tcp_oom_step (TestIceTcpCtx * ctx, RRtcIceCandidate * cand)
 {
   rpointer thread = test_ice_oom_suspend ();
-  ruint i;
 
   if (ctx->tcp != NULL && ctx->closed)
     test_ice_tcp_hangup (ctx);
@@ -4861,12 +4855,10 @@ test_ice_tcp_oom_step (TestIceTcpCtx * ctx, RRtcIceCandidate * cand)
   }
   r_tss_set (&r_test_oom_armed, thread);
 
-  for (i = 0; i < 8; i++)
-    r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
+  test_ice_run_hops (ctx->loop, 4);
   if (r_clock_timeout_count (ctx->clock) > 0)
     test_ice_tcp_skip (ctx);
-  for (i = 0; i < 8; i++)
-    r_ev_loop_run (ctx->loop, R_EV_LOOP_RUN_NOWAIT);
+  test_ice_run_hops (ctx->loop, 4);
   if (ctx->listener != NULL && (ctx->tcp == NULL || ctx->closed))
     test_ice_tcp_oom_add_remote (ctx, cand);
 }
