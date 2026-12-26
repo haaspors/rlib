@@ -147,7 +147,8 @@ R_API RRtcError r_rtc_transport_set_ice_parameters_random (RRtcTransportInfo * t
 /**
  * @brief Set the DTLS parameters of @p trans: @p role, fingerprint
  * digest @p md and @p fingerprint (of @p size bytes), which is the only one then.
- * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p trans unchanged.
+ * @return @ref R_RTC_OK, or with @p trans unchanged @ref R_RTC_OOM, or
+ *   @ref R_RTC_INVAL if @p md isn't SHA-1 or SHA-2 (RFC 8122 5).
  */
 R_API RRtcError r_rtc_transport_set_dtls_parameters (RRtcTransportInfo * trans,
     RRtcRole role, RMsgDigestType md, const rchar * fingerprint, rssize size);

@@ -1458,12 +1458,11 @@ r_sdp_media_add_dtls_setup (RSdpMedia * media, RSdpConnRole role,
   if (R_UNLIKELY (fingerprint == NULL)) return R_SDP_INVAL;
   if (fsize < 0) fsize = r_strlen (fingerprint);
   if (R_UNLIKELY (fsize == 0)) return R_SDP_INVAL;
-  if ((strtype = r_msg_digest_type_string (type)) == NULL) return R_SDP_INVAL;
+  /* RFC 8122 5: not the others, of which MD2 and MD5 must not be used at all */
+  if (type < R_MSG_DIGEST_TYPE_SHA1 || type > R_MSG_DIGEST_TYPE_SHA512) return R_SDP_INVAL;
+  strtype = r_msg_digest_type_string (type);
 
   switch (role) {
-    case R_SDP_CONN_ROLE_HOLDCONN:
-      strrole = "holdconn";
-      break;
     case R_SDP_CONN_ROLE_ACTIVE:
       strrole = "active";
       break;

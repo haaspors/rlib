@@ -317,6 +317,16 @@ R_API RSdpResult r_sdp_media_add_ice_candidate (RSdpMedia * media,
  * @p fingerprint is hex with a colon between the bytes, as from
  * @ref r_crypto_cert_fingerprint_str with an interval of 1. It is written in
  * upper case, as RFC 8122 5 requires.
+ *
+ * @param media       The media section.
+ * @param role        @c R_SDP_CONN_ROLE_ACTIVE, @c R_SDP_CONN_ROLE_PASSIVE or
+ *                    @c R_SDP_CONN_ROLE_ACTPASS. RFC 8842 5.1 doesn't allow
+ *                    @c R_SDP_CONN_ROLE_HOLDCONN for DTLS.
+ * @param type        The hash of the fingerprint, SHA-1 or one of SHA-2.
+ * @param fingerprint The fingerprint of the certificate.
+ * @param fsize       Its length, or -1 if it is NUL-terminated.
+ * @return @ref R_SDP_OK, @ref R_SDP_INVAL for another role or hash, or
+ *         @ref R_SDP_OOM.
  */
 R_API RSdpResult r_sdp_media_add_dtls_setup (RSdpMedia * media,
     RSdpConnRole role, RMsgDigestType type, const rchar * fingerprint, rssize fsize);
