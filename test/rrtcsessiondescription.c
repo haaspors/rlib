@@ -1426,6 +1426,10 @@ static const struct {
     "m=audio 9 RTP/AVP 8\r\nc=IN IP4 0.0.0.0\r\na=mid:b\r\na=sendrecv\r\n" },
   { "t=3034423619 3042462419\r\nm=audio 9 RTP/AVP 0\r\na=mid:a\r\n",
     "t=3034423619 3042462419\r\nm=audio 9 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n" },
+  /* Without a=mid, and twice the same but for the connection */
+  { "t=0 0\r\nm=audio 4242 RTP/AVP 0\r\nc=IN IP4 192.0.2.1\r\nm=audio 4242 RTP/AVP 0\r\nc=IN IP4 192.0.2.2\r\n",
+    "t=0 0\r\nm=audio 4242 RTP/AVP 0\r\nc=IN IP4 192.0.2.1\r\na=sendrecv\r\n"
+    "m=audio 4242 RTP/AVP 0\r\nc=IN IP4 192.0.2.2\r\na=sendrecv\r\n" },
 };
 
 RTEST_LOOP (rrtcsessiondescription, rewritten, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_rewritten))
@@ -1960,6 +1964,7 @@ RTEST (rrtcsessiondescription, sdp_parse_without_mid, RTEST_FAST)
     "m=audio 9 RTP/AVP 0\r\na=sendrecv\r\n",
     "m=audio 9 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n",
     "m=audio 9 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=recvonly\r\n",
+    "m=video 9 RTP/AVP 96\r\n",
   };
   RRtcSessionDescription * sd;
   RRtcMediaLineInfo * mline;
@@ -1985,6 +1990,7 @@ RTEST (rrtcsessiondescription, sdp_parse_without_mid, RTEST_FAST)
       r_assert_cmpptr (r_rtc_session_description_get_media_line (sd, mline->mid,
               (rssize) r_strlen (mline->mid) - 1), ==, NULL);
       r_assert_cmpstr (mline->trans, ==, mline->mid);
+      r_assert (mline->midmade);
     }
 
     r_rtc_session_description_unref (sd);

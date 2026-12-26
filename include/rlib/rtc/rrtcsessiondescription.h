@@ -183,6 +183,7 @@ typedef struct {
   rchar * typestr;              /**< @brief Media type as it was given, or @c NULL. Written if @c type is @ref R_RTC_MEDIA_UNKNOWN. */
   rchar * protostr;             /**< @brief Protocol as it was given, or @c NULL. Written as long as it stands for @c proto and @c protoflags, as an answer needs the one of the offer. An offer of one's own needs the current one instead, which is written without this (RFC 9429 section 5.1.2). */
   RPtrArray fmt;                /**< @brief Formats as text, such as @c "t38": those of the SDP this is parsed from. RTP is written with the codecs of @c params instead, if there are any, and a data channel without a format gets @c "webrtc-datachannel". */
+  rboolean midmade;             /**< @brief @c TRUE if @c mid was made up, as the SDP this is parsed from has none. It isn't written then. */
 } RRtcMediaLineInfo;
 
 /**
@@ -204,7 +205,8 @@ R_API RRtcMediaLineInfo * r_rtc_media_line_info_new (
  * To refuse one, make it from the @c mid, @c typestr and @c protostr of the
  * offered one and add the first of its @c fmt with
  * @ref r_rtc_media_line_info_add_fmt. Set its @c trans to the id of a transport
- * that no other media line has, with @c port 0 and no @c addr.
+ * that no other media line has, with @c port 0 and no @c addr, and its
+ * @c midmade to that of the offered one.
  */
 R_API RRtcMediaLineInfo * r_rtc_media_line_info_new_from_str (
     const rchar * mid, rssize size, RRtcDirection dir,

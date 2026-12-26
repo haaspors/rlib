@@ -295,6 +295,7 @@ r_rtc_media_line_info_new (const rchar * mid, rssize size, RRtcDirection dir,
     ret->typestr = NULL;
     ret->protostr = NULL;
     r_ptr_array_init (&ret->fmt);
+    ret->midmade = FALSE;
   }
 
   return ret;
@@ -785,8 +786,9 @@ r_rtc_session_description_parse_sdp_transport (RRtcTransportInfo * trans,
 
 static void
 r_rtc_session_description_parse_sdp_mline (RRtcSessionDescription * sd,
-    RSdpMediaBuf * media, RSdpBuf * sdp, rboolean * oom)
+    rsize mlineidx, RSdpBuf * sdp, rboolean * oom)
 {
+  RSdpMediaBuf * media = &sdp->media[mlineidx];
   const RStrChunk * mid;
   RStrChunk trans = R_STR_CHUNK_INIT;
   RStrChunk midchunk = R_STR_CHUNK_INIT;
@@ -809,8 +811,8 @@ r_rtc_session_description_parse_sdp_mline (RRtcSessionDescription * sd,
       const RStrKV * attrib = &media->attrib[media->acount - 1];
       last = attrib->val.str != NULL ? &attrib->val : &attrib->key;
     }
-    midchunk.str = r_strprintf ("%"RSIZE_MODIFIER"x", r_str_hash_sized (media->type.str,
-          last->str + last->size - media->type.str));
+    midchunk.str = r_strprintf ("%"RSIZE_MODIFIER"x-%"RSIZE_FMT, r_str_hash_sized (media->type.str,
+          last->str + last->size - media->type.str), mlineidx);
     if (R_UNLIKELY (midchunk.str == NULL)) {
       *oom = TRUE;
       return;
@@ -849,6 +851,7 @@ r_rtc_session_description_parse_sdp_mline (RRtcSessionDescription * sd,
     mline->params = r_rtc_session_description_create_sdp_rtp_params (mline->mid, media, sdp, oom);
     mline->trans = r_rtc_str_chunk_dup (&trans, oom);
     mline->bundled = bundled;
+    mline->midmade = midchunk.str != NULL;
 
     if (mline->proto == R_RTC_PROTO_SCTP) {
       /* RFC 8841 data-channel attributes; each keeps its default from _new
@@ -907,7 +910,7 @@ r_rtc_session_description_parse_sdp (RRtcSessionDescription * sd, RSdpBuf * sdp,
   sd->dir = r_rtc_sdp_attrib_direction (sdp->attrib, sdp->acount, sd->dir);
 
   for (i = 0; i < r_sdp_buf_media_count (sdp) && !*oom; i++)
-    r_rtc_session_description_parse_sdp_mline (sd, &sdp->media[i], sdp, oom);
+    r_rtc_session_description_parse_sdp_mline (sd, i, sdp, oom);
 }
 
 RRtcSessionDescription *
@@ -1252,7 +1255,7 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
         break;
     }
 
-    if (mline->mid != NULL) {
+    if (mline->mid != NULL && !mline->midmade) {
       *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("mid"),
           mline->mid, -1) == R_SDP_OOM;
     }
