@@ -216,8 +216,7 @@ R_API rboolean r_ev_tcp_recv_start (REvTCP * evtcp,
  * @brief Stop receiving. The callbacks aren't called again, and data which has
  * arrived in the meantime is kept for the next @ref r_ev_tcp_recv_start.
  *
- * The @c datanotify given at the start runs here or, on Windows, at the latest
- * with the next start or when the connection is freed.
+ * The @c datanotify given at the start runs here.
  */
 R_API rboolean r_ev_tcp_recv_stop (REvTCP * evtcp);
 /**

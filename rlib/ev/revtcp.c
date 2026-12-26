@@ -182,8 +182,6 @@ r_ev_tcp_free (REvTCP * evtcp)
   }
   if (evtcp->iocp_fail_link != NULL)
     r_cblist_free1 (evtcp->iocp_fail_link);
-  /* The recv user data outlived every op that referenced it (each held a
-   * ref); release it now that the socket is gone. */
   if (evtcp->recv_datanotify != NULL)
     evtcp->recv_datanotify (evtcp->recv_data);
 #endif
@@ -396,6 +394,16 @@ static RSocketStatus r_ev_tcp_iocp_post_send (REvTCP * evtcp);
 static rboolean r_ev_tcp_iocp_post_accept (REvTCP * ltcp, REvTCPAccept * a);
 
 static void
+r_ev_tcp_iocp_recv_release (REvTCP * evtcp)
+{
+  RDestroyNotify datanotify = evtcp->recv_datanotify;
+
+  evtcp->recv_datanotify = NULL;
+  if (datanotify != NULL)
+    datanotify (evtcp->recv_data);
+}
+
+static void
 r_ev_tcp_iocp_recv_teardown (REvTCP * evtcp, RSocketStatus res)
 {
   evtcp->iocp_recv_active = FALSE;
@@ -403,6 +411,8 @@ r_ev_tcp_iocp_recv_teardown (REvTCP * evtcp, RSocketStatus res)
     evtcp->error (evtcp->error_data, evtcp, res);
   else
     evtcp->recv (evtcp->recv_data, NULL, evtcp);
+  if (!evtcp->iocp_recv_active)
+    r_ev_tcp_iocp_recv_release (evtcp);
 }
 
 /* Nothing else would tell that receiving has stopped. */
@@ -501,13 +511,15 @@ r_ev_tcp_iocp_post_recv (REvTCP * evtcp)
 
   if (R_UNLIKELY (r_ev_loop_has_ended (evtcp->evio.loop)))
     return R_SOCKET_CANCELED;
-  if ((buf = evtcp->alloc (evtcp->recv_data, evtcp)) == NULL)
-    return R_SOCKET_OOM;
+  buf = evtcp->alloc (evtcp->recv_data, evtcp);
   /* The callback may have stopped, or stopped and already restarted. */
   if (!evtcp->iocp_recv_active || evtcp->iocp_recv_buf != NULL) {
-    r_buffer_unref (buf);
+    if (buf != NULL)
+      r_buffer_unref (buf);
     return R_SOCKET_OK;
   }
+  if (buf == NULL)
+    return R_SOCKET_OOM;
   if (!r_buffer_map (buf, &evtcp->iocp_recv_map, R_MEM_MAP_WRITE)) {
     r_buffer_unref (buf);
     return R_SOCKET_OOM;
@@ -817,9 +829,7 @@ r_ev_tcp_teardown (REvTCP * evtcp, REvIOFunc close_cb, rpointer data,
     RDestroyNotify datanotify)
 {
   rboolean ret;
-#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
   RDestroyNotify acceptnotify;
-#endif
 
   r_ev_tcp_ref (evtcp);
   r_ev_tcp_accept_stop (evtcp);
@@ -829,17 +839,18 @@ r_ev_tcp_teardown (REvTCP * evtcp, REvIOFunc close_cb, rpointer data,
    * when the last ref is released in r_ev_tcp_free -> r_socket_unref. */
   evtcp->iocp_recv_active = FALSE;
   CancelIoEx ((HANDLE) evtcp->socket->handle, NULL);
+  r_ev_tcp_iocp_recv_release (evtcp);
 #else
   r_ev_tcp_recv_stop (evtcp);
 
   r_ev_tcp_stop_iocb (evtcp, &evtcp->send_iocb_ctx);
   r_ev_tcp_stop_iocb (evtcp, &evtcp->connect_iocb_ctx);
   r_ev_tcp_stop_iocb (evtcp, &evtcp->listen_iocb_ctx);
+#endif
   if ((acceptnotify = evtcp->accept_datanotify) != NULL) {
     evtcp->accept_datanotify = NULL;
     acceptnotify (evtcp->accept_data);
   }
-#endif
 
   evtcp->evio.flags |= R_EV_IO_CLOSED;
   ret = r_ev_io_close ((REvIO *)evtcp, close_cb, data, datanotify);
@@ -1552,6 +1563,8 @@ r_ev_tcp_recv_stop (REvTCP * evtcp)
   evtcp->iocp_recv_active = FALSE;
   if (evtcp->iocp_recv_buf != NULL)
     CancelIoEx ((HANDLE) evtcp->socket->handle, &evtcp->iocp_recv.overlapped);
+  /* Last: it may start again, or drop the last reference. */
+  r_ev_tcp_iocp_recv_release (evtcp);
   return TRUE;
 #else
   return r_ev_tcp_stop_iocb (evtcp, &evtcp->recv_iocb_ctx);

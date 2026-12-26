@@ -109,8 +109,7 @@ R_API rboolean r_ev_udp_recv_start (REvUDP * evudp,
  * @brief Stop receiving. The callbacks aren't called again, and a datagram which
  * arrives while stopping is kept for the next @ref r_ev_udp_recv_start.
  *
- * The @c datanotify given at the start runs here or, on Windows, at the latest
- * with the next start or when the socket is freed.
+ * The @c datanotify given at the start runs here.
  */
 R_API rboolean r_ev_udp_recv_stop (REvUDP * evudp);
 /**
