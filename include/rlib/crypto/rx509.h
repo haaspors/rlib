@@ -198,7 +198,8 @@ R_API ruint64 r_crypto_x509_cert_serial_number (const RCryptoCert * cert);
 /**
  * @brief Return the @c serialNumber as raw big-endian magnitude bytes.
  * @param cert Certificate.
- * @param size Out: serial length in bytes (up to 20).
+ * @param size Out: serial length in bytes. RFC 5280 has it at 20 at most, but it's as long as the
+ *             certificate has it.
  * @return Pointer to the serial bytes, owned by @p cert.
  */
 R_API const ruint8 * r_crypto_x509_cert_serial (const RCryptoCert * cert, rsize * size);
