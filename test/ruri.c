@@ -93,6 +93,36 @@ RTEST (ruri, new_escaped, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  const rchar * uri, * pqf;
+} r_test_uri_pqf[] = {
+  { "http://host:8080/a?b#c", "/a?b#c" },
+  { "http://host/a%20b?c", "/a%20b?c" },
+  { "http://host?q", "?q" },
+  { "http://host#f", "#f" },
+  { "http://host", "" },
+  { "mailto:me@host", "me@host" },
+};
+
+RTEST_LOOP (ruri, path_query_fragment, RTEST_FAST, 0, R_N_ELEMENTS (r_test_uri_pqf))
+{
+  const rchar * pqf = r_test_uri_pqf[__i].pqf, * ptr;
+  RUri * uri;
+  rchar * str, * unescaped;
+  rsize size;
+
+  r_assert_cmpptr ((uri = r_uri_new_escaped (r_test_uri_pqf[__i].uri, -1)), !=, NULL);
+  ptr = r_uri_get_pqf_ptr (uri, &size);
+  r_assert_cmpuint (size, ==, r_strlen (pqf));
+  r_assert_cmpstrsize (ptr, size, ==, pqf, r_strlen (pqf));
+  r_assert_cmpptr ((unescaped = r_uri_unescape_str (pqf, -1, NULL)), !=, NULL);
+  r_assert_cmpstr ((str = r_uri_get_pqf (uri)), ==, unescaped);
+  r_free (str);
+  r_free (unescaped);
+  r_uri_unref (uri);
+}
+RTEST_END;
+
 RTEST (ruri, new_http, RTEST_FAST)
 {
   RUri * uri;
