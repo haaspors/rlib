@@ -39,7 +39,9 @@
 /* EKT (RFC 8870). The FullEKTField is EKTCiphertext || SPI(2) || Epoch(2) ||
  * Length(2) || MessageType(1); the ShortEKTField is a single 0x00 byte. */
 #define R_SRTP_EKT_TYPE_SHORT     0x00
+#define R_SRTP_EKT_TYPE_RESERVED  0x01
 #define R_SRTP_EKT_TYPE_FULL      0x02
+#define R_SRTP_EKT_EXT_TRAILER    3       /* Length + MessageType */
 #define R_SRTP_EKT_FULL_TRAILER   7       /* SPI + Epoch + Length + MessageType */
 #define R_SRTP_EKT_FULL_BURST     3       /* Full fields sent for a new/rekeyed key */
 /* Max wraps under one EKTKey: the AES Key Wrap cap T = 2^48 (RFC 8870 4.4.1). */
@@ -1290,8 +1292,9 @@ r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
 }
 
 /* Process the EKT field trailing an inbound @p size-octet packet for @p ssrc,
- * returning its length to strip in @p fieldlen. A ShortEKTField is a no-op; a
- * FullEKTField installs the recovered key unless its epoch was already seen.
+ * returning its length to strip in @p fieldlen. A ShortEKTField is a no-op, and
+ * so is one of an unknown type (RFC 8870 4.1); a FullEKTField installs the
+ * recovered key unless its epoch was already seen.
  * Returns an error (drop the packet) on a malformed field, unknown SPI, failed
  * unwrap or SSRC mismatch. */
 static RSRTPError
@@ -1314,12 +1317,16 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
     *fieldlen = 1;
     return R_SRTP_ERROR_OK;
   }
-  if (R_UNLIKELY (data[size - 1] != R_SRTP_EKT_TYPE_FULL))
-    return R_SRTP_ERROR_INVAL;
-  if (R_UNLIKELY (size < R_SRTP_EKT_FULL_TRAILER))
+  if (R_UNLIKELY (data[size - 1] == R_SRTP_EKT_TYPE_RESERVED || size < R_SRTP_EKT_EXT_TRAILER))
     return R_SRTP_ERROR_INVAL;
 
   flen = ((rsize) data[size - 3] << 8) | data[size - 2];
+  if (data[size - 1] != R_SRTP_EKT_TYPE_FULL) {
+    if (R_UNLIKELY (flen > size || flen <= R_SRTP_EKT_EXT_TRAILER))
+      return R_SRTP_ERROR_INVAL;
+    *fieldlen = flen;
+    return R_SRTP_ERROR_OK;
+  }
   /* The ciphertext must be a whole number of 64-bit blocks, at least 16, and
    * small enough that its plaintext fits the scratch (our suites need far less). */
   if (R_UNLIKELY (flen > size || flen < R_SRTP_EKT_FULL_TRAILER + 16))
