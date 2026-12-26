@@ -37,7 +37,7 @@ r_prng_mt_get (RPrng * prng, ruint64 * out)
       RUINT64_CONSTANT (0xB5026F5AA96619E9)
     };
 
-    for (i = 1; i < RPRNG_MT_SIZE - 1; i++) {
+    for (i = 0; i < RPRNG_MT_SIZE; i++) {
       ret = (RPRNG_MT_DATA (prng)[i] & RUINT64_CONSTANT (0xFFFFFFFF80000000)) |
         (RPRNG_MT_DATA (prng)[(i + 1) % RPRNG_MT_SIZE] & RUINT64_CONSTANT (0x7FFFFFFF));
 

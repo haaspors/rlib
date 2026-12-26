@@ -47,7 +47,8 @@ r_fail_prng_new (RFailPrng * f, rsize draws, rboolean once)
   f->left = draws;
   f->failed = 0;
   f->once = once;
-  r_assert_cmpptr ((f->src = r_prng_new_mt_with_seed (1)), !=, NULL);
+  /* A seed that finds the primes of a key in few tries. */
+  r_assert_cmpptr ((f->src = r_prng_new_mt_with_seed (24)), !=, NULL);
   r_assert_cmpptr ((ret = r_prng_new_custom (r_fail_prng_draw, f, r_fail_prng_free)), !=, NULL);
   return ret;
 }
