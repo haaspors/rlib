@@ -143,6 +143,35 @@ RTEST (rsrtp, encrypt_aes_128_cm, RTEST_FAST)
 }
 RTEST_END;
 
+/* It only differs in how much of the tag is sent. */
+RTEST (rsrtp, aes_128_cm_with_32_bit_tag, RTEST_FAST)
+{
+  const rsize size = sizeof (pkt_srtp_aes_128_cm_opus) - (80 - 32) / 8;
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (enc, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_32, masterkey), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (dec, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_32, masterkey), ==, R_SRTP_ERROR_OK);
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_rtp_opus, sizeof (pkt_rtp_opus))), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+  r_assert_cmpbufmem (res, 0, -1, ==, pkt_srtp_aes_128_cm_opus, size);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+  r_assert_cmpbufmem (out, 0, -1, ==, pkt_rtp_opus, sizeof (pkt_rtp_opus));
+
+  r_buffer_unref (out);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+  r_srtp_ctx_unref (dec);
+  r_srtp_ctx_unref (enc);
+}
+RTEST_END;
+
 RTEST (rsrtp, bidirectional_keys, RTEST_FAST)
 {
   RSRTPCtx * a, * b;
@@ -1011,7 +1040,13 @@ RTEST (rsrtp, ekt_ttl_bad_args, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST (rsrtcp, decrypt_aes_128_cm, RTEST_FAST)
+/* The tag of SRTCP has 80 bits with both (RFC 5764 4.1.2). */
+static const RSRTPCipherSuite r_test_srtcp_suites[] = {
+  R_SRTP_CS_AES_128_CM_HMAC_SHA1_80,
+  R_SRTP_CS_AES_128_CM_HMAC_SHA1_32,
+};
+
+RTEST_LOOP (rsrtcp, decrypt_aes_128_cm, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srtcp_suites))
 {
   RSRTPCtx * ctx;
   RBuffer * buf, * res;
@@ -1025,7 +1060,7 @@ RTEST (rsrtcp, decrypt_aes_128_cm, RTEST_FAST)
   r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
 
   r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (ctx, ssrc,
-        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+        r_test_srtcp_suites[__i], masterkey), ==, R_SRTP_ERROR_OK);
 
   r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_srtcp_aes_128_cm, sizeof (pkt_srtcp_aes_128_cm))), !=, NULL);
 
@@ -1068,7 +1103,7 @@ RTEST (rsrtcp, decrypt_aes_128_cm, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST (rsrtcp, encrypt_aes_128_cm, RTEST_FAST)
+RTEST_LOOP (rsrtcp, encrypt_aes_128_cm, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srtcp_suites))
 {
   RSRTPCtx * ctx;
   RBuffer * buf, * res;
@@ -1077,7 +1112,7 @@ RTEST (rsrtcp, encrypt_aes_128_cm, RTEST_FAST)
   r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
 
   r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (ctx, ssrc,
-        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+        r_test_srtcp_suites[__i], masterkey), ==, R_SRTP_ERROR_OK);
 
   r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes))), !=, NULL);
 
