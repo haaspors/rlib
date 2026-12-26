@@ -318,6 +318,27 @@ r_json_scan_ctx_to_null (const RJsonScanCtx * ctx, ruint depth,
   return ret;
 }
 
+static inline const rchar *
+r_json_parser_get_end (const RJsonParser * parser)
+{
+  return (const rchar *)parser->info.data + parser->info.size;
+}
+
+static inline rboolean
+r_json_isspace (rchar c)
+{
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+static inline void
+r_json_scan_ctx_scan_whitespace (RJsonScanCtx * ctx)
+{
+  while (ctx->data.size > 0 && r_json_isspace (*ctx->data.str)) {
+    ctx->data.str++;
+    ctx->data.size--;
+  }
+}
+
 RJsonValue *
 r_json_parser_parse_all (RJsonParser * parser, RJsonResult * res)
 {
@@ -326,7 +347,18 @@ r_json_parser_parse_all (RJsonParser * parser, RJsonResult * res)
   RJsonResult r;
 
   if ((r = r_json_parser_scan_start (parser, &ctx)) == R_JSON_OK) {
-    ret = r_json_scan_ctx_to_value (&ctx, &r, NULL);
+    rchar * endptr = NULL;
+
+    if ((ret = r_json_scan_ctx_to_value (&ctx, &r, &endptr)) != NULL) {
+      ctx.data.size -= RPOINTER_TO_SIZE (endptr) - RPOINTER_TO_SIZE (ctx.data.str);
+      ctx.data.str = endptr;
+      r_json_scan_ctx_scan_whitespace (&ctx);
+      if (ctx.data.size > 0) {
+        r_json_value_unref (ret);
+        ret = NULL;
+        r = R_JSON_WRONG_TYPE;
+      }
+    }
     r_json_parser_scan_end (parser, &ctx);
   } else {
     ret = NULL;
@@ -336,18 +368,6 @@ r_json_parser_parse_all (RJsonParser * parser, RJsonResult * res)
     *res = r;
 
   return ret;
-}
-
-static inline const rchar *
-r_json_parser_get_end (const RJsonParser * parser)
-{
-  return (const rchar *)parser->info.data + parser->info.size;
-}
-
-static inline void
-r_json_scan_ctx_scan_whitespace (RJsonScanCtx * ctx)
-{
-  r_str_chunk_lwstrip (&ctx->data);
 }
 
 static RJsonResult
@@ -531,13 +551,18 @@ RJsonResult
 r_json_scan_ctx_scan_object_field (RJsonScanCtx * ctx,
     RStrChunk * key, RJsonScanCtx * value)
 {
+  RJsonScanCtx next;
   RJsonResult ret;
-  rchar * endptr = ctx->data.str;
+  rchar * endptr = NULL;
 
   if ((ret = r_json_scan_ctx_parse_object_field (ctx, key, value, &endptr)) == R_JSON_OK) {
-    ctx->data.size -= RPOINTER_TO_SIZE (endptr) - RPOINTER_TO_SIZE (ctx->data.str);
-    ctx->data.str = endptr;
-    r_json_scan_ctx_scan_whitespace (ctx);
+    next = *ctx;
+    next.data.size -= RPOINTER_TO_SIZE (endptr) - RPOINTER_TO_SIZE (next.data.str);
+    next.data.str = endptr;
+    r_json_scan_ctx_scan_whitespace (&next);
+    if (R_UNLIKELY (next.data.size > 0 && *next.data.str == '{'))
+      return R_JSON_WRONG_TYPE;
+    *ctx = next;
   }
 
   return ret;
@@ -575,7 +600,7 @@ r_json_scan_ctx_parse_object_field (const RJsonScanCtx * ctx,
         ret = R_JSON_OBJECT_FIELD_NOT_PARSED;
       }
     } else if (ret == R_JSON_END) {
-      if (keyctx.data.size > 0 && *keyctx.data.str == '}') {
+      if (*ctx->data.str == '{' && keyctx.data.size > 0 && *keyctx.data.str == '}') {
         ret = R_JSON_EMPTY;
         if (endptr != NULL)
           *endptr = keyctx.data.str + 1;
@@ -630,6 +655,8 @@ r_json_scan_ctx_foreach_field_at (const RJsonScanCtx * ctx, ruint depth,
     next.data.str = eptr;
     next.data.size = RPOINTER_TO_SIZE (r_json_parser_get_end (ctx->parser)) - RPOINTER_TO_SIZE (eptr);
     r_json_scan_ctx_scan_whitespace (&next);
+    if (R_UNLIKELY (next.data.size > 0 && *next.data.str == '{'))
+      return R_JSON_WRONG_TYPE;
   }
 
   if (ret == R_JSON_EMPTY) {
@@ -658,13 +685,18 @@ r_json_scan_ctx_parse_object_foreach_field (const RJsonScanCtx * ctx,
 RJsonResult
 r_json_scan_ctx_scan_array_value (RJsonScanCtx * ctx, RJsonScanCtx * value)
 {
+  RJsonScanCtx next;
   RJsonResult ret;
-  rchar * endptr = ctx->data.str;
+  rchar * endptr = NULL;
 
   if ((ret = r_json_scan_ctx_parse_array_value (ctx, value, &endptr)) == R_JSON_OK) {
-    ctx->data.size -= RPOINTER_TO_SIZE (endptr) - RPOINTER_TO_SIZE (ctx->data.str);
-    ctx->data.str = endptr;
-    r_json_scan_ctx_scan_whitespace (ctx);
+    next = *ctx;
+    next.data.size -= RPOINTER_TO_SIZE (endptr) - RPOINTER_TO_SIZE (next.data.str);
+    next.data.str = endptr;
+    r_json_scan_ctx_scan_whitespace (&next);
+    if (R_UNLIKELY (next.data.size > 0 && *next.data.str == '['))
+      return R_JSON_WRONG_TYPE;
+    *ctx = next;
   }
 
   return ret;
@@ -686,7 +718,7 @@ r_json_scan_ctx_parse_array_value (const RJsonScanCtx * ctx,
       if (endptr != NULL)
         *endptr = r_json_scan_ctx_endptr (value, &ret);
     } else if (ret == R_JSON_END) {
-      if (value->data.size > 0 && *value->data.str == ']') {
+      if (*ctx->data.str == '[' && value->data.size > 0 && *value->data.str == ']') {
         ret = R_JSON_EMPTY;
         if (endptr != NULL)
           *endptr = value->data.str + 1;
@@ -740,6 +772,8 @@ r_json_scan_ctx_foreach_value_at (const RJsonScanCtx * ctx, ruint depth,
     next.data.str = eptr;
     next.data.size = RPOINTER_TO_SIZE (r_json_parser_get_end (ctx->parser)) - RPOINTER_TO_SIZE (eptr);
     r_json_scan_ctx_scan_whitespace (&next);
+    if (R_UNLIKELY (next.data.size > 0 && *next.data.str == '['))
+      return R_JSON_WRONG_TYPE;
   }
 
   if (ret == R_JSON_EMPTY) {
@@ -786,7 +820,7 @@ r_json_scan_ctx_parse_number (const RJsonScanCtx * ctx, RStrChunk * str, rchar *
     return R_JSON_NUMBER_NOT_PARSED;
 
   if (r_ascii_isdigit (*ptr)) {
-    if (R_UNLIKELY (end - ptr > 1 && ptr[0] == '0' && ptr[1] == '0'))
+    if (R_UNLIKELY (end - ptr > 1 && ptr[0] == '0' && r_ascii_isdigit (ptr[1])))
       return R_JSON_NUMBER_NOT_PARSED;
 
     do {
@@ -816,14 +850,14 @@ r_json_scan_ctx_parse_number (const RJsonScanCtx * ctx, RStrChunk * str, rchar *
 
     str->size = RPOINTER_TO_SIZE (ptr) - RPOINTER_TO_SIZE (str->str);
 
-    while (ptr < end && r_ascii_isspace (*ptr))
+    while (ptr < end && r_json_isspace (*ptr))
       ptr++;
 
-    if (endptr != NULL)
-      *endptr = ptr;
-
-    if (ptr == end || *ptr == ',' || *ptr == '}' || *ptr == ']')
+    if (ptr == end || *ptr == ',' || *ptr == '}' || *ptr == ']') {
+      if (endptr != NULL)
+        *endptr = ptr;
       return R_JSON_OK;
+    }
   }
 
   return R_JSON_NUMBER_NOT_PARSED;
@@ -878,11 +912,13 @@ r_json_scan_ctx_parse_string (const RJsonScanCtx * ctx, RStrChunk * str, rchar *
    * mishandles an escaped backslash before the quote (\\") and a string
    * ending in an escaped quote (\"). */
   for (idx = 0; idx < str->size; idx++) {
-    if (str->str[idx] == '\\') {
-      idx++;                     /* skip the escaped char */
-      continue;
-    }
-    if (str->str[idx] == '"') {
+    rboolean escaped = str->str[idx] == '\\';
+
+    if (escaped && ++idx == str->size)
+      break;
+    if (R_UNLIKELY ((ruint8)str->str[idx] < 0x20))
+      return R_JSON_FAILED_TO_UNESCAPE_STRING;
+    if (str->str[idx] == '"' && !escaped) {
       str->size = idx;
       if (endptr != NULL)
         *endptr = r_str_chunk_end (str) + 1;

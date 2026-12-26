@@ -266,6 +266,10 @@ static const rchar * const r_test_json_broken[] = {
   "{", "{ ", "{\"a", "{\"a\"", "{\"a\" ", "{\"a\":", "{\"a\": ", "{\"a\":}", "{\"a\":]",
   "{\"a\":1", "{\"a\":1 ", "{\"a\":1,", "{\"a\":1]", "{]", "{\"a\",1}", "{\"a\":{}", "{1:2}",
   "]", "}", "-", "\"",
+  "[1] x", "truex", "true false", "\"a\"b", "1,", "1]", "{}{}", "[1,]", "[1 , ]", "[,]", "[,1]",
+  "{\"a\":1,}", "{,}", "01", "-01", "[00]", "[01.5]", "\"\\q\"", "{\"\\q\":1}", "\"\\U0041\"",
+  "[\"a\"[\"b\"]", "[[1][2]]", "[[1][2]", "{\"a\":\"x\"{\"b\":\"y\"}", "{\"a\":{}{\"b\":1}}",
+  "[1,\f2]", "\f1", "1\v", "\"a\nb\"", "\"\t\"", "\"\x01\"", "\"\x1f\"", "\"\\\n\"", "[1\f]", "{\"a\rb\":1}",
 };
 
 RTEST_LOOP (rjson_parser, broken_document, RTEST_FAST, 0, R_N_ELEMENTS (r_test_json_broken))
@@ -274,6 +278,22 @@ RTEST_LOOP (rjson_parser, broken_document, RTEST_FAST, 0, R_N_ELEMENTS (r_test_j
 
   r_assert_cmpptr (r_test_json_parse_exact (r_test_json_broken[__i], &res), ==, NULL);
   r_assert_cmpint (res, >, R_JSON_OK);
+}
+RTEST_END;
+
+static const rchar * const r_test_json_good[] = {
+  " [ 1 , 2 ] \r\n\t", " true ", "0", "-0", "[0]", "0.5", "-0.5e+01", "0e1", " {} ", "[ ]",
+  "[\"\xc3\xa6\xf0\x9f\x98\x80\x7f \"]", " { \"a\" : [ ] , \"b\" : { } } ", "\"\\/\\b\\f\\n\\r\\t\\\\\\\"\" ",
+};
+
+RTEST_LOOP (rjson_parser, good_document, RTEST_FAST, 0, R_N_ELEMENTS (r_test_json_good))
+{
+  RJsonValue * v;
+  RJsonResult res;
+
+  r_assert_cmpptr ((v = r_test_json_parse_exact (r_test_json_good[__i], &res)), !=, NULL);
+  r_assert_cmpint (res, ==, R_JSON_OK);
+  r_json_value_unref (v);
 }
 RTEST_END;
 
@@ -305,6 +325,35 @@ RTEST (rjson_parser, scan_broken_container, RTEST_FAST)
   r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("{\"a\":"))), !=, NULL);
   r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
   r_assert_cmpint (r_json_scan_ctx_scan_object_field (&ctx, &name, &value), ==, R_JSON_OBJECT_FIELD_NOT_PARSED);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("1x"))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpptr (r_json_scan_ctx_endptr (&ctx, &res), ==, NULL);
+  r_assert_cmpint (res, ==, R_JSON_NUMBER_NOT_PARSED);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+
+  /* No comma before what is taken for the start of a container. */
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("[1 [2]"))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (&ctx, &value), !=, R_JSON_OK);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("[\"a\" [2]"))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (&ctx, &value), ==, R_JSON_WRONG_TYPE);
+  /* It stays there, instead of going on in the inner one. */
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (&ctx, &value), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("{\"a\":[] {\"b\":1}"))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_object_field (&ctx, &name, &value), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_scan_ctx_scan_object_field (&ctx, &name, &value), ==, R_JSON_WRONG_TYPE);
   r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
   r_json_parser_unref (parser);
 }

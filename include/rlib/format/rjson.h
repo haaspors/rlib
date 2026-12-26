@@ -76,10 +76,10 @@ typedef enum {
   R_JSON_MAP_FAILED,                    /**< @c mmap of input file failed. */
   R_JSON_TYPE_NOT_PARSED,               /**< Value's type couldn't be determined. */
   R_JSON_NOT_CONTAINER,                 /**< Expected object or array. */
-  R_JSON_WRONG_TYPE,                    /**< Value didn't match requested accessor. */
+  R_JSON_WRONG_TYPE,                    /**< Value didn't match requested accessor, or text where there can't be any. */
   R_JSON_NUMBER_NOT_PARSED,             /**< Failed to parse number literal. */
   R_JSON_STRING_NOT_TERMINATED,         /**< Unterminated string literal. */
-  R_JSON_FAILED_TO_UNESCAPE_STRING,     /**< Invalid escape sequence, or a string to write that isn't valid UTF-8. */
+  R_JSON_FAILED_TO_UNESCAPE_STRING,     /**< Invalid escape sequence, a control character that isn't escaped, or a string to write that isn't valid UTF-8. */
   R_JSON_OBJECT_FIELD_NOT_PARSED,       /**< Couldn't parse an object key:value field. */
   R_JSON_RESULT_LAST                    /**< Sentinel. */
 } RJsonResult;
@@ -127,6 +127,10 @@ typedef struct {
  * @param data Input bytes.
  * @param len  Input size in bytes.
  * @param res  Optional out-pointer: receives a @ref RJsonResult code.
+ *
+ * There may be nothing but whitespace after the document, which a NUL that
+ * ends the text isn't.
+ *
  * @return New @ref RJsonValue tree, or @c NULL on failure. Nesting deeper
  *         than @ref R_JSON_MAX_DEPTH fails with @ref R_JSON_OUT_OF_RANGE.
  */
