@@ -154,6 +154,29 @@ RTEST (rjson_parser, number, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson_parser, number_endptr, RTEST_FAST)
+{
+  static const rchar doc[] = "[-1.5e3 \n, 2 ]";
+  RJsonParser * parser;
+  RJsonScanCtx ctx = R_JSON_SCAN_CTX_INIT, value = R_JSON_SCAN_CTX_INIT;
+  RStrChunk str = R_STR_CHUNK_INIT;
+  RJsonResult res;
+  rchar * endptr;
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS (doc))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (&ctx, &value), ==, R_JSON_OK);
+  r_assert_cmpptr (r_json_scan_ctx_endptr (&value, &res), ==, doc + 7);
+  r_assert_cmpint (r_json_scan_ctx_parse_number (&value, &str, &endptr), ==, R_JSON_OK);
+  r_assert_cmpptr (endptr, ==, doc + 7);
+  r_assert_cmpptr (endptr, ==, r_str_chunk_end (&str));
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (&ctx, &value), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (&ctx, &value), ==, R_JSON_END);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+}
+RTEST_END;
+
 RTEST (rjson_parser, bad_number, RTEST_FAST)
 {
   RJsonParser * parser;
