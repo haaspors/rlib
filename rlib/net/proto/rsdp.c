@@ -1591,6 +1591,7 @@ r_sdp_connection_parse (RSdpConnectionBuf * conn, rchar * str, rsize size)
 {
   rchar * p = str;
   rssize s;
+  RStrParse res;
 
   conn->nettype.str = p;
   if ((s = r_str_idx_of_c (p, size - RPOINTER_TO_SIZE (p - str), ' ')) < 0)
@@ -1613,15 +1614,29 @@ r_sdp_connection_parse (RSdpConnectionBuf * conn, rchar * str, rsize size)
     conn->addr.size = (rsize)s;
 
     p = r_sdp_skip_ws (p + s + 1, str + size);
-    conn->ttl = r_str_to_int_size (p,
-        (rssize)(size - RPOINTER_TO_SIZE (p - str)), NULL, 10, NULL);
-    if ((s = r_str_idx_of_c (p, size - RPOINTER_TO_SIZE (p - str), '/')) < 0) {
-      conn->addrcount = 1;
-    } else {
+    conn->ttl = r_str_to_uint_size (p,
+        (rssize)(size - RPOINTER_TO_SIZE (p - str)), NULL, 10, &res);
+    if (R_UNLIKELY (res != R_STR_PARSE_OK))
+      return R_SDP_BAD_DATA;
+
+    if ((s = r_str_idx_of_c (p, size - RPOINTER_TO_SIZE (p - str), '/')) >= 0) {
       p = r_sdp_skip_ws (p + s + 1, str + size);
-      conn->addrcount = r_str_to_int_size (p,
-          (rssize)(size - RPOINTER_TO_SIZE (p - str)), NULL, 10, NULL);
+      conn->addrcount = r_str_to_uint_size (p,
+          (rssize)(size - RPOINTER_TO_SIZE (p - str)), NULL, 10, &res);
+      if (R_UNLIKELY (res != R_STR_PARSE_OK))
+        return R_SDP_BAD_DATA;
+    } else {
+      conn->addrcount = 1;
     }
+
+    /* There is no TTL for IPv6 (RFC 8866 section 5.7) */
+    if (r_str_chunk_casecmp (&conn->addrtype, "IP6", 3) == 0) {
+      if (s < 0)
+        conn->addrcount = conn->ttl;
+      conn->ttl = 0;
+    }
+    if (R_UNLIKELY (conn->addrcount == 0))
+      return R_SDP_BAD_DATA;
   }
 
   return R_SDP_OK;

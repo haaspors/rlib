@@ -489,6 +489,84 @@ RTEST (rsdp, connection_count_at_eob, RTEST_FAST)
 }
 RTEST_END;
 
+/* An IPv6 address has no TTL, so what comes after it is how many there are (RFC 8866 section 5.7). */
+static const struct { const rchar * conn, * addr; ruint ttl, addrcount; } r_test_sdp_conns[] = {
+  { "c=IN IP4 192.0.2.1\r\n",           "192.0.2.1",   0,   1 },
+  { "c=IN IP4 233.252.0.1/127\r\n",     "233.252.0.1", 127, 1 },
+  { "c=IN IP4 233.252.0.1/127/3\r\n",   "233.252.0.1", 127, 3 },
+  { "c=IN IP6 2001:db8::1\r\n",         "2001:db8::1", 0,   1 },
+  { "c=IN IP6 ff00::db8:0:101/3\r\n",   "ff00::db8:0:101", 0, 3 },
+};
+
+RTEST_LOOP (rsdp, connection_ttl_and_count, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdp_conns))
+{
+  const rchar * conn = r_test_sdp_conns[__i].conn;
+  RBuffer * buf, * out;
+  RSdpBuf sdp;
+  RSdpMsg * msg;
+  rchar * str, * addr;
+
+  r_assert_cmpptr ((str = r_strprintf ("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\n%st=0 0\r\n"
+          "m=audio 49170 RTP/AVP 0\r\n%s", conn, conn)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (str, r_strlen (str))), !=, NULL);
+
+  r_assert_cmpint (r_sdp_buffer_map (&sdp, buf), ==, R_SDP_OK);
+  r_assert_cmpstr ((addr = r_sdp_buf_conn_addr (&sdp)), ==, r_test_sdp_conns[__i].addr);
+  r_free (addr);
+  r_assert_cmpuint (r_sdp_buf_conn_ttl (&sdp), ==, r_test_sdp_conns[__i].ttl);
+  r_assert_cmpuint (r_sdp_buf_conn_addrcount (&sdp), ==, r_test_sdp_conns[__i].addrcount);
+  r_assert_cmpuint (r_sdp_buf_media_conn_count (&sdp, 0), ==, 1);
+  r_assert_cmpuint (r_sdp_buf_media_conn_ttl (&sdp, 0, 0), ==, r_test_sdp_conns[__i].ttl);
+  r_assert_cmpuint (r_sdp_buf_media_conn_addrcount (&sdp, 0, 0), ==, r_test_sdp_conns[__i].addrcount);
+
+  r_assert_cmpptr ((msg = r_sdp_msg_new_from_sdp_buffer (&sdp)), !=, NULL);
+  r_assert_cmpptr ((out = r_sdp_msg_to_buffer (msg)), !=, NULL);
+  r_assert_cmpbufmem (out, 0, -1, ==, str, r_strlen (str));
+
+  r_buffer_unref (out);
+  r_sdp_msg_unref (msg);
+  r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
+  r_buffer_unref (buf);
+  r_free (str);
+}
+RTEST_END;
+
+static const struct { const rchar * conn; RSdpResult ret; ruint ttl, addrcount; } r_test_sdp_conn_numbers[] = {
+  { "c=IN ip6 ff00::db8:0:101/3\r\n",     R_SDP_OK, 0, 3 },
+  { "c=IN IP6 ff00::db8:0:101/127/3\r\n", R_SDP_OK, 0, 3 },
+  { "c=IN IP4 233.252.0.1/0/3\r\n",       R_SDP_OK, 0, 3 },
+  { "c=IN IP4 233.252.0.1/\r\n",          R_SDP_BAD_DATA, 0, 0 },
+  { "c=IN IP4 233.252.0.1/x\r\n",         R_SDP_BAD_DATA, 0, 0 },
+  { "c=IN IP4 233.252.0.1/-1\r\n",        R_SDP_BAD_DATA, 0, 0 },
+  { "c=IN IP4 233.252.0.1/127/\r\n",      R_SDP_BAD_DATA, 0, 0 },
+  { "c=IN IP4 233.252.0.1/127/x\r\n",     R_SDP_BAD_DATA, 0, 0 },
+  { "c=IN IP4 233.252.0.1/127/-3\r\n",    R_SDP_BAD_DATA, 0, 0 },
+  { "c=IN IP4 233.252.0.1/127/0\r\n",     R_SDP_BAD_DATA, 0, 0 },
+  { "c=IN IP4 233.252.0.1/127/4294967296\r\n", R_SDP_BAD_DATA, 0, 0 },
+  { "c=IN IP6 ff00::db8:0:101/\r\n",      R_SDP_BAD_DATA, 0, 0 },
+  { "c=IN IP6 ff00::db8:0:101/x\r\n",     R_SDP_BAD_DATA, 0, 0 },
+  { "c=IN IP6 ff00::db8:0:101/0\r\n",     R_SDP_BAD_DATA, 0, 0 },
+};
+
+RTEST_LOOP (rsdp, connection_numbers, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdp_conn_numbers))
+{
+  RBuffer * buf;
+  RSdpBuf sdp;
+  rchar * str;
+
+  r_assert_cmpptr ((str = r_strprintf ("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\n%st=0 0\r\n",
+          r_test_sdp_conn_numbers[__i].conn)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpint (r_sdp_buffer_map (&sdp, buf), ==, r_test_sdp_conn_numbers[__i].ret);
+  if (r_test_sdp_conn_numbers[__i].ret == R_SDP_OK) {
+    r_assert_cmpuint (r_sdp_buf_conn_ttl (&sdp), ==, r_test_sdp_conn_numbers[__i].ttl);
+    r_assert_cmpuint (r_sdp_buf_conn_addrcount (&sdp), ==, r_test_sdp_conn_numbers[__i].addrcount);
+    r_assert_cmpint (r_sdp_buffer_unmap (&sdp, buf), ==, R_SDP_OK);
+  }
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 RTEST (rsdp, last_line_no_newline, RTEST_FAST)
 {
   RBuffer * buf;

@@ -325,8 +325,8 @@ typedef struct {
   RStrChunk nettype;        /**< @brief Network type (e.g. "IN"). */
   RStrChunk addrtype;       /**< @brief Address type (e.g. "IP4" / "IP6"). */
   RStrChunk addr;           /**< @brief Connection address. */
-  ruint ttl;                /**< @brief Multicast time-to-live, or 0. */
-  ruint addrcount;          /**< @brief Number of contiguous addresses. */
+  ruint ttl;                /**< @brief Multicast time-to-live, or 0. IPv6 has none. */
+  ruint addrcount;          /**< @brief Number of contiguous addresses, or 0 if there is no such line. */
 } RSdpConnectionBuf;
 /** @brief Duplicate the network type as a string. */
 #define r_sdp_connection_buf_nettype(conn)          r_str_chunk_dup (&(conn)->nettype)
