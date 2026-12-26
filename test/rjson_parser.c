@@ -423,6 +423,81 @@ r_test_json_count_cb (const RJsonParser * parser, const RStrChunk * key,
   return R_JSON_CONTINUE;
 }
 
+typedef struct {
+  RJsonItResult ret;
+  rchar * endptr;
+  ruint count;
+} RTestJsonForeach;
+
+static RJsonItResult
+r_test_json_foreach_cb (const RJsonParser * parser, const RStrChunk * key,
+    const RJsonScanCtx * value, rchar ** endptr, rpointer user)
+{
+  RTestJsonForeach * it = user;
+
+  (void) parser;
+  (void) key;
+  (void) value;
+
+  if (++it->count != 2)
+    return R_JSON_CONTINUE;
+  if (it->endptr != NULL)
+    *endptr = it->endptr;
+  return it->ret;
+}
+
+RTEST (rjson_parser, foreach_result, RTEST_FAST)
+{
+  static const rchar docs[][32] = { "{\"a\":[1],\"b\":2,\"c\":3} ", "[[1],2,3] " };
+  static const struct {
+    RJsonItResult ret;
+    rssize endptr;      /* outside of the input if positive, 0 to leave it alone */
+    RJsonResult res;
+    ruint count;
+  } cases[] = {
+    { R_JSON_CONTINUE,                          0, R_JSON_OK,                3 },
+    { R_JSON_CONTINUE,                         -1, R_JSON_OK,                3 },
+    { R_JSON_CONTINUE,                          3, R_JSON_OUT_OF_RANGE,      2 },
+    { R_JSON_STOP,                              0, R_JSON_ITERATION_STOPPED, 2 },
+    { R_JSON_RESULT_AS_IT_RESULT (R_JSON_OK),   0, R_JSON_OK,                2 },
+    { R_JSON_RESULT_AS_IT_RESULT (R_JSON_OOM),  0, R_JSON_OOM,               2 },
+  };
+  rsize i, j;
+
+  for (i = 0; i < R_N_ELEMENTS (docs); i++) {
+    for (j = 0; j < R_N_ELEMENTS (cases); j++) {
+      rsize size = r_strlen (docs[i]);
+      rchar * last = (rchar *)docs[i] + size - 2, * endptr = NULL;
+      RTestJsonForeach it = { cases[j].ret, NULL, 0 };
+      RJsonParser * parser;
+      RJsonScanCtx ctx = R_JSON_SCAN_CTX_INIT;
+      RJsonResult res;
+
+      /* The end of the second value. */
+      if (cases[j].endptr < 0)
+        it.endptr = r_strrchr (docs[i], ',');
+      else if (cases[j].endptr > 0)
+        it.endptr = last + cases[j].endptr;
+
+      r_assert_cmpptr ((parser = r_json_parser_new (docs[i], size)), !=, NULL);
+      r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+      if (ctx.type == R_JSON_TYPE_OBJECT)
+        res = r_json_scan_ctx_parse_object_foreach_field (&ctx, r_test_json_foreach_cb, &it, &endptr);
+      else
+        res = r_json_scan_ctx_parse_array_foreach_value (&ctx, r_test_json_foreach_cb, &it, &endptr);
+      r_assert_cmpint (res, ==, cases[j].res);
+      r_assert_cmpuint (it.count, ==, cases[j].count);
+      if (cases[j].count == 3)
+        r_assert_cmpptr (endptr, ==, last + 1);
+      else
+        r_assert_cmpptr (endptr, ==, NULL);
+      r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+      r_json_parser_unref (parser);
+    }
+  }
+}
+RTEST_END;
+
 RTEST (rjson_parser, skip_nested_container, RTEST_FAST)
 {
   static const rchar doc[] = "{\"a\":[1,{\"b\":[]},[2]],\"c\":{\"d\":{}},\"e\":3}";

@@ -67,17 +67,17 @@ typedef enum {
 /** @brief Result code returned by the JSON parse / scan APIs. */
 typedef enum {
   R_JSON_ITERATION_STOPPED = -3,        /**< Iterator returned @c R_JSON_STOP. */
-  R_JSON_EMPTY = -2,                    /**< Container has no more entries. */
-  R_JSON_END = -1,                      /**< End of input reached. */
+  R_JSON_EMPTY = -2,                    /**< Container without any entries. */
+  R_JSON_END = -1,                      /**< No more entries, or nothing but whitespace. */
   R_JSON_OK = 0,                        /**< Success. */
   R_JSON_INVAL,                         /**< Invalid argument. */
   R_JSON_OOM,                           /**< Allocation failed. */
-  R_JSON_OUT_OF_RANGE,                  /**< Numeric overflow, or nested deeper than @ref R_JSON_MAX_DEPTH. */
-  R_JSON_MAP_FAILED,                    /**< @c mmap of input file failed. */
+  R_JSON_OUT_OF_RANGE,                  /**< Nested deeper than @ref R_JSON_MAX_DEPTH, an infinity or a NaN to write, or an end pointer outside of the input. */
+  R_JSON_MAP_FAILED,                    /**< A buffer had no room for the text. */
   R_JSON_TYPE_NOT_PARSED,               /**< Value's type couldn't be determined. */
-  R_JSON_NOT_CONTAINER,                 /**< Expected object or array. */
+  R_JSON_NOT_CONTAINER,                 /**< Not used. */
   R_JSON_WRONG_TYPE,                    /**< Value didn't match requested accessor, or text where there can't be any. */
-  R_JSON_NUMBER_NOT_PARSED,             /**< Failed to parse number literal. */
+  R_JSON_NUMBER_NOT_PARSED,             /**< Failed to parse number literal, or it is out of range. */
   R_JSON_STRING_NOT_TERMINATED,         /**< Unterminated string literal. */
   R_JSON_FAILED_TO_UNESCAPE_STRING,     /**< Invalid escape sequence, a control character that isn't escaped, or a string to write that isn't valid UTF-8. */
   R_JSON_OBJECT_FIELD_NOT_PARSED,       /**< Couldn't parse an object key:value field. */
@@ -130,6 +130,9 @@ typedef struct {
  *
  * There may be nothing but whitespace after the document, which a NUL that
  * ends the text isn't.
+ *
+ * All fields of an object are kept, also those with the same name. Whether a
+ * string is valid UTF-8 is only looked at when it is written.
  *
  * @return New @ref RJsonValue tree, or @c NULL on failure. Nesting deeper
  *         than @ref R_JSON_MAX_DEPTH fails with @ref R_JSON_OUT_OF_RANGE.
@@ -225,7 +228,7 @@ R_API const rchar * r_json_value_get_object_field_name (RJsonValue * value, rsiz
  *  r_json_value_unref when done). */
 R_API RJsonValue * r_json_value_get_object_field_value (RJsonValue * value, rsize idx);
 /** @brief Look up a field by name (owned reference, @c NULL if absent;
- *  @ref r_json_value_unref when done). A name with U+0000 in it can't be
+ *  @ref r_json_value_unref when done), the first one of those with it. A name with U+0000 in it can't be
  *  looked up. @c NULL also if there is no memory. */
 R_API RJsonValue * r_json_value_get_object_field (RJsonValue * value, const rchar * key);
 /** @brief Iterate every field, calling @p func with the key and value. */
