@@ -171,6 +171,7 @@ struct RRtcCryptoTransport {
   RRtcIceTransport * ice;
   RRtcBufferSend send;
   RRtcStart start;
+  RFunc connected;              /* do what had to wait for ICE to have a path, or NULL */
   RFunc stop;                   /* end what it takes to protect it, or NULL */
 
   RRtcBufferCb packet;          /* raw datagram delivery, or NULL for RTP demux */
@@ -187,6 +188,7 @@ typedef struct  {
     RTLSServer * srv;
     RTLSClient * cli;
   } dtls;
+  rboolean started;
   RPrng * prng;
 } RRtcDtlsTransport;
 

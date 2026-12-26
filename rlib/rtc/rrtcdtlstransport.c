@@ -32,6 +32,7 @@ r_rtc_dtls_transport_stop (rpointer rtc, rpointer user)
   RRtcDtlsTransport * dtls = rtc;
   (void) user;
 
+  dtls->started = FALSE;
   if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
     RTLSClient * cli = dtls->dtls.cli;
     dtls->dtls.cli = NULL;
@@ -214,7 +215,9 @@ r_rtc_dtls_transport_ice_packet (rpointer data, RBuffer * buf, rpointer ctx)
         (info.size > 0 && r_dtls13_is_unified_hdr (info.data[0]))) {
       R_LOG_TRACE ("RtcCryptoTransport %p DTLS packet %"RSIZE_FMT, dtls, info.size);
       r_buffer_unmap (buf, &info);
-      if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
+      if (!dtls->started) {
+        R_LOG_TRACE ("RtcCryptoTransport %p DTLS isn't running (dropped)", dtls);
+      } else if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
         if (!r_tls_client_incoming_data (dtls->dtls.cli, buf))
           R_LOG_WARNING ("r_tls_client_incoming_data failed!");
       } else {
@@ -232,23 +235,52 @@ r_rtc_dtls_transport_ice_packet (rpointer data, RBuffer * buf, rpointer ctx)
 }
 
 static RRtcError
+r_rtc_dtls_transport_start_client (RRtcDtlsTransport * dtls)
+{
+  if (dtls->dtls.cli == NULL)
+    return R_RTC_OK;
+
+  dtls->started = TRUE;
+  if (r_tls_client_start (dtls->dtls.cli, dtls->crypto.loop, dtls->prng, R_TLS_VERSION_DTLS_1_3) == R_TLS_ERROR_OK)
+    return R_RTC_OK;
+  dtls->started = FALSE;
+  return R_RTC_WRONG_STATE;
+}
+
+static void
+r_rtc_dtls_transport_connected (rpointer rtc, rpointer user)
+{
+  RRtcDtlsTransport * dtls = rtc;
+  (void) user;
+
+  if (dtls->role != R_RTC_CRYPTO_ROLE_CLIENT || dtls->started)
+    return;
+  if (R_UNLIKELY (r_rtc_dtls_transport_start_client (dtls) != R_RTC_OK)) {
+    R_LOG_WARNING ("RtcCryptoTransport %p couldn't start DTLS", dtls);
+    r_rtc_crypto_transport_close (&dtls->crypto);
+  }
+}
+
+static RRtcError
 r_rtc_dtls_transport_start (rpointer rtc, REvLoop * loop)
 {
   RRtcDtlsTransport * dtls = rtc;
-  RRtcError ret = R_RTC_OK;
+  const RRtcIceTransport * ice = dtls->crypto.ice;
 
   if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
-    if (dtls->dtls.cli != NULL &&
-        r_tls_client_start (dtls->dtls.cli, loop, dtls->prng,
-            R_TLS_VERSION_DTLS_1_3) != R_TLS_ERROR_OK)
-      ret = R_RTC_WRONG_STATE;
-  } else {
-    if (dtls->dtls.srv != NULL &&
-        r_tls_server_start (dtls->dtls.srv, loop, dtls->prng) != R_TLS_ERROR_OK)
-      ret = R_RTC_WRONG_STATE;
+    /* Without a path the ClientHello would be lost, and only be sent again after a second. */
+    if (!ice->nominated && ice->send == NULL)
+      return R_RTC_OK;
+    return r_rtc_dtls_transport_start_client (dtls);
   }
 
-  return ret;
+  if (dtls->dtls.srv == NULL)
+    return R_RTC_OK;
+  dtls->started = TRUE;
+  if (r_tls_server_start (dtls->dtls.srv, loop, dtls->prng) == R_TLS_ERROR_OK)
+    return R_RTC_OK;
+  dtls->started = FALSE;
+  return R_RTC_WRONG_STATE;
 }
 
 static RRtcError
@@ -343,6 +375,7 @@ r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
         r_tls_server_set_cert (ret->dtls.srv, cert, privkey) != R_TLS_ERROR_OOM;
     }
     ret->prng = r_prng_ref (prng);
+    ret->crypto.connected = r_rtc_dtls_transport_connected;
     ret->crypto.stop = r_rtc_dtls_transport_stop;
 
     /* Last, as letting go of the ICE transport also closes it. */

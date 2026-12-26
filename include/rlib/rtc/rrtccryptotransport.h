@@ -67,7 +67,11 @@ typedef struct RRtcCryptoTransport RRtcCryptoTransport;
 /** @brief Drop a reference (alias for @ref r_ref_unref). */
 #define r_rtc_crypto_transport_unref  r_ref_unref
 
-/** @brief Start the crypto transport (begin the DTLS handshake) on @p loop. */
+/**
+ * @brief Start the crypto transport on @p loop, along with its ICE transport.
+ *
+ * A DTLS client begins the handshake once ICE is connected.
+ */
 R_API RRtcError r_rtc_crypto_transport_start (RRtcCryptoTransport * crypto, REvLoop * loop);
 /** @brief Close the crypto transport and tear down DTLS / SRTP state. */
 R_API RRtcError r_rtc_crypto_transport_close (RRtcCryptoTransport * crypto);
