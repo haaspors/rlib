@@ -20,6 +20,7 @@
 #include "rjson-private.h"
 #include <rlib/format/rjsonparser.h>
 
+#include <rlib/rmath.h>
 #include <rlib/rmem.h>
 #include <rlib/data/rstring.h>
 #include <rlib/charset/rascii.h>
@@ -307,17 +308,42 @@ r_json_append_ctx_array (RJsonAppendCtx * ctx, const RJsonValue * value)
   ctx->oom |= r_string_append_c (ctx->str, ']') == 0;
 }
 
+/* 15 to 17 digits, as few of them as are read back as the same number. */
+static void
+r_json_append_ctx_double (RJsonAppendCtx * ctx, rdouble v)
+{
+  rchar buf[32];
+  rsize i, j;
+  int prec = 15;
+
+  do {
+    r_snprintf (buf, sizeof (buf), "%.*g", prec, v);
+    /* The decimal point of the locale may be anything, and more than a byte. */
+    for (i = j = 0; buf[i] != 0; i++) {
+      if (r_ascii_isalnum (buf[i]) || buf[i] == '-' || buf[i] == '+')
+        buf[j++] = buf[i];
+      else if (j == 0 || buf[j - 1] != '.')
+        buf[j++] = '.';
+    }
+    buf[j] = 0;
+  } while (++prec <= 17 && r_str_to_double_size (buf, (rssize)j, NULL, NULL) != v);
+
+  ctx->oom |= r_string_append (ctx->str, buf) == 0;
+}
+
 static void
 r_json_append_ctx_number (RJsonAppendCtx * ctx, const RJsonValue * value)
 {
   const RJsonNumber * num = (const RJsonNumber *)value;
   rdouble intpart;
 
-  if (modf (num->v, &intpart) == 0.0 &&
-      num->v >= (rdouble)RINT64_MIN && num->v <= (rdouble)RINT64_MAX)
+  if (R_UNLIKELY (!r_double_isfinite (num->v)))
+    ctx->res = R_JSON_OUT_OF_RANGE;
+  else if (modf (num->v, &intpart) == 0.0 && (num->v != 0.0 || !r_double_signbit (num->v)) &&
+      num->v >= (rdouble)RINT64_MIN && num->v < -(rdouble)RINT64_MIN)
     ctx->oom |= r_string_append_printf (ctx->str, "%"RINT64_FMT, (rint64)num->v) == 0;
   else
-    ctx->oom |= r_string_append_printf (ctx->str, "%f", num->v) == 0;
+    r_json_append_ctx_double (ctx, num->v);
 }
 
 static void

@@ -1,4 +1,5 @@
 #include <rlib/rlib.h>
+#include <locale.h>
 
 static const rchar json_wikipedia[] =
   "{\n"
@@ -547,6 +548,66 @@ RTEST (rjson, serialize_large_integer, RTEST_FAST)
   r_assert_cmpbufsstr (buf, 0, -1, ==, "2147483648");
   r_buffer_unref (buf);
   r_json_value_unref (v);
+}
+RTEST_END;
+
+static const struct {
+  rdouble v;
+  const rchar * json;   /* NULL if the exponent isn't the same everywhere */
+} r_test_json_numbers[] = {
+  { 0.0, "0" }, { -0.0, "-0" }, { 0.1, "0.1" }, { -2.25, "-2.25" }, { 100.0, "100" }, { 1.0 / 3, "0.3333333333333333" },
+  { 3.141592653589793, "3.141592653589793" }, { 0.1 + 0.2, "0.30000000000000004" },
+  { 9007199254740991.0, "9007199254740991" }, { 123456789.125, "123456789.125" },
+  { 9223372036854774784.0, "9223372036854774784" },
+  { 9223372036854775808.0, "9.223372036854776e+18" },
+  { -9223372036854775808.0, "-9223372036854775808" },
+  { 1e-7, NULL }, { 1e55, NULL }, { 1.7976931348623157e308, NULL }, { 2.2250738585072014e-308, NULL },
+  { -5e-324, NULL },
+};
+
+RTEST_LOOP (rjson, serialize_number, RTEST_FAST, 0, R_N_ELEMENTS (r_test_json_numbers))
+{
+  static const rchar * const locales[] = { "C", "nb_NO.UTF-8", "de_DE.UTF-8", "de-DE", "ps_AF.UTF-8" };
+  RJsonValue * v, * back;
+  RBuffer * buf;
+  RJsonResult res;
+  rsize i;
+
+  r_assert_cmpptr ((v = r_json_number_new_double (r_test_json_numbers[__i].v)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (locales); i++) {
+    if (setlocale (LC_ALL, locales[i]) == NULL)
+      continue;
+
+    r_assert_cmpptr ((buf = r_json_value_to_buffer (v, R_JSON_COMPACT, &res)), !=, NULL);
+    r_assert_cmpint (res, ==, R_JSON_OK);
+    if (r_test_json_numbers[__i].json != NULL)
+      r_assert_cmpbufstr (buf, 0, -1, ==, r_test_json_numbers[__i].json,
+          r_strlen (r_test_json_numbers[__i].json));
+    r_assert_cmpptr ((back = r_json_parse_buffer (buf, &res)), !=, NULL);
+    r_assert_cmpdouble (r_json_value_get_number_double (back), ==, r_test_json_numbers[__i].v);
+    r_assert_cmpint (r_double_signbit (r_json_value_get_number_double (back)), ==,
+        r_double_signbit (r_test_json_numbers[__i].v));
+    r_json_value_unref (back);
+    r_buffer_unref (buf);
+  }
+  setlocale (LC_ALL, "C");
+  r_json_value_unref (v);
+}
+RTEST_END;
+
+RTEST (rjson, serialize_number_not_finite, RTEST_FAST)
+{
+  static const rdouble numbers[] = { RDOUBLE_INFINITY, -RDOUBLE_INFINITY, RDOUBLE_NAN };
+  RJsonValue * v;
+  RJsonResult res;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (numbers); i++) {
+    r_assert_cmpptr ((v = r_json_number_new_double (numbers[i])), !=, NULL);
+    r_assert_cmpptr (r_json_value_to_buffer (v, R_JSON_COMPACT, &res), ==, NULL);
+    r_assert_cmpint (res, ==, R_JSON_OUT_OF_RANGE);
+    r_json_value_unref (v);
+  }
 }
 RTEST_END;
 
