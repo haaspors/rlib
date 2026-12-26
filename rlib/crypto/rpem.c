@@ -980,7 +980,7 @@ r_pem_write_public_key_dup (const RCryptoKey * key, rsize linesize, rsize * out)
   asn1_size = (rsize) (r_crypto_key_get_bitsize (key) / 8) * 4 + 512;
   b64_size = ((asn1_size + 2) / 3) * 4;
   if (linesize > 0)
-    b64_size += b64_size / ((linesize + 3) & ~(rsize)3) + 1;
+    b64_size += b64_size / linesize + 1;
   size = sizeof (R_PEM_BEGIN_PUBKEY) - 1 + b64_size + 1 + sizeof (R_PEM_END_PUBKEY);
 
   if ((ret = r_malloc (size)) != NULL) {
@@ -1060,7 +1060,7 @@ r_pem_write_cert_dup (const RCryptoCert * cert, rsize linesize, rsize * out)
     rsize size;
 
     if (linesize > 0)
-      b64_size += b64_size / ((linesize + 3) & ~(rsize)3) + 1;
+      b64_size += b64_size / linesize + 1;
     size = sizeof (R_PEM_BEGIN_CERT) - 1 + b64_size + 1 + sizeof (R_PEM_END_CERT);
 
     if ((ret = r_malloc (size)) != NULL) {
@@ -1170,7 +1170,7 @@ r_pem_write_private_key_dup (const RCryptoKey * key, rsize linesize, rsize * out
   asn1_size = (rsize) (r_crypto_key_get_bitsize (key) / 8) * 12 + 1024;
   b64_size = ((asn1_size + 2) / 3) * 4;
   if (linesize > 0)
-    b64_size += b64_size / ((linesize + 3) & ~(rsize)3) + 1;
+    b64_size += b64_size / linesize + 1;
   size = r_strlen (R_PEM_BEGIN_START) + r_strlen (label) +
       r_strlen (R_PEM_BEGIN_END) + 1 + b64_size + 1 +
       r_strlen (R_PEM_END_START) + r_strlen (label) +

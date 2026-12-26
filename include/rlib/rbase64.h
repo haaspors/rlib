@@ -111,8 +111,9 @@ R_API rchar * r_base64_encode_dup (rconstpointer data, rsize size, rsize * outsi
  * @brief Like r_base64_encode_dup but inserts a newline every
  * @p linesize characters.
  *
- * Useful for MIME-style line-wrapped base64. Pass @p linesize @c 0
- * for no wrapping (equivalent to the un-suffixed variant).
+ * Useful for MIME-style line-wrapped base64. A @p linesize that isn't a
+ * multiple of 4 is rounded up to one. Pass @p linesize @c 0 for no
+ * wrapping (equivalent to the un-suffixed variant).
  */
 R_API rchar * r_base64_encode_dup_full (rconstpointer data, rsize size, rsize linesize, rsize * outsize) R_ATTR_MALLOC;
 /**

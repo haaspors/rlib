@@ -822,6 +822,38 @@ RTEST (rcryptopem, legacy_encrypted_rsa_aes256, RTEST_FAST)
 }
 RTEST_END;
 
+static const rsize r_test_pem_linesizes[] = { 0, 1, 4, 5, 64, 76, 1000, RSIZE_MAX - 3, RSIZE_MAX };
+
+/* What is written with any size of line is read again. */
+RTEST_LOOP (rcryptopem, write_linesize, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_linesizes))
+{
+  const rsize linesize = r_test_pem_linesizes[__i];
+  RCryptoKey * key, * read;
+  RCryptoCert * cert;
+  rchar * pem[3];
+  rsize i;
+
+  r_assert_cmpptr ((key = r_pem_parse_key_from_data (pem_rsa_privkey, -1, NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (pem_rsa_x509, -1)), !=, NULL);
+  pem[0] = r_pem_write_public_key_dup (key, linesize, NULL);
+  pem[1] = r_pem_write_private_key_dup (key, linesize, NULL);
+  pem[2] = r_pem_write_cert_dup (cert, linesize, NULL);
+  r_crypto_key_unref (key);
+  r_crypto_cert_unref (cert);
+
+  for (i = 0; i < 2; i++) {
+    r_assert_cmpptr (pem[i], !=, NULL);
+    r_assert_cmpptr ((read = r_pem_parse_key_from_data (pem[i], -1, NULL, 0)), !=, NULL);
+    r_crypto_key_unref (read);
+    r_free (pem[i]);
+  }
+  r_assert_cmpptr (pem[2], !=, NULL);
+  r_assert_cmpptr ((cert = r_pem_parse_cert_from_data (pem[2], -1)), !=, NULL);
+  r_crypto_cert_unref (cert);
+  r_free (pem[2]);
+}
+RTEST_END;
+
 static const rchar * const r_test_pem_line_ends[] = { "\r\n", "\r", " \n", "\t \r\n" };
 
 RTEST_LOOP (rcryptopem, legacy_encrypted_line_ends, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_line_ends))

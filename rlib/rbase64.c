@@ -193,7 +193,7 @@ r_base64_encode_dup_full (rconstpointer data, rsize size, rsize linesize, rsize 
     rchar * ret;
     rsize s = ((size + 2) / 3) * 4;
 
-    s += s / ((linesize + 3) & ~3);
+    s += s / linesize;
     s++;
 
     if ((ret = r_malloc (s)) != NULL) {
