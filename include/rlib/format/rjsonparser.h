@@ -108,7 +108,12 @@ typedef RJsonItResult (*RJsonParserItFunc) (const RJsonParser * parser,
 
 /** @brief Initialise @p ctx to point at the top-level value. */
 R_API RJsonResult r_json_parser_scan_start (RJsonParser * parser, RJsonScanCtx * ctx);
-/** @brief Verify the top-level value was fully consumed; call after @ref r_json_parser_scan_start. */
+/**
+ * @brief End what @ref r_json_parser_scan_start began, and clear @p ctx.
+ *
+ * What follows the top-level value isn't looked at, other than by
+ * @ref r_json_parser_parse_all. See @ref r_json_scan_ctx_endptr.
+ */
 R_API RJsonResult r_json_parser_scan_end (RJsonParser * parser, RJsonScanCtx * ctx);
 
 
@@ -171,7 +176,10 @@ R_API RJsonResult r_json_scan_ctx_parse_number_double (const RJsonScanCtx * ctx,
 
 /** @name Strings
  *  @{ */
-/** @brief Return the string at @p ctx as an @ref RStrChunk slice (raw, still escaped). */
+/** @brief Return the string at @p ctx as an @ref RStrChunk slice (raw, still escaped).
+ *
+ *  Whether its escape sequences are valid is only looked at when they are
+ *  resolved: @ref r_json_string_new does that. */
 R_API RJsonResult r_json_scan_ctx_parse_string (const RJsonScanCtx * ctx,
     RStrChunk * str, rchar ** endptr);
 /** @} */

@@ -111,8 +111,7 @@ r_json_str_unescape (rchar * dst, const rchar * src, rssize size, rsize * dstsiz
         last = next;
         continue;
       default:
-        next++;
-        continue;
+        return R_JSON_FAILED_TO_UNESCAPE_STRING;
     }
 
     r_memcpy (dstptr, last, next - last);
