@@ -89,13 +89,6 @@ typedef struct {
 typedef rboolean (*RCertX509ExtFunc) (RCryptoX509Cert * cert,
     RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean critical);
 
-/* Go into the element at @tlv, which has to be an @id with something in it. */
-static rboolean
-r_x509_enter (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, ruint8 id)
-{
-  return R_ASN1_BIN_TLV_IS_ID (tlv, id) && r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK;
-}
-
 /* Go to what comes after the element that the decoder is in, which has to be at the end of it. If
  * something is skipped, the certificate may be good for more than it says. */
 static rboolean
@@ -500,7 +493,7 @@ r_crypto_x509_ext_key_usage (RCryptoX509Cert * cert,
 {
   (void) critical;
 
-  if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID))
+  if (!r_crypto_asn1_enter (dec, tlv, R_X509_SEQUENCE_ID))
     return FALSE;
 
   cert->hasextKeyUsage = TRUE;
@@ -535,10 +528,10 @@ r_crypto_x509_known_qualifiers (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   RAsn1DecoderStatus st;
   rboolean ret = TRUE;
 
-  if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID))
+  if (!r_crypto_asn1_enter (dec, tlv, R_X509_SEQUENCE_ID))
     return FALSE;
   do {
-    if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID)) {
+    if (!r_crypto_asn1_enter (dec, tlv, R_X509_SEQUENCE_ID)) {
       st = R_ASN1_DECODER_PARSE_ERROR;
       break;
     }
@@ -562,10 +555,10 @@ r_crypto_x509_certificate_policies (RCryptoX509Cert * cert,
 
   /* certificatePolicies ::= SEQUENCE OF PolicyInformation, each a SEQUENCE of a policyIdentifier
    * OID and optional policyQualifiers. */
-  if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID))
+  if (!r_crypto_asn1_enter (dec, tlv, R_X509_SEQUENCE_ID))
     return FALSE;
   do {
-    if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID) || !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+    if (!r_crypto_asn1_enter (dec, tlv, R_X509_SEQUENCE_ID) || !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
       return FALSE;
     if ((st = r_asn1_bin_tlv_parse_oid_to_dot (tlv, &oid)) == R_ASN1_DECODER_OK) {
       if ((lst = r_slist_prepend (cert->policies, oid)) == cert->policies) {
@@ -645,7 +638,7 @@ r_crypto_x509_name_constraints (RCryptoX509Cert * cert,
       /* This [0]/[1] is the GeneralSubtrees SEQUENCE OF; descend into
        * each GeneralSubtree to reach its base GeneralName. */
       do {
-        if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID) || !r_x509_add_general_name (*arr, tlv))
+        if (!r_crypto_asn1_enter (dec, tlv, R_X509_SEQUENCE_ID) || !r_x509_add_general_name (*arr, tlv))
           return FALSE;
         /* minimum [0] DEFAULT 0, maximum [1] OPTIONAL. Others aren't used (RFC 5280). */
         if ((st = r_asn1_bin_decoder_next (dec, tlv)) == R_ASN1_DECODER_OK) {
@@ -686,7 +679,7 @@ r_crypto_x509_policy_mappings (RCryptoX509Cert * cert,
 
   /* PolicyMappings ::= SEQUENCE OF SEQUENCE { issuerDomainPolicy OID,
    * subjectDomainPolicy OID }. */
-  if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID))
+  if (!r_crypto_asn1_enter (dec, tlv, R_X509_SEQUENCE_ID))
     return FALSE;
 
   if (cert->policyMappings == NULL &&
@@ -697,7 +690,7 @@ r_crypto_x509_policy_mappings (RCryptoX509Cert * cert,
     RX509PolicyMapping * pm;
     RAsn1DecoderStatus st = R_ASN1_DECODER_PARSE_ERROR;
 
-    if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID) ||
+    if (!r_crypto_asn1_enter (dec, tlv, R_X509_SEQUENCE_ID) ||
         (pm = r_mem_new0 (RX509PolicyMapping)) == NULL)
       return FALSE;
 
@@ -754,7 +747,7 @@ r_crypto_x509_cert_v3_parse_extensions (RCryptoX509Cert * cert,
     rboolean critical = FALSE;
     ruint i;
 
-    if (!r_x509_enter (dec, tlv, R_X509_SEQUENCE_ID) || !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+    if (!r_crypto_asn1_enter (dec, tlv, R_X509_SEQUENCE_ID) || !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
       return FALSE;
     oidp = tlv->value;
     oidsize = tlv->len;
@@ -871,13 +864,13 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
   *size = RPOINTER_TO_SIZE (tlv.value - tlv.start) + tlv.len;
 
   /* X.509 Certificate */
-  if (r_x509_enter (dec, &tlv, R_X509_SEQUENCE_ID)) {
+  if (r_crypto_asn1_enter (dec, &tlv, R_X509_SEQUENCE_ID)) {
     const ruint8 * tbs = tlv.start, * algo;
     rsize tbssize = RPOINTER_TO_SIZE (tlv.value - tlv.start) + tlv.len, algosize;
     RMsgDigest * md;
 
     /* TBSCertificate */
-    if (r_x509_enter (dec, &tlv, R_X509_SEQUENCE_ID)) {
+    if (r_crypto_asn1_enter (dec, &tlv, R_X509_SEQUENCE_ID)) {
       /* version - Optional */
       if (R_ASN1_BIN_TLV_IS_ID (&tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 0)) {
         rint32 ver;
@@ -908,7 +901,7 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
       if (r_asn1_bin_tlv_parse_distinguished_name (dec, &tlv, &cert->issuer) != R_ASN1_DECODER_OK)
         goto beach;
       /* validity */
-      if (!r_x509_enter (dec, &tlv, R_X509_SEQUENCE_ID) ||
+      if (!r_crypto_asn1_enter (dec, &tlv, R_X509_SEQUENCE_ID) ||
           r_asn1_bin_tlv_parse_time (&tlv, &cert->cert.valid_from) != R_ASN1_DECODER_OK ||
           r_asn1_bin_decoder_next (dec, &tlv) != R_ASN1_DECODER_OK ||
           r_asn1_bin_tlv_parse_time (&tlv, &cert->cert.valid_to) != R_ASN1_DECODER_OK ||
@@ -942,7 +935,7 @@ r_crypto_x509_cert_init (RCryptoX509Cert * cert, RAsn1BinDecoder * dec, rsize * 
     /* signatureAlgorithm, which isn't signed itself, but it has to be the same as the
      * signature field that is (RFC 5280 section 4.1.1.2). */
     if (tlv.len != algosize || r_memcmp (tlv.value, algo, algosize) != 0 ||
-        !r_x509_enter (dec, &tlv, R_X509_SEQUENCE_ID))
+        !r_crypto_asn1_enter (dec, &tlv, R_X509_SEQUENCE_ID))
       goto beach;
     /* PureEdDSA (Ed25519 / Ed448) signs the TBSCertificate directly; there is
      * no digest OID and no pre-hash, so keep a copy of the raw TBS for

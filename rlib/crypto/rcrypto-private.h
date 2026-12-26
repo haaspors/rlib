@@ -29,8 +29,31 @@
 #include <rlib/crypto/rcert.h>
 #include <rlib/crypto/rcipher.h>
 #include <rlib/crypto/recurve.h>
+#include <rlib/format/rasn1.h>
 
 R_BEGIN_DECLS
+
+/* Go into the element at @tlv, which has to be an @id with something in it. */
+static inline rboolean
+r_crypto_asn1_enter (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, ruint8 id)
+{
+  return R_ASN1_BIN_TLV_IS_ID (tlv, id) && r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK;
+}
+
+/* Read what has to be an INTEGER. The parsers don't look at the class. */
+static inline rboolean
+r_crypto_asn1_read_i32 (const RAsn1BinTLV * tlv, rint32 * value)
+{
+  return R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER) &&
+      r_asn1_bin_tlv_parse_integer_i32 (tlv, value) == R_ASN1_DECODER_OK;
+}
+
+static inline rboolean
+r_crypto_asn1_read_mpint (const RAsn1BinTLV * tlv, rmpint * value)
+{
+  return R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER) &&
+      r_asn1_bin_tlv_parse_integer_mpint (tlv, value) == R_ASN1_DECODER_OK;
+}
 
 typedef RCryptoResult (*RCryptoOperation) (const RCryptoKey * key, RPrng * prng,
     rconstpointer data, rsize size, rpointer, rsize * outsize);

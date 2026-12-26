@@ -307,9 +307,8 @@ r_crypto_key_read_algo_params (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
   rsize i = 0;
 
   if (r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
-      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) &&
-      r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-    while (r_asn1_bin_tlv_parse_integer_mpint (tlv, param[i]) == R_ASN1_DECODER_OK &&
+      r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE)) {
+    while (r_crypto_asn1_read_mpint (tlv, param[i]) &&
         ++i < n && r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK);
     r_asn1_bin_decoder_out (dec, tlv);
   }
@@ -324,9 +323,9 @@ r_crypto_key_read_public_value (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rmpint
 {
   rboolean ret;
 
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_BIT_STRING))
     return FALSE;
-  ret = r_asn1_bin_tlv_parse_integer_mpint (tlv, y) == R_ASN1_DECODER_OK;
+  ret = r_crypto_asn1_read_mpint (tlv, y);
   r_asn1_bin_decoder_out (dec, tlv);
   return ret;
 }
@@ -399,11 +398,11 @@ r_rsa_pub_key_new_from_bit_string (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 
   r_mpint_init (&n);
   r_mpint_init (&e);
-  if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-    if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-      if (r_asn1_bin_tlv_parse_integer_mpint (tlv, &n) == R_ASN1_DECODER_OK &&
+  if (r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_BIT_STRING)) {
+    if (r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE)) {
+      if (r_crypto_asn1_read_mpint (tlv, &n) &&
           r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
-          r_asn1_bin_tlv_parse_integer_mpint (tlv, &e) == R_ASN1_DECODER_OK)
+          r_crypto_asn1_read_mpint (tlv, &e))
         ret = r_rsa_pub_key_new (&n, &e);
       r_asn1_bin_decoder_out (dec, tlv);
     }
@@ -422,11 +421,11 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   if (R_UNLIKELY (dec == NULL || tlv == NULL))
     return NULL;
 
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return NULL;
 
-  if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-    if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
+  if (r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE)) {
+    if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
 
       if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_RSA_ENCRYPTION)) {
         if (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK)
@@ -447,10 +446,10 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
         REcurveID curve;
 
         if (r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
-            R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) &&
+            R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) &&
             r_ecurve_id_from_oid (&curve, tlv->value, tlv->len)) {
           r_asn1_bin_decoder_out (dec, tlv);
-          if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_BIT_STRING) &&
+          if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING) &&
               tlv->len >= 2 && tlv->value[0] == 0)
             ret = r_ecdsa_pub_key_new (curve, tlv->value + 1, tlv->len - 1);
         } else {
@@ -460,10 +459,10 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
         REcurveID curve;
 
         if (r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
-            R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) &&
+            R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) &&
             r_ecurve_id_from_oid (&curve, tlv->value, tlv->len)) {
           r_asn1_bin_decoder_out (dec, tlv);
-          if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_BIT_STRING) &&
+          if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING) &&
               tlv->len >= 2 && tlv->value[0] == 0)
             ret = r_ecdh_pub_key_new (curve, tlv->value + 1, tlv->len - 1);
         } else {
@@ -474,7 +473,7 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
          * subjectPublicKey BIT STRING is the OID's next sibling -- one octet
          * of unused-bits padding then the 32-byte public key. */
         r_asn1_bin_decoder_out (dec, tlv);
-        if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_BIT_STRING) &&
+        if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING) &&
             tlv->len == R_ED25519_PUB_KEY_SIZE + 1 && tlv->value[0] == 0)
           ret = r_ed25519_pub_key_new (tlv->value + 1, tlv->len - 1);
       } else if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RFC8410_OID_ED448)) {
@@ -482,7 +481,7 @@ r_crypto_key_from_asn1_public_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
          * subjectPublicKey BIT STRING is the OID's next sibling -- one octet
          * of unused-bits padding then the 57-byte public key. */
         r_asn1_bin_decoder_out (dec, tlv);
-        if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_BIT_STRING) &&
+        if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_BIT_STRING) &&
             tlv->len == R_ED448_PUB_KEY_SIZE + 1 && tlv->value[0] == 0)
           ret = r_ed448_pub_key_new (tlv->value + 1, tlv->len - 1);
       } else {
@@ -511,18 +510,17 @@ r_ecc_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv,
 
   /* ECPrivateKey SEQUENCE { INTEGER version, OCTET STRING scalar,
    *   [0] OID curve OPTIONAL, [1] BIT STRING pubkey OPTIONAL } */
-  if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK &&
-      r_asn1_bin_tlv_parse_integer_i32 (tlv, &ec_ver) == R_ASN1_DECODER_OK &&
+  if (r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE) &&
+      r_crypto_asn1_read_i32 (tlv, &ec_ver) &&
       r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
-      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OCTET_STRING) &&
+      R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OCTET_STRING) &&
       tlv->len > 0) {
     scalar = tlv->value;
     size = tlv->len;
     if (curve == R_ECURVE_ID_NONE &&
         (r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-         !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 0) ||
-         r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
-         !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
+         !r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONTEXT | R_ASN1_ID_CONSTRUCTED | 0) ||
+         !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
          !r_ecurve_id_from_oid (&curve, tlv->value, tlv->len)))
       return NULL;
     return is_ecdh
@@ -551,11 +549,10 @@ r_dsa_priv_key_new_from_pkcs8 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   r_mpint_init_secure (&x);
 
   params = r_crypto_key_read_algo_params (dec, tlv, param, R_N_ELEMENTS (param));
-  if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-    if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER))
+  if (r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_OCTET_STRING)) {
+    if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER))
       ret = r_dsa_priv_key_new_from_asn1 (dec, tlv);
-    else if (params &&
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &x) == R_ASN1_DECODER_OK)
+    else if (params && r_crypto_asn1_read_mpint (tlv, &x))
       ret = r_dsa_priv_key_new_from_x (&p, &q, &g, &x);
     r_asn1_bin_decoder_out (dec, tlv);
   }
@@ -584,11 +581,10 @@ r_dh_priv_key_new_from_pkcs8 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, rboolean
   r_mpint_init_secure (&x);
 
   params = r_crypto_key_read_algo_params (dec, tlv, param, x942 ? 3 : 2);
-  if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-    if (!x942 && !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_INTEGER))
+  if (r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_OCTET_STRING)) {
+    if (!x942 && !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER))
       ret = r_dh_priv_key_new_from_asn1 (dec, tlv);
-    else if (params &&
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &x) == R_ASN1_DECODER_OK)
+    else if (params && r_crypto_asn1_read_mpint (tlv, &x))
       ret = r_dh_priv_key_new_from_x (&p, &g, x942 ? &q : NULL, &x);
     r_asn1_bin_decoder_out (dec, tlv);
   }
@@ -608,19 +604,20 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
   if (R_UNLIKELY (dec == NULL || tlv == NULL))
     return NULL;
 
-  if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return NULL;
 
   /* Skip version */
-  if (r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK)
+  if (!R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_INTEGER) ||
+      r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK)
     return NULL;
 
-  if (r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-    if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
+  if (r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE)) {
+    if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER)) {
 
       if (r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_RSA_ENCRYPTION)) {
         if (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
-            r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
+            r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_OCTET_STRING)) {
           ret = r_rsa_priv_key_new_from_asn1 (dec, tlv);
           r_asn1_bin_decoder_out (dec, tlv);
         }
@@ -628,7 +625,7 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
         RRsaPssParams pss;
 
         if (r_rsa_pss_params_read (dec, tlv, &pss) &&
-            r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
+            r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_OCTET_STRING)) {
           if ((ret = r_rsa_priv_key_new_from_asn1 (dec, tlv)) != NULL)
             r_rsa_key_set_pss (ret, &pss);
           r_asn1_bin_decoder_out (dec, tlv);
@@ -647,10 +644,10 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 
         /* parameters: named curve OID (sibling of algorithm OID). */
         if (r_asn1_bin_decoder_next (dec, tlv) == R_ASN1_DECODER_OK &&
-            R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) &&
+            R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) &&
             r_ecurve_id_from_oid (&curve, tlv->value, tlv->len)) {
           if (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
-              r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
+              r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_OCTET_STRING)) {
             ret = r_ecc_priv_key_new_from_asn1 (dec, tlv, curve, is_ecdh);
             r_asn1_bin_decoder_out (dec, tlv);
           }
@@ -659,8 +656,8 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
         /* RFC 8410 / RFC 5958: the privateKey OCTET STRING wraps a nested
          * OCTET STRING holding the 32-byte seed. */
         if (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
-            r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-          if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OCTET_STRING) &&
+            r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_OCTET_STRING)) {
+          if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OCTET_STRING) &&
               tlv->len == R_ED25519_SEED_SIZE)
             ret = r_ed25519_priv_key_new (tlv->value, tlv->len);
           r_asn1_bin_decoder_out (dec, tlv);
@@ -669,8 +666,8 @@ r_crypto_key_from_asn1_private_key (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
         /* RFC 8410 / RFC 5958: the privateKey OCTET STRING wraps a nested
          * OCTET STRING holding the 57-byte seed. */
         if (r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK &&
-            r_asn1_bin_decoder_into (dec, tlv) == R_ASN1_DECODER_OK) {
-          if (R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OCTET_STRING) &&
+            r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_OCTET_STRING)) {
+          if (R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OCTET_STRING) &&
               tlv->len == R_ED448_SEED_SIZE)
             ret = r_ed448_priv_key_new (tlv->value, tlv->len);
           r_asn1_bin_decoder_out (dec, tlv);

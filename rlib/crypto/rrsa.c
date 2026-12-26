@@ -445,6 +445,9 @@ r_rsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
 {
   RRsaPrivKey * ret;
 
+  if (R_UNLIKELY (dec == NULL || tlv == NULL))
+    return NULL;
+
   if ((ret = r_mem_new0 (RRsaPrivKey)) != NULL) {
     r_rsa_priv_key_init (&ret->pub.key, 0);
     r_mpint_init (&ret->pub.n);
@@ -456,24 +459,24 @@ r_rsa_priv_key_new_from_asn1 (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv)
     r_mpint_init_secure (&ret->dq);
     r_mpint_init_secure (&ret->qp);
 
-    if (r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_i32 (tlv, &ret->ver) != R_ASN1_DECODER_OK ||
+    if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE) ||
+        !r_crypto_asn1_read_i32 (tlv, &ret->ver) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->pub.n) != R_ASN1_DECODER_OK ||
+        !r_crypto_asn1_read_mpint (tlv, &ret->pub.n) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->pub.e) != R_ASN1_DECODER_OK ||
+        !r_crypto_asn1_read_mpint (tlv, &ret->pub.e) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->d) != R_ASN1_DECODER_OK ||
+        !r_crypto_asn1_read_mpint (tlv, &ret->d) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->p) != R_ASN1_DECODER_OK ||
+        !r_crypto_asn1_read_mpint (tlv, &ret->p) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->q) != R_ASN1_DECODER_OK ||
+        !r_crypto_asn1_read_mpint (tlv, &ret->q) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->dp) != R_ASN1_DECODER_OK ||
+        !r_crypto_asn1_read_mpint (tlv, &ret->dp) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->dq) != R_ASN1_DECODER_OK ||
+        !r_crypto_asn1_read_mpint (tlv, &ret->dq) ||
         r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
-        r_asn1_bin_tlv_parse_integer_mpint (tlv, &ret->qp) != R_ASN1_DECODER_OK) {
+        !r_crypto_asn1_read_mpint (tlv, &ret->qp)) {
       r_crypto_key_unref ((RCryptoKey *)ret);
       ret = NULL;
     } else {
@@ -1517,9 +1520,8 @@ r_rsa_pss_read_digest (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, RMsgDigestType 
   ruint8 oid[16];
   rsize i;
 
-  if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
-      r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
-      !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
+  if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE) ||
+      !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER))
     return FALSE;
   for (i = 0; i < R_N_ELEMENTS (types); i++) {
     if (tlv->len == r_rsa_oid_from_msg_digest (types[i], oid) &&
@@ -1532,7 +1534,7 @@ r_rsa_pss_read_digest (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, RMsgDigestType 
 
   /* The parameters are NULL or absent. */
   if ((status = r_asn1_bin_decoder_next (dec, tlv)) == R_ASN1_DECODER_OK &&
-      R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_NULL))
+      R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_NULL))
     status = r_asn1_bin_decoder_next (dec, tlv);
   return r_rsa_pss_is_end (status, tlv) && r_rsa_pss_is_end (r_asn1_bin_decoder_out (dec, tlv), tlv);
 }
@@ -1556,7 +1558,7 @@ r_rsa_pss_params_read (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, RRsaPssParams *
   status = r_asn1_bin_decoder_next (dec, tlv);
   if (status == R_ASN1_DECODER_EOC || R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_EOC))
     return r_asn1_bin_decoder_out (dec, tlv) == R_ASN1_DECODER_OK;
-  if (status != R_ASN1_DECODER_OK || !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE))
+  if (status != R_ASN1_DECODER_OK || !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE))
     return FALSE;
 
   pss->mdtype = R_MSG_DIGEST_TYPE_SHA1;
@@ -1577,9 +1579,8 @@ r_rsa_pss_params_read (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, RRsaPssParams *
           return FALSE;
         break;
       case 1:
-        if (!R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_SEQUENCE) ||
-            r_asn1_bin_decoder_into (dec, tlv) != R_ASN1_DECODER_OK ||
-            !R_ASN1_BIN_TLV_ID_IS_TAG (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
+        if (!r_crypto_asn1_enter (dec, tlv, R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE) ||
+            !R_ASN1_BIN_TLV_IS_ID (tlv, R_ASN1_ID_OBJECT_IDENTIFIER) ||
             !r_asn1_oid_bin_equals (tlv->value, tlv->len, R_RSA_OID_MGF1_WITH_RSA) ||
             r_asn1_bin_decoder_next (dec, tlv) != R_ASN1_DECODER_OK ||
             !r_rsa_pss_read_digest (dec, tlv, &pss->mgf1) ||
@@ -1587,13 +1588,13 @@ r_rsa_pss_params_read (RAsn1BinDecoder * dec, RAsn1BinTLV * tlv, RRsaPssParams *
           return FALSE;
         break;
       case 2:
-        if (r_asn1_bin_tlv_parse_integer_i32 (tlv, &v) != R_ASN1_DECODER_OK || v < 0 ||
+        if (!r_crypto_asn1_read_i32 (tlv, &v) || v < 0 ||
             !r_rsa_pss_is_end (r_asn1_bin_decoder_next (dec, tlv), tlv))
           return FALSE;
         pss->saltlen = (rsize)v;
         break;
       default:
-        if (r_asn1_bin_tlv_parse_integer_i32 (tlv, &v) != R_ASN1_DECODER_OK || v != 1 ||
+        if (!r_crypto_asn1_read_i32 (tlv, &v) || v != 1 ||
             !r_rsa_pss_is_end (r_asn1_bin_decoder_next (dec, tlv), tlv))
           return FALSE;
         break;
