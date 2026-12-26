@@ -113,6 +113,16 @@ RTEST (rbase64, encode_lines, RTEST_FAST)
   r_assert_cmpuint (out, ==, 9);
   r_free (tmp);
 
+  r_assert_cmpstr ((tmp = r_base64_encode_dup_full ("BAAD", 4, 1, &out)), ==, "QkFB\nRA==");
+  r_assert_cmpuint (out, ==, 9);
+  r_free (tmp);
+  r_assert_cmpstr ((tmp = r_base64_encode_dup_full ("BAAD", 4, RSIZE_MAX, &out)), ==, "QkFBRA==");
+  r_assert_cmpuint (out, ==, 8);
+  r_free (tmp);
+
+  r_assert_cmpstr ((tmp = r_base64_encode_dup_full (rawlong, sizeof (rawlong) - 1, 13, &out)), ==, b64long);
+  r_assert_cmpuint (out, ==, sizeof (b64long) - 1);
+  r_free (tmp);
   r_assert_cmpstr ((tmp = r_base64_encode_dup_full (rawlong, sizeof (rawlong) - 1, 16, &out)), ==, b64long);
   r_assert_cmpuint (out, ==, sizeof (b64long) - 1);
   r_free (tmp);
