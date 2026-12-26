@@ -3028,7 +3028,8 @@ RTEST_LOOP_F (rhttpserverconn, refused_while_sending, RTEST_FAST | RTEST_SYSTEM,
 RTEST_END;
 
 /* Nor is one that sends more after its last request, however long it takes to read
- * the response. */
+ * the response. While it waits for more of that the clock stands still, or the server
+ * could give up on what is still on its way. */
 RTEST_F (rhttpserverconn, last_response_is_complete, RTEST_FAST | RTEST_SYSTEM)
 {
   ruint8 * data;
@@ -3045,11 +3046,12 @@ RTEST_F (rhttpserverconn, last_response_is_complete, RTEST_FAST | RTEST_SYSTEM)
   r_test_http_conn_send (fixture, "GET /b HTTP/1.1\r\nHost: x\r\n\r\n");
 
   while ((res = r_socket_receive (fixture->s, data, 64 * 1024, &n)) != R_SOCKET_OK || n > 0) {
-    if (res == R_SOCKET_OK)
+    if (res == R_SOCKET_OK) {
       total += n;
-    else
+      r_assert (r_test_clock_update_time (fixture->clock, r_clock_get_time (fixture->clock) + R_SECOND));
+    } else {
       r_assert_cmpint (res, ==, R_SOCKET_WOULD_BLOCK);
-    r_assert (r_test_clock_update_time (fixture->clock, r_clock_get_time (fixture->clock) + R_SECOND));
+    }
     r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
   }
   r_free (data);
