@@ -128,6 +128,18 @@ static const struct {
   { R_HTTP_METHOD_GET, "http://host/a#b?c", "GET /a HTTP/1.1\r\n" },
   { R_HTTP_METHOD_GET, "http://host/a?b#c", "GET /a?b HTTP/1.1\r\n" },
   { R_HTTP_METHOD_GET, "http://host#b", "GET / HTTP/1.1\r\n" },
+  /* Without a path it is for the whole server */
+  { R_HTTP_METHOD_OPTIONS, "http://host:8001", "OPTIONS * HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_OPTIONS, "http://host#b", "OPTIONS * HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_OPTIONS, "http://host/", "OPTIONS / HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_OPTIONS, "http://host/a?b#c", "OPTIONS /a?b HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_OPTIONS, "http://host?b", "OPTIONS /?b HTTP/1.1\r\n" },
+  /* The port is always there */
+  { R_HTTP_METHOD_CONNECT, "http://host", "CONNECT host:80 HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_CONNECT, "HTTPS://me@host:/a?b", "CONNECT host:443 HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_CONNECT, "https://host:8443", "CONNECT host:8443 HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_CONNECT, "https://[::1]", "CONNECT [::1]:443 HTTP/1.1\r\n" },
+  { R_HTTP_METHOD_CONNECT, "tcp://[fe80::1%25eth0]:22", "CONNECT [fe80::1]:22 HTTP/1.1\r\n" },
 };
 
 RTEST_LOOP (rhttp, request_line, RTEST_FAST, 0, R_N_ELEMENTS (r_test_http_request_lines))
@@ -1296,5 +1308,12 @@ RTEST (rhttp, request_new_invalid, RTEST_FAST)
 
   r_assert_cmpptr (r_http_request_new (R_HTTP_METHOD_UNKNOWN, "http://example.org/", NULL, &err), ==, NULL);
   r_assert_cmpint (err, ==, R_HTTP_INVAL);
+
+  /* There is nowhere to connect to */
+  r_assert_cmpptr (r_http_request_new (R_HTTP_METHOD_CONNECT, "tcp://example.org", NULL, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_HTTP_INVALID_URI);
+  err = R_HTTP_OK;
+  r_assert_cmpptr (r_http_request_new (R_HTTP_METHOD_CONNECT, "https://:443", NULL, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_HTTP_INVALID_URI);
 }
 RTEST_END;

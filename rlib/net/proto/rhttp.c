@@ -922,29 +922,67 @@ r_http_chunked_decode (RBuffer * buf, RBuffer ** out, rsize * consumed)
 
 
 
+/* Without a copy, as failing to make one would look like another scheme, and then https
+ * would go out in the clear. */
+rboolean
+r_http_uri_has_scheme (const RUri * uri, const rchar * scheme)
+{
+  rsize size;
+  const rchar * ptr = r_uri_get_scheme_ptr (uri, &size);
+
+  return size == r_strlen (scheme) && r_strncasecmp (ptr, scheme, size) == 0;
+}
+
+ruint16
+r_http_uri_get_port (const RUri * uri)
+{
+  ruint16 port = r_uri_get_port (uri);
+
+  if (port == 0) {
+    if (r_http_uri_has_scheme (uri, "https"))
+      port = 443;
+    else if (r_http_uri_has_scheme (uri, "http"))
+      port = 80;
+  }
+
+  return port;
+}
+
+/* The forms of a target are in RFC 9112 3.2. @host is what goes in the Host field. */
 static RBuffer *
-r_http_create_request_line (RHttpMethod method, RUri * uri,
-    const rchar * ver)
+r_http_create_request_line (RHttpMethod method, const RUri * uri,
+    const rchar * host, const rchar * ver)
 {
   rchar * line;
   const rchar * path, * query;
-  rsize pathsize, querysize;
+  rsize pathsize, querysize, hostsize;
+
+  path = r_uri_get_path_ptr (uri, &pathsize);
+  query = r_uri_get_query_ptr (uri, &querysize);
 
   switch (method) {
-    case R_HTTP_METHOD_OPTIONS:
-      line = r_strprintf ("%s * HTTP/%s\r\n",
-          r_http_method_supported[method], ver);
+    case R_HTTP_METHOD_CONNECT:
+      /* It always has a port, which @host may not. */
+      r_uri_get_port_ptr (uri, &hostsize);
+      hostsize = r_strlen (host) - hostsize;
+      if (hostsize > 0 && host[hostsize - 1] == ':')
+        hostsize--;
+      line = r_strprintf ("%s %.*s:%u HTTP/%s\r\n", r_http_method_supported[method],
+          (int)hostsize, host, (ruint) r_http_uri_get_port (uri), ver);
       break;
+    case R_HTTP_METHOD_OPTIONS:
+      if (path == query + querysize) {
+        line = r_strprintf ("%s * HTTP/%s\r\n", r_http_method_supported[method], ver);
+        break;
+      }
+      R_ATTR_FALLTHROUGH;
     case R_HTTP_METHOD_GET:
     case R_HTTP_METHOD_HEAD:
     case R_HTTP_METHOD_POST:
     case R_HTTP_METHOD_PUT:
     case R_HTTP_METHOD_DELETE:
-    case R_HTTP_METHOD_CONNECT:
     case R_HTTP_METHOD_TRACE:
-      /* There is always a path, and never a fragment (RFC 9112 3.2.1). */
-      path = r_uri_get_path_ptr (uri, &pathsize);
-      query = r_uri_get_query_ptr (uri, &querysize);
+      /* There is always a path, and never a fragment. */
       line = r_strprintf ("%s %s%.*s HTTP/%s\r\n", r_http_method_supported[method],
           pathsize == 0 ? "/" : "", (int)(query + querysize - path), path, ver);
       break;
@@ -1005,10 +1043,16 @@ r_http_request_new_with_uri (RHttpMethod method,
     RUri * uri, const rchar * ver, RHttpError * err)
 {
   RHttpRequest * ret;
+  rsize hostsize;
 
   if (R_UNLIKELY (uri == NULL || method < 0 ||
         (rsize) method >= R_N_ELEMENTS (r_http_method_supported))) {
     if (err != NULL) *err = R_HTTP_INVAL;
+    return NULL;
+  }
+  if (method == R_HTTP_METHOD_CONNECT &&
+      (r_uri_get_hostname_ptr (uri, &hostsize) == NULL || hostsize == 0 || r_http_uri_get_port (uri) == 0)) {
+    if (err != NULL) *err = R_HTTP_INVALID_URI;
     return NULL;
   }
 
@@ -1019,7 +1063,7 @@ r_http_request_new_with_uri (RHttpMethod method,
     rchar * host = r_http_uri_get_host (uri);
 
     r_http_msg_init ((RHttpMsg *)ret, (RDestroyNotify)r_http_request_free,
-        r_http_create_request_line (method, uri, ver), NULL, NULL);
+        host != NULL ? r_http_create_request_line (method, uri, host, ver) : NULL, NULL, NULL);
     ret->method = method;
     ret->uri = r_uri_ref (uri);
     if (host != NULL && *host != 0)

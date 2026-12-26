@@ -252,8 +252,13 @@ typedef struct RHttpRequest RHttpRequest;
  * @brief Build a request from a method, target URI string and version.
  *
  * The request line gets the path and the query of the URI, with @c / for one that has no
- * path (RFC 9112 3.2.1). Its fragment isn't sent. The host and port go in the @c Host
- * field, but not the zone of an IPv6 address.
+ * path. Its fragment isn't sent. There are two other forms (RFC 9112 3.2):
+ * - @c OPTIONS for a URI with neither a path nor a query asks about the whole server,
+ *   with @c * for a target.
+ * - @c CONNECT gets the host and port, and that is @ref R_HTTP_INVALID_URI without a host,
+ *   or without a port if the scheme isn't @c http or @c https.
+ *
+ * The host and port go in the @c Host field, but not the zone of an IPv6 address.
  *
  * @param method The method.
  * @param uri    The whole URI, as for @ref r_uri_new.

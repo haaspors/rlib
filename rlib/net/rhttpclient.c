@@ -1007,17 +1007,6 @@ r_http_client_req_ctx_new (RHttpClient * client, RHttpRequest * req,
   return ctx;
 }
 
-/* Without a copy, as failing to make one would look like another scheme, and then https
- * would go out in the clear. */
-static rboolean
-r_http_client_uri_has_scheme (const RUri * uri, const rchar * scheme)
-{
-  rsize size;
-  const rchar * ptr = r_uri_get_scheme_ptr (uri, &size);
-
-  return size == r_strlen (scheme) && r_strncasecmp (ptr, scheme, size) == 0;
-}
-
 /* TRUE if the request URI's scheme is https (selects TLS termination). */
 static rboolean
 r_http_request_uri_is_https (RHttpRequest * req)
@@ -1026,7 +1015,7 @@ r_http_request_uri_is_https (RHttpRequest * req)
   rboolean tls = FALSE;
 
   if ((uri = r_http_request_get_uri (req)) != NULL) {
-    tls = r_http_client_uri_has_scheme (uri, "https");
+    tls = r_http_uri_has_scheme (uri, "https");
     r_uri_unref (uri);
   }
   return tls;
@@ -1102,16 +1091,8 @@ r_http_client_request (RHttpClient * client, RHttpRequest * req,
     return FALSE;
 
   host = r_uri_get_hostname (uri);
-  port = r_uri_get_port (uri);
-
-  /* http and https are supported; fall back to the scheme's default port. */
-  tls = r_http_client_uri_has_scheme (uri, "https");
-  if (port == 0) {
-    if (tls)
-      port = 443;
-    else if (r_http_client_uri_has_scheme (uri, "http"))
-      port = 80;
-  }
+  port = r_http_uri_get_port (uri);
+  tls = r_http_uri_has_scheme (uri, "https");
   r_uri_unref (uri);
   if (R_UNLIKELY (host == NULL || port == 0)) {
     r_free (host);
