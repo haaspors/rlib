@@ -25,6 +25,8 @@
 #include <rlib/rmem.h>
 #include <rlib/rstr.h>
 
+/* A ClientHello can take more than one datagram, and be sent again. */
+#define R_RTC_DTLS_MAX_EARLY    8
 
 /* Let go of the session, along with the timer for what it would send again. The peer is told if
  * there is a session, so ICE has to be there still. */
@@ -35,6 +37,7 @@ r_rtc_dtls_transport_stop (rpointer rtc, rpointer user)
   (void) user;
 
   dtls->started = FALSE;
+  r_queue_clear (&dtls->early, r_buffer_unref);
   if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
     RTLSClient * cli = dtls->dtls.cli;
     dtls->dtls.cli = NULL;
@@ -244,6 +247,31 @@ r_rtc_dtls_buffer_appdata (rpointer data, RBuffer * buf, rpointer session)
 }
 
 static void
+r_rtc_dtls_transport_incoming (RRtcDtlsTransport * dtls, RBuffer * buf)
+{
+  if (!dtls->started) {
+    R_LOG_TRACE ("RtcCryptoTransport %p DTLS isn't running (dropped)", dtls);
+  } else if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
+    if (!r_tls_client_incoming_data (dtls->dtls.cli, buf))
+      R_LOG_WARNING ("r_tls_client_incoming_data failed!");
+  } else {
+    if (!r_tls_server_incoming_data (dtls->dtls.srv, buf))
+      R_LOG_WARNING ("r_tls_server_incoming_data failed!");
+  }
+  r_rtc_dtls_finish_handshake (dtls);
+}
+
+/* The peer can have a path before we do. What the server would answer until then is lost, and
+ * only sent again after a second. */
+static void
+r_rtc_dtls_transport_keep_early (RRtcDtlsTransport * dtls, RBuffer * buf)
+{
+  if (r_queue_size (&dtls->early) < R_RTC_DTLS_MAX_EARLY &&
+      r_queue_push (&dtls->early, r_buffer_ref (buf)) == NULL)
+    r_buffer_unref (buf);
+}
+
+static void
 r_rtc_dtls_transport_ice_packet (rpointer data, RBuffer * buf, rpointer ctx)
 {
   RRtcDtlsTransport * dtls = data;
@@ -280,16 +308,10 @@ r_rtc_dtls_transport_ice_packet (rpointer data, RBuffer * buf, rpointer ctx)
         (info.size > 0 && r_dtls13_is_unified_hdr (info.data[0]))) {
       R_LOG_TRACE ("RtcCryptoTransport %p DTLS packet %"RSIZE_FMT, dtls, info.size);
       r_buffer_unmap (buf, &info);
-      if (!dtls->started) {
-        R_LOG_TRACE ("RtcCryptoTransport %p DTLS isn't running (dropped)", dtls);
-      } else if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
-        if (!r_tls_client_incoming_data (dtls->dtls.cli, buf))
-          R_LOG_WARNING ("r_tls_client_incoming_data failed!");
-      } else {
-        if (!r_tls_server_incoming_data (dtls->dtls.srv, buf))
-          R_LOG_WARNING ("r_tls_server_incoming_data failed!");
-      }
-      r_rtc_dtls_finish_handshake (dtls);
+      if (dtls->started && !r_rtc_ice_transport_is_connected (ice))
+        r_rtc_dtls_transport_keep_early (dtls, buf);
+      else
+        r_rtc_dtls_transport_incoming (dtls, buf);
     } else {
       R_LOG_WARNING ("Unknown packet received");
       r_buffer_unmap (buf, &info);
@@ -317,9 +339,20 @@ static void
 r_rtc_dtls_transport_connected (rpointer rtc, rpointer user)
 {
   RRtcDtlsTransport * dtls = rtc;
+  RBuffer * buf;
   (void) user;
 
-  if (dtls->role != R_RTC_CRYPTO_ROLE_CLIENT || dtls->started)
+  if (dtls->role != R_RTC_CRYPTO_ROLE_CLIENT) {
+    r_ref_ref (dtls);     /* a callback may drop the last one, or close it */
+    while ((buf = r_queue_pop (&dtls->early)) != NULL) {
+      r_rtc_dtls_transport_incoming (dtls, buf);
+      r_buffer_unref (buf);
+    }
+    r_ref_unref (dtls);
+    return;
+  }
+
+  if (dtls->started)
     return;
   if (R_UNLIKELY (r_rtc_dtls_transport_start_client (dtls) != R_RTC_OK)) {
     R_LOG_WARNING ("RtcCryptoTransport %p couldn't start DTLS", dtls);
