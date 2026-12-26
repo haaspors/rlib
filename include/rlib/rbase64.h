@@ -48,9 +48,9 @@
 R_BEGIN_DECLS
 
 /**
- * @brief TRUE iff @p ch is a valid base64 alphabet character or @c '='.
+ * @brief TRUE iff @p ch is a character of the base64 alphabet.
  *
- * Whitespace and other characters return FALSE.
+ * Whitespace, the padding @c '=' and other characters return FALSE.
  */
 R_API rboolean r_base64_is_valid_char (rchar ch);
 
