@@ -17,6 +17,7 @@
  */
 
 #include "config.h"
+#include "../net/rsocket-private.h"
 #include "rrtc-private.h"
 #include "../rclock-private.h"
 #include "../rstr-private.h"
@@ -2535,6 +2536,8 @@ r_rtc_ice_tcp_conn_new (RRtcIceTransport * ice, REvTCP * tcp,
   conn->remotecand = remotecand != NULL ? r_rtc_ice_candidate_ref (remotecand) : NULL;
   conn->remote = remote;
   conn->late = ice->nominated;
+  /* A small packet would wait for the peer to acknowledge the one before it. */
+  r_socket_set_option (r_ev_tcp_get_socket (tcp), IPPROTO_TCP, TCP_NODELAY, 1);
   return r_rtc_array_take (ice->tcpconns, conn, r_rtc_ice_tcp_conn_free) == R_RTC_OK ?
       conn : NULL;
 }

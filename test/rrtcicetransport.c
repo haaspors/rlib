@@ -8,6 +8,7 @@
 #ifdef R_OS_LINUX
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -4482,13 +4483,13 @@ RTEST (rrtcicetransport, tcp_send_too_large, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 #ifdef R_OS_LINUX
-/* Take the write side of the transport's connection away. */
-static void
-test_ice_tcp_shutdown_write (TestIceTcpCtx * ctx)
+/* The transport's end of the connection. */
+static int
+test_ice_tcp_fd (TestIceTcpCtx * ctx)
 {
   RSocketAddress * addr = r_ev_tcp_get_local_address (ctx->tcp);
   ruint16 port = r_socket_address_ipv4_get_port (addr);
-  int fd, found = 0;
+  int fd, ret = -1, found = 0;
 
   for (fd = 0; fd < 1024; fd++) {
     struct sockaddr_in peer;
@@ -4496,15 +4497,43 @@ test_ice_tcp_shutdown_write (TestIceTcpCtx * ctx)
 
     if (getpeername (fd, (struct sockaddr *) &peer, &size) == 0 &&
         peer.sin_family == AF_INET && ntohs (peer.sin_port) == port) {
-      r_assert_cmpint (shutdown (fd, SHUT_WR), ==, 0);
+      ret = fd;
       found++;
     }
   }
   r_assert_cmpint (found, ==, 1);
   r_socket_address_unref (addr);
+  return ret;
+}
+
+/* Take the write side of the transport's connection away. */
+static void
+test_ice_tcp_shutdown_write (TestIceTcpCtx * ctx)
+{
+  r_assert_cmpint (shutdown (test_ice_tcp_fd (ctx), SHUT_WR), ==, 0);
 }
 
 static const rboolean test_ice_tcp_active[] = { FALSE, TRUE };
+
+/* A small packet doesn't wait for the one before it to be acknowledged. */
+RTEST_LOOP (rrtcicetransport, tcp_sends_at_once, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_active))
+{
+  TestIceTcpCtx ctx;
+  int nodelay = 0;
+  socklen_t size = sizeof (nodelay);
+
+  if (test_ice_tcp_active[__i]) {
+    test_ice_tcp_connect_active (&ctx, TRUE);
+  } else {
+    test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+    test_ice_tcp_connect (&ctx);
+  }
+  r_assert_cmpint (getsockopt (test_ice_tcp_fd (&ctx), IPPROTO_TCP, TCP_NODELAY, &nodelay, &size), ==, 0);
+  r_assert_cmpint (nodelay, !=, 0);
+
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
 
 /* The peer is still there and nothing arrives from it, so only the failure of a send
  * tells that the connection is of no use. */

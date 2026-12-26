@@ -329,6 +329,7 @@ check_headers = [
   'netpacket/packet.h',
   'arpa/inet.h',
   'netinet/in.h',
+  'netinet/tcp.h',
   'sys/types.h',
   'sys/mman.h',
   'sys/socket.h',
