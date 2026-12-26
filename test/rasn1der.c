@@ -646,37 +646,62 @@ RTEST (rasn1der, parse_oid_malformed, RTEST_FAST)
 RTEST_END;
 
 /* An OID has one encoding, and there is no limit to its components, only to each of them. */
-static const struct { const rchar * der, * dot; } r_test_asn1_oids[] = {
-  { "06022a03", "1.2.3" },
-  { "06022a00", "1.2.0" },
-  { "060488378100", "2.999.128" },
-  { "06062a8fffffff7f", "1.2.4294967295" },
-  { "06062a9080808000", NULL },
+static const struct { const rchar * der, * dot; RAsn1DecoderStatus ret; } r_test_asn1_oids[] = {
+  { "06022a03", "1.2.3", R_ASN1_DECODER_OK },
+  { "06022a00", "1.2.0", R_ASN1_DECODER_OK },
+  { "060488378100", "2.999.128", R_ASN1_DECODER_OK },
+  { "06062a8fffffff7f", "1.2.4294967295", R_ASN1_DECODER_OK },
+  { "06062a9080808000", "1.2.4294967296", R_ASN1_DECODER_OK },
+  { "06062a83dceb9400", "1.2.1000000000", R_ASN1_DECODER_OK },
+  { "060b2a8df0add6babb90800503", "1.2.1000000000000000005.3", R_ASN1_DECODER_OK },
+  { "06146983ffffffffffffffffffffffffffffffffff7f", "2.25.340282366920938463463374607431768211455", R_ASN1_DECODER_OK },
+  { "06138480808080808080808080808080808080804f", "2.340282366920938463463374607431768211455", R_ASN1_DECODER_OK },
+  { "060583dceb9450", "2.1000000000", R_ASN1_DECODER_OK },
+  { "060583dceb9400", "2.999999920", R_ASN1_DECODER_OK },
+  { "060127", "0.39", R_ASN1_DECODER_OK },
+  { "060128", "1.0", R_ASN1_DECODER_OK },
+  { "06014f", "1.39", R_ASN1_DECODER_OK },
+  { "060150", "2.0", R_ASN1_DECODER_OK },
+  { "06017f", "2.47", R_ASN1_DECODER_OK },
+  { "06028100", "2.48", R_ASN1_DECODER_OK },
+  { "06047f7f7f7f", "2.47.127.127.127", R_ASN1_DECODER_OK },
+  { "06412affffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", "1.2.726838724295606890549323807888004534353641360687318060281490199180639288113397923326191050713763565560762521606266177933534601628614655", R_ASN1_DECODER_OK },
+  { "0640ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", "2.726838724295606890549323807888004534353641360687318060281490199180639288113397923326191050713763565560762521606266177933534601628614575", R_ASN1_DECODER_OK },
+  { "06422a8180808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808000", NULL, R_ASN1_DECODER_OVERFLOW },
+  { "06418180808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808000", NULL, R_ASN1_DECODER_OVERFLOW },
   { "061d2a030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e",
-    "1.2.3.4.5.6.7.8.9.10.11.12.13.14.15.16.17.18.19.20.21.22.23.24.25.26.27.28.29.30" },
-  { "06032a8003", NULL },
-  { "06042a808003", NULL },
-  { "0603802a03", NULL },
-  { "06042a038000", NULL },
+    "1.2.3.4.5.6.7.8.9.10.11.12.13.14.15.16.17.18.19.20.21.22.23.24.25.26.27.28.29.30", R_ASN1_DECODER_OK },
+  { "06032a8003", NULL, R_ASN1_DECODER_PARSE_ERROR },
+  { "06042a808003", NULL, R_ASN1_DECODER_PARSE_ERROR },
+  { "0603802a03", NULL, R_ASN1_DECODER_PARSE_ERROR },
+  { "06042a038000", NULL, R_ASN1_DECODER_PARSE_ERROR },
+  { "06022a83", NULL, R_ASN1_DECODER_PARSE_ERROR },
+  { "0600", NULL, R_ASN1_DECODER_PARSE_ERROR },
+  { "04022a03", NULL, R_ASN1_DECODER_WRONG_TYPE },
 };
 
 RTEST_LOOP (rasn1der, parse_oid_to_dot, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_oids))
 {
   const rchar * expected = r_test_asn1_oids[__i].dot;
+  rchar unset[] = "unset";
   RAsn1BinDecoder * dec;
   RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
   RAsn1DecoderStatus ret;
   ruint8 * der;
   rsize size;
-  rchar * dot = NULL;
+  rchar * dot = unset;
 
   r_assert_cmpptr ((der = r_str_hex_mem (r_test_asn1_oids[__i].der, &size)), !=, NULL);
   r_assert_cmpptr ((dec = r_asn1_bin_decoder_new_with_data (R_ASN1_DER, der, size)), !=, NULL);
   r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
   ret = r_asn1_bin_tlv_parse_oid_to_dot (&tlv, &dot);
-  r_assert_cmpint (ret == R_ASN1_DECODER_OK, ==, expected != NULL);
-  r_assert_cmpstr (dot, ==, expected);
-  r_free (dot);
+  r_assert_cmpint (ret, ==, r_test_asn1_oids[__i].ret);
+  if (expected != NULL) {
+    r_assert_cmpstr (dot, ==, expected);
+    r_free (dot);
+  } else {
+    r_assert_cmpptr (dot, ==, unset);
+  }
   r_asn1_bin_decoder_unref (dec);
 }
 RTEST_END;

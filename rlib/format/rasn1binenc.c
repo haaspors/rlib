@@ -802,47 +802,75 @@ r_asn1_bin_encoder_add_printable_string (RAsn1BinEncoder * enc, const rchar * st
   return r_asn1_bin_encoder_add_string (enc, R_ASN1_ID_PRINTABLE_STRING, str, size);
 }
 
-RAsn1EncoderStatus
-r_asn1_bin_encoder_add_oid_dot (RAsn1BinEncoder * enc, const rchar * dot, rssize size)
+/* Encode the number that has the @size digits at @str, plus @add. Returns how many octets that is, or
+ * 0 if they are too many. */
+static rsize
+r_asn1_oid_number_from_str (ruint8 * dst, const rchar * str, rsize size, ruint32 add)
 {
-  const ruint failures = r_mem_failures ();
-  RAsn1EncoderStatus ret = R_ASN1_ENCODER_INVALID_ARG;
-  ruint32 * arcs;
-  ruint8 * buf, * ptr;
-  rsize i, n, len;
-  ruint shift;
+  ruint32 words[R_ASN1_OID_MAX_OCTETS / 4] = { 0 };     /* four octets in each, the last ones first */
+  rsize i, j, n = 1, len = 0;
 
-  /* No spaces or signs, and no zeros in front (RFC 4512 section 1.4) */
-  len = size < 0 ? r_strlen (dot) : (rsize)size;
-  for (i = 0; i < len; i++) {
-    if (dot[i] != '.' && !r_ascii_isdigit (dot[i]))
-      return R_ASN1_ENCODER_INVALID_ARG;
-    if (dot[i] == '0' && (i == 0 || dot[i - 1] == '.') && i + 1 < len && dot[i + 1] != '.')
-      return R_ASN1_ENCODER_INVALID_ARG;
-  }
+  for (i = 0; i <= size; i++) {
+    ruint64 carry = i < size ? (ruint32)(str[i] - '0') : add;
 
-  if ((arcs = r_asn1_oid_from_dot (dot, size, &n)) == NULL)
-    return r_mem_failures () == failures ? R_ASN1_ENCODER_INVALID_ARG : r_asn1_bin_encoder_set_oom (enc);
-
-  /* The first two are one subidentifier (X.690 8.19.4) */
-  if (arcs[0] <= 2 && (arcs[0] == 2 || arcs[1] < 40) && arcs[1] <= RUINT32_MAX - 80) {
-    arcs[1] += arcs[0] * 40;
-    if ((ptr = buf = r_malloc (n * 5)) != NULL) {
-      for (i = 1; i < n; i++) {
-        for (shift = 28; shift > 0 && (arcs[i] >> shift) == 0; shift -= 7);
-        for (; shift > 0; shift -= 7)
-          *ptr++ = (ruint8)(0x80 | ((arcs[i] >> shift) & 0x7f));
-        *ptr++ = (ruint8)(arcs[i] & 0x7f);
-      }
-      ret = r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_OBJECT_IDENTIFIER,
-          buf, RPOINTER_TO_SIZE (ptr - buf));
-      r_free (buf);
-    } else {
-      ret = r_asn1_bin_encoder_set_oom (enc);
+    for (j = 0; j < n; j++) {
+      carry += (ruint64)words[j] * (i < size ? 10 : 1);
+      words[j] = (ruint32)(carry & 0xfffffff);
+      carry >>= 28;
+    }
+    if (carry > 0) {
+      if (n == R_N_ELEMENTS (words))
+        return 0;
+      words[n++] = (ruint32)carry;
     }
   }
 
-  r_free (arcs);
+  for (i = n * 4; i-- > 0; ) {
+    const ruint8 octet = (ruint8)((words[i / 4] >> (7 * (i % 4))) & 0x7f);
+
+    if (len > 0 || octet != 0 || i == 0)
+      dst[len++] = (ruint8)(octet | (i > 0 ? 0x80 : 0));
+  }
+  return len;
+}
+
+RAsn1EncoderStatus
+r_asn1_bin_encoder_add_oid_dot (RAsn1BinEncoder * enc, const rchar * dot, rssize size)
+{
+  RAsn1EncoderStatus ret = R_ASN1_ENCODER_INVALID_ARG;
+  const rsize len = size < 0 ? r_strlen (dot) : (rsize)size;
+  const rchar * ptr, * end;
+  ruint32 first;
+  ruint8 * buf;
+  rsize n, used = 0, digits;
+
+  if (dot == NULL || len < 3 || dot[0] < '0' || dot[0] > '2' || dot[1] != '.')
+    return R_ASN1_ENCODER_INVALID_ARG;
+  end = dot + len;
+  first = (ruint32)(dot[0] - '0');
+
+  /* A number has as many digits as octets or more */
+  if ((buf = r_malloc (len)) == NULL)
+    return r_asn1_bin_encoder_set_oom (enc);
+
+  for (ptr = dot + 2; ; ptr += digits + 1) {
+    for (digits = 0; ptr + digits < end && r_ascii_isdigit (ptr[digits]); digits++);
+
+    /* No spaces or signs, and no zeros in front (RFC 4512 section 1.4) */
+    if (digits == 0 || (digits > 1 && *ptr == '0') || (ptr + digits < end && ptr[digits] != '.'))
+      break;
+    /* The first two are encoded as one, and the second is under 40 unless the first is 2 (X.690 8.19.4) */
+    if ((n = r_asn1_oid_number_from_str (buf + used, ptr, digits, used == 0 ? first * 40 : 0)) == 0 ||
+        (used == 0 && first < 2 && (n > 1 || buf[0] >= (first + 1) * 40)))
+      break;
+    used += n;
+    if (ptr + digits == end) {
+      ret = r_asn1_bin_encoder_add_raw (enc, R_ASN1_ID_OBJECT_IDENTIFIER, buf, used);
+      break;
+    }
+  }
+
+  r_free (buf);
   return ret;
 }
 
