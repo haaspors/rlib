@@ -697,7 +697,7 @@ RTEST (rrtc, secrets_are_not_logged, RTEST_FAST)
 }
 RTEST_END;
 
-/* A DTLS transport, and a DTLS 1.3 client of our own at the other end of ICE. */
+/* A DTLS transport, and a DTLS session of our own at the other end of ICE. */
 typedef struct {
   RPrng * prng;
   RClock * clock;
@@ -708,8 +708,9 @@ typedef struct {
   RRtcSession * session;
   RRtcCryptoTransport * dtls, * raw;
   RRtcRtpReceiver * recv;
-  RTLSClient * client;
-  RQueue in;                    /* what has come for the client */
+  RTLSClient * client;          /* one of these */
+  RTLSServer * server;
+  RQueue in;                    /* what has come for it */
   ruint ready;
   rboolean done;
 } TestDtls13Peer;
@@ -722,28 +723,28 @@ test_dtls13_peer_ready (rpointer data, rpointer ctx)
 }
 
 static void
-test_dtls13_client_done (rpointer data, rpointer client)
+test_dtls13_session_done (rpointer data, rpointer session)
 {
-  (void) client;
+  (void) session;
   ((TestDtls13Peer *) data)->done = TRUE;
 }
 
 static rboolean
-test_dtls13_client_out (rpointer data, RBuffer * buf, rpointer client)
+test_dtls13_session_out (rpointer data, RBuffer * buf, rpointer session)
 {
-  (void) client;
+  (void) session;
   return r_rtc_crypto_transport_send (((TestDtls13Peer *) data)->raw, buf) == R_RTC_OK;
 }
 
 static rboolean
-test_dtls13_client_appdata (rpointer data, RBuffer * buf, rpointer client)
+test_dtls13_session_appdata (rpointer data, RBuffer * buf, rpointer session)
 {
-  (void) data; (void) buf; (void) client;
+  (void) data; (void) buf; (void) session;
   return TRUE;
 }
 
 static void
-test_dtls13_client_packet (rpointer data, RBuffer * buf, rpointer ctx)
+test_dtls13_session_packet (rpointer data, RBuffer * buf, rpointer ctx)
 {
   (void) ctx;
   r_assert_cmpptr (r_queue_push (&((TestDtls13Peer *) data)->in, r_buffer_ref (buf)), !=, NULL);
@@ -768,7 +769,7 @@ test_dtls13_peer_setup (TestDtls13Peer * peer, RRtcCryptoRole role, RRtcEventCb 
   r_assert_cmpptr ((peer->session = r_rtc_session_new (peer->prng)), !=, NULL);
   r_assert_cmpptr ((peer->raw = r_rtc_session_create_raw_transport (peer->session, peer->b)), !=, NULL);
   r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (peer->raw,
-        test_dtls13_client_packet, peer, NULL), ==, R_RTC_OK);
+        test_dtls13_session_packet, peer, NULL), ==, R_RTC_OK);
 
   r_assert_cmpptr ((peer->dtls = r_rtc_session_create_dtls_transport (peer->session, peer->a,
           role, peer->cert, peer->pk)), !=, NULL);
@@ -779,17 +780,26 @@ test_dtls13_peer_setup (TestDtls13Peer * peer, RRtcCryptoRole role, RRtcEventCb 
   r_rtc_rtp_parameters_unref (params);
 }
 
+static const RTLSCallbacks test_dtls13_session_cbs = {
+  NULL, test_dtls13_session_done, test_dtls13_session_out,
+  test_dtls13_session_appdata, NULL, NULL, NULL, NULL,
+};
+
 static void
 test_dtls13_peer_start_client (TestDtls13Peer * peer)
 {
-  static const RTLSCallbacks cbs = {
-    NULL, test_dtls13_client_done, test_dtls13_client_out,
-    test_dtls13_client_appdata, NULL, NULL, NULL, NULL,
-  };
-
-  r_assert_cmpptr ((peer->client = r_tls_client_new (&cbs, peer, NULL)), !=, NULL);
+  r_assert_cmpptr ((peer->client = r_tls_client_new (&test_dtls13_session_cbs, peer, NULL)), !=, NULL);
   r_assert_cmpint (r_tls_client_start (peer->client, peer->loop, peer->prng, R_TLS_VERSION_DTLS_1_3),
       ==, R_TLS_ERROR_OK);
+}
+
+static void
+test_dtls13_peer_start_server (TestDtls13Peer * peer, RTLSVersion max)
+{
+  r_assert_cmpptr ((peer->server = r_tls_server_new (&test_dtls13_session_cbs, peer, NULL)), !=, NULL);
+  r_assert_cmpint (r_tls_server_set_version_range (peer->server, R_TLS_VERSION_DTLS_1_2, max), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_cert (peer->server, peer->cert, peer->pk), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (peer->server, peer->loop, peer->prng), ==, R_TLS_ERROR_OK);
 }
 
 static void
@@ -798,7 +808,8 @@ test_dtls13_peer_pump (TestDtls13Peer * peer)
   RBuffer * buf;
 
   while ((buf = r_queue_pop (&peer->in)) != NULL) {
-    r_assert (r_tls_client_incoming_data (peer->client, buf));
+    r_assert (peer->client != NULL ? r_tls_client_incoming_data (peer->client, buf) :
+        r_tls_server_incoming_data (peer->server, buf));
     r_buffer_unref (buf);
   }
 }
@@ -821,6 +832,8 @@ test_dtls13_peer_teardown (TestDtls13Peer * peer)
     test_dtls13_peer_drop (peer);
   if (peer->client != NULL)
     r_tls_client_unref (peer->client);
+  if (peer->server != NULL)
+    r_tls_server_unref (peer->server);
   r_queue_clear (&peer->in, r_buffer_unref);
   r_rtc_crypto_transport_unref (peer->raw);
   r_rtc_ice_transport_unref (peer->b);
@@ -857,6 +870,26 @@ RTEST (rrtc, dtls13_client, RTEST_FAST)
   r_assert (peer.done);
   r_assert_cmphex (r_tls_client_get_version (peer.client), ==, R_TLS_VERSION_DTLS_1_3);
   r_assert_cmphex (r_tls_client_get_dtls_srtp_profile (peer.client), ==,
+      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80);
+  r_assert_cmpuint (peer.ready, ==, 1);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+static const RTLSVersion test_dtls_versions[] = { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3 };
+
+/* The client gets the latest version that the server has. */
+RTEST_LOOP (rrtc, dtls_server_version, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_versions))
+{
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_CLIENT, test_dtls13_peer_ready);
+  test_dtls13_peer_start_server (&peer, test_dtls_versions[__i]);
+  test_dtls13_peer_pump (&peer);
+
+  r_assert (peer.done);
+  r_assert_cmphex (r_tls_server_get_version (peer.server), ==, test_dtls_versions[__i]);
+  r_assert_cmphex (r_tls_server_get_dtls_srtp_profile (peer.server), ==,
       R_SRTP_CS_AES_128_CM_HMAC_SHA1_80);
   r_assert_cmpuint (peer.ready, ==, 1);
   test_dtls13_peer_teardown (&peer);

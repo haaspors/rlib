@@ -240,7 +240,7 @@ r_rtc_dtls_transport_start (rpointer rtc, REvLoop * loop)
   if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
     if (dtls->dtls.cli != NULL &&
         r_tls_client_start (dtls->dtls.cli, loop, dtls->prng,
-            R_TLS_VERSION_DTLS_1_2) != R_TLS_ERROR_OK)
+            R_TLS_VERSION_DTLS_1_3) != R_TLS_ERROR_OK)
       ret = R_RTC_WRONG_STATE;
   } else {
     if (dtls->dtls.srv != NULL &&
