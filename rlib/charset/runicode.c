@@ -724,15 +724,13 @@ r_utf8_validate (const rchar * src, rssize size, rchar ** endptr)
     size -= 3;
   }
 
-  for (i = 0; i < size && src[i] != 0; i += r) {
+  for (i = 0; i < size; i += r) {
     r = r_utf8_to_unichar (&src[i], size - i, &uc);
     if (r > 0) {
       if ((uc >= 0xd800 && uc < 0xe000) || uc >= 0x110000) {
         ret = R_UNICODE_INVALID_CODE_POINT;
         break;
       }
-    } else if (r == 0) {
-      break;
     } else if (r == R_UTF8_OVERLONG) {
       ret = R_UNICODE_INVALID_CODE_POINT;
       break;
@@ -765,7 +763,7 @@ r_utf16_validate (const runichar2 * src, rsize size, runichar2 ** endptr)
     }
   }
 
-  while (i < size && src[i] != 0) {
+  while (i < size) {
     if (src[i] < 0xd800 || src[i] >= 0xe000) {
       i++;
     } else if (src[i] < 0xdc00) {
@@ -801,7 +799,7 @@ r_utf32_validate (const runichar4 * src, rsize size, runichar4 ** endptr)
     size--;
   }
 
-  for (; i < size && src[i] != 0; i++) {
+  for (; i < size; i++) {
     if (src[i] >= 0x110000 || (src[i] >= 0xd800 && src[i] < 0xe000)) {
       ret = R_UNICODE_INVALID_CODE_POINT;
       break;

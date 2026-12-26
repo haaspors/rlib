@@ -1255,6 +1255,30 @@ RTEST (runicode, utf8_validate_strips_bom, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (runicode, validate_goes_on_after_nul, RTEST_FAST)
+{
+  static const rchar good8[] = { 'a', 0, 'b' }, bad8[] = { 'a', 0, '\xff' };
+  static const runichar2 good16[] = { 'a', 0, 'b' }, bad16[] = { 'a', 0, 0xdc00 };
+  static const runichar4 good32[] = { 'a', 0, 'b' }, bad32[] = { 'a', 0, 0x110000 };
+  rchar * end8;
+  runichar2 * end16;
+  runichar4 * end32;
+
+  r_assert_cmpint (r_utf8_validate (good8, 3, &end8), ==, R_UNICODE_OK);
+  r_assert_cmpptr (end8, ==, good8 + 3);
+  r_assert_cmpint (r_utf8_validate (bad8, 3, &end8), !=, R_UNICODE_OK);
+  r_assert_cmpptr (end8, ==, bad8 + 2);
+  r_assert_cmpint (r_utf16_validate (good16, 3, &end16), ==, R_UNICODE_OK);
+  r_assert_cmpptr (end16, ==, good16 + 3);
+  r_assert_cmpint (r_utf16_validate (bad16, 3, &end16), ==, R_UNICODE_INVALID_CODE_POINT);
+  r_assert_cmpptr (end16, ==, bad16 + 2);
+  r_assert_cmpint (r_utf32_validate (good32, 3, &end32), ==, R_UNICODE_OK);
+  r_assert_cmpptr (end32, ==, good32 + 3);
+  r_assert_cmpint (r_utf32_validate (bad32, 3, &end32), ==, R_UNICODE_INVALID_CODE_POINT);
+  r_assert_cmpptr (end32, ==, bad32 + 2);
+}
+RTEST_END;
+
 RTEST (runicode, utf8_validate_null_src, RTEST_FAST)
 {
   r_assert_cmpint (r_utf8_validate (NULL, 0, NULL), ==, R_UNICODE_INVAL);

@@ -257,7 +257,8 @@ R_API runichar2 * r_utf32_to_utf16_dup (const runichar4 * src, rsize srcsize,
  * range and surrogate-half for UTF-32 - but allocate nothing and
  * write no output. Useful when a caller already has the bytes in
  * their target encoding and only needs to confirm they are
- * well-formed before storing or forwarding them.
+ * well-formed before storing or forwarding them. Unlike the conversions
+ * they go on after an embedded @c U+0000, which is a valid codepoint.
  *
  * On success returns @c R_UNICODE_OK and @c *endptr (when non-NULL)
  * points to the byte / code unit one past the input. On
