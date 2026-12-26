@@ -42,6 +42,8 @@ r_json_str_unescape (rchar * dst, const rchar * src, rssize size, rsize * dstsiz
 
     if ((next = r_str_ptr_of_c (ptr, RPOINTER_TO_SIZE (end - ptr), '\\')) == NULL)
       break;
+    if (RPOINTER_TO_SIZE (end - next) < 2)
+      return R_JSON_FAILED_TO_UNESCAPE_STRING;
 
     switch (next[1]) {
       case '\"':

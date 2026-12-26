@@ -315,6 +315,22 @@ RTEST (rjson, string_unescape, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson, string_unescape_lone_backslash, RTEST_FAST)
+{
+  /* What follows the size given isn't part of the string, whatever it would make of it. */
+  static const rchar * const strs[] = { "\\", "a\\", "a\\n", "a\\\\", "a\\u0041" };
+  RJsonResult res;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (strs); i++) {
+    rssize size = strs[i][0] == 'a' ? 2 : 1;
+
+    r_assert_cmpptr (r_json_string_new (strs[i], size, &res), ==, NULL);
+    r_assert_cmpint (res, ==, R_JSON_FAILED_TO_UNESCAPE_STRING);
+  }
+}
+RTEST_END;
+
 RTEST (rjson, string_escape, RTEST_FAST)
 {
   static const rchar json_string[] = "\"foo\\\\foo\\b\\nbar\\t\"\n";
