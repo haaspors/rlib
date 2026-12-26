@@ -771,6 +771,36 @@ RTEST (rcryptopem, legacy_encrypted_crlf, RTEST_FAST)
 }
 RTEST_END;
 
+/* A key that is encrypted, in a way that rlib hasn't got or that can't be read, isn't one without
+ * a passphrase. */
+static const rchar * const r_test_pem_legacy_headers[] = {
+  "DEK-Info: DES-EDE3-CBC,0123456789ABCDEF\n\n",
+  "DEK-Info: AES-128-CBC,0123\n\n",
+  "DEK-Info: AES-128-CBC,000102030405060708090A0B0C0D0E0G\n\n",
+  "DEK-Info: AES-128-CBC\n\n",
+  "DEK-Info: AES-128-CBC,000102030405060708090A0B0C0D0E0F\n",
+  "\n",
+};
+
+RTEST_LOOP (rcryptopem, legacy_encrypted_unknown, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_legacy_headers))
+{
+  RPemParser * parser;
+  RPemBlock * block;
+  rchar * pem;
+
+  r_assert_cmpptr ((pem = r_strprintf ("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n%s"
+          "MAUCAQACAQA=\n-----END RSA PRIVATE KEY-----\n", r_test_pem_legacy_headers[__i])), !=, NULL);
+  r_assert_cmpptr ((parser = r_pem_parser_new (pem, -1)), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert (r_pem_block_is_encrypted (block));
+  r_assert_cmpptr (r_pem_block_get_key (block, "test123", 7), ==, NULL);
+  r_assert_cmpptr (r_pem_block_get_key (block, NULL, 0), ==, NULL);
+  r_pem_block_unref (block);
+  r_pem_parser_unref (parser);
+  r_free (pem);
+}
+RTEST_END;
+
 /* The same RSA key as pem_legacy_unenc, re-wrapped as PKCS#8
  * EncryptedPrivateKeyInfo with PBES2 (PBKDF2 + AES-CBC), generated with:
  *   openssl pkcs8 -topk8 -v2 <cipher> -v2prf <prf> -passout pass:test123

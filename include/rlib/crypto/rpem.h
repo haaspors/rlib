@@ -160,9 +160,10 @@ R_API RPemBlock * r_pem_parser_next_block (RPemParser * parser) R_ATTR_MALLOC;
 /** @brief Return the @ref RPemType encoded in the block's BEGIN label. */
 R_API RPemType r_pem_block_get_type (RPemBlock * block);
 /**
- * @brief True if the block holds an encrypted private key (PKCS#8
- * EncryptedPrivateKeyInfo); @ref r_pem_block_get_key needs a
- * passphrase to materialise it.
+ * @brief True if the block holds an encrypted private key, a PKCS#8 EncryptedPrivateKeyInfo or one
+ * that says so in its headers (RFC 1421), also when rlib can't decrypt it.
+ *
+ * @ref r_pem_block_get_key needs a passphrase to materialise it.
  */
 R_API rboolean r_pem_block_is_encrypted (RPemBlock * block);
 /**
