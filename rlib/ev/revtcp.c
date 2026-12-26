@@ -98,6 +98,7 @@ struct REvTCP {
   RDestroyNotify error_datanotify;
   rpointer listen_iocb_ctx;
   rpointer connect_iocb_ctx;
+  rboolean connecting;         /* what is sent waits for that */
   rpointer recv_iocb_ctx;
   rpointer send_iocb_ctx;
 
@@ -613,7 +614,7 @@ r_ev_tcp_iocp_post_send (REvTCP * evtcp)
   DWORD err;
 
   /* A send from the done callback has already posted the head. */
-  if (evtcp->iocp_send_ctx != NULL)
+  if (evtcp->iocp_send_ctx != NULL || evtcp->connecting)
     return R_SOCKET_OK;
   if ((ctx = r_queue_peek (&evtcp->qsend)) == NULL)
     return R_SOCKET_OK;
@@ -766,9 +767,9 @@ r_ev_tcp_iocp_connect_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
 {
   REvTCP * evtcp = op->data;
   DWORD err;
-  (void) loop;
   (void) bytes;
 
+  evtcp->connecting = FALSE;
   err = r_ev_tcp_iocp_result (evtcp, op, NULL);
   if (err == 0) {
     setsockopt (R_EV_TCP_IOCP_SOCKET (evtcp), SOL_SOCKET,
@@ -784,6 +785,7 @@ r_ev_tcp_iocp_connect_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
     evtcp->connect_datanotify (evtcp->connect_data);
     evtcp->connect_datanotify = NULL;
   }
+  r_ev_tcp_iocp_send_retry (evtcp, loop);
   r_ev_tcp_unref (evtcp);
 }
 #endif /* R_OS_WIN32 && !R_EV_USE_RPOLL */
@@ -1013,6 +1015,8 @@ r_ev_tcp_accept (REvTCP * evtcp, RSocketStatus * res)
 /* Readiness (reactor) backends only; the completion backend connects via
  * ConnectEx and never installs this watcher. */
 #if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
+static void r_ev_tcp_send_iocb_ev (rpointer data, REvLoop * loop);
+
 static void
 r_ev_tcp_connected_cb (rpointer data, REvIOEvents events, REvIO * evio)
 {
@@ -1022,10 +1026,12 @@ r_ev_tcp_connected_cb (rpointer data, REvIOEvents events, REvIO * evio)
     rpointer ctx = evtcp->connect_iocb_ctx;
 
     evtcp->connect_iocb_ctx = NULL;
+    evtcp->connecting = FALSE;
     R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT, evio->loop, R_EV_IO_ARGS (evio));
     evtcp->connected (data, evtcp, r_socket_get_error (evtcp->socket));
     /* Not before that, as it lets go of the data. */
     r_ev_io_stop (evio, ctx);
+    r_ev_tcp_send_iocb_ev (evtcp, evio->loop);
   }
 }
 #endif
@@ -1059,10 +1065,12 @@ r_ev_tcp_connect (REvTCP * evtcp, const RSocketAddress * address,
     if (connectex (R_EV_TCP_IOCP_SOCKET (evtcp),
           (const struct sockaddr *) &address->addr, address->addrlen,
           NULL, 0, NULL, &evtcp->iocp_connect.overlapped) ||
-        WSAGetLastError () == WSA_IO_PENDING)
+        WSAGetLastError () == WSA_IO_PENDING) {
       /* Connection is in progress; completes asynchronously via @connected,
        * matching the readiness backend's non-blocking connect contract. */
+      evtcp->connecting = TRUE;
       return R_SOCKET_WOULD_BLOCK;
+    }
 
     /* Capture the error before logging: a log call can clobber the thread
      * last-error, and the status below must reflect ConnectEx, not the log. */
@@ -1090,6 +1098,7 @@ r_ev_tcp_connect (REvTCP * evtcp, const RSocketAddress * address,
        * already-connected socket is writable on the next iteration. Report
        * WOULD_BLOCK uniformly, matching the IOCP backend, so callers always
        * await the callback rather than special-casing a synchronous connect. */
+      evtcp->connecting = TRUE;
       ret = R_SOCKET_WOULD_BLOCK;
     } else {
       /* Could not watch the connecting socket; report failure to the
@@ -1327,10 +1336,6 @@ r_ev_tcp_recv_rest (REvTCP * evtcp)
 
 static void r_ev_tcp_send_ready (rpointer data, REvIOEvents events, REvIO * evio);
 
-#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
-static void r_ev_tcp_send_iocb_ev (rpointer data, REvLoop * loop);
-#endif
-
 static RSocketStatus
 r_ev_tcp_send_rest (REvTCP * evtcp, REvTCPSendCtx * ctx)
 {
@@ -1434,7 +1439,7 @@ r_ev_tcp_send_iocb_ev (rpointer data, REvLoop * loop)
   (void) loop;
 
   /* The send that this is for may have been taken care of since. */
-  if (!(evtcp->evio.flags & R_EV_IO_CLOSED) && !evtcp->send_failed)
+  if (!(evtcp->evio.flags & R_EV_IO_CLOSED) && !evtcp->send_failed && !evtcp->connecting)
     r_ev_tcp_send_iocb (evtcp);
 }
 #endif

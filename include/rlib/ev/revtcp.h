@@ -240,6 +240,9 @@ R_API void r_ev_tcp_set_error_handler (REvTCP * evtcp,
 /**
  * @brief Send @p buf, after what is queued already.
  *
+ * It can be called right after @ref r_ev_tcp_connect as well. What is sent before
+ * the connection is there goes out after @c connected was called.
+ *
  * @param evtcp       the connection to send on.
  * @param buf         the data; a reference is kept until it is sent.
  * @param done        fires when all of @p buf is written; may be @c NULL.

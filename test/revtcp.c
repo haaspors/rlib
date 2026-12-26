@@ -674,6 +674,35 @@ r_test_connect_socket (const RSocketAddress * addr)
   return ret;
 }
 
+static RSocket *
+r_test_listen_socket (RSocketAddress ** addr)
+{
+  RSocket * ret;
+
+  r_assert_cmpptr ((ret = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert_cmpptr ((*addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (ret, *addr, TRUE), ==, R_SOCKET_OK);
+  r_socket_address_unref (*addr);
+  r_assert_cmpptr ((*addr = r_socket_get_local_address (ret)), !=, NULL);
+  r_assert_cmpint (r_socket_listen (ret), ==, R_SOCKET_OK);
+  r_assert (r_socket_set_blocking (ret, TRUE));
+  return ret;
+}
+
+/* Connecting to @addr is refused, and nobody else gets the port while the socket has it.
+ * One that is only bound won't do, as some systems just don't answer then. */
+static RSocket *
+r_test_refusing_socket (RSocketAddress ** addr)
+{
+  RSocket * listener = r_test_listen_socket (addr), * peer = r_test_connect_socket (*addr), * ret;
+
+  r_assert_cmpptr ((ret = r_socket_accept (listener, NULL)), !=, NULL);
+  r_socket_unref (peer);
+  r_socket_unref (listener);
+  return ret;
+}
+
 /* Data can arrive between the last loop iteration and recv_stop. It must not be
  * delivered after the stop, and must not be lost to a later recv_start. */
 RTEST (revtcp, recv_stop_with_data_pending, RTEST_FAST | RTEST_SYSTEM)
@@ -2232,6 +2261,186 @@ RTEST (revtcp, unref_in_connected_callback, RTEST_FAST | RTEST_SYSTEM)
   r_ev_tcp_abort (server, NULL, NULL, NULL);
   r_ev_tcp_unref (server);
   r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+typedef struct {
+  ruint connected;
+  int status;
+  ruint done;
+  ruint notified;
+  ruint errors;
+} RTestConnectSend;
+
+static void
+connect_send_connected (rpointer data, REvTCP * evtcp, int status)
+{
+  RTestConnectSend * cs = data;
+
+  (void) evtcp;
+  r_assert_cmpuint (cs->done + cs->notified + cs->errors, ==, 0);
+  cs->connected++;
+  cs->status = status;
+}
+
+static void
+connect_send_done (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  (void) buf;
+  (void) evtcp;
+  ((RTestConnectSend *) data)->done++;
+}
+
+static void
+connect_send_notify (rpointer data)
+{
+  ((RTestConnectSend *) data)->notified++;
+}
+
+static void
+connect_send_error (rpointer data, REvTCP * evtcp, RSocketStatus error)
+{
+  RTestConnectSend * cs = data;
+
+  (void) evtcp;
+  (void) error;
+  r_assert_cmpuint (cs->connected, ==, 1);
+  cs->errors++;
+}
+
+static REvTCP *
+r_test_connect_send (REvLoop * loop, const RSocketAddress * addr, RTestConnectSend * cs)
+{
+  REvTCP * ret;
+
+  r_memset (cs, 0, sizeof (RTestConnectSend));
+  r_assert_cmpptr ((ret = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_ev_tcp_set_error_handler (ret, connect_send_error, cs, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (ret, addr, connect_send_connected, cs, NULL), ==,
+      R_SOCKET_WOULD_BLOCK);
+  r_assert (r_ev_tcp_send_dup (ret, "ab", 2, connect_send_done, cs, connect_send_notify));
+  r_assert (r_ev_tcp_send_dup (ret, "cd", 2, connect_send_done, cs, connect_send_notify));
+  return ret;
+}
+
+/* What is sent before the connection is there waits for it. */
+RTEST (revtcp, send_while_connecting, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  RSocket * listener, * peer;
+  REvTCP * evtcp;
+  RTestConnectSend cs;
+  ruint8 in[8];
+  rsize got = 0, n;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  listener = r_test_listen_socket (&addr);
+  evtcp = r_test_connect_send (loop, addr, &cs);
+  while (cs.notified < 2)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (cs.status, ==, R_SOCKET_OK);
+  r_assert_cmpuint (cs.done, ==, 2);
+  r_assert_cmpuint (cs.errors, ==, 0);
+
+  r_assert_cmpptr ((peer = r_socket_accept (listener, NULL)), !=, NULL);
+  r_assert (r_socket_set_blocking (peer, TRUE));
+  while (got < 4) {
+    r_assert_cmpint (r_socket_receive (peer, in + got, sizeof (in) - got, &n), ==, R_SOCKET_OK);
+    r_assert_cmpuint (n, >, 0);
+    got += n;
+  }
+  r_assert_cmpmemsize (in, got, ==, "abcd", 4);
+
+  r_ev_tcp_abort (evtcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (evtcp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_socket_unref (peer);
+  r_socket_unref (listener);
+  r_socket_address_unref (addr);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+/* A send doesn't take the news of a refused connection away from the connected callback,
+ * and is itself reported after that. */
+RTEST (revtcp, send_while_refused, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  RSocket * refusing;
+  REvTCP * evtcp;
+  RTestConnectSend cs;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  refusing = r_test_refusing_socket (&addr);
+  evtcp = r_test_connect_send (loop, addr, &cs);
+  while (cs.errors == 0)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (cs.connected, ==, 1);
+  r_assert_cmpint (cs.status, ==, R_SOCKET_CONN_REFUSED);
+
+  r_ev_tcp_abort (evtcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (evtcp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (cs.done, ==, 0);
+  r_assert_cmpuint (cs.notified, ==, 2);
+  r_assert_cmpuint (cs.errors, ==, 1);
+  r_socket_unref (refusing);
+  r_socket_address_unref (addr);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+static const struct {
+  RSocket * (*socket) (RSocketAddress ** addr);
+  RSocketStatus status;
+  ruint done, errors;
+} r_test_tcp_connects[] = {
+  { r_test_listen_socket, R_SOCKET_OK, 2, 0 },
+  { r_test_refusing_socket, R_SOCKET_CONN_REFUSED, 0, 1 },
+};
+
+/* A close waits for the connection too, as there is something to send. */
+RTEST_LOOP (revtcp, close_while_connecting, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_tcp_connects))
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  RSocket * listener, * peer;
+  REvTCP * evtcp;
+  RTestConnectSend cs;
+  RTestCloseAgain closes = { NULL, 0, 0 };
+  ruint8 in[8];
+  rsize got = 0, n;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  listener = r_test_tcp_connects[__i].socket (&addr);
+  evtcp = r_test_connect_send (loop, addr, &cs);
+  r_assert (r_ev_tcp_close (evtcp, closed_once, &closes, close_notified));
+  r_ev_tcp_unref (evtcp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (cs.connected, ==, 1);
+  r_assert_cmpint (cs.status, ==, r_test_tcp_connects[__i].status);
+  r_assert_cmpuint (cs.done, ==, r_test_tcp_connects[__i].done);
+  r_assert_cmpuint (cs.errors, ==, r_test_tcp_connects[__i].errors);
+  r_assert_cmpuint (cs.notified, ==, 2);
+  r_assert_cmpuint (closes.closed, ==, 1);
+  r_assert_cmpuint (closes.notified, ==, 1);
+
+  if (r_test_tcp_connects[__i].status == R_SOCKET_OK) {
+    r_assert_cmpptr ((peer = r_socket_accept (listener, NULL)), !=, NULL);
+    r_assert (r_socket_set_blocking (peer, TRUE));
+    do {
+      r_assert_cmpint (r_socket_receive (peer, in + got, sizeof (in) - got, &n), ==, R_SOCKET_OK);
+      got += n;
+    } while (n > 0);
+    r_assert_cmpmemsize (in, got, ==, "abcd", 4);
+    r_socket_unref (peer);
+  }
+
+  r_socket_unref (listener);
+  r_socket_address_unref (addr);
   r_ev_loop_unref (loop);
 }
 RTEST_END;
