@@ -381,6 +381,76 @@ RTEST (rjson_parser, skip_nested_container, RTEST_FAST)
 }
 RTEST_END;
 
+static rchar *
+r_test_json_nested (const rchar * open, const rchar * close, rsize depth)
+{
+  rsize i, osize = r_strlen (open), csize = r_strlen (close);
+  rchar * ret;
+
+  r_assert_cmpptr ((ret = r_malloc (depth * (osize + csize) + 1)), !=, NULL);
+  for (i = 0; i < depth; i++) {
+    r_memcpy (ret + i * osize, open, osize);
+    r_memcpy (ret + depth * osize + i * csize, close, csize);
+  }
+  ret[depth * (osize + csize)] = 0;
+
+  return ret;
+}
+
+static const struct {
+  const rchar * open;
+  const rchar * close;
+} r_test_json_nesting[] = {
+  { "[", "]" },
+  { "{\"a\":", "}" },
+  { "[1,", "]" },
+};
+
+RTEST_LOOP (rjson_parser, nesting, RTEST_FAST, 0, R_N_ELEMENTS (r_test_json_nesting))
+{
+  static const struct {
+    rsize depth;
+    RJsonResult res;
+  } cases[] = {
+    { R_JSON_MAX_DEPTH - 1,   R_JSON_OK },
+    { R_JSON_MAX_DEPTH,       R_JSON_OUT_OF_RANGE },
+    { 1000 * 1000,            R_JSON_OUT_OF_RANGE },
+  };
+  const rchar * open = r_test_json_nesting[__i].open, * close = r_test_json_nesting[__i].close;
+  RJsonParser * parser;
+  RJsonScanCtx ctx = R_JSON_SCAN_CTX_INIT;
+  RJsonValue * v;
+  RJsonResult res;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    /* With an empty one as the innermost. */
+    rchar * nested = r_test_json_nested (open, close, cases[i].depth);
+    rchar * doc = r_strprintf ("%.*s%s%s", (int)(cases[i].depth * r_strlen (open)), nested,
+        *open == '{' ? "{}" : "[]", nested + cases[i].depth * r_strlen (open));
+
+    r_assert_cmpptr (doc, !=, NULL);
+    r_free (nested);
+    v = r_json_parse (doc, r_strlen (doc), &res);
+    r_assert_cmpint (res, ==, cases[i].res);
+    if (cases[i].res == R_JSON_OK) {
+      r_assert_cmpptr (v, !=, NULL);
+      r_json_value_unref (v);
+    } else {
+      r_assert_cmpptr (v, ==, NULL);
+    }
+
+    r_assert_cmpptr ((parser = r_json_parser_new (doc, r_strlen (doc))), !=, NULL);
+    r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+    r_json_scan_ctx_endptr (&ctx, &res);
+    r_assert_cmpint (res, ==, cases[i].res);
+    r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+    r_json_parser_unref (parser);
+    r_free (doc);
+  }
+}
+RTEST_END;
+
 RTEST (rjson_parser, empty_container_endptr, RTEST_FAST)
 {
   RJsonParser * parser;

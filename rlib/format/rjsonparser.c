@@ -108,14 +108,29 @@ r_json_parser_new_buffer (RBuffer * buf)
 }
 
 typedef RJsonValue * (*RJsonParseValueFunc) (const RJsonScanCtx * ctx,
-    RJsonResult * res, rchar ** endptr);
+    ruint depth, RJsonResult * res, rchar ** endptr);
+
+/* The array or object that is being filled in, and how many it is within. */
+typedef struct {
+  RJsonValue * value;
+  ruint depth;
+} RJsonContainer;
+
+static RJsonValue * r_json_scan_ctx_to_value_at (const RJsonScanCtx * ctx,
+    ruint depth, RJsonResult * res, rchar ** endptr);
+static rchar * r_json_scan_ctx_endptr_at (const RJsonScanCtx * ctx,
+    ruint depth, RJsonResult * res);
+static RJsonResult r_json_scan_ctx_foreach_field_at (const RJsonScanCtx * ctx,
+    ruint depth, RJsonParserItFunc func, rpointer user, rchar ** endptr);
+static RJsonResult r_json_scan_ctx_foreach_value_at (const RJsonScanCtx * ctx,
+    ruint depth, RJsonParserItFunc func, rpointer user, rchar ** endptr);
 
 static RJsonItResult
 r_json_parser_object_field_cb (const RJsonParser * parser,
     const RStrChunk * key, const RJsonScanCtx * value,
     rchar ** endptr, rpointer user)
 {
-  RJsonObject * object = user;
+  const RJsonContainer * object = user;
   RJsonValue * k, * v;
   RJsonItResult ret;
   RJsonResult r;
@@ -123,11 +138,11 @@ r_json_parser_object_field_cb (const RJsonParser * parser,
   (void) parser;
 
   if ((k = r_json_string_new (key->str, key->size, &r)) != NULL) {
-    if ((v = r_json_scan_ctx_to_value (value, &r, endptr)) != NULL) {
+    if ((v = r_json_scan_ctx_to_value_at (value, object->depth + 1, &r, endptr)) != NULL) {
       if (endptr != NULL)
         r_assert_cmpptr (*endptr, !=, NULL);
 
-      if ((r = r_json_object_add_field (&object->value, k, v)) == R_JSON_OK)
+      if ((r = r_json_object_add_field (object->value, k, v)) == R_JSON_OK)
         ret = R_JSON_CONTINUE;
       else
         ret = R_JSON_RESULT_AS_IT_RESULT (r);
@@ -146,24 +161,25 @@ r_json_parser_object_field_cb (const RJsonParser * parser,
 }
 
 static RJsonValue *
-r_json_scan_ctx_to_object (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
+r_json_scan_ctx_to_object (const RJsonScanCtx * ctx, ruint depth,
+    RJsonResult * res, rchar ** endptr)
 {
-  RJsonValue * ret = r_json_object_new ();
+  RJsonContainer object = { r_json_object_new (), depth };
   RJsonResult r;
 
   if (res == NULL)
     res = &r;
 
-  if (R_UNLIKELY (ret == NULL)) {
+  if (R_UNLIKELY (object.value == NULL)) {
     *res = R_JSON_OOM;
     return NULL;
   }
 
-  if ((*res = r_json_scan_ctx_parse_object_foreach_field (ctx,
-          r_json_parser_object_field_cb, ret, endptr)) == R_JSON_OK)
-    return ret;
+  if ((*res = r_json_scan_ctx_foreach_field_at (ctx, depth,
+          r_json_parser_object_field_cb, &object, endptr)) == R_JSON_OK)
+    return object.value;
 
-  r_json_value_unref (ret);
+  r_json_value_unref (object.value);
   return NULL;
 }
 
@@ -171,7 +187,7 @@ static RJsonItResult
 r_json_parser_value_cb (const RJsonParser * parser, const RStrChunk * key,
     const RJsonScanCtx * value, rchar ** endptr, rpointer user)
 {
-  RJsonArray * array = user;
+  const RJsonContainer * array = user;
   RJsonValue * v;
   RJsonResult r;
   RJsonItResult ret;
@@ -179,8 +195,8 @@ r_json_parser_value_cb (const RJsonParser * parser, const RStrChunk * key,
   (void) parser;
   (void) key;
 
-  if ((v = r_json_scan_ctx_to_value (value, &r, endptr)) != NULL) {
-    if ((r = r_json_array_add_value (&array->value, v)) == R_JSON_OK)
+  if ((v = r_json_scan_ctx_to_value_at (value, array->depth + 1, &r, endptr)) != NULL) {
+    if ((r = r_json_array_add_value (array->value, v)) == R_JSON_OK)
       ret = R_JSON_CONTINUE;
     else
       ret = R_JSON_RESULT_AS_IT_RESULT (r);
@@ -194,33 +210,37 @@ r_json_parser_value_cb (const RJsonParser * parser, const RStrChunk * key,
 }
 
 static RJsonValue *
-r_json_scan_ctx_to_array (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
+r_json_scan_ctx_to_array (const RJsonScanCtx * ctx, ruint depth,
+    RJsonResult * res, rchar ** endptr)
 {
-  RJsonValue * ret = r_json_array_new ();
+  RJsonContainer array = { r_json_array_new (), depth };
   RJsonResult r;
 
   if (res == NULL)
     res = &r;
 
-  if (R_UNLIKELY (ret == NULL)) {
+  if (R_UNLIKELY (array.value == NULL)) {
     *res = R_JSON_OOM;
     return NULL;
   }
 
-  if ((*res = r_json_scan_ctx_parse_array_foreach_value (ctx,
-          r_json_parser_value_cb, ret, endptr)) == R_JSON_OK)
-    return ret;
+  if ((*res = r_json_scan_ctx_foreach_value_at (ctx, depth,
+          r_json_parser_value_cb, &array, endptr)) == R_JSON_OK)
+    return array.value;
 
-  r_json_value_unref (ret);
+  r_json_value_unref (array.value);
   return NULL;
 }
 
 static RJsonValue *
-r_json_scan_ctx_to_number (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
+r_json_scan_ctx_to_number (const RJsonScanCtx * ctx, ruint depth,
+    RJsonResult * res, rchar ** endptr)
 {
   RJsonValue * ret = NULL;
   rdouble number;
   RJsonResult r;
+
+  (void) depth;
 
   if (res == NULL)
     res = &r;
@@ -233,10 +253,13 @@ r_json_scan_ctx_to_number (const RJsonScanCtx * ctx, RJsonResult * res, rchar **
 }
 
 static RJsonValue *
-r_json_scan_ctx_to_string (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
+r_json_scan_ctx_to_string (const RJsonScanCtx * ctx, ruint depth,
+    RJsonResult * res, rchar ** endptr)
 {
   RStrChunk data;
   RJsonResult r;
+
+  (void) depth;
 
   if (res == NULL)
     res = &r;
@@ -248,9 +271,12 @@ r_json_scan_ctx_to_string (const RJsonScanCtx * ctx, RJsonResult * res, rchar **
 }
 
 static RJsonValue *
-r_json_scan_ctx_to_true (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
+r_json_scan_ctx_to_true (const RJsonScanCtx * ctx, ruint depth,
+    RJsonResult * res, rchar ** endptr)
 {
   RJsonValue * ret = r_json_true_new ();
+
+  (void) depth;
 
   if (res != NULL)
     *res = ret != NULL ? R_JSON_OK : R_JSON_OOM;
@@ -261,9 +287,12 @@ r_json_scan_ctx_to_true (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** e
 }
 
 static RJsonValue *
-r_json_scan_ctx_to_false (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
+r_json_scan_ctx_to_false (const RJsonScanCtx * ctx, ruint depth,
+    RJsonResult * res, rchar ** endptr)
 {
   RJsonValue * ret = r_json_false_new ();
+
+  (void) depth;
 
   if (res != NULL)
     *res = ret != NULL ? R_JSON_OK : R_JSON_OOM;
@@ -274,9 +303,12 @@ r_json_scan_ctx_to_false (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** 
 }
 
 static RJsonValue *
-r_json_scan_ctx_to_null (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
+r_json_scan_ctx_to_null (const RJsonScanCtx * ctx, ruint depth,
+    RJsonResult * res, rchar ** endptr)
 {
   RJsonValue * ret = r_json_null_new ();
+
+  (void) depth;
 
   if (res != NULL)
     *res = ret != NULL ? R_JSON_OK : R_JSON_OOM;
@@ -416,8 +448,9 @@ r_json_parser_scan_end (RJsonParser * parser, RJsonScanCtx * ctx)
   return R_JSON_OK;
 }
 
-RJsonValue *
-r_json_scan_ctx_to_value (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
+static RJsonValue *
+r_json_scan_ctx_to_value_at (const RJsonScanCtx * ctx, ruint depth,
+    RJsonResult * res, rchar ** endptr)
 {
   if (R_UNLIKELY (ctx == NULL || ctx->type < 0 || ctx->type >= R_JSON_TYPE_COUNT)) {
     if (res != NULL)
@@ -435,11 +468,17 @@ r_json_scan_ctx_to_value (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** 
     r_json_scan_ctx_to_null,
   };
 
-  return valfuncs[ctx->type] (ctx, res, endptr);
+  return valfuncs[ctx->type] (ctx, depth, res, endptr);
 }
 
-rchar *
-r_json_scan_ctx_endptr (const RJsonScanCtx * ctx, RJsonResult * res)
+RJsonValue *
+r_json_scan_ctx_to_value (const RJsonScanCtx * ctx, RJsonResult * res, rchar ** endptr)
+{
+  return r_json_scan_ctx_to_value_at (ctx, 0, res, endptr);
+}
+
+static rchar *
+r_json_scan_ctx_endptr_at (const RJsonScanCtx * ctx, ruint depth, RJsonResult * res)
 {
   RJsonResult r;
   rchar * ret = NULL;
@@ -448,10 +487,10 @@ r_json_scan_ctx_endptr (const RJsonScanCtx * ctx, RJsonResult * res)
   if (ctx != NULL) {
     switch (ctx->type) {
       case R_JSON_TYPE_OBJECT:
-        r = r_json_scan_ctx_parse_object_foreach_field (ctx, NULL, NULL, &ret);
+        r = r_json_scan_ctx_foreach_field_at (ctx, depth, NULL, NULL, &ret);
         break;
       case R_JSON_TYPE_ARRAY:
-        r = r_json_scan_ctx_parse_array_foreach_value (ctx, NULL, NULL, &ret);
+        r = r_json_scan_ctx_foreach_value_at (ctx, depth, NULL, NULL, &ret);
         break;
       case R_JSON_TYPE_NUMBER:
         r = r_json_scan_ctx_parse_number (ctx, &str, &ret);
@@ -480,6 +519,12 @@ r_json_scan_ctx_endptr (const RJsonScanCtx * ctx, RJsonResult * res)
     *res = r;
 
   return ret;
+}
+
+rchar *
+r_json_scan_ctx_endptr (const RJsonScanCtx * ctx, RJsonResult * res)
+{
+  return r_json_scan_ctx_endptr_at (ctx, 0, res);
 }
 
 RJsonResult
@@ -549,8 +594,8 @@ r_json_scan_ctx_parse_object_field (const RJsonScanCtx * ctx,
   return ret;
 }
 
-RJsonResult
-r_json_scan_ctx_parse_object_foreach_field (const RJsonScanCtx * ctx,
+static RJsonResult
+r_json_scan_ctx_foreach_field_at (const RJsonScanCtx * ctx, ruint depth,
     RJsonParserItFunc func, rpointer user, rchar ** endptr)
 {
   RJsonScanCtx next = *ctx, val = R_JSON_SCAN_CTX_INIT;
@@ -559,13 +604,16 @@ r_json_scan_ctx_parse_object_foreach_field (const RJsonScanCtx * ctx,
   RJsonItResult res;
   rchar * eptr = NULL;
 
+  if (R_UNLIKELY (depth >= R_JSON_MAX_DEPTH))
+    return R_JSON_OUT_OF_RANGE;
+
   while ((ret = r_json_scan_ctx_parse_object_field (&next, &key, &val, NULL)) == R_JSON_OK) {
     eptr = NULL;
     res = func != NULL ? func (ctx->parser, &key, &val, &eptr, user) : R_JSON_CONTINUE;
     switch (res) {
       case R_JSON_CONTINUE:
         if (eptr == NULL) {
-          eptr = r_json_scan_ctx_endptr (&val, &ret);
+          eptr = r_json_scan_ctx_endptr_at (&val, depth + 1, &ret);
           if (ret != R_JSON_OK)
             return ret;
         } else if (eptr < (rchar *)ctx->parser->info.data ||
@@ -598,6 +646,13 @@ r_json_scan_ctx_parse_object_foreach_field (const RJsonScanCtx * ctx,
   }
 
   return ret;
+}
+
+RJsonResult
+r_json_scan_ctx_parse_object_foreach_field (const RJsonScanCtx * ctx,
+    RJsonParserItFunc func, rpointer user, rchar ** endptr)
+{
+  return r_json_scan_ctx_foreach_field_at (ctx, 0, func, user, endptr);
 }
 
 RJsonResult
@@ -650,8 +705,8 @@ r_json_scan_ctx_parse_array_value (const RJsonScanCtx * ctx,
   return ret;
 }
 
-RJsonResult
-r_json_scan_ctx_parse_array_foreach_value (const RJsonScanCtx * ctx,
+static RJsonResult
+r_json_scan_ctx_foreach_value_at (const RJsonScanCtx * ctx, ruint depth,
     RJsonParserItFunc func, rpointer user, rchar ** endptr)
 {
   RJsonScanCtx next = *ctx, val = R_JSON_SCAN_CTX_INIT;
@@ -659,13 +714,16 @@ r_json_scan_ctx_parse_array_foreach_value (const RJsonScanCtx * ctx,
   RJsonItResult res;
   rchar * eptr = NULL;
 
+  if (R_UNLIKELY (depth >= R_JSON_MAX_DEPTH))
+    return R_JSON_OUT_OF_RANGE;
+
   while ((ret = r_json_scan_ctx_parse_array_value (&next, &val, NULL)) == R_JSON_OK) {
     eptr = NULL;
     res = func != NULL ? func (ctx->parser, NULL, &val, &eptr, user) : R_JSON_CONTINUE;
     switch (res) {
       case R_JSON_CONTINUE:
         if (eptr == NULL) {
-          eptr = r_json_scan_ctx_endptr (&val, &ret);
+          eptr = r_json_scan_ctx_endptr_at (&val, depth + 1, &ret);
           if (ret != R_JSON_OK)
             return ret;
         } else if (eptr < (rchar *)ctx->parser->info.data ||
@@ -700,6 +758,12 @@ r_json_scan_ctx_parse_array_foreach_value (const RJsonScanCtx * ctx,
   return ret;
 }
 
+RJsonResult
+r_json_scan_ctx_parse_array_foreach_value (const RJsonScanCtx * ctx,
+    RJsonParserItFunc func, rpointer user, rchar ** endptr)
+{
+  return r_json_scan_ctx_foreach_value_at (ctx, 0, func, user, endptr);
+}
 
 RJsonResult
 r_json_scan_ctx_parse_number (const RJsonScanCtx * ctx, RStrChunk * str, rchar ** endptr)
