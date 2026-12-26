@@ -32,7 +32,8 @@ r_rtc_crypto_transport_ice_ready (rpointer data, rpointer ctx)
   r_assert_cmpptr (ice, ==, crypto->ice);
 
   R_LOG_TRACE ("RtcCryptoTransport %p ice ready %p", crypto, ice);
-  /* FIXME: Do something? */
+  if (crypto->loop != NULL && crypto->connected != NULL)
+    crypto->connected (crypto, NULL);
 }
 
 static void

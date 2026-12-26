@@ -2,6 +2,8 @@
 #include <rlib/rcrypto.h>
 #include <rlib/rnet.h>
 #include "failprng.h"
+#include "needs.h"
+#include "icehops.h"
 #include "oomhook.h"
 
 static const rchar pemcert[] =
@@ -506,7 +508,7 @@ RTEST (rrtc, create_dtls_transport_client, RTEST_FAST)
 RTEST_END;
 
 typedef struct {
-  ruint ready;
+  ruint ready, closed;
 } TestDtlsPeer;
 
 static void
@@ -515,6 +517,14 @@ test_dtls_peer_ready (rpointer data, rpointer ctx)
   TestDtlsPeer * peer = data;
   (void) ctx;
   peer->ready++;
+}
+
+static void
+test_dtls_peer_closed (rpointer data, rpointer ctx)
+{
+  TestDtlsPeer * peer = data;
+  (void) ctx;
+  peer->closed++;
 }
 
 static void
@@ -1047,6 +1057,236 @@ RTEST (rrtc, stop_receivers_when_closed, RTEST_FAST)
   r_assert_cmpint (r_rtc_crypto_transport_close (peer.dtls), ==, R_RTC_OK);
   r_assert_cmpuint (peer.closed, ==, 2);
   test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* Two ICE transports over loopback, and what is on top of them. */
+typedef struct {
+  RPrng * prng;
+  REvLoop * loop;
+  RCryptoCert * cert;
+  RCryptoKey * pk;
+  RRtcSession * session;
+  RRtcIceTransport * ice[2];
+  RRtcCryptoTransport * crypto[2];
+  RQueue in;                    /* what a raw transport got */
+} TestIcePair;
+
+static void
+test_ice_pair_packet (rpointer data, RBuffer * buf, rpointer ctx)
+{
+  (void) ctx;
+  r_assert_cmpptr (r_queue_push (&((TestIcePair *) data)->in, r_buffer_ref (buf)), !=, NULL);
+}
+
+static void
+test_ice_pair_setup (TestIcePair * pair, RRtcIceRole role)
+{
+  static const rchar * ufrag[] = { "ufrag0", "ufrag1" }, * pwd[] = { "password01234567", "password76543210" };
+  RSocketAddress * addr;
+  RRtcIceCandidate * cand;
+  ruint i;
+
+  r_memset (pair, 0, sizeof (*pair));
+  r_queue_init (&pair->in);
+  r_assert_cmpptr ((pair->prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((pair->loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((pair->cert = r_pem_parse_cert_from_data (R_STR_WITH_SIZE_ARGS (pemcert))), !=, NULL);
+  r_assert_cmpptr ((pair->pk = r_pem_parse_key_from_data (R_STR_WITH_SIZE_ARGS (pempk), NULL, 0)), !=, NULL);
+  r_assert_cmpptr ((pair->session = r_rtc_session_new (pair->prng)), !=, NULL);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
+
+  for (i = 0; i < R_N_ELEMENTS (pair->ice); i++) {
+    r_assert_cmpptr ((pair->ice[i] = r_rtc_session_create_ice_transport (pair->session,
+            ufrag[i], -1, pwd[i], -1)), !=, NULL);
+    r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (pair->ice[i],
+          ufrag[1 - i], -1, pwd[1 - i], -1), ==, R_RTC_OK);
+    r_assert_cmpptr ((cand = r_rtc_ice_candidate_new_full ("1", -1, 1, R_RTC_ICE_COMPONENT_RTP,
+            R_RTC_ICE_PROTO_UDP, addr, R_RTC_ICE_CANDIDATE_HOST)), !=, NULL);
+    r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (pair->ice[i], cand), ==, R_RTC_OK);
+    r_rtc_ice_candidate_unref (cand);
+  }
+  r_socket_address_unref (addr);
+
+  r_assert_cmpint (r_rtc_ice_transport_set_role (pair->ice[0], role), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_ice_transport_set_role (pair->ice[1], role == R_RTC_ICE_ROLE_CONTROLLING ?
+        R_RTC_ICE_ROLE_CONTROLLED : R_RTC_ICE_ROLE_CONTROLLING), ==, R_RTC_OK);
+}
+
+static void
+test_ice_pair_add_raw (TestIcePair * pair, ruint i)
+{
+  r_assert_cmpptr ((pair->crypto[i] = r_rtc_session_create_raw_transport (pair->session, pair->ice[i])), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (pair->crypto[i],
+        test_ice_pair_packet, pair, NULL), ==, R_RTC_OK);
+}
+
+static void
+test_ice_pair_add_dtls (TestIcePair * pair, ruint i, RRtcCryptoRole role)
+{
+  r_assert_cmpptr ((pair->crypto[i] = r_rtc_session_create_dtls_transport (pair->session, pair->ice[i],
+          role, pair->cert, pair->pk)), !=, NULL);
+}
+
+/* The transports have to be started, as only that gives them an address. */
+static void
+test_ice_pair_exchange_candidates (TestIcePair * pair)
+{
+  RSocketAddress * addr;
+  RRtcIceCandidate * cand;
+  ruint i;
+
+  for (i = 0; i < R_N_ELEMENTS (pair->ice); i++) {
+    r_assert_cmpptr ((addr = r_rtc_ice_transport_get_local_address (pair->ice[i])), !=, NULL);
+    r_assert_cmpptr ((cand = r_rtc_ice_candidate_new_full ("1", -1, 1, R_RTC_ICE_COMPONENT_RTP,
+            R_RTC_ICE_PROTO_UDP, addr, R_RTC_ICE_CANDIDATE_HOST)), !=, NULL);
+    r_assert_cmpint (r_rtc_ice_transport_add_remote_candidate (pair->ice[1 - i], cand), ==, R_RTC_OK);
+    r_rtc_ice_candidate_unref (cand);
+    r_socket_address_unref (addr);
+  }
+}
+
+static void
+test_ice_pair_connect (TestIcePair * pair)
+{
+  ruint i;
+
+  test_ice_pair_exchange_candidates (pair);
+  for (i = 0; i < 1000 && (r_rtc_ice_transport_get_state (pair->ice[0]) != R_RTC_ICE_STATE_CONNECTED ||
+        r_rtc_ice_transport_get_state (pair->ice[1]) != R_RTC_ICE_STATE_CONNECTED); i++)
+    r_ev_loop_run (pair->loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (pair->ice[0]), ==, R_RTC_ICE_STATE_CONNECTED);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (pair->ice[1]), ==, R_RTC_ICE_STATE_CONNECTED);
+}
+
+static void
+test_ice_pair_teardown (TestIcePair * pair)
+{
+  ruint i;
+
+  for (i = 0; i < R_N_ELEMENTS (pair->ice); i++) {
+    if (pair->crypto[i] != NULL)
+      r_rtc_crypto_transport_close (pair->crypto[i]);
+    r_rtc_ice_transport_close (pair->ice[i]);
+  }
+  for (i = 0; i < 8; i++)
+    r_ev_loop_run (pair->loop, R_EV_LOOP_RUN_NOWAIT);
+
+  for (i = 0; i < R_N_ELEMENTS (pair->ice); i++) {
+    if (pair->crypto[i] != NULL)
+      r_rtc_crypto_transport_unref (pair->crypto[i]);
+    r_rtc_ice_transport_unref (pair->ice[i]);
+  }
+  r_rtc_session_unref (pair->session);
+  r_queue_clear (&pair->in, r_buffer_unref);
+  r_crypto_key_unref (pair->pk);
+  r_crypto_cert_unref (pair->cert);
+  r_ev_loop_unref (pair->loop);
+  r_prng_unref (pair->prng);
+}
+
+/* The record number tells the first ClientHello from one that was sent again. */
+static void
+test_ice_pair_expect_first_hello (TestIcePair * pair)
+{
+  static const ruint8 first[8] = { 0 };       /* epoch and sequence number */
+  ruint8 hdr[3 + sizeof (first)];
+  ruint i;
+
+  for (i = 0; i < 1000 && r_queue_size (&pair->in) == 0; i++)
+    r_ev_loop_run (pair->loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (r_queue_size (&pair->in), >, 0);
+  r_assert_cmpuint (r_buffer_extract (r_queue_peek (&pair->in), 0, hdr, sizeof (hdr)), ==, sizeof (hdr));
+  r_assert_cmphex (hdr[0], ==, R_TLS_CONTENT_TYPE_HANDSHAKE);
+  r_assert_cmpmem (&hdr[3], ==, first, sizeof (first));
+}
+
+static const RRtcIceRole test_ice_roles[] = { R_RTC_ICE_ROLE_CONTROLLING, R_RTC_ICE_ROLE_CONTROLLED };
+
+/* The ClientHello isn't sent before ICE has somewhere to send it. */
+SOCKETS_RTEST_LOOP (rrtc, dtls_client_waits_for_ice, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_roles))
+{
+  TestIcePair pair;
+
+  test_ice_pair_setup (&pair, test_ice_roles[__i]);
+  test_ice_pair_add_dtls (&pair, 0, R_RTC_CRYPTO_ROLE_CLIENT);
+  test_ice_pair_add_raw (&pair, 1);
+  r_assert_cmpint (r_rtc_crypto_transport_start (pair.crypto[0], pair.loop), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_crypto_transport_start (pair.crypto[1], pair.loop), ==, R_RTC_OK);
+  test_ice_pair_connect (&pair);
+  test_ice_pair_expect_first_hello (&pair);
+  test_ice_pair_teardown (&pair);
+}
+RTEST_END;
+
+/* ICE can be connected before there is anything on top of it that was started. What comes from
+ * the peer until then is no answer to the client. */
+SOCKETS_RTEST (rrtc, dtls_client_after_ice, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const ruint8 stray[] = { 0x16, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xff };
+  TestIcePair pair;
+  RBuffer * buf;
+
+  test_ice_pair_setup (&pair, R_RTC_ICE_ROLE_CONTROLLING);
+  test_ice_pair_add_dtls (&pair, 0, R_RTC_CRYPTO_ROLE_CLIENT);
+  test_ice_pair_add_raw (&pair, 1);
+  r_assert_cmpint (r_rtc_ice_transport_start (pair.ice[0], pair.loop), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_crypto_transport_start (pair.crypto[1], pair.loop), ==, R_RTC_OK);
+  test_ice_pair_connect (&pair);
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (stray, sizeof (stray))), !=, NULL);
+  r_assert_cmpint (r_rtc_crypto_transport_send (pair.crypto[1], buf), ==, R_RTC_OK);
+  r_buffer_unref (buf);
+  test_ice_run_hops (pair.loop, 1);
+  r_assert_cmpuint (r_queue_size (&pair.in), ==, 0);
+
+  r_assert_cmpint (r_rtc_crypto_transport_start (pair.crypto[0], pair.loop), ==, R_RTC_OK);
+  test_ice_pair_expect_first_hello (&pair);
+  test_ice_pair_teardown (&pair);
+}
+RTEST_END;
+
+/* A handshake that can't even begin isn't left at that, with nobody told. */
+SOCKETS_RTEST (rrtc, dtls_client_cant_start, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const RRtcRtpReceiverCallbacks cbs = {
+    test_dtls_peer_ready, test_dtls_peer_closed, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf,
+  };
+  TestIcePair pair;
+  TestDtlsPeer peer = { 0, 0 };
+  RRtcRtpReceiver * recv;
+  RRtcRtpParameters * params;
+  RFailPrng fail;
+  RPrng * prng;
+  RRtcSession * session;
+  ruint i;
+
+  test_ice_pair_setup (&pair, R_RTC_ICE_ROLE_CONTROLLING);
+  r_assert_cmpptr ((prng = r_fail_prng_new (&fail, 0, FALSE)), !=, NULL);
+  r_assert_cmpptr ((session = r_rtc_session_new_full ("fail", -1, prng)), !=, NULL);
+  r_assert_cmpptr ((pair.crypto[0] = r_rtc_session_create_dtls_transport (session, pair.ice[0],
+          R_RTC_CRYPTO_ROLE_CLIENT, pair.cert, pair.pk)), !=, NULL);
+  test_ice_pair_add_raw (&pair, 1);
+  r_assert_cmpptr ((recv = r_rtc_session_create_rtp_receiver (pair.session, "audio", -1,
+          &cbs, &peer, NULL, pair.crypto[0], pair.crypto[0])), !=, NULL);
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new ("audio", -1)), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (recv, params, pair.loop), ==, R_RTC_OK);
+  r_rtc_rtp_parameters_unref (params);
+  r_assert_cmpint (r_rtc_crypto_transport_start (pair.crypto[1], pair.loop), ==, R_RTC_OK);
+
+  test_ice_pair_exchange_candidates (&pair);
+  for (i = 0; i < 1000 && peer.closed == 0; i++)
+    r_ev_loop_run (pair.loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (peer.closed, ==, 1);
+  r_assert_cmpuint (peer.ready, ==, 0);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (pair.ice[0]), ==, R_RTC_ICE_STATE_CLOSED);
+  r_assert_cmpuint (fail.failed, >, 0);
+
+  r_assert_cmpint (r_rtc_rtp_receiver_stop (recv), ==, R_RTC_OK);
+  r_rtc_rtp_receiver_unref (recv);
+  test_ice_pair_teardown (&pair);
+  r_rtc_session_unref (session);
+  r_prng_unref (prng);
 }
 RTEST_END;
 
