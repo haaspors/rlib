@@ -195,11 +195,15 @@ R_API RTask * r_task_queue_allocate (RTaskQueue * queue, RTaskFunc func,
 /**
  * @brief Dispatch a pre-allocated task to a specific group.
  *
+ * A task can only be added once, also when it has finished or was cancelled. If
+ * that fails for another reason, it can be tried again.
+ *
  * @param queue Queue the task is bound to.
  * @param task  Task to dispatch.
  * @param group Group index, or @c RUINT_MAX to let the queue pick.
  * @return @c TRUE on success, @c FALSE if the group is invalid,
- *         there is no memory or the queue is being freed.
+ *         there is no memory, the queue is being freed or @p task has
+ *         been added before.
  */
 R_API rboolean r_task_queue_add_task_with_group (RTaskQueue * queue,
     RTask * task, ruint group);

@@ -37,8 +37,9 @@ static RTss  g__r_task_queue_tss = R_TSS_INIT (NULL);
 
 typedef enum {
   R_TASK_NONE     = 0x00,
-  R_TASK_QUEUED   = 0x01,
-  R_TASK_RUNNING  = 0x02,
+  R_TASK_ADDING   = 0x01,
+  R_TASK_QUEUED   = 0x02,
+  R_TASK_RUNNING  = 0x03,
   R_TASK_DONE     = 0xf0,
   R_TASK_CANCELED = 0xf1,
 } RTaskState;
@@ -539,6 +540,7 @@ r_task_queue_add_task_with_group (RTaskQueue * queue,
     RTask * task, ruint group)
 {
   RTQCtx * ctx;
+  ruint state = R_TASK_NONE;
   rboolean ret;
 
   if (R_UNLIKELY (queue == NULL)) return FALSE;
@@ -547,6 +549,9 @@ r_task_queue_add_task_with_group (RTaskQueue * queue,
   if (R_UNLIKELY (queue->pool == NULL)) return FALSE; /* its threads are gone */
   if (group == RUINT_MAX) group = 0;
   else if (R_UNLIKELY (group >= queue->ctxcount)) return FALSE;
+  /* Another thread may be adding it to another group, with the mutex of that. */
+  if (R_UNLIKELY (!r_atomic_uint_cmp_xchg_strong (&task->state, &state, R_TASK_ADDING)))
+    return FALSE;
 
   ctx = &queue->ctx[group];
   r_mutex_lock (&ctx->mutex);
@@ -556,6 +561,7 @@ r_task_queue_add_task_with_group (RTaskQueue * queue,
     r_atomic_uint_store (&task->state, R_TASK_QUEUED);
     r_cond_signal (&ctx->cond);
   } else {
+    r_atomic_uint_store (&task->state, R_TASK_NONE);
     r_task_unref (task);
   }
   r_mutex_unlock (&ctx->mutex);

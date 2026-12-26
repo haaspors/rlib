@@ -581,6 +581,127 @@ RTEST_LOOP (rtaskqueue, cancel_running_task, RTEST_FAST, 0, R_N_ELEMENTS (r_test
 }
 RTEST_END;
 
+/* A task runs once, so it can't be added again, whatever has become of it. */
+RTEST (rtaskqueue, add_twice, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * running, * queued, * cancelled;
+  RTestTQRunning r;
+  rauint counter;
+
+  r_atomic_uint_store (&r.started, 0);
+  r_atomic_uint_store (&r.go, 0);
+  r_atomic_uint_store (&counter, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (2, 1)), !=, NULL);
+  r_assert_cmpptr ((running = r_task_queue_allocate (tq, r_test_tq_running_task, &r, NULL)), !=, NULL);
+  r_assert_cmpptr ((queued = r_task_queue_allocate (tq, simple_adder, (rpointer)&counter, NULL)), !=, NULL);
+  r_assert_cmpptr ((cancelled = r_task_queue_allocate (tq, simple_adder, (rpointer)&counter, NULL)), !=, NULL);
+  r_assert (!r_task_queue_add_task_with_group (tq, running, 2));
+  r_assert (r_task_queue_add_task_with_group (tq, running, 0));
+  r_assert (r_task_queue_add_task_with_group (tq, queued, 0));
+  r_assert (r_task_queue_add_task_with_group (tq, cancelled, 0));
+  r_assert (r_task_cancel (cancelled, FALSE));
+  r_test_tq_wait_for (&r.started);
+
+  r_assert (!r_task_queue_add_task_with_group (tq, running, 1));
+  r_assert (!r_task_queue_add_task_with_group (tq, queued, 1));
+  r_assert (!r_task_queue_add_task_with_group (tq, cancelled, 1));
+  r_assert_cmpuint (r_task_queue_queued_tasks (tq), ==, 2);
+
+  r_atomic_uint_store (&r.go, 1);
+  r_assert (r_task_wait (running));
+  r_assert (r_task_wait (queued));
+  r_assert (!r_task_queue_add_task (tq, running));
+  r_assert (!r_task_queue_add_task (tq, queued));
+
+  r_task_unref (cancelled);
+  r_task_unref (queued);
+  r_task_unref (running);
+  r_task_queue_unref (tq);
+  r_assert_cmpuint (r_atomic_uint_load (&counter), ==, 1);
+}
+RTEST_END;
+
+RTEST (rtaskqueue, add_again_with_memory, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * task;
+  rauint counter;
+
+  r_atomic_uint_store (&counter, 0);
+  r_test_oom_install ();
+  r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_allocate (tq, simple_adder, (rpointer)&counter, NULL)), !=, NULL);
+
+  r_test_oom_arm (0);
+  r_assert (!r_task_queue_add_task (tq, task));
+  r_assert_cmpuint (r_test_oom_disarm (), >, 0);
+  r_assert (!r_task_cancel (task, FALSE));
+
+  r_assert (r_task_queue_add_task (tq, task));
+  r_assert (r_task_wait (task));
+  r_assert_cmpuint (r_atomic_uint_load (&counter), ==, 1);
+  r_task_unref (task);
+  r_task_queue_unref (tq);
+  r_test_oom_uninstall ();
+}
+RTEST_END;
+
+typedef struct {
+  RTaskQueue * tq;
+  RTask * task;
+  rauint ready, added;
+} RTestTQAdd;
+
+static void
+r_test_tq_add_task (RTestTQAdd * a, ruint group)
+{
+  r_atomic_uint_fetch_add (&a->ready, 1);
+  while (r_atomic_uint_load (&a->ready) < 2)
+    r_thread_yield ();
+  if (r_task_queue_add_task_with_group (a->tq, a->task, group))
+    r_atomic_uint_fetch_add (&a->added, 1);
+}
+
+static void
+r_test_tq_adding_task (rpointer data, RTaskQueue * tq, RTask * task)
+{
+  (void) tq;
+  (void) task;
+  r_test_tq_add_task (data, 1);
+}
+
+/* Two threads add the same task, each to a group of its own. */
+RTEST (rtaskqueue, add_twice_at_once, RTEST_FAST)
+{
+  RTaskQueue * other;
+  RTestTQAdd a;
+  rauint counter;
+  ruint i;
+
+  r_assert_cmpptr ((a.tq = r_task_queue_new (2, 1)), !=, NULL);
+  r_assert_cmpptr ((other = r_task_queue_new (1, 1)), !=, NULL);
+  for (i = 0; i < 1000; i++) {
+    RTask * adding;
+
+    r_atomic_uint_store (&a.ready, 0);
+    r_atomic_uint_store (&a.added, 0);
+    r_atomic_uint_store (&counter, 0);
+    r_assert_cmpptr ((a.task = r_task_queue_allocate (a.tq, simple_adder, (rpointer)&counter, NULL)), !=, NULL);
+    r_assert_cmpptr ((adding = r_task_queue_add (other, r_test_tq_adding_task, &a, NULL)), !=, NULL);
+    r_test_tq_add_task (&a, 0);
+    r_assert (r_task_wait (adding));
+    r_assert (r_task_wait (a.task));
+    r_assert_cmpuint (r_atomic_uint_load (&a.added), ==, 1);
+    r_assert_cmpuint (r_atomic_uint_load (&counter), ==, 1);
+    r_task_unref (adding);
+    r_task_unref (a.task);
+  }
+  r_task_queue_unref (other);
+  r_task_queue_unref (a.tq);
+}
+RTEST_END;
+
 /* Those behind a cancelled task don't wait for what it depended on. */
 RTEST (rtaskqueue, cancel_first_in_group, RTEST_FAST)
 {
