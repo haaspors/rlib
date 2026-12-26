@@ -7,6 +7,12 @@
 #include "rsa1024cert.h"
 #include "oomhook.h"
 
+#ifdef R_OS_LINUX
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#endif
+
 /* Servers here bind an ephemeral port (0) and read back the OS-assigned port
  * (see r_test_http_listen_ephemeral): a fixed port collides with a previous
  * run's socket still in TIME_WAIT -- notably under meson test --repeat, and on
@@ -2363,6 +2369,56 @@ RTEST_LOOP (rhttpclient, exchange_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0,
   r_test_oom_uninstall ();
 }
 RTEST_END;
+
+#ifdef R_OS_LINUX
+/* The request doesn't wait for the server to acknowledge what was sent before it. */
+RTEST_LOOP (rhttpclient, sends_at_once, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_http_oom_exchanges))
+{
+  RTestHttpSyncState st = { NULL, R_HTTP_CLIENT_CONNECT_FAILED, FALSE };
+  REvLoop * loop;
+  RHttpServer * srv;
+  RHttpClient * client;
+  RHttpRequest * req;
+  RSocketAddress * addr;
+  int fd, found = 0;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((srv = (__i == 0 ? r_test_http_client_server : r_test_http_client_server_tls) (loop,
+          "/", R_HTTP_STATUS_OK, &addr)), !=, NULL);
+  r_assert_cmpptr ((client = r_http_client_new (loop)), !=, NULL);
+  r_http_client_set_insecure (client, TRUE);
+  r_assert_cmpptr ((req = r_http_request_new (R_HTTP_METHOD_GET,
+          r_test_http_oom_exchanges[__i].uri, NULL, NULL)), !=, NULL);
+  r_assert (r_http_client_request_to_addr (client, req, addr, r_test_http_send_cb, &st, NULL));
+  while (!st.done)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (st.result, ==, R_HTTP_CLIENT_OK);
+
+  for (fd = 0; fd < 1024; fd++) {
+    struct sockaddr_in peer;
+    socklen_t peersize = sizeof (peer), size = sizeof (int);
+    int nodelay = 0;
+
+    if (getpeername (fd, (struct sockaddr *) &peer, &peersize) == 0 && peer.sin_family == AF_INET &&
+        ntohs (peer.sin_port) == r_socket_address_ipv4_get_port (addr)) {
+      r_assert_cmpint (getsockopt (fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, &size), ==, 0);
+      r_assert_cmpint (nodelay, !=, 0);
+      found++;
+    }
+  }
+  r_assert_cmpint (found, ==, 1);
+
+  r_http_response_unref (st.res);
+  r_http_request_unref (req);
+  r_http_client_unref (client);
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP);
+  r_http_server_unref (srv);
+  r_socket_address_unref (addr);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+#endif
 
 static const struct {
   rsize size;
