@@ -420,19 +420,10 @@ r_json_parser_scan_init_at (const RJsonParser * parser, RJsonScanCtx * ctx, rcha
       ret = R_JSON_END;
       break;
     default:
-      if (r_ascii_isdigit (ctx->data.str[0]) || ctx->data.str[0] == '-') {
-        /* Bounded so the scan can't run past a non-NUL-terminated input. */
-        RStrParse res;
-        r_str_to_double_size (ctx->data.str, (rssize)ctx->data.size, NULL, &res);
-        if (res == R_STR_PARSE_OK) {
-          ctx->type = R_JSON_TYPE_NUMBER;
-        } else {
-          ctx->type = R_JSON_TYPE_NONE;
-          ret = R_JSON_NUMBER_NOT_PARSED;
-        }
-      } else {
+      if (r_ascii_isdigit (ctx->data.str[0]) || ctx->data.str[0] == '-')
+        ctx->type = R_JSON_TYPE_NUMBER;
+      else
         ret = R_JSON_TYPE_NOT_PARSED;
-      }
   }
 
   return ret;
