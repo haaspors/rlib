@@ -2174,8 +2174,11 @@ r_mpint_gcd (rmpint * dst, const rmpint * x, const rmpint * y)
   r_mpint_set_u32 (&g, 1);
 
   /* Step 2 */
-  r_mpint_init_copy (&u, x);
-  r_mpint_init_copy (&v, y);
+  /* v ends as the result, which can be secret if just one of x and y is. */
+  r_mpint_init_from (&u, x, y, NULL);
+  r_mpint_set (&u, x);
+  r_mpint_init_from (&v, x, y, NULL);
+  r_mpint_set (&v, y);
   u.sign = v.sign = 0;
   while (r_mpint_iseven (&u) && r_mpint_iseven (&v)) {
     r_mpint_shr (&u, &u, 1);
@@ -2216,7 +2219,7 @@ r_mpint_lcm (rmpint * dst, const rmpint * a, const rmpint * b)
   if (R_UNLIKELY (dst == NULL || a == NULL || b == NULL))
     return FALSE;
 
-  r_mpint_init (&tmp);
+  r_mpint_init_from (&tmp, a, b, NULL);
 
   if ((ret = r_mpint_gcd (&tmp, a, b))) {
     ret = r_mpint_mul (dst, a, b) && r_mpint_div (dst, NULL, dst, &tmp);

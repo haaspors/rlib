@@ -1,5 +1,6 @@
 #include <rlib/rlib.h>
 #include "oomhook.h"
+#include "wipewitness.h"
 
 RTEST (rmpint, init_and_set, RTEST_FAST)
 {
@@ -774,6 +775,37 @@ RTEST (rmpint, gcd, RTEST_FAST)
   r_mpint_clear (&res);
   r_mpint_clear (&a);
   r_mpint_clear (&b);
+}
+RTEST_END;
+
+/* A prime of a public modulus is as secret as what it was found from. */
+RTEST (rmpint, gcd_wipes_scratch, RTEST_FAST)
+{
+  ruint8 needle[16];
+  rmpint x, n, p, res;
+
+  r_mpint_init_str (&p, "0xf0ce583505c6af03895fd7b326b94c7b", NULL, 16);
+  r_assert_cmpuint (r_mpint_digits_used (&p) * sizeof (rmpint_digit), ==, sizeof (needle));
+  r_memcpy (needle, p.data, sizeof (needle));
+  r_mpint_init_secure (&x);
+  r_mpint_init (&n);
+  r_mpint_init (&res);
+  r_assert (r_mpint_mul_u32 (&x, &p, 10));
+  r_assert (r_mpint_mul_u32 (&n, &p, 21));
+
+  r_wipe_witness_install ();
+  r_assert (r_mpint_lcm (&res, &x, &n));
+  r_assert (r_mpint_gcd (&res, &x, &n));
+  r_assert (r_mpint_gcd (&res, &n, &x));
+  r_wipe_witness_uninstall ();
+
+  r_assert_cmpint (r_mpint_cmp (&res, &p), ==, 0);
+  r_assert (!r_wipe_witness_freed_contains (needle, sizeof (needle)));
+
+  r_mpint_clear (&x);
+  r_mpint_clear (&n);
+  r_mpint_clear (&p);
+  r_mpint_clear (&res);
 }
 RTEST_END;
 
