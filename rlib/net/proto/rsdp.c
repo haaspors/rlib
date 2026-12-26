@@ -141,6 +141,27 @@ r_sdp_conn_set (RSdpConn * conn,
   return ret;
 }
 
+static RSdpResult
+r_sdp_socket_address_to_str (const RSocketAddress * addr, const rchar ** addrtype, rchar ** str)
+{
+  if (R_UNLIKELY (addr == NULL)) return R_SDP_INVAL;
+
+  switch (r_socket_address_get_family (addr)) {
+    case R_SOCKET_FAMILY_IPV4:
+      *addrtype = "IP4";
+      *str = r_socket_address_ipv4_to_str (addr, FALSE);
+      break;
+    case R_SOCKET_FAMILY_IPV6:
+      *addrtype = "IP6";
+      *str = r_socket_address_ipv6_to_str (addr, FALSE);
+      break;
+    default:
+      return R_SDP_INVAL;
+  }
+
+  return *str != NULL ? R_SDP_OK : R_SDP_OOM;
+}
+
 static void
 r_sdp_msg_free (RSdpMsg * msg)
 {
@@ -668,6 +689,23 @@ r_sdp_msg_clear_connection (RSdpMsg * msg, rboolean def)
 }
 
 RSdpResult
+r_sdp_msg_set_connection_addr (RSdpMsg * msg,
+    const RSocketAddress * addr, ruint ttl, ruint addrcount)
+{
+  RSdpResult ret;
+  const rchar * addrtype;
+  rchar * addrstr;
+
+  if ((ret = r_sdp_socket_address_to_str (addr, &addrtype, &addrstr)) == R_SDP_OK) {
+    ret = r_sdp_msg_set_connection_full (msg, R_STR_WITH_SIZE_ARGS ("IN"),
+        addrtype, -1, addrstr, -1, ttl, addrcount);
+    r_free (addrstr);
+  }
+
+  return ret;
+}
+
+RSdpResult
 r_sdp_msg_set_connection_full (RSdpMsg * msg,
     const rchar * nettype, rssize ntsize,
     const rchar * addrtype, rssize atsize, const rchar * addr, rssize asize,
@@ -1074,28 +1112,11 @@ r_sdp_media_add_connection_addr (RSdpMedia * media,
   const rchar * addrtype;
   rchar * addrstr;
 
-  if (R_UNLIKELY (media == NULL)) return R_SDP_INVAL;
-  if (R_UNLIKELY (addr == NULL)) return R_SDP_INVAL;
-
-  switch (r_socket_address_get_family (addr)) {
-    case R_SOCKET_FAMILY_IPV4:
-      addrtype = "IP4";
-      addrstr = r_socket_address_ipv4_to_str (addr, FALSE);
-      break;
-    case R_SOCKET_FAMILY_IPV6:
-      addrtype = "IP6";
-      addrstr = r_socket_address_ipv6_to_str (addr, FALSE);
-      break;
-    default:
-      return R_SDP_INVAL;
+  if ((ret = r_sdp_socket_address_to_str (addr, &addrtype, &addrstr)) == R_SDP_OK) {
+    ret = r_sdp_media_add_connection_full (media, R_STR_WITH_SIZE_ARGS ("IN"),
+        addrtype, -1, addrstr, -1, ttl, addrcount);
+    r_free (addrstr);
   }
-
-  if (R_UNLIKELY (addrstr == NULL))
-    return R_SDP_OOM;
-
-  ret = r_sdp_media_add_connection_full (media, R_STR_WITH_SIZE_ARGS ("IN"),
-      addrtype, -1, addrstr, -1, ttl, addrcount);
-  r_free (addrstr);
 
   return ret;
 }
