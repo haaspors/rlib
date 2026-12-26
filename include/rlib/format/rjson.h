@@ -87,9 +87,8 @@ typedef enum {
 /**
  * @brief How many arrays and objects may be within each other in a document.
  *
- * It is a limit for what is read. A call that takes a @ref RJsonScanCtx only
- * counts what is within the value that it reads or skips. A tree that is built
- * deeper than this can't be read back once it is written.
+ * What is nested deeper is neither read nor written. A call that takes a
+ * @ref RJsonScanCtx only counts what is within the value that it reads or skips.
  *
  * Each level takes about half a KiB of stack, so the 128 KiB that some C
  * libraries give a thread aren't enough for all of them.
@@ -148,7 +147,8 @@ R_API RJsonValue * r_json_parse_buffer (RBuffer * buf, RJsonResult * res);
  * @return New @c RBuffer, or @c NULL on failure. A string or field name
  *         that isn't valid UTF-8 fails the whole tree, with
  *         @ref R_JSON_FAILED_TO_UNESCAPE_STRING. So does an infinity or a
- *         NaN, which JSON has no text for, with @ref R_JSON_OUT_OF_RANGE.
+ *         NaN, which JSON has no text for, or nesting deeper than
+ *         @ref R_JSON_MAX_DEPTH, with @ref R_JSON_OUT_OF_RANGE.
  */
 R_API RBuffer * r_json_value_to_buffer (const RJsonValue * value,
     RJsonFlags flags, RJsonResult * res);
