@@ -4,6 +4,9 @@
 #ifdef R_OS_LINUX
 #include <sys/resource.h>
 #endif
+#ifdef R_OS_UNIX
+#include <pthread.h>
+#endif
 
 #ifdef RLIB_HAVE_THREADS
 #include "oomhook.h"
@@ -88,6 +91,36 @@ RTEST (rthread, join_itself, RTEST_FAST)
   r_thread_unref (t);
 }
 RTEST_END;
+
+#ifdef R_OS_UNIX
+static void *
+rthread_test_foreign (void * data)
+{
+  r_atomic_ptr_store ((raptr *) data, r_thread_ref (r_thread_current ()));
+  return data;
+}
+
+/* A thread that uses rlib is still for the one that created it to join. */
+RTEST (rthread, foreign, RTEST_FAST)
+{
+  pthread_t thread;
+  raptr handle;
+  RThread * t;
+  void * ret;
+
+  r_atomic_ptr_store (&handle, NULL);
+  r_assert_cmpint (pthread_create (&thread, NULL, rthread_test_foreign, (rpointer) &handle), ==, 0);
+  while ((t = r_atomic_ptr_load (&handle)) == NULL)
+    r_thread_yield ();
+  r_assert_cmpptr (r_thread_join (t), ==, NULL);
+  while (r_ref_refcount (t) > 1)
+    r_thread_yield ();
+  r_thread_unref (t);
+  r_assert_cmpint (pthread_join (thread, &ret), ==, 0);
+  r_assert_cmpptr (ret, ==, (rpointer) &handle);
+}
+RTEST_END;
+#endif
 
 #ifdef R_OS_LINUX
 static rpointer
