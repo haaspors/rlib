@@ -268,6 +268,8 @@ R_API RHttpRequest * r_http_request_new_with_uri (RHttpMethod method,
  * only one, and its path and query from the target. If the target is a URI itself,
  * that is the one, whatever the @c Host. The path is empty for @c * and for
  * @c CONNECT, and the host for a request of HTTP/1.0 that has none (RFC 9112 3.2).
+ * A host is a name or an address, and is that still when it is decoded: there is no
+ * request from one with a @c %2F or a @c %3A in it.
  *
  * @param buf       Input bytes to parse.
  * @param err       Optional out-pointer for the reason of a failure:
