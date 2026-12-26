@@ -822,7 +822,9 @@ RTEST (rcryptopem, legacy_encrypted_rsa_aes256, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST (rcryptopem, legacy_encrypted_crlf, RTEST_FAST)
+static const rchar * const r_test_pem_line_ends[] = { "\r\n", "\r", " \n", "\t \r\n" };
+
+RTEST_LOOP (rcryptopem, legacy_encrypted_line_ends, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_line_ends))
 {
   RString * str;
 
@@ -831,8 +833,9 @@ RTEST (rcryptopem, legacy_encrypted_crlf, RTEST_FAST)
     const rchar * p;
     for (p = pem_legacy_enc_aes256; *p != 0; p++) {
       if (*p == '\n')
-        r_string_append_c (str, '\r');
-      r_string_append_c (str, *p);
+        r_string_append (str, r_test_pem_line_ends[__i]);
+      else
+        r_string_append_c (str, *p);
     }
   }
   {
@@ -851,6 +854,7 @@ static const rchar * const r_test_pem_legacy_headers[] = {
   "DEK-Info: AES-128-CBC,0123\n\n",
   "DEK-Info: AES-128-CBC,000102030405060708090A0B0C0D0E0G\n\n",
   "DEK-Info: AES-128-CBC\n\n",
+  "DEK-Info: AES-128-CBC,000102030405060708090A0B0C0D0E0F 00\n\n",
   "DEK-Info: AES-128-CBC,000102030405060708090A0B0C0D0E0F\n",
   "\n",
 };

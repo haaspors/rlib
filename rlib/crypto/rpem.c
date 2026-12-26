@@ -342,12 +342,20 @@ r_pem_legacy_cipher_keysize (RPemLegacyCipher c)
   }
 }
 
-/* What follows the end of a line at @p, or NULL if there is none. */
+static const rchar *
+r_pem_skip_blanks (const rchar * p, const rchar * end)
+{
+  while (p < end && (*p == ' ' || *p == '\t')) p++;
+  return p;
+}
+
+/* What follows the end of a line at @p, or NULL if there is none. Blanks may come before it. */
 static const rchar *
 r_pem_skip_eol (const rchar * p, const rchar * end)
 {
+  p = r_pem_skip_blanks (p, end);
   if (p < end && *p == '\r')
-    p++;
+    return p + 1 < end && p[1] == '\n' ? p + 2 : p + 1;
   return p < end && *p == '\n' ? p + 1 : NULL;
 }
 
@@ -367,8 +375,7 @@ r_pem_parse_legacy_headers (RPemBlock * block, const rchar ** blob,
   /* "Proc-Type: 4,ENCRYPTED" */
   if (end - p < 22 || r_memcmp (p, "Proc-Type:", 10) != 0)
     return;
-  p += 10;
-  while (p < end && (*p == ' ' || *p == '\t')) p++;
+  p = r_pem_skip_blanks (p + 10, end);
   if (end - p < 11 || r_memcmp (p, "4,ENCRYPTED", 11) != 0)
     return;
   if ((p = r_pem_skip_eol (p + 11, end)) == NULL)
@@ -378,10 +385,8 @@ r_pem_parse_legacy_headers (RPemBlock * block, const rchar ** blob,
   /* "DEK-Info: AES-NNN-CBC,<hex IV>" */
   if (end - p < 10 || r_memcmp (p, "DEK-Info:", 9) != 0)
     return;
-  p += 9;
-  while (p < end && (*p == ' ' || *p == '\t')) p++;
-  if ((eol = r_strnchr (p, '\n', end - p)) == NULL)
-    return;
+  p = r_pem_skip_blanks (p + 9, end);
+  for (eol = p; eol < end && !r_ascii_isspace (*eol);) eol++;
   {
     const rchar * comma;
     RPemLegacyCipher cipher;
@@ -393,8 +398,6 @@ r_pem_parse_legacy_headers (RPemBlock * block, const rchar ** blob,
         R_PEM_LEGACY_CIPHER_NONE)
       return;
     hex_size = (rsize) (eol - (comma + 1));
-    if (hex_size > 0 && eol[-1] == '\r')
-      hex_size--;
     if ((hex_size & 1) != 0 || hex_size / 2 > sizeof (block->iv))
       return;
     raw_size = hex_size / 2;
@@ -407,10 +410,9 @@ r_pem_parse_legacy_headers (RPemBlock * block, const rchar ** blob,
     block->iv_size = raw_size;
     block->legacy_cipher = cipher;
   }
-  p = eol + 1;
 
-  /* Blank separator line. */
-  if ((p = r_pem_skip_eol (p, end)) == NULL) {
+  /* Its end, and the blank separator line. */
+  if ((p = r_pem_skip_eol (eol, end)) == NULL || (p = r_pem_skip_eol (p, end)) == NULL) {
     block->legacy_cipher = R_PEM_LEGACY_CIPHER_NONE;
     block->iv_size = 0;
     return;
