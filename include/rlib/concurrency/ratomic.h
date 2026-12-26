@@ -321,7 +321,14 @@ __extension__ ({                                              \
 #elif USE_MSC_ATOMICS
 #include <intrin.h>
 
-#define r_atomic_int_load(a)                    (MemoryBarrier(), *a)
+/* The barrier behind the load keeps what follows from being read before it.
+ * None is needed in front, as everything below that writes is a full barrier. */
+static inline int _r_atomic_int_load_impl (raint * a) {
+  int ret = *a;
+  MemoryBarrier ();
+  return ret;
+}
+#define r_atomic_int_load(a)                    _r_atomic_int_load_impl (a)
 #define r_atomic_int_store(a, v)                _InterlockedExchange ((long volatile *)a, (long)v)
 #define r_atomic_int_exchange(a, v)             _InterlockedExchange ((long volatile *)a, (long)v)
 /* C11 semantics: cmp_xchg writes the observed value back into *o on
@@ -350,7 +357,12 @@ static inline rboolean _r_atomic_int_cmp_xchg_weak_impl (raint * a, int * o, int
 #define r_atomic_int_fetch_or(a, v)             _InterlockedOr ((long volatile *)a, (long)v)
 #define r_atomic_int_fetch_xor(a, v)            _InterlockedXor ((long volatile *)a, (long)v)
 
-#define r_atomic_uint_load(a)                   (MemoryBarrier(), *a)
+static inline ruint _r_atomic_uint_load_impl (rauint * a) {
+  ruint ret = *a;
+  MemoryBarrier ();
+  return ret;
+}
+#define r_atomic_uint_load(a)                   _r_atomic_uint_load_impl (a)
 #define r_atomic_uint_store(a, v)               _InterlockedExchange ((long volatile *)a, (long)v)
 #define r_atomic_uint_exchange(a, v)            _InterlockedExchange ((long volatile *)a, (long)v)
 static inline rboolean _r_atomic_uint_cmp_xchg_weak_impl (rauint * a, ruint * o, ruint v) {
@@ -367,7 +379,12 @@ static inline rboolean _r_atomic_uint_cmp_xchg_weak_impl (rauint * a, ruint * o,
 #define r_atomic_uint_fetch_or(a, v)            _InterlockedOr ((long volatile *)a, (long)v)
 #define r_atomic_uint_fetch_xor(a, v)           _InterlockedXor ((long volatile *)a, (long)v)
 
-#define r_atomic_ptr_load(a)                    (rpointer)(MemoryBarrier(), *a)
+static inline rpointer _r_atomic_ptr_load_impl (raptr * a) {
+  ruintptr ret = *a;
+  MemoryBarrier ();
+  return (rpointer)ret;
+}
+#define r_atomic_ptr_load(a)                    _r_atomic_ptr_load_impl (a)
 #define r_atomic_ptr_store(a, v)                _InterlockedExchangePointer ((rpointer volatile)a, (rpointer)v)
 #define r_atomic_ptr_exchange(a, v)             (rpointer)_InterlockedExchangePointer ((rpointer volatile)a, (rpointer)v)
 static inline rboolean _r_atomic_ptr_cmp_xchg_weak_impl (raptr * a, rpointer * o, rpointer v) {
