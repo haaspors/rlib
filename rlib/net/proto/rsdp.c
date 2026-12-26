@@ -1705,14 +1705,15 @@ r_sdp_media_desc_parse (RSdpMediaBuf * media, rchar * str, rsize size)
   if ((p = r_str_ptr_of_c (port, size - RPOINTER_TO_SIZE (port - str), ' ')) == NULL)
     return R_SDP_BAD_DATA;
 
-  media->port = r_str_to_int (port, &next, 10, &res);
+  media->port = r_str_to_uint16_size (port, (rssize)RPOINTER_TO_SIZE (p - port), &next, 10, &res);
   if (res != R_STR_PARSE_OK)
     return R_SDP_BAD_DATA;
   if (next >= p || next[0] != '/') {
     media->portcount = 1;
   } else {
-    media->portcount = r_str_to_int (next + 1, NULL, 10, &res);
-    if (res != R_STR_PARSE_OK)
+    next++;
+    media->portcount = r_str_to_uint_size (next, (rssize)RPOINTER_TO_SIZE (p - next), NULL, 10, &res);
+    if (res != R_STR_PARSE_OK || media->portcount == 0)
       return R_SDP_BAD_DATA;
   }
 
