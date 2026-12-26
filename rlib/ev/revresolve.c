@@ -109,14 +109,15 @@ r_ev_resolve_addr_new (const rchar * host, const rchar * service,
     ret->data = data;
     ret->datanotify = datanotify;
     ret->result = R_RESOLVE_IN_PROGRESS;
+    r_ev_resolve_ref (ret);     /* for the task, which may be done with it at once */
     if ((host == NULL || ret->host != NULL) && (service == NULL || ret->service != NULL) &&
         (task = r_ev_loop_add_task (loop, r_ev_resolve_addr,
             r_ev_resolve_done, ret, r_ev_resolve_unref)) != NULL) {
-      r_ev_resolve_ref (ret);
       /* Not kept, as the task keeps the resolve. */
       r_task_unref (task);
     } else {
       ret->datanotify = NULL;   /* the data stays with the caller */
+      r_ev_resolve_unref (ret);
       r_ev_resolve_unref (ret);
       ret = NULL;
     }
