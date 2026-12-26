@@ -67,6 +67,12 @@ RTEST_LOOP (rcryptokey, import_ssh_public_key_comment, RTEST_FAST, 0, R_N_ELEMEN
     { "ssh-rsa\t", "Ww==", TRUE },
     { "\n ssh-rsa ", "Ww==", TRUE },
     { "ssh-rsa ", "", FALSE },
+    { "ssh-rsa ", "WwAA", FALSE },
+    { "ssh-rsa\n", "Ww==", FALSE },
+    { "ssh-dss ", "Ww==", FALSE },
+    { "ssh-ed25519 ", "Ww==", FALSE },
+    { "ssh-rs ", "Ww==", FALSE },
+    { "", "Ww==", FALSE },
   };
   static const rchar b64[] = "AAAAB3NzaC1yc2EAAAADAQABAAAAgQDJlkED"
     "b6yg76tKpi4TuTxPnsMI5Wz8q/cNBovF4qiV41Ztu+iQ+OsfZSR8SOpOhzxFy1+gPG+dcMcI"
@@ -95,6 +101,50 @@ RTEST_LOOP (rcryptokey, import_ssh_public_key_comment, RTEST_FAST, 0, R_N_ELEMEN
     }
     r_free (line);
   }
+}
+RTEST_END;
+
+static const struct {
+  const rchar * algo;
+  rsize n;
+  struct { rsize size; ruint8 data[8]; } v[4];
+  rboolean valid;
+} r_test_ssh_values[] = {
+  { "ssh-rsa", 2, { { 1, { 3 } }, { 5, { 0, 0xc5, 1, 3, 5 } } }, TRUE },
+  { "ssh-rsa", 2, { { 3, { 0, 0, 3 } }, { 7, { 0, 0, 0, 0xc5, 1, 3, 5 } } }, TRUE },
+  { "ssh-rsa", 2, { { 1, { 3 } }, { 4, { 0xc5, 1, 3, 5 } } }, FALSE },        /* n is below zero */
+  { "ssh-rsa", 2, { { 1, { 0x83 } }, { 5, { 0, 0xc5, 1, 3, 5 } } }, FALSE },
+  { "ssh-rsa", 2, { { 0, { 0 } }, { 5, { 0, 0xc5, 1, 3, 5 } } }, FALSE },
+  { "ssh-rsa", 3, { { 1, { 3 } }, { 5, { 0, 0xc5, 1, 3, 5 } }, { 1, { 1 } } }, FALSE },
+  { "ssh-dss", 4, { { 1, { 23 } }, { 1, { 11 } }, { 1, { 4 } }, { 1, { 18 } } }, TRUE },
+  { "ssh-dss", 4, { { 1, { 23 } }, { 1, { 11 } }, { 1, { 4 } }, { 1, { 0x92 } } }, FALSE },
+  { "ssh-dss", 3, { { 1, { 23 } }, { 1, { 11 } }, { 1, { 4 } } }, FALSE },
+  { "ssh-dss", 4, { { 1, { 0 } }, { 1, { 0 } }, { 1, { 0 } }, { 1, { 5 } } }, FALSE },
+};
+
+/* RFC 4251 section 5: the first bit of a number is its sign. */
+RTEST_LOOP (rcryptokey, import_ssh_public_key_values, RTEST_FAST, 0, R_N_ELEMENTS (r_test_ssh_values))
+{
+  const rchar * algo = r_test_ssh_values[__i].algo;
+  ruint8 blob[64] = { 0, 0, 0, 7 };
+  RCryptoKey * key;
+  rchar * b64, * line;
+  rsize i, size = 4 + 7;
+
+  r_memcpy (blob + 4, algo, 7);
+  for (i = 0; i < r_test_ssh_values[__i].n; i++) {
+    blob[size + 3] = (ruint8)r_test_ssh_values[__i].v[i].size;
+    r_memcpy (blob + size + 4, r_test_ssh_values[__i].v[i].data, r_test_ssh_values[__i].v[i].size);
+    size += 4 + r_test_ssh_values[__i].v[i].size;
+  }
+  r_assert_cmpptr ((b64 = r_base64_encode_dup (blob, size, NULL)), !=, NULL);
+  r_assert_cmpptr ((line = r_strprintf ("%s %s", algo, b64)), !=, NULL);
+  key = r_crypto_key_import_ssh_public_key (line, 0);
+  r_assert_cmpint (key != NULL, ==, r_test_ssh_values[__i].valid);
+  if (key != NULL)
+    r_crypto_key_unref (key);
+  r_free (b64);
+  r_free (line);
 }
 RTEST_END;
 
