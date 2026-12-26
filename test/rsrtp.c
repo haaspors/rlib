@@ -1126,6 +1126,47 @@ RTEST_LOOP (rsrtcp, encrypt_aes_128_cm, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srtc
 }
 RTEST_END;
 
+/* What is as old as the window is long can't be told from a replay (RFC 3711 3.3.2). */
+RTEST (rsrtcp, replay_behind_window, RTEST_FAST)
+{
+  static const struct { ruint sent; RSRTPError err; } replays[] = {
+    { 1024, R_SRTP_ERROR_REPLAYED }, { 1025, R_SRTP_ERROR_REPLAY_TOO_OLD }, { 1026, R_SRTP_ERROR_REPLAY_TOO_OLD },
+  };
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * first, * out;
+  RSRTPError err;
+  rsize i, sent;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes))), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (replays); i++) {
+    r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+    r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+    r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (enc, ssrc,
+          R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+    r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (dec, ssrc,
+          R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+
+    first = NULL;
+    for (sent = 0; sent < replays[i].sent; sent++) {
+      r_assert_cmpptr ((res = r_srtp_encrypt_rtcp (enc, buf, &err)), !=, NULL);
+      r_assert_cmpptr ((out = r_srtp_decrypt_rtcp (dec, res, &err)), !=, NULL);
+      r_buffer_unref (out);
+      if (first == NULL)
+        first = res;
+      else
+        r_buffer_unref (res);
+    }
+    r_assert_cmpptr (r_srtp_decrypt_rtcp (dec, first, &err), ==, NULL);
+    r_assert_cmpint (err, ==, replays[i].err);
+
+    r_buffer_unref (first);
+    r_srtp_ctx_unref (enc);
+    r_srtp_ctx_unref (dec);
+  }
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 /* SRTCP needs the sender SSRC, which some packet types can be without. */
 RTEST (rsrtcp, encrypt_without_ssrc, RTEST_FAST)
 {
