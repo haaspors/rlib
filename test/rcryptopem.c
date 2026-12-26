@@ -2253,6 +2253,71 @@ RTEST_LOOP (rcryptopem, key_identifiers, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem
 }
 RTEST_END;
 
+/* The keys of a SEQUENCE OF them are read one after the other, also past one that rlib has no use for. */
+static const rchar * const r_test_pem_info_keys[] = {
+  pem_rsa_pubkey, pem_rsa_pss_sha256, pem_rsa_pss_sha256_pub, pem_dsa_pkcs8, pem_dsa_pkcs8_pub,
+  pem_dh_pkcs8, pem_dh_pkcs8_pub, pem_dh_x942, pem_dh_x942_pub, pem_ec_p256_pkcs8, pem_ec_p256_spki,
+  pem_ed25519_pkcs8, pem_ed25519_spki, pem_ed448_pkcs8, pem_ed448_spki,
+};
+
+RTEST_LOOP (rcryptopem, keys_in_a_sequence, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_info_keys))
+{
+  static const RAsn1EncodingRules rules[] = { R_ASN1_DER, R_ASN1_BER };
+  RCryptoKey * (* from_asn1) (RAsn1BinDecoder *, RAsn1BinTLV *);
+  RPemParser * parser;
+  RPemBlock * block;
+  RAsn1BinEncoder * enc;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RCryptoKey * key;
+  ruint8 * der, * seq;
+  rsize pos[32], size, seqsize, i, j, known;
+
+  r_assert_cmpptr ((parser = r_pem_parser_new (r_test_pem_info_keys[__i], -1)), !=, NULL);
+  r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+  r_assert_cmpptr ((der = r_pem_block_decode_base64 (block, &size)), !=, NULL);
+  from_asn1 = r_pem_block_get_type (block) == R_PEM_TYPE_PUBLIC_KEY ?
+    r_crypto_key_from_asn1_public_key : r_crypto_key_from_asn1_private_key;
+  r_pem_block_unref (block);
+  r_pem_parser_unref (parser);
+
+  for (known = 0; known < 2; known++) {
+    r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_encoder_begin_constructed (enc,
+          R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE, 0), ==, R_ASN1_ENCODER_OK);
+    /* the first one has another algorithm, and then not */
+    r_assert_cmpuint (r_test_pem_find_identifiers (der, size, pos, R_N_ELEMENTS (pos)), >, 3);
+    i = der[pos[2]] == R_ASN1_ID_OBJECT_IDENTIFIER ? pos[2] : pos[3];
+    r_assert_cmphex (der[i], ==, R_ASN1_ID_OBJECT_IDENTIFIER);
+    der[i + 2] ^= known ? 0 : 0x01;
+    r_assert_cmpint (r_asn1_bin_encoder_add_raw (enc, der[0], der + pos[1], size - pos[1]), ==, R_ASN1_ENCODER_OK);
+    der[i + 2] ^= known ? 0 : 0x01;
+    r_assert_cmpint (r_asn1_bin_encoder_add_raw (enc, der[0], der + pos[1], size - pos[1]), ==, R_ASN1_ENCODER_OK);
+    r_assert_cmpint (r_asn1_bin_encoder_add_integer_i32 (enc, 42), ==, R_ASN1_ENCODER_OK);
+    r_assert_cmpint (r_asn1_bin_encoder_end_constructed (enc), ==, R_ASN1_ENCODER_OK);
+    r_assert_cmpptr ((seq = r_asn1_bin_encoder_get_data (enc, &seqsize)), !=, NULL);
+    r_asn1_bin_encoder_unref (enc);
+
+    for (i = 0; i < R_N_ELEMENTS (rules); i++) {
+      r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (rules[i], seq, seqsize)), !=, NULL);
+      r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+      r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+      for (j = 0; j < 2; j++) {
+        key = from_asn1 (dec, &tlv);
+        r_assert_cmpint (key != NULL, ==, known || j > 0);
+        if (key != NULL)
+          r_crypto_key_unref (key);
+      }
+      r_assert_cmphex (*tlv.start, ==, R_ASN1_ID_INTEGER);
+      r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_EOC);
+      r_asn1_bin_decoder_unref (dec);
+    }
+    r_free (seq);
+  }
+  r_free (der);
+}
+RTEST_END;
+
 /* What follows the salt and the iterations of PBKDF2, and whether they are of an indefinite length */
 static const struct { const rchar * hex; rboolean indefinite, loads; } r_test_pem_pbkdf2_params[] = {
   { "", FALSE, TRUE },
