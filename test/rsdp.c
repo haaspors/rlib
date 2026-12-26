@@ -1806,6 +1806,40 @@ r_test_sdp_media_add_ice_candidate (RTestSdpBuild * b)
       b->addr, R_SDP_ICE_TYPE_SRFLX, b->addr, "generation 0", -1);
 }
 
+static const struct {
+  RSdpConnRole role;
+  RMsgDigestType md;
+  RSdpResult res;
+} r_test_sdp_dtls_setups[] = {
+  { R_SDP_CONN_ROLE_ACTIVE, R_MSG_DIGEST_TYPE_SHA1, R_SDP_OK },
+  { R_SDP_CONN_ROLE_PASSIVE, R_MSG_DIGEST_TYPE_SHA224, R_SDP_OK },
+  { R_SDP_CONN_ROLE_ACTPASS, R_MSG_DIGEST_TYPE_SHA512, R_SDP_OK },
+  { R_SDP_CONN_ROLE_HOLDCONN, R_MSG_DIGEST_TYPE_SHA256, R_SDP_INVAL },
+  { R_SDP_CONN_ROLE_ACTIVE, R_MSG_DIGEST_TYPE_NONE, R_SDP_INVAL },
+  { R_SDP_CONN_ROLE_ACTIVE, R_MSG_DIGEST_TYPE_MD2, R_SDP_INVAL },
+  { R_SDP_CONN_ROLE_ACTIVE, R_MSG_DIGEST_TYPE_MD4, R_SDP_INVAL },
+  { R_SDP_CONN_ROLE_ACTIVE, R_MSG_DIGEST_TYPE_MD5, R_SDP_INVAL },
+  { R_SDP_CONN_ROLE_ACTIVE, R_MSG_DIGEST_TYPE_SHAKE256, R_SDP_INVAL },
+};
+
+RTEST_LOOP (rsdp, add_dtls_setup, RTEST_FAST, 0, R_N_ELEMENTS (r_test_sdp_dtls_setups))
+{
+  RSdpMedia * media;
+  rchar * value;
+
+  r_assert_cmpptr ((media = r_sdp_media_new ()), !=, NULL);
+  r_assert_cmpint (r_sdp_media_add_dtls_setup (media, r_test_sdp_dtls_setups[__i].role,
+        r_test_sdp_dtls_setups[__i].md, "ab:cd", -1), ==, r_test_sdp_dtls_setups[__i].res);
+  value = r_sdp_media_get_attribute (media, R_STR_WITH_SIZE_ARGS ("fingerprint"));
+  r_assert_cmpint (value != NULL, ==, r_test_sdp_dtls_setups[__i].res == R_SDP_OK);
+  r_free (value);
+  value = r_sdp_media_get_attribute (media, R_STR_WITH_SIZE_ARGS ("setup"));
+  r_assert_cmpint (value != NULL, ==, r_test_sdp_dtls_setups[__i].res == R_SDP_OK);
+  r_free (value);
+  r_sdp_media_unref (media);
+}
+RTEST_END;
+
 static RSdpResult
 r_test_sdp_media_add_dtls_setup (RTestSdpBuild * b)
 {

@@ -241,6 +241,7 @@ r_rtc_transport_set_dtls_parameters (RRtcTransportInfo * trans,
     { &trans->rtcp.dtls.fingerprint,  fingerprint, size },
   };
 
+  if (R_UNLIKELY (fingerprint != NULL && !r_rtc_dtls_is_fingerprint_md (md))) return R_RTC_INVAL;
   if (R_UNLIKELY (!r_str_replace_all (strs, R_N_ELEMENTS (strs)))) return R_RTC_OOM;
   trans->rtp.dtls.role = trans->rtcp.dtls.role = role;
   trans->rtp.dtls.md = trans->rtcp.dtls.md = md;

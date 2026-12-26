@@ -2423,6 +2423,38 @@ RTEST (rrtcsessiondescription, set_parameters_without_rtcp_mux, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  RMsgDigestType md;
+  const rchar * fingerprint;
+  RRtcError err;
+} r_test_rtc_dtls_parameters[] = {
+  { R_MSG_DIGEST_TYPE_SHA1,     "AA:BB", R_RTC_OK },
+  { R_MSG_DIGEST_TYPE_SHA512,   "AA:BB", R_RTC_OK },
+  { R_MSG_DIGEST_TYPE_NONE,     NULL,    R_RTC_OK },
+  { R_MSG_DIGEST_TYPE_NONE,     "AA:BB", R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_MD5,      "AA:BB", R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_SHAKE256, "AA:BB", R_RTC_INVAL },
+};
+
+/* One that a description can't have is refused, rather than left out of it. */
+RTEST_LOOP (rrtcsessiondescription, set_dtls_parameters, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_dtls_parameters))
+{
+  RRtcTransportInfo * trans;
+  rboolean ok = r_test_rtc_dtls_parameters[__i].err == R_RTC_OK;
+
+  r_assert_cmpptr ((trans = r_rtc_transport_info_new_full ("audio", -1, NULL, TRUE)), !=, NULL);
+  r_assert_cmpint (r_rtc_transport_set_dtls_parameters (trans, R_RTC_ROLE_CLIENT,
+        R_MSG_DIGEST_TYPE_SHA256, "CC:DD", -1), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_transport_set_dtls_parameters (trans, R_RTC_ROLE_SERVER,
+        r_test_rtc_dtls_parameters[__i].md, r_test_rtc_dtls_parameters[__i].fingerprint, -1),
+      ==, r_test_rtc_dtls_parameters[__i].err);
+  r_assert_cmpint (trans->rtp.dtls.role, ==, ok ? R_RTC_ROLE_SERVER : R_RTC_ROLE_CLIENT);
+  r_assert_cmpint (trans->rtp.dtls.md, ==, ok ? r_test_rtc_dtls_parameters[__i].md : R_MSG_DIGEST_TYPE_SHA256);
+  r_assert_cmpstr (trans->rtp.dtls.fingerprint, ==, ok ? r_test_rtc_dtls_parameters[__i].fingerprint : "CC:DD");
+  r_rtc_transport_info_unref (trans);
+}
+RTEST_END;
+
 static RRtcError (* const r_test_rtc_setters[]) (RRtcSessionDescription *, RRtcTransportInfo *, RSocketAddress *) = {
   r_test_rtc_set_originator, r_test_rtc_set_connection, r_test_rtc_set_session_name,
   r_test_rtc_set_ice, r_test_rtc_set_dtls, r_test_rtc_set_tls_id
