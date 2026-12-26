@@ -238,18 +238,12 @@ r_rtc_transport_set_dtls_parameters (RRtcTransportInfo * trans,
     { &trans->rtcp.dtls.fingerprint,  fingerprint, size },
   };
 
-  if (R_UNLIKELY (!r_str_replace_all (strs, trans->rtcpmux ? 2 : 1))) return R_RTC_OOM;
-  trans->rtp.dtls.role = role;
-  trans->rtp.dtls.md = md;
+  if (R_UNLIKELY (!r_str_replace_all (strs, R_N_ELEMENTS (strs)))) return R_RTC_OOM;
+  trans->rtp.dtls.role = trans->rtcp.dtls.role = role;
+  trans->rtp.dtls.md = trans->rtcp.dtls.md = md;
   r_strv_free (trans->rtp.dtls.more);
-  trans->rtp.dtls.more = NULL;
-
-  if (trans->rtcpmux) {
-    trans->rtcp.dtls.role = role;
-    trans->rtcp.dtls.md = md;
-    r_strv_free (trans->rtcp.dtls.more);
-    trans->rtcp.dtls.more = NULL;
-  }
+  r_strv_free (trans->rtcp.dtls.more);
+  trans->rtp.dtls.more = trans->rtcp.dtls.more = NULL;
 
   return R_RTC_OK;
 }
