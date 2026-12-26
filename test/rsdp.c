@@ -945,7 +945,7 @@ RTEST (rsdp, create_webrtc_sdp, RTEST_FAST)
         NULL, R_STR_WITH_SIZE_ARGS ("generation 0")), ==, R_SDP_OK);
   r_assert_cmpint (r_sdp_media_add_dtls_setup (m, R_SDP_CONN_ROLE_PASSIVE,
         R_MSG_DIGEST_TYPE_SHA256,
-        R_STR_WITH_SIZE_ARGS ("74:AC:BD:23:74:28:88:33:67:89:4A:3E:05:12:24:55:C1:1C:71:C4:DE:00:C7:47:D3:5D:98:51:36:A8:0A:B8")),
+        R_STR_WITH_SIZE_ARGS ("74:ac:bd:23:74:28:88:33:67:89:4a:3e:05:12:24:55:c1:1c:71:c4:de:00:c7:47:d3:5d:98:51:36:a8:0a:b8")),
       ==, R_SDP_OK);
   r_assert_cmpint (r_sdp_media_add_attribute (m, R_STR_WITH_SIZE_ARGS ("extmap"), R_STR_WITH_SIZE_ARGS ("1 urn:ietf:params:rtp-hdrext:ssrc-audio-level")), ==, R_SDP_OK);
   r_assert_cmpint (r_sdp_media_add_attribute (m, R_STR_WITH_SIZE_ARGS ("extmap"), R_STR_WITH_SIZE_ARGS ("3 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time")), ==, R_SDP_OK);

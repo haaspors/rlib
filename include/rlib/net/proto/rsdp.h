@@ -311,7 +311,13 @@ R_API RSdpResult r_sdp_media_add_ice_candidate (RSdpMedia * media,
     const rchar * transport, rssize tsize, ruint64 pri,
     const RSocketAddress * addr, RSdpICEType type,
     const RSocketAddress * raddr, const rchar * extension, rssize esize);
-/** @brief Add the DTLS setup role ("a=setup") and fingerprint ("a=fingerprint"). */
+/**
+ * @brief Add the DTLS setup role ("a=setup") and fingerprint ("a=fingerprint").
+ *
+ * @p fingerprint is hex with a colon between the bytes, as from
+ * @ref r_crypto_cert_fingerprint_str with an interval of 1. It is written in
+ * upper case, as RFC 8122 5 requires.
+ */
 R_API RSdpResult r_sdp_media_add_dtls_setup (RSdpMedia * media,
     RSdpConnRole role, RMsgDigestType type, const rchar * fingerprint, rssize fsize);
 
