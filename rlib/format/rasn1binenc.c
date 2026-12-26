@@ -133,7 +133,12 @@ r_asn1_bin_encoder_map (RAsn1BinEncoder * enc, rsize size)
   ruint8 * ret = NULL;
 
   if (enc->offset + size > r_buffer_get_size (enc->buf)) {
-    RMem * mem = r_mem_allocator_alloc_full (NULL, MAX (size, 4096), &g__r_asn1_bin_encoder_params);
+    RMem * mem;
+
+    /* What is left of the last chunk would have to be merged with the new one,
+     * and that copies all of the encoding. */
+    r_buffer_set_size (enc->buf, enc->offset);
+    mem = r_mem_allocator_alloc_full (NULL, MAX (size, 4096), &g__r_asn1_bin_encoder_params);
     if (mem != NULL) {
       if (r_buffer_mem_append (enc->buf, mem)) {
         if (r_buffer_map_byte_range (enc->buf, enc->offset, (rssize)size, &enc->info, R_MEM_MAP_WRITE))
