@@ -297,7 +297,8 @@ R_API RThread * r_thread_new_full   (const rchar * name,
  * @brief Wait for @p thread to terminate and return its result.
  *
  * Once it has terminated each call returns the same result. A thread can't
- * wait for itself: that returns @c NULL at once.
+ * wait for itself, and one that rlib didn't create is for its owner to join:
+ * both return @c NULL at once.
  */
 R_API rpointer  r_thread_join       (RThread * thread);
 /**
@@ -338,8 +339,11 @@ R_API rboolean  r_thread_get_affinity (const RThread * thread, RBitset * cpuset)
 R_API rboolean  r_thread_set_affinity (RThread * thread, const RBitset * cpuset);
 
 /**
- * @brief Return the calling thread's @ref RThread handle, or @c NULL
- * if the calling thread was not created by rlib.
+ * @brief Return the calling thread's @ref RThread handle (borrowed).
+ *
+ * A thread that rlib didn't create gets one too, which goes away with the
+ * thread and leaves it to its owner to join or detach it.
+ * @return The handle, or @c NULL if there is no memory for it.
  */
 R_API RThread * r_thread_current    (void);
 /** @brief Exit the calling thread, returning @p retval to its joiner. */

@@ -651,7 +651,7 @@ r_thread_free (RThread * thread)
 #if defined (R_OS_WIN32)
     CloseHandle ((HANDLE)thread->thread);
 #elif defined (HAVE_PTHREAD_H)
-    if (!thread->is_root) {
+    if (thread->is_rthread) {
       if (R_UNLIKELY (!thread->joined))
         pthread_detach (thread->thread);
       r_mutex_clear (&thread->join_mutex);
@@ -838,6 +838,11 @@ r_thread_join (RThread * thread)
       thread->name, thread->thread_id, thread);
   if (R_UNLIKELY (thread == r_tss_get (&g__r_thread_self))) {
     R_LOG_ERROR ("Thread %s [%u] "THR_FMT" can't join itself",
+        thread->name, thread->thread_id, thread);
+    return NULL;
+  }
+  if (R_UNLIKELY (!thread->is_rthread)) {
+    R_LOG_ERROR ("Thread %s [%u] "THR_FMT" isn't one of ours to join",
         thread->name, thread->thread_id, thread);
     return NULL;
   }
