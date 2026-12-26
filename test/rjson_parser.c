@@ -775,6 +775,34 @@ RTEST (rjson_parser, to_value, RTEST_FAST)
 }
 RTEST_END;
 
+/* A long number takes memory to read. */
+RTEST (rjson_parser, number_out_of_memory, RTEST_FAST)
+{
+  static const rchar num[] = "3.0000000000000000000000000000000000000000000000000000000000000000";
+  RJsonParser * parser;
+  RJsonScanCtx ctx = R_JSON_SCAN_CTX_INIT;
+  RJsonResult dres, ires;
+  rdouble d;
+  int i;
+
+  r_assert_cmpptr ((parser = r_json_parser_new (num, sizeof (num) - 1)), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_test_oom_install ();
+  r_test_oom_arm (0);
+  dres = r_json_scan_ctx_parse_number_double (&ctx, &d, NULL);
+  ires = r_json_scan_ctx_parse_number_int (&ctx, &i, NULL);
+  r_test_oom_disarm ();
+  r_test_oom_uninstall ();
+  r_assert_cmpint (dres, ==, R_JSON_OOM);
+  r_assert_cmpint (ires, ==, R_JSON_OOM);
+
+  r_assert_cmpint (r_json_scan_ctx_parse_number_int (&ctx, &i, NULL), ==, R_JSON_OK);
+  r_assert_cmpint (i, ==, 3);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+}
+RTEST_END;
+
 static const ruint r_test_json_oom_max[] = { 1, RUINT_MAX };
 
 /* A document that there isn't memory for is none, rather than one with parts missing. */
