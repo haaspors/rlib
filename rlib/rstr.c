@@ -636,7 +636,8 @@ r_str_num_digits (const rchar * str, rsize size, rsize * pos, ruint base, ruint6
 {
   RStrParse ret = R_STR_PARSE_OK;
   rsize start, i = *pos;
-  ruint64 v = 0;
+  ruint64 limit, v = 0;
+  ruint last;
 
   /* A leading zero that is itself a digit isn't skipped. */
   if ((base == 0 || base == 16) && r_str_num_at (str, size, i) == '0') {
@@ -652,10 +653,11 @@ r_str_num_digits (const rchar * str, rsize size, rsize * pos, ruint base, ruint6
   }
   if (base == 0)
     base = 10;
+  limit = max / base;
+  last = (ruint)(max % base);
 
   for (start = i; i < size;) {
     rchar c;
-    ruint64 nv;
 
     if (r_ascii_isdigit (str[i]))       c = str[i] - '0';
     else if (r_ascii_islower (str[i]))  c = 10 + str[i] - 'a';
@@ -666,15 +668,13 @@ r_str_num_digits (const rchar * str, rsize size, rsize * pos, ruint base, ruint6
       break;
 
     i++;
-    /* nv >= v (not > v) so a still-zero accumulator -- a leading zero -- isn't
-     * mistaken for overflow. */
-    nv = v * base + c;
-    if (nv <= max && nv >= v) {
-      v = nv;
-    } else {
+    /* All of the digits are read, also when there are too many. */
+    if (v > limit || (v == limit && (ruint)c > last)) {
       v = max;
       ret = R_STR_PARSE_RANGE;
-      break;
+      limit = 0;
+    } else {
+      v = v * base + c;
     }
   }
 

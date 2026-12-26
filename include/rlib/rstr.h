@@ -509,11 +509,13 @@ R_API int     r_strvscanf (const rchar * str, const rchar * fmt, va_list args) R
  * (2 through 36; 0 means autodetect: a @c 0x / @c 0X prefix selects
  * base 16 and a leading @c 0 selects base 8, otherwise base 10). On
  * success the parsed value is returned and, if @p endptr is non-NULL,
- * *@p endptr is set to one past the last consumed character. On
- * failure the return value is 0 and *@p res (if non-NULL) carries
- * @c R_STR_PARSE_INVAL or @c R_STR_PARSE_RANGE; *@p endptr then points
- * at the first character that could not be consumed (equal to @p str
- * only for a NULL / empty / bad-base input).
+ * *@p endptr is set to one past the last consumed character. If it isn't
+ * a number the return value is 0 and *@p res (if non-NULL) is
+ * @c R_STR_PARSE_INVAL; *@p endptr then points at the first character
+ * that could not be consumed (equal to @p str only for a NULL / empty /
+ * bad-base input). If the number is out of range the return value is the
+ * nearest one that isn't, *@p res is @c R_STR_PARSE_RANGE, and
+ * *@p endptr is one past all of the digits.
  *
  * The fixed-width spellings are the source of truth; @c r_str_to_int
  * / @c r_str_to_uint and the @c r_strto* shortcut macros below
