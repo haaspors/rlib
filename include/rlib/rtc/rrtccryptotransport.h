@@ -65,6 +65,15 @@ typedef enum {
   R_RTC_CRYPTO_ROLE_CLIENT,   /**< DTLS client (active). */
 } RRtcCryptoRole;
 
+/** @brief How far a crypto transport has come. */
+typedef enum {
+  R_RTC_CRYPTO_STATE_NEW,         /**< Not started. */
+  R_RTC_CRYPTO_STATE_CONNECTING,  /**< Started: ICE or the DTLS handshake isn't done. */
+  R_RTC_CRYPTO_STATE_CONNECTED,   /**< Media can be sent and received. */
+  R_RTC_CRYPTO_STATE_CLOSED,      /**< Closed, by either side. */
+  R_RTC_CRYPTO_STATE_FAILED,      /**< Closed because DTLS failed: the peer isn't the one its fingerprint says, didn't answer, or gave up. */
+} RRtcCryptoState;
+
 /** @brief Opaque, reference-counted DTLS / crypto transport. */
 typedef struct RRtcCryptoTransport RRtcCryptoTransport;
 
@@ -127,6 +136,17 @@ R_API RRtcError r_rtc_crypto_transport_start (RRtcCryptoTransport * crypto, REvL
  * called in each case, but only once.
  */
 R_API RRtcError r_rtc_crypto_transport_close (RRtcCryptoTransport * crypto);
+
+/**
+ * @brief The state of the transport (@ref RRtcCryptoState).
+ *
+ * It is up to date when a @c ready or @c close callback is called, so the latter
+ * can use it to tell a failure from a close.
+ *
+ * ICE that finds no path isn't seen here, as a new candidate can still bring one:
+ * the transport is connecting then. See @c r_rtc_ice_transport_get_state.
+ */
+R_API RRtcCryptoState r_rtc_crypto_transport_get_state (const RRtcCryptoTransport * crypto);
 
 /**
  * @brief Send @p buf over the transport once the underlying ICE path is

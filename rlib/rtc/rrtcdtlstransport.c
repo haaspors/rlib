@@ -99,6 +99,7 @@ r_rtc_dtls_install_srtp (RRtcDtlsTransport * dtls, RSRTPCipherSuite cs,
   if ((srtperr = r_srtp_add_crypto_context_with_filter_dual (dtls->srtp,
           R_SRTP_FILTER_ANY, cs, recvkey, sendkey)) == R_SRTP_ERROR_OK) {
     R_LOG_INFO ("Added crypto context %s for DTLS-SRTP", csinfo->str);
+    dtls->crypto.state = R_RTC_CRYPTO_STATE_CONNECTED;
     r_rtc_rtp_listener_notify_ready (dtls->crypto.listener, (RRtcCryptoTransport *)dtls);
   } else {
     R_LOG_WARNING ("Couldn't add crypto context for SRTP err %d",
@@ -186,7 +187,7 @@ r_rtc_dtls_error (rpointer data, RTLSAlertType alert, rpointer session)
   (void) session;
 
   R_LOG_WARNING ("RtcCryptoTransport %p DTLS failed with alert %u", crypto, (ruint) alert);
-  r_rtc_crypto_transport_close (crypto);
+  r_rtc_crypto_transport_end (crypto, R_RTC_CRYPTO_STATE_FAILED);
 }
 
 static void
@@ -306,7 +307,7 @@ r_rtc_dtls_transport_connected (rpointer rtc, rpointer user)
     return;
   if (R_UNLIKELY (r_rtc_dtls_transport_start_client (dtls) != R_RTC_OK)) {
     R_LOG_WARNING ("RtcCryptoTransport %p couldn't start DTLS", dtls);
-    r_rtc_crypto_transport_close (&dtls->crypto);
+    r_rtc_crypto_transport_end (&dtls->crypto, R_RTC_CRYPTO_STATE_FAILED);
   }
 }
 
@@ -314,14 +315,13 @@ static RRtcError
 r_rtc_dtls_transport_start (rpointer rtc, REvLoop * loop)
 {
   RRtcDtlsTransport * dtls = rtc;
-  const RRtcIceTransport * ice = dtls->crypto.ice;
 
   if (R_UNLIKELY (dtls->fpcount == 0))
     return R_RTC_INCOMPLETE;
 
   if (dtls->role == R_RTC_CRYPTO_ROLE_CLIENT) {
     /* Without a path the ClientHello would be lost, and only be sent again after a second. */
-    if (!ice->nominated && ice->send == NULL)
+    if (!r_rtc_ice_transport_is_connected (dtls->crypto.ice))
       return R_RTC_OK;
     return r_rtc_dtls_transport_start_client (dtls);
   }

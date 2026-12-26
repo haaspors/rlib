@@ -738,6 +738,7 @@ typedef struct {
   RTLSServer * server;
   RQueue in;                    /* what has come for it */
   ruint ready, closed;
+  RRtcCryptoState state;        /* when it was told last */
   rboolean done;
   ruint ended;                  /* times it was told that the transport is gone */
   RTLSAlertType alert;          /* what it failed with, or 0 */
@@ -746,15 +747,19 @@ typedef struct {
 static void
 test_dtls13_peer_ready (rpointer data, rpointer ctx)
 {
+  TestDtls13Peer * peer = data;
   (void) ctx;
-  ((TestDtls13Peer *) data)->ready++;
+  peer->ready++;
+  peer->state = r_rtc_crypto_transport_get_state (peer->dtls);
 }
 
 static void
 test_dtls13_peer_closed (rpointer data, rpointer ctx)
 {
+  TestDtls13Peer * peer = data;
   (void) ctx;
-  ((TestDtls13Peer *) data)->closed++;
+  peer->closed++;
+  peer->state = r_rtc_crypto_transport_get_state (peer->dtls);
 }
 
 static const RRtcRtpReceiverCallbacks test_dtls13_peer_cbs = {
@@ -1126,6 +1131,7 @@ RTEST_LOOP (rrtc, dtls_closed_by_peer, RTEST_FAST,
 
   r_assert (peer.client != NULL ? r_tls_client_close (peer.client) : r_tls_server_close (peer.server));
   r_assert_cmpuint (peer.closed, ==, 1);
+  r_assert_cmpint (peer.state, ==, R_RTC_CRYPTO_STATE_CLOSED);
   r_assert_cmpint (r_rtc_ice_transport_get_state (ice), ==, R_RTC_ICE_STATE_CLOSED);
   test_dtls13_peer_teardown (&peer);
   r_rtc_ice_transport_unref (ice);
@@ -1154,6 +1160,7 @@ RTEST_LOOP (rrtc, dtls_peer_never_answers, RTEST_FAST,
   }
   r_assert_cmpuint (peer.ready, ==, 0);
   r_assert_cmpuint (peer.closed, ==, 1);
+  r_assert_cmpint (peer.state, ==, R_RTC_CRYPTO_STATE_FAILED);
   test_dtls13_peer_teardown (&peer);
 }
 RTEST_END;
@@ -1200,7 +1207,9 @@ RTEST_LOOP (rrtc, dtls_fingerprint, RTEST_FAST,
     r_assert_cmpuint (peer.ready, ==, 1);
     r_assert_cmpuint (peer.closed, ==, 0);
     r_assert_cmpuint (peer.alert, ==, 0);
+    r_assert_cmpint (peer.state, ==, R_RTC_CRYPTO_STATE_CONNECTED);
   } else {
+    r_assert_cmpint (peer.state, ==, R_RTC_CRYPTO_STATE_FAILED);
     r_assert_cmpuint (peer.ready, ==, 0);
     r_assert_cmpuint (peer.closed, ==, 1);
     r_assert_cmpuint (peer.alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
@@ -1250,11 +1259,13 @@ RTEST_LOOP (rrtc, dtls_start_without_fingerprint, RTEST_FAST, 0, R_N_ELEMENTS (t
   r_assert_cmpint (r_rtc_rtp_sender_start (send, params, peer.loop), ==, R_RTC_INCOMPLETE);
   r_assert_cmpint (r_rtc_rtp_sender_stop (send), ==, R_RTC_WRONG_STATE);
   r_assert_cmpuint (r_queue_size (&peer.in), ==, 0);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (peer.dtls), ==, R_RTC_CRYPTO_STATE_NEW);
 
   test_dtls_add_fingerprint (peer.dtls, peer.cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
   r_assert_cmpint (r_rtc_rtp_receiver_start (peer.recv, params, peer.loop), ==, R_RTC_OK);
   r_assert_cmpint (r_rtc_rtp_sender_start (send, params, peer.loop), ==, R_RTC_OK);
   r_assert_cmpint (r_rtc_crypto_transport_start (peer.dtls, peer.loop), ==, R_RTC_WRONG_STATE);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (peer.dtls), ==, R_RTC_CRYPTO_STATE_CONNECTING);
   test_dtls13_peer_start_session (&peer, test_dtls_roles[__i], R_TLS_VERSION_DTLS_1_3);
   test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ready, ==, 1);
@@ -1553,7 +1564,9 @@ SOCKETS_RTEST_LOOP (rrtc, dtls_client_waits_for_ice, RTEST_FAST | RTEST_SYSTEM, 
   test_ice_pair_add_raw (&pair, 1);
   r_assert_cmpint (r_rtc_crypto_transport_start (pair.crypto[0], pair.loop), ==, R_RTC_OK);
   r_assert_cmpint (r_rtc_crypto_transport_start (pair.crypto[1], pair.loop), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (pair.crypto[1]), ==, R_RTC_CRYPTO_STATE_CONNECTING);
   test_ice_pair_connect (&pair);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (pair.crypto[1]), ==, R_RTC_CRYPTO_STATE_CONNECTED);
   test_ice_pair_expect_first_hello (&pair);
   test_ice_pair_teardown (&pair);
 }
@@ -1656,6 +1669,7 @@ SOCKETS_RTEST_LOOP (rrtc, dtls_over_ice, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEME
   }
   r_rtc_rtp_parameters_unref (params);
 
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (pair.crypto[0]), ==, R_RTC_CRYPTO_STATE_CONNECTING);
   test_ice_pair_connect (&pair);
   for (i = 0; i < 1000 && (peers[0].ready == 0 || peers[1].ready == 0); i++)
     r_ev_loop_run (pair.loop, R_EV_LOOP_RUN_ONCE);

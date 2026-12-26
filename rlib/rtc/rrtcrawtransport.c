@@ -34,8 +34,11 @@ r_rtc_raw_transport_free (RRtcCryptoTransport * crypto)
 static RRtcError
 r_rtc_raw_transport_start (rpointer rtc, REvLoop * loop)
 {
-  (void) rtc;
+  RRtcCryptoTransport * crypto = rtc;
   (void) loop;
+
+  if (r_rtc_ice_transport_is_connected (crypto->ice))
+    crypto->state = R_RTC_CRYPTO_STATE_CONNECTED;
   return R_RTC_OK;
 }
 

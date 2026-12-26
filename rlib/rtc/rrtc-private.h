@@ -177,7 +177,7 @@ struct RRtcCryptoTransport {
   RRtcStart start;
   RFunc connected;              /* do what had to wait for ICE to have a path, or NULL */
   RFunc stop;                   /* end what it takes to protect it, or NULL */
-  rboolean closed;              /* everyone on the listener knows */
+  RRtcCryptoState state;
 
   RRtcBufferCb packet;          /* raw datagram delivery, or NULL for RTP demux */
   rpointer packet_data;
@@ -205,6 +205,9 @@ typedef struct  {
 R_API_HIDDEN rboolean r_rtc_crypto_transport_init (rpointer rtc, RRtcIceTransport * ice,
     RRtcStart start, RRtcBufferCb recv, RRtcBufferSend send);
 R_API_HIDDEN void r_rtc_crypto_transport_clear (RRtcCryptoTransport * crypto);
+/* Closes it, and has @state say why. */
+R_API_HIDDEN void r_rtc_crypto_transport_end (RRtcCryptoTransport * crypto, RRtcCryptoState state);
+#define r_rtc_crypto_transport_has_ended(t) ((t)->state >= R_RTC_CRYPTO_STATE_CLOSED)
 /* Not an error if it is started, as there can be several to use it. */
 R_API_HIDDEN RRtcError r_rtc_crypto_transport_ensure_started (RRtcCryptoTransport * crypto,
     REvLoop * loop);
@@ -302,6 +305,8 @@ R_API_HIDDEN RRtcIceTransport * r_rtc_ice_transport_new (RPrng * prng,
     const rchar * ufrag, rssize usize, const rchar * pwd, rssize psize) R_ATTR_MALLOC;
 
 R_API_HIDDEN RRtcError r_rtc_ice_transport_send (RRtcIceTransport * ice, RBuffer * buf);
+/* So that the ready callback has been, if there was one. A fake pair never calls it. */
+#define r_rtc_ice_transport_is_connected(ice) ((ice)->nominated || (ice)->send != NULL)
 #define r_rtc_ice_transport_clear_cb(ice) r_rtc_ice_transport_set_cb (ice, NULL, NULL, NULL, NULL, NULL)
 static inline void
 r_rtc_ice_transport_set_cb (RRtcIceTransport * ice,
