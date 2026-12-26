@@ -143,8 +143,9 @@ R_API RCryptoKey * r_dh_priv_key_new_binary (rconstpointer p, rsize psize,
  *
  * @return The private key, or @c NULL unless @c g is in @c [2, p-2], @c x in
  *         @c [1, p-2] and @c y in @c [2, p-2], when @c x isn't below a @c q
- *         that is there, and when the crypto backend refuses the group
- *         (OpenSSL takes an odd @c p of 512 bits or more).
+ *         that is there, when @c p has more than 10000 bits, and when the
+ *         crypto backend refuses the group (OpenSSL takes an odd @c p of 512
+ *         bits or more).
  */
 R_API RCryptoKey * r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec,
     RAsn1BinTLV * tlv) R_ATTR_MALLOC;
@@ -155,7 +156,7 @@ R_API RCryptoKey * r_dh_priv_key_new_from_asn1 (RAsn1BinDecoder * dec,
  * Picks a random full-width @c x in @c [2, p-2] and derives
  * @c y = g^x mod p.
  *
- * @param p     Prime modulus, at least 5.
+ * @param p     Prime modulus, at least 5 and of no more than 10000 bits.
  * @param g     Generator.
  * @param prng  Randomness source for sampling @c x, or @c NULL for a fresh
  *              @ref r_prng_new_crypto. Any PRNG you supply must be
@@ -229,7 +230,8 @@ R_API rboolean r_dh_priv_key_get_x (const RCryptoKey * key, rmpint * x);
  *         outside of the subgroup, or a degenerate shared secret;
  *         @c R_CRYPTO_WRONG_TYPE on a non-DH key or different groups;
  *         @c R_CRYPTO_BUFFER_TOO_SMALL when @p out is undersized;
- *         @c R_CRYPTO_NOT_AVAILABLE when the crypto backend can't use @p priv;
+ *         @c R_CRYPTO_NOT_AVAILABLE when the @c p of @p priv has more than
+ *         10000 bits, or the crypto backend can't use @p priv;
  *         @c R_CRYPTO_ERROR on an internal failure.
  */
 R_API RCryptoResult r_dh_compute_shared (const RCryptoKey * priv,

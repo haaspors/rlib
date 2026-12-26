@@ -520,6 +520,39 @@ dh_pkcs8_import (DhPkcs8Params params, rboolean wrapped, const rmpint * p,
   return ret;
 }
 
+/* A group can come from a peer. */
+RTEST (rdh, group_too_costly, RTEST_FAST)
+{
+  static const struct { rsize bits; RCryptoResult expected; } cases[] = {
+    { 10000, R_CRYPTO_OK }, { 10008, R_CRYPTO_NOT_AVAILABLE },
+  };
+  ruint8 buf[10008 / 8], out[sizeof (buf)];
+  RCryptoKey * priv, * peer;
+  rmpint p, g, y, x;
+  rsize i, outsize;
+
+  r_memset (buf, 0xff, sizeof (buf));
+  r_mpint_init_str (&g, "2", NULL, 10);
+  r_mpint_init_str (&x, "3", NULL, 10);
+  r_mpint_init_str (&y, "8", NULL, 10);
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    r_mpint_init_binary (&p, buf, cases[i].bits / 8);
+    r_assert_cmpptr ((priv = r_dh_priv_key_new (&p, &g, &y, &x)), !=, NULL);
+    r_assert_cmpptr ((peer = r_dh_pub_key_new (&p, &g, &y)), !=, NULL);
+    outsize = sizeof (out);
+    r_assert_cmpint (r_dh_compute_shared (priv, peer, out, &outsize), ==, cases[i].expected);
+    if (cases[i].expected != R_CRYPTO_OK)
+      r_assert_cmpptr (r_dh_priv_key_new_gen (&p, &g, NULL), ==, NULL);
+    r_crypto_key_unref (priv);
+    r_crypto_key_unref (peer);
+    r_mpint_clear (&p);
+  }
+  r_mpint_clear (&g);
+  r_mpint_clear (&y);
+  r_mpint_clear (&x);
+}
+RTEST_END;
+
 RTEST (rdh, pkcs8_priv_key, RTEST_FAST)
 {
   static const struct { DhPkcs8Params params; rboolean wrapped; } cases[] = {

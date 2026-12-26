@@ -26,6 +26,8 @@
 
 #include "rdh-groups.inc"
 
+#define R_DH_MAX_P_BITS         10000
+
 typedef struct {
   const ruint8 * p;
   rsize p_len;
@@ -86,6 +88,13 @@ r_dh_pub_key_has_values (const RDhPubKey * pub)
 {
   return !r_mpint_isoom (&pub->p) && !r_mpint_isoom (&pub->g) &&
     !r_mpint_isoom (&pub->q) && !r_mpint_isoom (&pub->y);
+}
+
+/* A group can come from a peer, and computing with one this large takes seconds. */
+static rboolean
+r_dh_group_costs_too_much (const rmpint * p)
+{
+  return r_mpint_bits_used (p) > R_DH_MAX_P_BITS;
 }
 
 static RCryptoResult
@@ -219,7 +228,8 @@ r_dh_priv_key_setup (RCryptoKey * key, ruint bits)
   key->algo = &dh_priv_key_info;
   key->bits = bits;
 
-  if (!r_crypto_key_backend_init (key, &ops->base) ||
+  if (r_dh_group_costs_too_much (&priv->pub.p) ||
+      !r_crypto_key_backend_init (key, &ops->base) ||
       !ops->setup (key->state, &params))
     r_crypto_key_destroy (key);
   return r_mem_failures () == failures;
@@ -346,7 +356,7 @@ r_dh_public_from_private (const rmpint * p, const rmpint * g, const rmpint * x,
   rboolean ok;
 
   r_mpint_init (&p_1);
-  ok = r_mpint_sub_i32 (&p_1, p, 1) &&
+  ok = !r_dh_group_costs_too_much (p) && r_mpint_sub_i32 (&p_1, p, 1) &&
     r_mpint_cmp_i32 (g, 1) > 0 && r_mpint_cmp (g, p) < 0 &&
     r_mpint_cmp_i32 (x, 1) >= 0 && r_mpint_cmp (x, &p_1) < 0 &&
     r_dh_ops ()->public_from_private (p, g, x, y) &&
@@ -429,7 +439,7 @@ r_dh_priv_key_gen (const rmpint * p, const rmpint * g, ruint ebits, RPrng * prng
 
   if (R_UNLIKELY (p == NULL || g == NULL))
     return NULL;
-  if (R_UNLIKELY (r_mpint_cmp_i32 (p, 5) < 0))
+  if (R_UNLIKELY (r_mpint_cmp_i32 (p, 5) < 0 || r_dh_group_costs_too_much (p)))
     return NULL;
 
   if (!r_crypto_keygen_prng_ref (&prng))

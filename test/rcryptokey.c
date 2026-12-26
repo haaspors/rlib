@@ -98,6 +98,64 @@ RTEST_LOOP (rcryptokey, import_ssh_public_key_comment, RTEST_FAST, 0, R_N_ELEMEN
 }
 RTEST_END;
 
+static const struct {
+  rboolean dsa;
+  rsize pbits, qbits;
+  rboolean loads;
+} r_test_key_pkcs8_sizes[] = {
+  { TRUE, 10000, 256, TRUE }, { TRUE, 10008, 256, FALSE }, { TRUE, 3072, 264, FALSE },
+  { FALSE, 10000, 0, TRUE }, { FALSE, 10008, 0, FALSE },
+};
+
+/* The public value has to be computed for these, which takes seconds or minutes if p is too large. */
+RTEST_LOOP (rcryptokey, pkcs8_too_costly, RTEST_FAST, 0, R_N_ELEMENTS (r_test_key_pkcs8_sizes))
+{
+  const ruint8 seq = R_ASN1_ID_CONSTRUCTED | R_ASN1_ID_SEQUENCE;
+  const rboolean dsa = r_test_key_pkcs8_sizes[__i].dsa;
+  RAsn1BinEncoder * enc;
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  RCryptoKey * key;
+  ruint8 buf[10008 / 8], * der;
+  rmpint p, q;
+  rsize size;
+
+  r_memset (buf, 0xff, sizeof (buf));
+  r_mpint_init_binary (&p, buf, r_test_key_pkcs8_sizes[__i].pbits / 8);
+  r_mpint_init_binary (&q, buf, r_test_key_pkcs8_sizes[__i].qbits / 8);
+
+  r_assert_cmpptr ((enc = r_asn1_bin_encoder_new (R_ASN1_DER)), !=, NULL);
+  r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+  r_asn1_bin_encoder_add_integer_i32 (enc, 0);
+  r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+  r_asn1_bin_encoder_add_oid_rawsz (enc, dsa ? R_X9CM_OID_DSA : R_RSA_OID_DH_KEY_AGREEMENT);
+  r_asn1_bin_encoder_begin_constructed (enc, seq, 0);
+  r_asn1_bin_encoder_add_integer_mpint (enc, &p);
+  if (dsa)
+    r_asn1_bin_encoder_add_integer_mpint (enc, &q);
+  r_asn1_bin_encoder_add_integer_i32 (enc, 2);
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_asn1_bin_encoder_begin_constructed (enc, R_ASN1_ID_OCTET_STRING, 0);
+  r_asn1_bin_encoder_add_integer_i32 (enc, 3);
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_asn1_bin_encoder_end_constructed (enc);
+  r_assert_cmpptr ((der = r_asn1_bin_encoder_get_data (enc, &size)), !=, NULL);
+  r_asn1_bin_encoder_unref (enc);
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, der, size)), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  key = r_crypto_key_from_asn1_private_key (dec, &tlv);
+  r_assert_cmpint (key != NULL, ==, r_test_key_pkcs8_sizes[__i].loads);
+  if (key != NULL)
+    r_crypto_key_unref (key);
+  r_asn1_bin_decoder_unref (dec);
+  r_free (der);
+  r_mpint_clear (&p);
+  r_mpint_clear (&q);
+}
+RTEST_END;
+
 typedef enum {
   R_TEST_KEY_SPKI_PARAMS,
   R_TEST_KEY_SPKI_PARAMS_NULL,

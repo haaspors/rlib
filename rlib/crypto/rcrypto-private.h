@@ -158,10 +158,11 @@ R_API_HIDDEN void r_crypto_key_destroy (RCryptoKey * key);
 R_API_HIDDEN RCryptoKey * r_ecc_priv_key_new_from_asn1 (RAsn1BinDecoder * dec,
     RAsn1BinTLV * tlv, REcurveID curve, rboolean is_ecdh);
 /* A DSA private key from its domain parameters and x alone; y is computed.
- * Returns NULL unless x is in [1, q-1]. */
+ * Returns NULL unless x is in [1, q-1], and for a key that takes too long to use. */
 R_API_HIDDEN RCryptoKey * r_dsa_priv_key_new_from_x (const rmpint * p,
     const rmpint * q, const rmpint * g, const rmpint * x);
-/* The same for DH. Returns NULL unless x is in [1, p-2], and y in [2, p-2].
+/* The same for DH. Returns NULL unless x is in [1, p-2] and y in [2, p-2], and for a p of
+ * more than R_DH_MAX_P_BITS.
  * With the q of an X9.42 key, x has to be in [1, q-1]. */
 R_API_HIDDEN RCryptoKey * r_dh_priv_key_new_from_x (const rmpint * p,
     const rmpint * g, const rmpint * q, const rmpint * x);
