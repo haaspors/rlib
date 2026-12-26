@@ -650,6 +650,9 @@ r_json_value_new (RJsonType type)
 {
   RJsonValue * ret;
 
+  if (R_UNLIKELY (type != R_JSON_TYPE_TRUE && type != R_JSON_TYPE_FALSE && type != R_JSON_TYPE_NULL))
+    return NULL;
+
   if ((ret = r_mem_new (RJsonValue)) != NULL) {
     r_ref_init (ret, r_free);
     ret->type = type;

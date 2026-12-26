@@ -611,6 +611,30 @@ RTEST (rjson, serialize_number_not_finite, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson, value_new, RTEST_FAST)
+{
+  static const struct {
+    RJsonType type;
+    rboolean ok;
+  } cases[] = {
+    { R_JSON_TYPE_NONE, FALSE }, { R_JSON_TYPE_OBJECT, FALSE }, { R_JSON_TYPE_ARRAY, FALSE },
+    { R_JSON_TYPE_NUMBER, FALSE }, { R_JSON_TYPE_STRING, FALSE }, { R_JSON_TYPE_COUNT, FALSE },
+    { R_JSON_TYPE_TRUE, TRUE }, { R_JSON_TYPE_FALSE, TRUE }, { R_JSON_TYPE_NULL, TRUE },
+  };
+  RJsonValue * v;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    v = r_json_value_new (cases[i].type);
+    r_assert_cmpint (v != NULL, ==, cases[i].ok);
+    if (v != NULL) {
+      r_assert_cmpint (v->type, ==, cases[i].type);
+      r_json_value_unref (v);
+    }
+  }
+}
+RTEST_END;
+
 RTEST (rjson, number_int, RTEST_FAST)
 {
   static const struct {
