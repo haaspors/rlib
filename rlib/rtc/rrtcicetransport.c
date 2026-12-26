@@ -1878,6 +1878,7 @@ r_rtc_ice_turn_control_response (RRtcIceTurnAlloc * alloc, rconstpointer msg)
       r_rtc_ice_turn_replay_channel (alloc, r_stun_msg_transaction_id (msg));
   } else if (!err && r_stun_msg_method_is_refresh (msg) && lifetime > 0) {
     alloc->lifetime = lifetime;
+    r_rtc_ice_turn_schedule_refresh (alloc);
   } else if (!err && r_stun_msg_method_is_channel_bind (msg)) {
     r_rtc_ice_turn_channel_bound (alloc, r_stun_msg_transaction_id (msg));
   }
