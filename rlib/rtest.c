@@ -191,6 +191,38 @@ R_LOG_CATEGORY_DEFINE_STATIC (rtest_logcat, "test", "Test logger",
 static RTestReport *  g__r_test_current_report = NULL;
 static rsize          g__r_test_current_run_idx = 0;
 
+/* From RTIMEOUT_MULTIPLIER. */
+static ruint          g__r_test_timeout_multiplier = 1;
+
+static RClockTime
+r_test_get_timeout (const RTest * test, rboolean notimeout)
+{
+  if (notimeout || test->timeout == R_CLOCK_TIME_NONE)
+    return R_CLOCK_TIME_NONE;
+
+  return test->timeout * g__r_test_timeout_multiplier;
+}
+
+/* 16 bits, as the timer on Windows takes milliseconds in 32 bits. */
+static ruint
+r_test_parse_timeout_multiplier (const rchar * str)
+{
+  const rchar * end;
+  RStrParse res;
+  ruint16 ret;
+
+  if (str == NULL)
+    return 1;
+
+  ret = r_str_to_uint16 (str, &end, 10, &res);
+  if (res != R_STR_PARSE_OK || *end != 0 || ret == 0) {
+    R_LOG_ERROR ("RTIMEOUT_MULTIPLIER must be from 1 to %u, not \"%s\"", RUINT16_MAX, str);
+    return 1;
+  }
+
+  return ret;
+}
+
 static const rchar *
 r_test_get_run_str (RTestRunState state, RTestSkipReason skip,
     const rchar ** runresclr, R_ATTR_UNUSED FILE * f)
@@ -686,7 +718,7 @@ r_test_run_fork (const RTest * test, rsize __i, rboolean notimeout,
 
     r_io_close (fdp[1]);
     *pidout = (int)pid;
-    r_test_run_fork_setup (&ctx, pid, notimeout ? R_CLOCK_TIME_NONE : test->timeout);
+    r_test_run_fork_setup (&ctx, pid, r_test_get_timeout (test, notimeout));
     wpid = waitpid (pid, &status, 0);
     r_test_run_fork_cleanup (&ctx);
 
@@ -1200,7 +1232,7 @@ r_test_run_nofork (const RTest * test, rsize __i, rboolean notimeout,
   lastpos->func = R_STRFUNC;
   lastpos->assert = FALSE;
 
-  r_test_run_nofork_setup (&ctx, notimeout ? R_CLOCK_TIME_NONE : test->timeout);
+  r_test_run_nofork_setup (&ctx, r_test_get_timeout (test, notimeout));
   ctx.test = test;
   ctx.__i = __i;
   ctx.start_ts = r_time_get_ts_monotonic ();
@@ -1239,6 +1271,7 @@ r_test_run_tests_full (const RTest * tests, rsize count, RTestRunFlag flags, FIL
   if (r_getenv ("RNOFORK") == NULL)
     runner = r_test_run_fork;
   notimeout = (r_getenv ("RNOTIMEOUT") != NULL);
+  g__r_test_timeout_multiplier = r_test_parse_timeout_multiplier (r_getenv ("RTIMEOUT_MULTIPLIER"));
 
   if (r_proc_is_debugger_attached ()) {
     runner = r_test_run_nofork;

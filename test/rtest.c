@@ -1,4 +1,11 @@
 #include <rlib/rlib.h>
+#include <rlib/ros.h>
+
+#if defined (R_OS_UNIX) && defined (RLIB_HAVE_SIGNALS)
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 static ruint
 dummy_use__counter__func (void)
@@ -95,6 +102,84 @@ RTEST (rtest, assert_logs, RTEST_FAST)
   r_log_category_unregister (&tmpcat);
 }
 RTEST_END;
+
+#if defined (R_OS_UNIX) && defined (RLIB_HAVE_SIGNALS)
+#define TEST_TIMEOUT_ENV  "R_TEST_RTEST_TIMEOUT"
+
+/* What timeout_multiplier runs: it takes longer than its timeout, but only then.
+ * Skipped otherwise, as a slow machine could go over so short a timeout. */
+RTEST_DEFINE_TEST (rtest, timeout_multiplier_slow, R_TEST_SKIP_TEMP, RTEST_FAST, 100 * R_MSECOND, 0, 1)
+{
+  if (r_getenv (TEST_TIMEOUT_ENV) != NULL)
+    r_thread_usleep (300 * 1000);
+}
+RTEST_END;
+
+static const struct {
+  const rchar * multiplier;
+  rboolean nofork;
+  rboolean passes;
+} test_timeout_multipliers[] = {
+  { NULL,     FALSE,  FALSE },
+  { NULL,     TRUE,   FALSE },
+  { "50",     FALSE,  TRUE },
+  { "50",     TRUE,   TRUE },
+  /* Not valid, so the timeout is what it is without one. */
+  { "0",      FALSE,  FALSE },
+  { "-50",    FALSE,  FALSE },
+  { "50x",    FALSE,  FALSE },
+  { "65536",  FALSE,  FALSE },
+};
+
+RTEST_LOOP (rtest, timeout_multiplier, RTEST_SLOW, 0, R_N_ELEMENTS (test_timeout_multipliers))
+{
+  const rchar * multiplier = test_timeout_multipliers[__i].multiplier;
+  rchar * exe;
+  int status;
+  pid_t pid;
+
+  /* What it runs would be traced as well, and has no timeouts then. */
+  if (r_proc_is_debugger_attached ())
+    return;
+
+  r_assert_cmpptr ((exe = r_proc_get_exe_path ()), !=, NULL);
+  r_assert_cmpint ((pid = fork ()), >=, 0);
+  if (pid == 0) {
+    int fd;
+
+    /* The timeouts that are expected would look like those of this run, and a
+     * runner takes over the signals of a terminal that it reads from. */
+    if ((fd = open ("/dev/null", O_RDWR)) >= 0) {
+      dup2 (fd, STDIN_FILENO);
+      dup2 (fd, STDOUT_FILENO);
+      dup2 (fd, STDERR_FILENO);
+    }
+
+    r_setenv (TEST_TIMEOUT_ENV, "1", TRUE);
+    r_unsetenv ("RNOTIMEOUT");
+    r_unsetenv ("RNOFORK");
+    r_unsetenv ("RTIMEOUT_MULTIPLIER");
+    r_unsetenv ("R_DEBUG_FILE");
+    if (test_timeout_multipliers[__i].nofork)
+      r_setenv ("RNOFORK", "1", TRUE);
+    if (multiplier != NULL)
+      r_setenv ("RTIMEOUT_MULTIPLIER", multiplier, TRUE);
+
+    execl (exe, exe, "-i", "-f", "/rtest/timeout_multiplier_slow", (char *) NULL);
+    _exit (127);
+  }
+
+  r_assert_cmpint (waitpid (pid, &status, 0), ==, pid);
+  r_assert (!WIFEXITED (status) || WEXITSTATUS (status) != 127);
+  /* With a sanitizer a timeout may also end it with a signal, or with another status. */
+  if (test_timeout_multipliers[__i].passes)
+    r_assert (WIFEXITED (status) && WEXITSTATUS (status) == 0);
+  else
+    r_assert (!WIFEXITED (status) || WEXITSTATUS (status) != 0);
+  r_free (exe);
+}
+RTEST_END;
+#endif
 
 /********************************************************/
 /* Main entry point and test runner                     */
