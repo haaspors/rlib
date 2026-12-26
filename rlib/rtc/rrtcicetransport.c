@@ -1277,15 +1277,24 @@ r_rtc_ice_turn_timeout (rpointer data, REvLoop * loop)
   r_rtc_ice_turn_transmit (req, FALSE);
 }
 
+/* For the attributes of a message whose integrity is verified. It doesn't cover what comes after
+ * it, which anyone could have added (RFC 8489 section 9). */
+static rboolean
+r_rtc_ice_next_signed_attr (rconstpointer msg, RStunAttrTLV * tlv)
+{
+  return tlv->type != R_STUN_ATTR_TYPE_MESSAGE_INTEGRITY && r_stun_attr_tlv_next (msg, tlv);
+}
+
 /* Verify a TURN response's MESSAGE-INTEGRITY against the long-term key. */
 static rboolean
-r_rtc_ice_turn_check_integrity (rconstpointer msg, RRtcIceTurnReq * req)
+r_rtc_ice_turn_check_integrity (rconstpointer msg, const rchar * username,
+    const rchar * realm, const rchar * password)
 {
   RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
   ruint8 key[16];
 
-  if (req->realm == NULL ||
-      !r_stun_turn_long_term_key (req->username, req->realm, req->password, key) ||
+  if (realm == NULL ||
+      !r_stun_turn_long_term_key (username, realm, password, key) ||
       !r_stun_attr_tlv_first (msg, &tlv))
     return FALSE;
   do {
@@ -1317,6 +1326,8 @@ struct RRtcIceTurnAlloc {
   rchar * nonce;
   ruint32 lifetime;           /* allocation lifetime in seconds (server-set) */
   RRtcIceTimer refresh;       /* allocation / permission refresh timer */
+  ruint8 refresh_tid[R_STUN_TRANSACTION_ID_SIZE];   /* of the last Refresh */
+  rboolean has_refresh_tid;
   RPtrArray * perms;          /* installed permissions (RRtcIceTurnPerm *) */
   RPtrArray * channels;       /* bound channels (RRtcIceTurnChan *) */
   ruint16 next_channel;       /* next channel number to assign (0x4000..0x7fff) */
@@ -1502,10 +1513,10 @@ static void
 r_rtc_ice_turn_send_refresh (RRtcIceTurnAlloc * alloc, ruint32 lifetime)
 {
   RBuffer * buf;
-  ruint8 tid[R_STUN_TRANSACTION_ID_SIZE];
 
-  if (r_rtc_ice_new_tid (alloc->ice, tid) &&
-      (buf = r_rtc_ice_build_refresh (alloc, lifetime, tid)) != NULL) {
+  alloc->has_refresh_tid = r_rtc_ice_new_tid (alloc->ice, alloc->refresh_tid);
+  if (alloc->has_refresh_tid &&
+      (buf = r_rtc_ice_build_refresh (alloc, lifetime, alloc->refresh_tid)) != NULL) {
     r_ev_udp_send (alloc->udp, buf, alloc->server, NULL, NULL, NULL);
     r_buffer_unref (buf);
   }
@@ -1797,8 +1808,29 @@ r_rtc_ice_turn_refresh_timeout (rpointer data, REvLoop * loop)
   r_rtc_ice_turn_schedule_refresh (alloc);
 }
 
+static rboolean
+r_rtc_ice_turn_has_request (const RRtcIceTurnAlloc * alloc, const ruint8 * tid)
+{
+  rsize i, c;
+
+  if (alloc->has_refresh_tid && r_memcmp_ct (alloc->refresh_tid, tid, R_STUN_TRANSACTION_ID_SIZE) == 0)
+    return TRUE;
+  for (i = 0, c = r_ptr_array_size (alloc->perms); i < c; i++) {
+    const RRtcIceTurnPerm * perm = r_ptr_array_get (alloc->perms, i);
+    if (r_memcmp_ct (perm->tid, tid, R_STUN_TRANSACTION_ID_SIZE) == 0)
+      return TRUE;
+  }
+  for (i = 0, c = r_ptr_array_size (alloc->channels); i < c; i++) {
+    const RRtcIceTurnChan * chan = r_ptr_array_get (alloc->channels, i);
+    if (r_memcmp_ct (chan->tid, tid, R_STUN_TRANSACTION_ID_SIZE) == 0)
+      return TRUE;
+  }
+  return FALSE;
+}
+
 /* Handle a Refresh / CreatePermission response: adopt a fresh nonce and
- * replay on 438 Stale Nonce (RFC 8656 8), or track the granted lifetime. */
+ * replay on 438 Stale Nonce (RFC 8656 8), or track the granted lifetime.
+ * Only a success has to be signed, as a server doesn't sign a 438. */
 static void
 r_rtc_ice_turn_control_response (RRtcIceTurnAlloc * alloc, rconstpointer msg)
 {
@@ -1807,6 +1839,12 @@ r_rtc_ice_turn_control_response (RRtcIceTurnAlloc * alloc, rconstpointer msg)
   ruint32 lifetime = 0;
   ruint code = 0;
   rchar * nonce = NULL;
+
+  if (!r_rtc_ice_turn_has_request (alloc, r_stun_msg_transaction_id (msg)) ||
+      (!err && !r_rtc_ice_turn_check_integrity (msg, alloc->username, alloc->realm, alloc->password))) {
+    R_LOG_WARNING ("RtcIceTransport %p TURN response ignored", alloc->ice);
+    return;
+  }
 
   if (r_stun_attr_tlv_first (msg, &tlv)) {
     do {
@@ -1825,7 +1863,7 @@ r_rtc_ice_turn_control_response (RRtcIceTurnAlloc * alloc, rconstpointer msg)
         default:
           break;
       }
-    } while (r_stun_attr_tlv_next (msg, &tlv));
+    } while (r_rtc_ice_next_signed_attr (msg, &tlv));
   }
 
   if (err && code == 438 && nonce != NULL) {
@@ -1966,7 +2004,7 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
           default:
             break;
         }
-      } while (r_stun_attr_tlv_next (msg, &tlv));
+      } while (r_rtc_ice_next_signed_attr (msg, &tlv));
     }
 
     if (err && code == 401 && !req->authed && realm != NULL && nonce != NULL) {
@@ -1978,7 +2016,7 @@ r_rtc_ice_turn_response (RRtcIceTransport * ice, rconstpointer msg,
       if (r_rtc_ice_alloc_pair_with_remotes (req->alloc))
         r_ptr_array_remove_first_fast (ice->turn, req);
     } else if (!err && relayed != NULL &&
-        r_rtc_ice_turn_check_integrity (msg, req)) {
+        r_rtc_ice_turn_check_integrity (msg, req->username, req->realm, req->password)) {
       RRtcIceCandidate * cand;
       RRtcIceTurnAlloc * alloc = NULL;
 
@@ -2114,14 +2152,6 @@ r_rtc_ice_select_pair (RRtcIceTransport * ice, RRtcIceCheckPair * pair)
   r_rtc_ice_use_pair (ice, pair);
   if (ice->ready != NULL)
     ice->ready (ice->data, ice);
-}
-
-/* For the attributes of a message whose integrity is verified. It doesn't cover what comes after
- * it, which anyone could have added (RFC 8489 section 9). */
-static rboolean
-r_rtc_ice_next_signed_attr (rconstpointer msg, RStunAttrTLV * tlv)
-{
-  return tlv->type != R_STUN_ATTR_TYPE_MESSAGE_INTEGRITY && r_stun_attr_tlv_next (msg, tlv);
 }
 
 /* Verify a message's short-term-credential MESSAGE-INTEGRITY against @pwd

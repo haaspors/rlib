@@ -2956,6 +2956,10 @@ typedef struct {
   rboolean silent;          /* its peer doesn't respond to checks */
   rboolean twice;           /* adds a second, wrong attribute of each kind */
   ruint forged;             /* responses with another key to send before the real one */
+  rboolean badkey;          /* signs the responses to Refresh and ChannelBind with another key */
+  rboolean unasked;         /* what it sends doesn't respond to anything */
+  ruint32 granted;          /* lifetime in the response to a Refresh */
+  rboolean after;           /* and that comes after the integrity */
   ruint wrong;              /* requests using a wrong attribute */
   ruint nonces;
   ruint requests;
@@ -2985,14 +2989,21 @@ test_turn_id_reply (TestTurnIdState * st, RSocketAddress * addr, const ruint8 * 
     r_stun_msg_add_attribute (&msg, &tlv);
     r_stun_msg_add_string (&msg, R_STUN_ATTR_TYPE_REALM, "rlib", -1);
     r_snprintf (nonce, sizeof (nonce), "nonce%u", ++st->nonces);
-    r_stun_msg_add_string (&msg, R_STUN_ATTR_TYPE_NONCE, nonce, -1);
-    if (st->twice)
+    if (!st->unasked)
+      r_stun_msg_add_string (&msg, R_STUN_ATTR_TYPE_NONCE, nonce, -1);
+    if (st->twice || st->unasked)
       r_stun_msg_add_string (&msg, R_STUN_ATTR_TYPE_NONCE, "wrong", -1);
   } else {
     test_turn_longterm_key (key);
+    if (st->badkey)
+      key[0] ^= 1;
     r_stun_msg_begin (&msg, out, sizeof (out), R_STUN_CLASS_SUCCESS_RESPONSE,
         method, r_stun_msg_transaction_id (req));
+    if (st->granted != 0 && !st->after)
+      r_stun_msg_add_lifetime (&msg, st->granted);
     r_stun_msg_add_message_integrity_short_cred (&msg, key, sizeof (key));
+    if (st->granted != 0 && st->after)
+      r_stun_msg_add_lifetime (&msg, st->granted);
   }
   test_ice_send (st->ctx.udp, addr, out, r_stun_msg_end (&msg, TRUE));
 }
@@ -3093,7 +3104,7 @@ test_turn_id_responder (rpointer data, RBuffer * buf, RSocketAddress * addr,
       } else if (st->unbound && stale == TEST_STALE_CHANNEL) {
         test_turn_id_reply (st, addr, info.data, 3);
         relay = FALSE;
-      } else if (stale == TEST_STALE_REFRESH) {
+      } else if (stale == TEST_STALE_REFRESH || (stale == TEST_STALE_CHANNEL && st->badkey)) {
         test_turn_id_reply (st, addr, info.data, 0);
         relay = FALSE;
       }
@@ -3515,7 +3526,7 @@ test_ice_relay_connect (TestTurnIdState * st)
       r_rtc_ice_transport_get_state (ctx->ice) != R_RTC_ICE_STATE_CONNECTED; i++)
     test_ice_id_step (ctx);
   r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
-  r_assert_cmpuint (st->chan.channel_binds, ==, st->unbound ? 0 : 1);
+  r_assert_cmpuint (st->chan.channel_binds, ==, st->unbound || st->badkey ? 0 : 1);
 }
 
 static const rboolean test_ice_relay_unbound[] = { FALSE, TRUE };
@@ -3609,6 +3620,80 @@ RTEST (rrtcicetransport, turn_forged_response, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpuint (st.forged, ==, 0);
   r_assert_cmpuint (st.ctx.obs.count, ==, 1);
   r_assert (r_socket_address_is_equal (st.ctx.obs.addr, st.chan.relayed));
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
+static const struct {
+  rboolean badkey;
+  rboolean after;
+} test_turn_grants[] = {
+  { FALSE, FALSE },
+  { TRUE, FALSE },
+  { FALSE, TRUE },
+};
+
+/* Nor does it count for a Refresh or a ChannelBind. A short lifetime has us refresh more often. */
+RTEST_LOOP (rrtcicetransport, turn_forged_control_response, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_turn_grants))
+{
+  TestTurnIdState st = { .badkey = test_turn_grants[__i].badkey, .after = test_turn_grants[__i].after, .granted = 20 };
+  ruint i, indications;
+
+  test_turn_id_setup (&st);
+  test_ice_relay_connect (&st);
+  for (i = 0; i < 3; i++)
+    test_turn_id_step (&st);
+  if (st.badkey || st.after)
+    r_assert_cmpuint (st.refreshes, ==, 3);
+  else
+    r_assert_cmpuint (st.refreshes, >, 10);
+
+  indications = st.indications;
+  test_turn_id_send_media (&st);
+  test_ice_id_run (&st.ctx);
+  r_assert_cmpuint (st.media, ==, 1);
+  r_assert_cmpuint (st.indications - indications, ==, st.badkey ? 1 : 0);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
+
+static const RStunMethod test_turn_controls[] = {
+  R_STUN_METHOD_REFRESH, R_STUN_METHOD_CREATE_PERMISSION, R_STUN_METHOD_CHANNEL_BIND
+};
+
+/* Nor does one to a request that we haven't made. */
+RTEST_LOOP (rrtcicetransport, turn_unasked_response, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_turn_controls))
+{
+  static const ruint8 tid[R_STUN_TRANSACTION_ID_SIZE] = { 0 };
+  static const ruint8 codes[] = { 38, 0 };
+  TestTurnIdState st = { .requests = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+  RStunMsgCtx msg;
+  ruint8 req[64];
+  ruint i, requests;
+
+  test_turn_id_setup (&st);
+  test_ice_relay_connect (&st);
+  test_ice_id_run (ctx);
+  requests = st.requests;
+
+  r_stun_msg_begin (&msg, req, sizeof (req), R_STUN_CLASS_REQUEST, test_turn_controls[__i], tid);
+  r_stun_msg_end (&msg, FALSE);
+  st.unasked = TRUE;
+  st.granted = 20;
+  for (i = 0; i < R_N_ELEMENTS (codes); i++)
+    test_turn_id_reply (&st, ctx->addr, req, codes[i]);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (st.requests, ==, requests);
+
+  st.unasked = FALSE;
+  st.granted = 0;
+  for (i = 0; i < 3; i++)
+    test_turn_id_step (&st);
+  r_assert_cmpuint (st.refreshes, ==, 3);
+  r_assert_cmpuint (st.wrong, ==, 0);
 
   test_turn_id_teardown (&st);
 }
