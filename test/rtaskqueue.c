@@ -581,6 +581,34 @@ RTEST_LOOP (rtaskqueue, cancel_running_task, RTEST_FAST, 0, R_N_ELEMENTS (r_test
 }
 RTEST_END;
 
+/* Those behind a cancelled task don't wait for what it depended on. */
+RTEST (rtaskqueue, cancel_first_in_group, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * dep, * task, * behind;
+  rauint go, counter;
+
+  r_atomic_uint_store (&go, 0);
+  r_atomic_uint_store (&counter, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (2, 1)), !=, NULL);
+  r_assert_cmpptr ((dep = r_task_queue_add_full (tq, 0, r_test_tq_wait_task, (rpointer) &go, NULL, NULL)), !=, NULL);
+  r_assert_cmpptr ((task = r_task_queue_add_full (tq, 1, simple_adder, (rpointer)&counter, NULL, dep, NULL)), !=, NULL);
+  r_assert_cmpptr ((behind = r_task_queue_add_full (tq, 1, simple_adder, (rpointer)&counter, NULL, NULL)), !=, NULL);
+  r_thread_usleep (10 * 1000);
+  r_assert_cmpuint (r_atomic_uint_load (&counter), ==, 0);
+
+  r_assert (r_task_cancel (task, FALSE));
+  r_assert (r_task_wait (behind));
+  r_assert_cmpuint (r_atomic_uint_load (&counter), ==, 1);
+  r_atomic_uint_store (&go, 1);
+
+  r_task_unref (behind);
+  r_task_unref (task);
+  r_task_unref (dep);
+  r_task_queue_unref (tq);
+}
+RTEST_END;
+
 /* Nobody would tell the queue that a task in another one has finished. */
 RTEST (rtaskqueue, dep_in_other_queue, RTEST_FAST)
 {
