@@ -74,7 +74,7 @@ R_API roffset r_io_seek (RIOHandle handle, roffset offset, RSeekMode mode);
 static inline roffset r_io_tell (RIOHandle handle)
 { return r_io_seek (handle, 0, R_SEEK_MODE_CUR); }
 
-/** @brief Return the total size of the file behind @p handle in bytes. */
+/** @brief Return the total size of the file behind @p handle in bytes, or 0 if it can't be told. */
 R_API ruint64 r_io_filesize (RIOHandle handle);
 
 R_END_DECLS

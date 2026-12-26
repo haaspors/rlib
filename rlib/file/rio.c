@@ -232,7 +232,7 @@ r_io_filesize (RIOHandle handle)
   cur = r_io_seek (handle, 0, R_SEEK_MODE_CUR);
   if ((res = r_io_seek (handle, 0, R_SEEK_MODE_END)) >= 0)
     ret = (ruint64)res;
-  r_io_seek (handle, cur, R_SEEK_MODE_SET)
+  r_io_seek (handle, cur, R_SEEK_MODE_SET);
 #endif
 
   return ret;
