@@ -50,6 +50,9 @@
  * @ref r_http_client_request_to_addr is asynchronous: the result arrives via a
  * callback on the loop thread. For blocking use without managing a loop,
  * see @ref RHttpClientSync, which owns a private loop and an @ref RHttpClient.
+ * Once the loop is stopped (@ref r_ev_loop_stop) no request can be started. Those that are
+ * under way then, and don't finish in the last round of the loop, end with
+ * @ref R_HTTP_CLIENT_CANCELED before @ref r_ev_loop_run returns.
  *
  * Scope is HTTP/1.1 over plaintext (@c http) or TLS (@c https), either to an
  * explicit @ref RSocketAddress or to the host/port derived from the request URI
@@ -98,7 +101,7 @@ typedef enum {
   R_HTTP_CLIENT_PARSE_FAILED,   /**< Malformed response, one of another major version than HTTP/1, or one that begins a tunnel. */
   R_HTTP_CLIENT_TLS_FAILED,     /**< TLS handshake failed or the session was aborted by an alert. */
   R_HTTP_CLIENT_TIMEOUT,        /**< Not complete within @ref r_http_client_set_request_timeout. */
-  R_HTTP_CLIENT_CANCELED,       /**< Ended by @ref r_http_client_cancel. */
+  R_HTTP_CLIENT_CANCELED,       /**< Ended by @ref r_http_client_cancel, or the loop was stopped. */
 } RHttpClientResult;
 
 /**
@@ -270,9 +273,9 @@ R_API rboolean r_http_client_request_to_addr (RHttpClient * client, RHttpRequest
  * @return @c TRUE if the request was started, in which case @p cb delivers the
  *         outcome (including @ref R_HTTP_CLIENT_RESOLVE_FAILED) and @p notify is
  *         called once the request finishes. On @c FALSE the request could not
- *         be started -- the URI lacked a usable host/port, or there is no
- *         memory for it -- and the caller retains ownership of @p data
- *         (@p notify is not called).
+ *         be started -- the URI lacked a usable host/port, the loop is stopped,
+ *         or there is no memory for it -- and the caller retains ownership of
+ *         @p data (@p notify is not called).
  */
 R_API rboolean r_http_client_request (RHttpClient * client, RHttpRequest * req,
     RHttpClientResponseFunc cb, rpointer data, RDestroyNotify notify);

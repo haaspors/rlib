@@ -56,6 +56,7 @@ struct RHttpClient {
   RRef ref;
 
   REvLoop * loop;
+  REvLoopEnd loop_end;  /* known to the loop while there are requests */
   RPtrArray * reqs;     /* in-flight request contexts */
   RPtrArray * idle;     /* idle RHttpClientConn, scanned by destination addr */
   rboolean keepalive;
@@ -143,6 +144,7 @@ static void r_http_client_req_fail (RHttpClientReqCtx * ctx,
 static void r_http_client_req_connect (RHttpClientReqCtx * ctx, rboolean defer);
 static void r_http_client_req_send (RHttpClientReqCtx * ctx, rboolean defer);
 static void r_http_client_conn_evict (RHttpClientConn * conn);
+static void r_http_client_loop_ended (rpointer data);
 
 
 static void
@@ -641,6 +643,10 @@ r_http_client_req_complete (RHttpClientReqCtx * ctx, RHttpClientResult result,
   if (ctx->finished)
     return;
   ctx->finished = TRUE;
+  /* What the loop refuses in its last round looks like a connection that failed. */
+  if ((result == R_HTTP_CLIENT_CONNECT_FAILED || result == R_HTTP_CLIENT_SEND_FAILED ||
+        result == R_HTTP_CLIENT_RECV_FAILED) && r_ev_loop_is_stopping (ctx->client->loop))
+    result = R_HTTP_CLIENT_CANCELED;
   if (ctx->timer != NULL) {
     r_ev_loop_cancel_timer (ctx->client->loop, ctx->timer);
     ctx->timer = NULL;
@@ -668,6 +674,8 @@ r_http_client_req_complete (RHttpClientReqCtx * ctx, RHttpClientResult result,
   }
 
   r_ptr_array_remove_first_fast (ctx->client->reqs, ctx);
+  if (r_ptr_array_size (ctx->client->reqs) == 0)
+    r_ev_loop_remove_end (ctx->client->loop, &ctx->client->loop_end);
   if (ctx->notify != NULL)
     ctx->notify (ctx->data);
   ctx->notify = NULL;
@@ -701,12 +709,16 @@ r_http_client_req_drop (RHttpClientReqCtx * ctx)
 }
 
 /* From here on the array owns ctx, and every outcome is delivered via its cb. FALSE if
- * there is no memory for that, and then ctx is gone. */
+ * there is no memory for that or the loop is stopped, and then ctx is gone. */
 static rboolean
 r_http_client_req_begin (RHttpClientReqCtx * ctx)
 {
   RHttpClient * client = ctx->client;
 
+  if (r_ev_loop_is_stopping (client->loop)) {
+    r_http_client_req_drop (ctx);
+    return FALSE;
+  }
   if (client->request_timeout > 0 &&
       !r_ev_loop_add_callback_later (client->loop, &ctx->timer, client->request_timeout,
         r_http_client_req_timeout, ctx, NULL)) {
@@ -719,6 +731,8 @@ r_http_client_req_begin (RHttpClientReqCtx * ctx)
     r_http_client_req_drop (ctx);
     return FALSE;
   }
+  if (r_ptr_array_size (client->reqs) == 1)
+    r_ev_loop_add_end (client->loop, &client->loop_end, r_http_client_loop_ended, client);
 
   return TRUE;
 }
@@ -1165,6 +1179,11 @@ r_http_client_cancel (RHttpClient * client, RHttpRequest * req)
   return ret;
 }
 
+static void
+r_http_client_loop_ended (rpointer data)
+{
+  r_http_client_cancel (data, NULL);
+}
 
 static void
 r_http_client_free (RHttpClient * client)
