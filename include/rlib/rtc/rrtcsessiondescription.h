@@ -200,7 +200,7 @@ R_API RRtcMediaLineInfo * r_rtc_media_line_info_new_from_str (
 
 /**
  * @brief Append @p candidate to @p mline, taking ownership of it.
- * @return @ref R_RTC_OK, or @ref R_RTC_OOM: @p candidate is released then.
+ * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p candidate released.
  */
 R_API RRtcError r_rtc_media_line_info_take_ice_candidate (RRtcMediaLineInfo * mline,
     RRtcIceCandidate * candidate);
@@ -319,7 +319,7 @@ R_API RRtcError r_rtc_session_description_take_transport (RRtcSessionDescription
     RRtcTransportInfo * transport);
 /**
  * @brief Add media line @p mline to @p sd, taking ownership of it.
- * @return @ref R_RTC_OK, or @ref R_RTC_OOM: @p mline is released then.
+ * @return @ref R_RTC_OK, or @ref R_RTC_OOM with @p mline released.
  */
 R_API RRtcError r_rtc_session_description_take_media_line (RRtcSessionDescription * sd,
     RRtcMediaLineInfo * mline);
