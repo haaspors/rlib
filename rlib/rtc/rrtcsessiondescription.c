@@ -343,6 +343,7 @@ r_rtc_session_description_new (RRtcSignalType type)
   if ((ret = r_mem_new0 (RRtcSessionDescription)) != NULL) {
     r_ref_init (ret, r_rtc_session_description_free);
     ret->type = type;
+    ret->dir = R_RTC_DIR_SEND_RECV;
 
     if (R_UNLIKELY ((ret->transport = r_hash_table_new_full (r_str_hash, r_str_equal,
               NULL, r_rtc_transport_info_unref)) == NULL)) {
@@ -377,6 +378,22 @@ r_rtc_sdp_attrib_dup_value (RSdpMediaBuf * media, RSdpBuf * sdp,
       (val = r_sdp_buf_attrib_find (sdp, field, -1, NULL)) != NULL)
     return r_rtc_str_chunk_dup (val, oom);
   return NULL;
+}
+
+/* The direction among the attributes, or @def if there is none (RFC 8866 section 6.7). */
+static RRtcDirection
+r_rtc_sdp_attrib_direction (const RStrKV * attrib, rsize acount, RRtcDirection def)
+{
+  if (r_sdp_attrib_check (attrib, acount, R_STR_WITH_SIZE_ARGS ("sendrecv")) == R_SDP_OK)
+    return R_RTC_DIR_SEND_RECV;
+  if (r_sdp_attrib_check (attrib, acount, R_STR_WITH_SIZE_ARGS ("sendonly")) == R_SDP_OK)
+    return R_RTC_DIR_SEND_ONLY;
+  if (r_sdp_attrib_check (attrib, acount, R_STR_WITH_SIZE_ARGS ("recvonly")) == R_SDP_OK)
+    return R_RTC_DIR_RECV_ONLY;
+  if (r_sdp_attrib_check (attrib, acount, R_STR_WITH_SIZE_ARGS ("inactive")) == R_SDP_OK)
+    return R_RTC_DIR_NONE;
+
+  return def;
 }
 
 /* Apply the restrictions of an "a=rid" line (the text after "<id> <dir>",
@@ -772,14 +789,7 @@ r_rtc_session_description_parse_sdp_mline (RRtcSessionDescription * sd,
   rtcpmux = r_sdp_media_buf_has_attrib (media, "rtcp-mux", -1) ||
     r_sdp_buf_has_attrib (sdp, "rtcp-mux", -1);
 
-  if (r_sdp_media_buf_has_attrib (media, "sendrecv", -1))
-    dir = R_RTC_DIR_SEND_RECV;
-  else if (r_sdp_media_buf_has_attrib (media, "sendonly", -1))
-    dir = R_RTC_DIR_SEND_ONLY;
-  else if (r_sdp_media_buf_has_attrib (media, "recvonly", -1))
-    dir = R_RTC_DIR_RECV_ONLY;
-  else
-    dir = R_RTC_DIR_NONE;
+  dir = r_rtc_sdp_attrib_direction (media->attrib, media->acount, sd->dir);
 
   /* TRANSPORT */
   if ((tinfo = r_rtc_transport_info_new_full (mid->str, mid->size, NULL, rtcpmux)) != NULL) {
@@ -850,6 +860,7 @@ r_rtc_session_description_parse_sdp (RRtcSessionDescription * sd, RSdpBuf * sdp,
   sd->conn_addr = r_rtc_str_chunk_dup (&sdp->conn.addr, oom);
   sd->conn_ttl = sdp->conn.ttl;
   sd->conn_addrcount = sdp->conn.addrcount;
+  sd->dir = r_rtc_sdp_attrib_direction (sdp->attrib, sdp->acount, sd->dir);
 
   for (i = 0; i < r_sdp_buf_media_count (sdp) && !*oom; i++)
     r_rtc_session_description_parse_sdp_mline (sd, &sdp->media[i], sdp, oom);
@@ -1063,6 +1074,21 @@ r_rtc_session_description_check_media_line (const RRtcSessionDescription * sd,
   return R_RTC_OK;
 }
 
+static RSdpResult
+r_rtc_sdp_media_add_direction (RSdpMedia * media, RRtcDirection dir)
+{
+  switch (dir) {
+    case R_RTC_DIR_SEND_RECV:
+      return r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("sendrecv"), NULL, 0);
+    case R_RTC_DIR_SEND_ONLY:
+      return r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("sendonly"), NULL, 0);
+    case R_RTC_DIR_RECV_ONLY:
+      return r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("recvonly"), NULL, 0);
+    default:
+      return r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("inactive"), NULL, 0);
+  }
+}
+
 /* For a media line that r_rtc_session_description_check_media_line () is fine with. */
 static RSdpMedia *
 r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
@@ -1185,19 +1211,7 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
         }
       }
 
-      switch (mline->dir) {
-        case R_RTC_DIR_SEND_RECV:
-          *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("sendrecv"), NULL, 0) == R_SDP_OOM;
-          break;
-        case R_RTC_DIR_RECV_ONLY:
-          *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("recvonly"), NULL, 0) == R_SDP_OOM;
-          break;
-        case R_RTC_DIR_SEND_ONLY:
-          *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("sendonly"), NULL, 0) == R_SDP_OOM;
-          break;
-        default:
-          break;
-      }
+      *oom |= r_rtc_sdp_media_add_direction (media, mline->dir) == R_SDP_OOM;
 
       if (mline->params->flags & R_RTC_RTCP_MUX_ONLY)
         *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-mux-only"), NULL, 0) == R_SDP_OOM;
@@ -1283,7 +1297,7 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
         }
       }
     } else {
-      *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("inactive"), NULL, 0) == R_SDP_OOM;
+      *oom |= r_rtc_sdp_media_add_direction (media, mline->dir) == R_SDP_OOM;
     }
 
     /* FIXME: extra attributes? */

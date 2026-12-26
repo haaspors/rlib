@@ -54,7 +54,7 @@ RTEST (rrtcsessiondescription, new_from_sdp_webrtc_chrome_audio_only, RTEST_FAST
   r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (sdp_chrome_webrtc_offer_audio_only))), !=, NULL);
   r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
   r_assert_cmpint (err, ==, R_RTC_OK);
-  r_assert_cmpint (sd->dir, ==, R_RTC_DIR_NONE);
+  r_assert_cmpint (sd->dir, ==, R_RTC_DIR_SEND_RECV);
   r_assert_cmpstr (sd->username, ==, "-");
   r_assert_cmpstr (sd->session_name, ==, "-");
   r_assert_cmpstr (sd->session_id, ==, "8610450130369641692");
@@ -314,7 +314,7 @@ RTEST (rrtcsessiondescription, new_from_sdp_webrtc_chrome_av, RTEST_FAST)
   r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (sdp_chrome_webrtc_offer_av))), !=, NULL);
   r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
   r_assert_cmpint (err, ==, R_RTC_OK);
-  r_assert_cmpint (sd->dir, ==, R_RTC_DIR_NONE);
+  r_assert_cmpint (sd->dir, ==, R_RTC_DIR_SEND_RECV);
   r_assert_cmpstr (sd->username, ==, "-");
   r_assert_cmpstr (sd->session_name, ==, "-");
   r_assert_cmpstr (sd->session_id, ==, "7090199216460686594");
@@ -687,6 +687,7 @@ RTEST (rrtcsessiondescription, simple_to_sdp, RTEST_FAST)
       "t=0 0\r\n"
       "m=audio 45342 RTP/AVPF 0 8\r\n"
       "c=IN IP4 94.9.81.234\r\n"
+      "a=inactive\r\n"
       "a=rtpmap:0 PCMU/8000\r\n"
       "a=rtpmap:8 PCMA/8000\r\n");
   r_buffer_unref (buf);
@@ -1065,6 +1066,7 @@ RTEST (rrtcsessiondescription, simple_to_sdp_with_hdrext, RTEST_FAST)
       "c=IN IP4 127.0.0.1\r\n"
       "a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid\r\n"
       "a=extmap:2 urn:ietf:params:rtp-hdrext:ssrc-audio-level\r\n"
+      "a=inactive\r\n"
       "a=rtpmap:0 PCMU/8000\r\n");
   r_buffer_unref (buf);
 
@@ -1113,6 +1115,7 @@ RTEST (rrtcsessiondescription, simple_to_sdp_ipv6, RTEST_FAST)
       "t=0 0\r\n"
       "m=audio 45342 RTP/AVPF 0\r\n"
       "c=IN IP6 2001:db8::1\r\n"
+      "a=inactive\r\n"
       "a=rtpmap:0 PCMU/8000\r\n");
   r_buffer_unref (buf);
 
@@ -1339,6 +1342,63 @@ RTEST (rrtcsessiondescription, set_connection, RTEST_FAST)
   r_assert_cmpint (r_rtc_session_description_set_connection_full (sd, NULL, 0, NULL, 0, NULL, 0), ==, R_RTC_OK);
   r_assert_cmpuint (sd->conn_addrcount, ==, 0);
   r_test_rtc_session_description_assert_connection (sd, "");
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
+/* The direction of the media is its own, or that of the session, or both ways. */
+static const struct {
+  const rchar * session, * media;
+  RRtcDirection sdir, mdir;
+  const rchar * written;
+} r_test_rtc_directions[] = {
+  { "", "",                             R_RTC_DIR_SEND_RECV, R_RTC_DIR_SEND_RECV, "a=sendrecv\r\n" },
+  { "", "a=sendrecv\r\n",               R_RTC_DIR_SEND_RECV, R_RTC_DIR_SEND_RECV, "a=sendrecv\r\n" },
+  { "", "a=sendonly\r\n",               R_RTC_DIR_SEND_RECV, R_RTC_DIR_SEND_ONLY, "a=sendonly\r\n" },
+  { "", "a=recvonly\r\n",               R_RTC_DIR_SEND_RECV, R_RTC_DIR_RECV_ONLY, "a=recvonly\r\n" },
+  { "", "a=inactive\r\n",               R_RTC_DIR_SEND_RECV, R_RTC_DIR_NONE,      "a=inactive\r\n" },
+  { "a=sendrecv\r\n", "",               R_RTC_DIR_SEND_RECV, R_RTC_DIR_SEND_RECV, "a=sendrecv\r\n" },
+  { "a=sendonly\r\n", "",               R_RTC_DIR_SEND_ONLY, R_RTC_DIR_SEND_ONLY, "a=sendonly\r\n" },
+  { "a=recvonly\r\n", "",               R_RTC_DIR_RECV_ONLY, R_RTC_DIR_RECV_ONLY, "a=recvonly\r\n" },
+  { "a=inactive\r\n", "",               R_RTC_DIR_NONE,      R_RTC_DIR_NONE,      "a=inactive\r\n" },
+  { "a=inactive\r\n", "a=sendrecv\r\n", R_RTC_DIR_NONE,      R_RTC_DIR_SEND_RECV, "a=sendrecv\r\n" },
+  { "a=sendonly\r\n", "a=inactive\r\n", R_RTC_DIR_SEND_ONLY, R_RTC_DIR_NONE,      "a=inactive\r\n" },
+};
+
+RTEST_LOOP (rrtcsessiondescription, direction, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_directions))
+{
+  RRtcSessionDescription * sd;
+  RRtcMediaLineInfo * mline;
+  RRtcError err;
+  RBuffer * buf;
+  rchar * str;
+
+  r_assert_cmpptr ((str = r_strprintf (R_TEST_RTC_SDP_HEAD "%s"
+          "m=audio 9 RTP/AVP 0\r\na=mid:a\r\n%s"
+          "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:d\r\n%s", "",
+          r_test_rtc_directions[__i].session, r_test_rtc_directions[__i].media,
+          r_test_rtc_directions[__i].media)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_buffer_unref (buf);
+
+  r_assert_cmpint (sd->dir, ==, r_test_rtc_directions[__i].sdir);
+  r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line (sd, "a", -1)), !=, NULL);
+  r_assert_cmpint (mline->dir, ==, r_test_rtc_directions[__i].mdir);
+  r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line (sd, "d", -1)), !=, NULL);
+  r_assert_cmpint (mline->dir, ==, r_test_rtc_directions[__i].mdir);
+
+  r_assert_cmpptr ((str = r_strprintf (R_TEST_RTC_SDP_HEAD
+          "m=audio 9 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\n%s"
+          "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:d\r\n"
+          "a=sctp-port:5000\r\na=max-message-size:65536\r\n%s", "",
+          r_test_rtc_directions[__i].written, r_test_rtc_directions[__i].written)), !=, NULL);
+  r_assert_cmpptr ((buf = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_assert_cmpbufmem (buf, 0, -1, ==, str, r_strlen (str));
+  r_buffer_unref (buf);
+  r_free (str);
   r_rtc_session_description_unref (sd);
 }
 RTEST_END;
