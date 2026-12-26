@@ -783,10 +783,14 @@ static void
 r_ev_tcp_iocp_connect_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
 {
   REvTCP * evtcp = op->data;
+  /* The callback may connect again, with data of its own. */
+  rpointer data = evtcp->connect_data;
+  RDestroyNotify datanotify = evtcp->connect_datanotify;
   DWORD err;
   (void) bytes;
 
   evtcp->connecting = FALSE;
+  evtcp->connect_datanotify = NULL;
   err = r_ev_tcp_iocp_result (evtcp, op, NULL);
   if (err == 0) {
     setsockopt (R_EV_TCP_IOCP_SOCKET (evtcp), SOL_SOCKET,
@@ -795,13 +799,10 @@ r_ev_tcp_iocp_connect_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
   R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT" connect err %lu",
       evtcp->evio.loop, R_EV_IO_ARGS (evtcp), (unsigned long) err);
   if (!(evtcp->evio.flags & R_EV_IO_CLOSED) && !r_ev_loop_has_ended (loop))
-    evtcp->connected (evtcp->connect_data, evtcp,
-        err == 0 ? R_SOCKET_OK : r_ev_tcp_iocp_status (err));
+    evtcp->connected (data, evtcp, err == 0 ? R_SOCKET_OK : r_ev_tcp_iocp_status (err));
 
-  if (evtcp->connect_datanotify != NULL) {
-    evtcp->connect_datanotify (evtcp->connect_data);
-    evtcp->connect_datanotify = NULL;
-  }
+  if (datanotify != NULL)
+    datanotify (data);
   r_ev_tcp_iocp_send_retry (evtcp, loop);
   r_ev_tcp_unref (evtcp);
 }
@@ -1069,6 +1070,7 @@ r_ev_tcp_connect (REvTCP * evtcp, const RSocketAddress * address,
 
   if (R_UNLIKELY (evtcp == NULL)) return R_SOCKET_INVAL;
   if (R_UNLIKELY (connected == NULL)) return R_SOCKET_INVAL;
+  if (R_UNLIKELY (evtcp->connecting)) return R_SOCKET_INVALID_OP;
   if (R_UNLIKELY (r_ev_loop_has_ended (evtcp->evio.loop))) return R_SOCKET_CANCELED;
 
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)

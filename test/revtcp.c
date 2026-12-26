@@ -2499,6 +2499,112 @@ RTEST_LOOP (revtcp, close_while_connecting, RTEST_FAST | RTEST_SYSTEM, 0, R_N_EL
 }
 RTEST_END;
 
+typedef struct RTestConnectOnce RTestConnectOnce;
+struct RTestConnectOnce {
+  RTestConnectOnce * next;      /* started by the callback */
+  const RSocketAddress * addr;
+  RSocketStatus started;
+  int status;
+  ruint connected;
+  ruint notified;
+};
+
+static void
+connect_once_notify (rpointer data)
+{
+  RTestConnectOnce * c = data;
+
+  r_assert_cmpuint (c->connected, ==, 1);
+  c->notified++;
+}
+
+static void
+connect_once_connected (rpointer data, REvTCP * evtcp, int status)
+{
+  RTestConnectOnce * c = data, * next = c->next;
+  ruint i;
+
+  r_assert_cmpuint (c->notified, ==, 0);
+  c->connected++;
+  c->status = status;
+  /* The first try may only tell once more that the last connection failed. */
+  for (i = 0; next != NULL && i < 2 && next->started != R_SOCKET_WOULD_BLOCK; i++)
+    next->started = r_ev_tcp_connect (evtcp, next->addr, connect_once_connected, next,
+        connect_once_notify);
+}
+
+/* The callback of a connection that failed may start another one with the same socket, which
+ * has data of its own. Not every system lets it. */
+RTEST (revtcp, connect_again_when_refused, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr[2];
+  RSocket * refusing, * listener;
+  REvTCP * evtcp;
+  RTestConnectOnce c[2];
+
+  r_memset (c, 0, sizeof (c));
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  refusing = r_test_refusing_socket (&addr[0]);
+  listener = r_test_listen_socket (&addr[1]);
+  c[0].next = &c[1];
+  c[1].addr = addr[1];
+  r_assert_cmpptr ((evtcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (evtcp, addr[0], connect_once_connected, &c[0],
+        connect_once_notify), ==, R_SOCKET_WOULD_BLOCK);
+  while (c[0].notified == 0 || (c[1].started == R_SOCKET_WOULD_BLOCK && c[1].notified == 0))
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpint (c[0].status, ==, R_SOCKET_CONN_REFUSED);
+#if defined (R_OS_LINUX) || defined (R_OS_WIN32)
+  r_assert_cmpint (c[1].started, ==, R_SOCKET_WOULD_BLOCK);
+  r_assert_cmpint (c[1].status, ==, R_SOCKET_OK);
+#endif
+
+  r_ev_tcp_abort (evtcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (evtcp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (c[0].notified, ==, 1);
+  r_assert_cmpuint (c[1].notified, ==, c[1].connected);
+  r_socket_unref (refusing);
+  r_socket_unref (listener);
+  r_socket_address_unref (addr[0]);
+  r_socket_address_unref (addr[1]);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
+/* Another connect has to wait for the one that is under way, and leaves that alone. */
+RTEST (revtcp, connect_while_connecting, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RSocketAddress * addr;
+  RSocket * listener;
+  REvTCP * evtcp;
+  RTestConnectSend cs;
+  ruint released = 0;
+
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  listener = r_test_listen_socket (&addr);
+  evtcp = r_test_connect_send (loop, addr, &cs);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  r_assert_cmpint (r_ev_tcp_connect (evtcp, addr, connected_never, &released, count_released),
+      ==, R_SOCKET_INVALID_OP);
+  while (cs.notified < 2)
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (cs.connected, ==, 1);
+  r_assert_cmpint (cs.status, ==, R_SOCKET_OK);
+  r_assert_cmpuint (cs.done, ==, 2);
+  r_assert_cmpuint (released, ==, 0);
+
+  r_ev_tcp_abort (evtcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (evtcp);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_socket_unref (listener);
+  r_socket_address_unref (addr);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 typedef struct {
   RTestConn c;
   RTestCloseAgain closes;
