@@ -885,7 +885,7 @@ r_json_scan_ctx_parse_number_int (const RJsonScanCtx * ctx, int * number, rchar 
       }
     }
     if (R_UNLIKELY (res != R_STR_PARSE_OK))
-      ret = R_JSON_NUMBER_NOT_PARSED;
+      ret = res == R_STR_PARSE_OOM ? R_JSON_OOM : R_JSON_NUMBER_NOT_PARSED;
   }
 
   return ret;
@@ -902,7 +902,7 @@ r_json_scan_ctx_parse_number_double (const RJsonScanCtx * ctx, rdouble * number,
     RStrParse res;
     *number = r_str_to_double_size (str.str, (rssize)str.size, NULL, &res);
     if (R_UNLIKELY (res != R_STR_PARSE_OK))
-      ret = R_JSON_NUMBER_NOT_PARSED;
+      ret = res == R_STR_PARSE_OOM ? R_JSON_OOM : R_JSON_NUMBER_NOT_PARSED;
   }
 
   return ret;
