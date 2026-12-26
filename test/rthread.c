@@ -227,6 +227,32 @@ RTEST_F (rthread, get_affinity, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static rpointer
+rthread_test_own_affinity (rpointer data)
+{
+  RBitset * cpuset;
+
+  (void) data;
+  return RUINT_TO_POINTER (r_bitset_init_stack (cpuset, r_sys_cpu_max_count ()) &&
+      r_thread_get_affinity (r_thread_current (), cpuset) &&
+      r_thread_set_affinity (r_thread_current (), cpuset) &&
+      r_bitset_popcount (cpuset) > 0);
+}
+
+/* A thread can do it for itself as the first thing. */
+RTEST (rthread, own_affinity, RTEST_FAST | RTEST_SYSTEM)
+{
+  RThread * t;
+  ruint i;
+
+  for (i = 0; i < 50; i++) {
+    r_assert_cmpptr ((t = r_thread_new ("rthread-test", rthread_test_own_affinity, NULL)), !=, NULL);
+    r_assert_cmpptr (r_thread_join (t), !=, NULL);
+    r_thread_unref (t);
+  }
+}
+RTEST_END;
+
 RTEST_F (rthread, set_affinity, RTEST_FAST | RTEST_SYSTEM)
 {
   RThread * t;
