@@ -427,9 +427,10 @@ r_uri_get_port (const RUri * uri)
 rchar *
 r_uri_get_pqf (const RUri * uri)
 {
-  rsize size = RPOINTER_TO_SIZE (uri->escaped) + uri->port.size -
-      RPOINTER_TO_SIZE (uri->path.ptr);
-  return r_uri_unescape_str (uri->path.ptr, (rssize)size, NULL);
+  rsize size;
+  const rchar * pqf = r_uri_get_pqf_ptr (uri, &size);
+
+  return r_uri_unescape_str (pqf, (rssize)size, NULL);
 }
 
 rchar *
@@ -516,10 +517,8 @@ r_uri_get_port_ptr (const RUri * uri, rsize * size)
 const rchar *
 r_uri_get_pqf_ptr (const RUri * uri, rsize * size)
 {
-  if (size != NULL) {
-    *size = RPOINTER_TO_SIZE (uri->escaped) + uri->port.size -
-      RPOINTER_TO_SIZE (uri->path.ptr);
-  }
+  if (size != NULL)
+    *size = RPOINTER_TO_SIZE (uri->escaped + uri->size) - RPOINTER_TO_SIZE (uri->path.ptr);
 
   return uri->path.ptr;
 }

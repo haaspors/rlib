@@ -125,7 +125,7 @@ R_API rchar * r_uri_get_path (const RUri * uri) R_ATTR_MALLOC;
 R_API rchar * r_uri_get_query (const RUri * uri) R_ATTR_MALLOC;
 /** @brief Fragment component (without the leading @c '#'). */
 R_API rchar * r_uri_get_fragment (const RUri * uri) R_ATTR_MALLOC;
-/** @brief Path + query + fragment together (the HTTP request target). */
+/** @brief Path + query + fragment together. */
 R_API rchar * r_uri_get_pqf (const RUri * uri) R_ATTR_MALLOC;
 /** @} */
 
