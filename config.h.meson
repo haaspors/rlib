@@ -15,6 +15,7 @@
 #mesondefine HAVE_FCNTL_H
 #mesondefine HAVE_ARPA_INET_H
 #mesondefine HAVE_NETINET_IN_H
+#mesondefine HAVE_NETINET_TCP_H
 #mesondefine HAVE_NETDB_H
 #mesondefine HAVE_IFADDRS_H
 #mesondefine HAVE_NET_IF_H

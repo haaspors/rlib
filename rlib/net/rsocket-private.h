@@ -53,10 +53,13 @@
     (defined (HAVE_MOCK_SOCKETS) && defined (HAVE_SYS_SOCKET_H))
 #include <sys/socket.h>
 /* glibc pulls these in transitively via <sys/socket.h>/<netdb.h>; bionic does
- * not, so the IPPROTO_* / IP_* / IPV6_* socket-option constants need them
+ * not, so the IPPROTO_* / IP_* / IPV6_* / TCP_* socket-option constants need them
  * included explicitly. */
 #ifdef HAVE_NETINET_IN_H
 #include <netinet/in.h>
+#endif
+#ifdef HAVE_NETINET_TCP_H
+#include <netinet/tcp.h>
 #endif
 #ifdef HAVE_ARPA_INET_H
 #include <arpa/inet.h>
