@@ -35,6 +35,10 @@
  * requests, CRLs, etc. The format is base64-wrapped DER with a label
  * line and a CRC-ish ending that names the object class.
  *
+ * A block with anything but base64 and white space between its two lines
+ * isn't decoded, so that one which was damaged isn't taken for whole. RFC
+ * 7468 section 2 suggests to ignore other characters instead.
+ *
  * Two layers are exposed:
  *
  *   - A convenience API (@ref r_pem_parse_key_from_data,
@@ -186,6 +190,8 @@ R_API rchar * r_pem_block_get_base64 (RPemBlock * block, rsize * size) R_ATTR_MA
  * @brief Decode the block's base64 payload and return the binary blob.
  * @param block  The PEM block.
  * @param size   Out: length of the returned blob in bytes.
+ * @return The blob, or @c NULL if the payload isn't base64, see
+ * @ref r_base64_decode_dup.
  */
 R_API ruint8 * r_pem_block_decode_base64 (RPemBlock * block, rsize * size) R_ATTR_MALLOC;
 /**
