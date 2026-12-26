@@ -2170,9 +2170,18 @@ r_rtc_ice_handle_binding_request (RRtcIceTransport * ice, rconstpointer msg,
   }
 }
 
+/* TRUE if @src is where the checks of @pair go, and what they come from. */
+static rboolean
+r_rtc_ice_pair_has_src (const RRtcIceCheckPair * pair, const RRtcIceSrc * src)
+{
+  return pair->conn == src->conn && pair->alloc == src->alloc &&
+      (pair->udp == src->udp || pair->alloc != NULL) &&
+      r_rtc_ice_addr_is_equal (pair->remote->addr, src->addr);
+}
+
 static void
 r_rtc_ice_handle_binding_response (RRtcIceTransport * ice, rconstpointer msg,
-    const RSocketAddress * from)
+    const RRtcIceSrc * src)
 {
   const ruint8 * tid = r_stun_msg_transaction_id (msg);
   rsize i, c;
@@ -2180,7 +2189,7 @@ r_rtc_ice_handle_binding_response (RRtcIceTransport * ice, rconstpointer msg,
   rboolean err = r_stun_msg_is_err_resp (msg);
 
   /* A reply from a STUN server (no ICE credentials) is handled first. */
-  if (r_rtc_ice_srflx_response (ice, msg, from))
+  if (r_rtc_ice_srflx_response (ice, msg, src->addr))
     return;
 
   /* The response is keyed with the peer's password (our remote pwd). */
@@ -2197,6 +2206,13 @@ r_rtc_ice_handle_binding_response (RRtcIceTransport * ice, rconstpointer msg,
       continue;
 
     r_rtc_ice_timer_cancel (&pair->timer, ice->loop);
+
+    /* The peer can't be reached at that address then (RFC 8445 7.2.5.2.1). */
+    if (!r_rtc_ice_pair_has_src (pair, src)) {
+      R_LOG_INFO ("RtcIceTransport %p check response from another address", ice);
+      r_rtc_ice_check_failed (ice, pair);
+      return;
+    }
 
     /* A 487 Role Conflict: the peer kept the role we tried; switch and
      * re-check (RFC 8445 7.2.5.1). */
@@ -2259,7 +2275,7 @@ r_rtc_ice_handle_stun (RRtcIceTransport * ice, rconstpointer msg,
   } else if (r_stun_msg_is_request (msg)) {
     r_rtc_ice_handle_binding_request (ice, msg, src);
   } else if (r_stun_msg_is_success_resp (msg) || r_stun_msg_is_err_resp (msg)) {
-    r_rtc_ice_handle_binding_response (ice, msg, src->addr);
+    r_rtc_ice_handle_binding_response (ice, msg, src);
   } else {
     R_LOG_TRACE ("RtcIceTransport %p binding indication", ice);
   }
@@ -2296,11 +2312,7 @@ r_rtc_ice_is_peer (const RRtcIceTransport * ice, const RRtcIceSrc * src)
   rsize i, c;
 
   for (i = 0, c = r_ptr_array_size (ice->checks); i < c; i++) {
-    const RRtcIceCheckPair * pair = r_ptr_array_get (ice->checks, i);
-
-    if (pair->conn == src->conn && pair->alloc == src->alloc &&
-        (pair->udp == src->udp || pair->alloc != NULL) &&
-        r_rtc_ice_addr_is_equal (pair->remote->addr, src->addr))
+    if (r_rtc_ice_pair_has_src (r_ptr_array_get (ice->checks, i), src))
       return TRUE;
   }
   return FALSE;
