@@ -58,6 +58,7 @@
 /* Bound the passive side against accept floods and reassembly-buffer growth
  * from an unauthenticated peer. */
 #define R_RTC_ICE_TCP_MAX_CONNS   64
+#define R_RTC_ICE_MAX_PRFLX       100
 #define R_RTC_ICE_TCP_RX_MAX      (4 * (R_RTC_ICE_TCP_FRAME_HDR + 0xffff))
 
 static rboolean
@@ -2153,6 +2154,17 @@ r_rtc_ice_maybe_select_controlled (RRtcIceTransport * ice, RRtcIceCheckPair * pa
     r_rtc_ice_select_pair (ice, pair);
 }
 
+/* Each one stays, and has us send checks to an address of the peer's choice (RFC 8445 19.5.1). */
+static rboolean
+r_rtc_ice_has_max_prflx (const RRtcIceTransport * ice)
+{
+  rsize i, c, count = 0;
+
+  for (i = 0, c = r_ptr_array_size (ice->remote); i < c; i++)
+    count += ((const RRtcIceCandidate *) r_ptr_array_get (ice->remote, i))->type == R_RTC_ICE_CANDIDATE_PRFLX;
+  return count >= R_RTC_ICE_MAX_PRFLX;
+}
+
 static void
 r_rtc_ice_handle_binding_request (RRtcIceTransport * ice, rconstpointer msg,
     const RRtcIceSrc * src)
@@ -2241,6 +2253,10 @@ r_rtc_ice_handle_binding_request (RRtcIceTransport * ice, rconstpointer msg,
    * memory for one there is no response either, so that the peer tries again. */
   if (src->local != NULL &&
       (pair = r_rtc_ice_find_pair (ice, src->local, src->addr)) == NULL) {
+    if (R_UNLIKELY (r_rtc_ice_has_max_prflx (ice))) {
+      R_LOG_WARNING ("RtcIceTransport %p too many peer-reflexive candidates", ice);
+      return;
+    }
     remote = r_rtc_ice_candidate_new_full (R_STR_WITH_SIZE_ARGS ("prflx"),
         peer_priority, ice->component, proto, src->addr, R_RTC_ICE_CANDIDATE_PRFLX);
     if (remote == NULL ||
