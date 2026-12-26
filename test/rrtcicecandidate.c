@@ -223,6 +223,43 @@ RTEST (rrtcicecandidate, ipv6, RTEST_FAST)
 }
 RTEST_END;
 
+/* The related address, or what it says among the extensions, is written as it was read. */
+static const struct {
+  const rchar * value;
+  const rchar * raddr;
+  rsize exts;
+} r_test_rtc_ice_related[] = {
+  { "foo 1 udp 100 127.0.0.1 1337 typ srflx raddr 8.8.8.8 rport 9 generation 0",   "8.8.8.8:9", 1 },
+  { "foo 1 udp 100 127.0.0.1 1337 typ srflx raddr x.example rport 9 generation 0", NULL,        3 },
+  { "foo 1 udp 100 127.0.0.1 1337 typ srflx raddr x.example rport 9",              NULL,        2 },
+  { "foo 1 udp 100 127.0.0.1 1337 typ srflx raddr 8.8.8.8 rport 65536",            NULL,        2 },
+  { "foo 1 udp 100 127.0.0.1 1337 typ srflx raddr 8.8.8.8 generation 0",           NULL,        2 },
+};
+
+RTEST_LOOP (rrtcicecandidate, new_from_sdp_related, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_ice_related))
+{
+  RRtcIceCandidate * cand;
+  RSocketAddress * addr;
+  rchar * tmp;
+
+  r_assert_cmpptr ((cand = r_rtc_ice_candidate_new_from_sdp_attrib_value (
+          r_test_rtc_ice_related[__i].value, -1)), !=, NULL);
+  addr = r_rtc_ice_candidate_get_raddr (cand);
+  if (r_test_rtc_ice_related[__i].raddr != NULL) {
+    r_assert_cmpptr (addr, !=, NULL);
+    r_assert_cmpstr ((tmp = r_socket_address_to_str (addr)), ==, r_test_rtc_ice_related[__i].raddr);
+    r_free (tmp);
+    r_socket_address_unref (addr);
+  } else {
+    r_assert_cmpptr (addr, ==, NULL);
+  }
+  r_assert_cmpuint (r_rtc_ice_candidate_ext_count (cand), ==, r_test_rtc_ice_related[__i].exts);
+  r_assert_cmpstr ((tmp = r_rtc_ice_candidate_to_string (cand)), ==, r_test_rtc_ice_related[__i].value);
+  r_free (tmp);
+  r_rtc_ice_candidate_unref (cand);
+}
+RTEST_END;
+
 static const struct {
   const rchar * value;
   const rchar * expected;       /* NULL if it isn't a candidate */
