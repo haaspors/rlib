@@ -82,7 +82,8 @@ typedef void (*RTLSHandshakeDoneCb) (rpointer ctx, rpointer session);
  *
  * Suites that @ref r_tls_cipher_suite_is_supported refuses are left out.
  * Return @c FALSE for the defaults. The suites of TLS 1.3 are not those of the
- * versions before it: a list that names none of them leaves 1.3 at its defaults.
+ * versions before it: a list that names none of them leaves 1.3 at its defaults, and
+ * 1.2 leaves them out.
  */
 typedef rboolean (*RTLSPreferredCipherSuitesCb) (rpointer ctx, RTLSVersion ver, RTLSCipherSuite * cs, rsize * count);
 /**

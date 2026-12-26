@@ -255,7 +255,8 @@ r_tls_cert_fits_key_exchange (const RCryptoCert * cert, RKeyExchangeType kx)
       return algo == R_CRYPTO_ALGO_RSA && r_rsa_key_get_pss (cert->pk) == NULL &&
           r_tls_cert_allows (cert, R_X509_KEY_USAGE_KEY_ENCIPHERMENT);
     default:
-      return TRUE;
+      /* The suites of 1.3 have none. */
+      return FALSE;
   }
 }
 
