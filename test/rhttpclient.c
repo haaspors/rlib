@@ -2334,7 +2334,8 @@ RTEST_LOOP (rhttpclient, exchange_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0,
     r_http_request_unref (req);
 
     r_test_oom_arm (n);
-    for (i = 0; i < 100 && o.delivered == 0; i++) {
+    /* Only what there was no memory for may never be answered. */
+    for (i = 0; (i < 100 || r_test_oom_failed == 0) && o.delivered == 0; i++) {
       if (i >= 10)
         r_thread_usleep (1000);
       r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
@@ -3332,6 +3333,10 @@ r_test_http_tls_server_ready (rpointer data, REvTCP * newtcp, REvTCP * listening
     return;
   }
   s->conn = r_ev_tcp_ref (newtcp);
+#ifdef R_OS_LINUX
+  /* Or what it sends can wait for longer than a test does. */
+  r_assert (r_socket_set_option (r_ev_tcp_get_socket (newtcp), IPPROTO_TCP, TCP_NODELAY, 1));
+#endif
   r_assert (r_ev_tcp_recv_start (newtcp, NULL, r_test_http_tls_server_recv, s, NULL));
 }
 
