@@ -1301,10 +1301,10 @@ r_rtc_session_description_mline_to_sdp_media (const RRtcSessionDescription * sd,
 
       *oom |= r_rtc_sdp_media_add_direction (media, mline->dir) == R_SDP_OOM;
 
+      if (mline->params->flags & (R_RTC_RTCP_MUX | R_RTC_RTCP_MUX_ONLY))
+        *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-mux"), NULL, 0) == R_SDP_OOM;
       if (mline->params->flags & R_RTC_RTCP_MUX_ONLY)
         *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-mux-only"), NULL, 0) == R_SDP_OOM;
-      else if (mline->params->flags & R_RTC_RTCP_MUX)
-        *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-mux"), NULL, 0) == R_SDP_OOM;
       if (mline->params->flags & R_RTC_RTCP_RSIZE)
         *oom |= r_sdp_media_add_attribute (media, R_STR_WITH_SIZE_ARGS ("rtcp-rsize"), NULL, 0) == R_SDP_OOM;
 

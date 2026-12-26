@@ -1415,6 +1415,9 @@ static const struct {
     "t=0 0\r\n"
     "m=audio 9 UDP/TLS/RTP/SAVP 0\r\nc=IN IP4 0.0.0.0\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\na=setup:active\r\na=mid:a\r\na=sendrecv\r\n"
     "m=audio 9 UDP/TLS/RTP/SAVP 0\r\nc=IN IP4 0.0.0.0\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\na=setup:active\r\na=mid:b\r\na=sendrecv\r\n" },
+  { "t=0 0\r\nm=audio 9 RTP/AVP 0\r\na=mid:a\r\na=rtcp-mux\r\na=rtcp-mux-only\r\na=rtcp-rsize\r\n",
+    "t=0 0\r\nm=audio 9 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n"
+    "a=rtcp-mux\r\na=rtcp-mux-only\r\na=rtcp-rsize\r\n" },
 };
 
 RTEST_LOOP (rrtcsessiondescription, rewritten, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_rewritten))
@@ -1768,6 +1771,7 @@ static const rchar sdp_other_lines[] =
   "a=mid:video\r\n"
   "a=extmap:3 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time\r\n"
   "a=sendonly\r\n"
+  "a=rtcp-mux\r\n"
   "a=rtcp-mux-only\r\n"
   "a=rtpmap:100 VP8/90000\r\n"
   "a=rtcp-fb:100 nack pli\r\n"
