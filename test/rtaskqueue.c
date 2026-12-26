@@ -560,6 +560,38 @@ r_test_tq_set (rpointer data)
   r_atomic_uint_store ((rauint *)data, 1);
 }
 
+/* The end of a long chain keeps all of it, which is too much to free on the stack at once. */
+RTEST (rtaskqueue, free_long_chain, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * first, * head, * prev, * task;
+  rauint go;
+  ruint i;
+
+  r_atomic_uint_store (&go, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_assert_cmpptr ((first = r_task_queue_add (tq, r_test_tq_wait_task, (rpointer) &go, NULL)), !=, NULL);
+  r_assert_cmpptr ((head = r_task_queue_add (tq, r_test_tq_nothing, NULL, NULL)), !=, NULL);
+  prev = r_task_ref (head);
+  for (i = 0; i < 200000; i++) {
+    r_assert_cmpptr ((task = r_task_queue_add_full (tq, 0, r_test_tq_nothing, NULL, NULL, prev, NULL)), !=, NULL);
+    r_task_unref (prev);
+    prev = task;
+  }
+  r_task_unref (prev);
+  /* It is never run, as it waits for the one behind it. */
+  r_assert_cmpptr ((task = r_task_queue_add (tq, r_test_tq_nothing, NULL, NULL)), !=, NULL);
+  r_assert (r_task_add_dep (head, task, NULL));
+  r_task_unref (task);
+  r_task_unref (head);
+
+  r_atomic_uint_store (&go, 1);
+  r_assert (r_task_wait (first));
+  r_task_unref (first);
+  r_task_queue_unref (tq);
+}
+RTEST_END;
+
 /* A task has the last reference to the queue that runs it. */
 RTEST (rtaskqueue, unref_in_task, RTEST_FAST)
 {
