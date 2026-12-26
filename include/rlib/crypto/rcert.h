@@ -194,14 +194,14 @@ R_API RCryptoResult r_crypto_cert_fingerprint (const RCryptoCert * cert,
     ruint8 * buf, rsize size, RMsgDigestType type, rsize * out);
 /**
  * @ingroup r_crypto_cert
- * @brief Format the certificate's fingerprint as a string with
- * optional dividers (e.g. colon-separated hex).
+ * @brief Format the certificate's fingerprint as lowercase hex with
+ * optional dividers.
  *
  * @param cert      The certificate.
  * @param type      Digest algorithm.
- * @param divider   Separator inserted between hex pairs (e.g. @c ":");
+ * @param divider   Separator inserted between bytes (e.g. @c ":");
  *                  pass @c NULL or @c "" for no separator.
- * @param interval  Hex characters between dividers (typically 2).
+ * @param interval  Bytes between dividers; 1 for @c "01:23:45:...".
  * @return Newly-allocated NUL-terminated string. Caller frees with
  *         @c r_free.
  */
