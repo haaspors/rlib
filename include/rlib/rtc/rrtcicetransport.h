@@ -89,7 +89,8 @@ R_API RRtcError r_rtc_ice_transport_start (RRtcIceTransport * ice, REvLoop * loo
  * @brief Close the ICE transport and release its sockets.
  *
  * Connectivity checks and gathering stop, TURN allocations are released, and
- * TCP connections are dropped together with anything still queued on them.
+ * TCP connections are dropped. Only the one in use may first send what is queued
+ * on it, for a second at the most, which takes that the loop still runs.
  * May be called from the transport's own callbacks, which may also drop the
  * last reference.
  *

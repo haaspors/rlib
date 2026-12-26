@@ -4431,6 +4431,93 @@ RTEST (rrtcicetransport, tcp_send_too_large, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* What was sent before the close still arrives. */
+RTEST (rrtcicetransport, tcp_close_sends_queued, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  test_ice_tcp_connect (&ctx);
+  ctx.media = 0;
+  test_ice_tcp_send_media (&ctx, R_RTC_OK);
+  test_ice_tcp_send_media (&ctx, R_RTC_OK);
+  r_assert_cmpint (r_rtc_ice_transport_close (ctx.ice), ==, R_RTC_OK);
+  test_ice_tcp_send_media (&ctx, R_RTC_WRONG_STATE);
+
+  test_ice_tcp_run_until (&ctx, ctx.closed);
+  r_assert_cmpuint (ctx.media, ==, 2);
+  test_ice_tcp_run_until (&ctx, r_clock_timeout_count (ctx.clock) == 0);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+static void
+test_ice_tcp_count (rpointer data, RBuffer * buf, REvTCP * tcp)
+{
+  TestIceTcpCtx * ctx = data;
+  (void) tcp;
+
+  if (buf != NULL)
+    ctx->rxlen += r_buffer_get_size (buf);
+  else
+    ctx->closed = TRUE;
+}
+
+/* But a peer that doesn't read doesn't keep the connection for longer than a second. */
+RTEST (rrtcicetransport, tcp_close_gives_up, RTEST_FAST | RTEST_SYSTEM)
+{
+  static ruint8 data[60000];
+  TestIceTcpCtx ctx;
+  RBuffer * buf;
+  rsize sent;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  test_ice_tcp_connect (&ctx);
+  r_assert (r_ev_tcp_recv_stop (ctx.tcp));
+  r_assert_cmpptr ((buf = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+  /* More than the system buffers. */
+  for (sent = 0; sent < 32 * 1024 * 1024; sent += sizeof (data))
+    r_assert_cmpint (r_rtc_crypto_transport_send (ctx.raw, buf), ==, R_RTC_OK);
+  r_buffer_unref (buf);
+
+  r_assert_cmpint (r_rtc_ice_transport_close (ctx.ice), ==, R_RTC_OK);
+  test_ice_tcp_settle (&ctx);
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 1);
+  r_assert_cmpuint (r_clock_first_timeout (ctx.clock) - r_clock_get_time (ctx.clock), <=, R_SECOND);
+  test_ice_tcp_skip (&ctx);
+  test_ice_tcp_settle (&ctx);
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 0);
+
+  ctx.rxlen = 0;
+  r_assert (r_ev_tcp_recv_start (ctx.tcp, NULL, test_ice_tcp_count, &ctx, NULL));
+  test_ice_tcp_run_until (&ctx, ctx.closed);
+  r_assert_cmpuint (ctx.rxlen, <, sent);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+static const ruint test_ice_tcp_linger_ooms[] = { 0, 1 };
+
+/* Without memory for the second it takes, the connection is dropped at once. */
+RTEST_LOOP (rrtcicetransport, tcp_close_out_of_memory, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_linger_ooms))
+{
+  TestIceTcpCtx ctx;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  test_ice_tcp_connect (&ctx);
+  test_ice_tcp_send_media (&ctx, R_RTC_OK);
+
+  r_test_oom_install ();
+  r_test_oom_arm (test_ice_tcp_linger_ooms[__i]);
+  r_assert_cmpint (r_rtc_ice_transport_close (ctx.ice), ==, R_RTC_OK);
+  r_assert_cmpuint (r_test_oom_disarm (), >, 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 0);
+  test_ice_tcp_run_until (&ctx, ctx.closed);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
 #ifdef R_OS_LINUX
 /* The transport's end of the connection. */
 static int

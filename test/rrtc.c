@@ -1737,6 +1737,7 @@ typedef struct {
   RRtcSession * session;
   RRtcIceTransport * ice[2];
   RRtcCryptoTransport * crypto[2];
+  RRtcIceProtocol proto;
   RQueue in;                    /* what a raw transport got */
 } TestIcePair;
 
@@ -1747,8 +1748,21 @@ test_ice_pair_packet (rpointer data, RBuffer * buf, rpointer ctx)
   r_assert_cmpptr (r_queue_push (&((TestIcePair *) data)->in, r_buffer_ref (buf)), !=, NULL);
 }
 
+/* Over TCP the first one dials. */
+static RRtcIceCandidate *
+test_ice_pair_candidate (const TestIcePair * pair, RSocketAddress * addr, rboolean active)
+{
+  RRtcIceCandidate * cand;
+
+  r_assert_cmpptr ((cand = r_rtc_ice_candidate_new_full ("1", -1, 1, R_RTC_ICE_COMPONENT_RTP,
+          pair->proto, addr, R_RTC_ICE_CANDIDATE_HOST)), !=, NULL);
+  if (pair->proto == R_RTC_ICE_PROTO_TCP)
+    r_assert_cmpint (r_rtc_ice_candidate_add_ext (cand, "tcptype", -1, active ? "active" : "passive", -1), ==, R_RTC_OK);
+  return cand;
+}
+
 static void
-test_ice_pair_setup (TestIcePair * pair, RRtcIceRole role)
+test_ice_pair_setup_full (TestIcePair * pair, RRtcIceRole role, RRtcIceProtocol proto)
 {
   static const rchar * ufrag[] = { "ufrag0", "ufrag1" }, * pwd[] = { "password01234567", "password76543210" };
   RSocketAddress * addr;
@@ -1756,6 +1770,7 @@ test_ice_pair_setup (TestIcePair * pair, RRtcIceRole role)
   ruint i;
 
   r_memset (pair, 0, sizeof (*pair));
+  pair->proto = proto;
   r_queue_init (&pair->in);
   r_assert_cmpptr ((pair->prng = r_prng_new_mt ()), !=, NULL);
   r_assert_cmpptr ((pair->loop = r_ev_loop_new ()), !=, NULL);
@@ -1769,8 +1784,7 @@ test_ice_pair_setup (TestIcePair * pair, RRtcIceRole role)
             ufrag[i], -1, pwd[i], -1)), !=, NULL);
     r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (pair->ice[i],
           ufrag[1 - i], -1, pwd[1 - i], -1), ==, R_RTC_OK);
-    r_assert_cmpptr ((cand = r_rtc_ice_candidate_new_full ("1", -1, 1, R_RTC_ICE_COMPONENT_RTP,
-            R_RTC_ICE_PROTO_UDP, addr, R_RTC_ICE_CANDIDATE_HOST)), !=, NULL);
+    cand = test_ice_pair_candidate (pair, addr, i == 0);
     r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (pair->ice[i], cand), ==, R_RTC_OK);
     r_rtc_ice_candidate_unref (cand);
   }
@@ -1779,6 +1793,12 @@ test_ice_pair_setup (TestIcePair * pair, RRtcIceRole role)
   r_assert_cmpint (r_rtc_ice_transport_set_role (pair->ice[0], role), ==, R_RTC_OK);
   r_assert_cmpint (r_rtc_ice_transport_set_role (pair->ice[1], role == R_RTC_ICE_ROLE_CONTROLLING ?
         R_RTC_ICE_ROLE_CONTROLLED : R_RTC_ICE_ROLE_CONTROLLING), ==, R_RTC_OK);
+}
+
+static void
+test_ice_pair_setup (TestIcePair * pair, RRtcIceRole role)
+{
+  test_ice_pair_setup_full (pair, role, R_RTC_ICE_PROTO_UDP);
 }
 
 static void
@@ -1806,9 +1826,14 @@ test_ice_pair_exchange_candidates (TestIcePair * pair)
   ruint i;
 
   for (i = 0; i < R_N_ELEMENTS (pair->ice); i++) {
-    r_assert_cmpptr ((addr = r_rtc_ice_transport_get_local_address (pair->ice[i])), !=, NULL);
-    r_assert_cmpptr ((cand = r_rtc_ice_candidate_new_full ("1", -1, 1, R_RTC_ICE_COMPONENT_RTP,
-            R_RTC_ICE_PROTO_UDP, addr, R_RTC_ICE_CANDIDATE_HOST)), !=, NULL);
+    /* The one that dials has none. */
+    addr = r_rtc_ice_transport_get_local_address (pair->ice[i]);
+    if (pair->proto == R_RTC_ICE_PROTO_TCP && i == 0) {
+      r_assert_cmpptr (addr, ==, NULL);
+      continue;
+    }
+    r_assert_cmpptr (addr, !=, NULL);
+    cand = test_ice_pair_candidate (pair, addr, FALSE);
     r_assert_cmpint (r_rtc_ice_transport_add_remote_candidate (pair->ice[1 - i], cand), ==, R_RTC_OK);
     r_rtc_ice_candidate_unref (cand);
     r_socket_address_unref (addr);
@@ -1962,8 +1987,22 @@ SOCKETS_RTEST (rrtc, dtls_client_cant_start, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+static const struct {
+  RRtcIceRole role;
+  RRtcIceProtocol proto;
+  rsize closer;
+} test_ice_ends[] = {
+  { R_RTC_ICE_ROLE_CONTROLLING, R_RTC_ICE_PROTO_UDP, 0 },
+  { R_RTC_ICE_ROLE_CONTROLLED, R_RTC_ICE_PROTO_UDP, 1 },
+#if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))
+  /* That backend is slow to see what happens to a connection. */
+  { R_RTC_ICE_ROLE_CONTROLLING, R_RTC_ICE_PROTO_TCP, 0 },
+  { R_RTC_ICE_ROLE_CONTROLLED, R_RTC_ICE_PROTO_TCP, 1 },
+#endif
+};
+
 /* All of it at once, between two DTLS transports, until one is closed. */
-SOCKETS_RTEST_LOOP (rrtc, dtls_over_ice, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_roles))
+SOCKETS_RTEST_LOOP (rrtc, dtls_over_ice, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_ends))
 {
   static const RRtcCryptoRole roles[] = { R_RTC_CRYPTO_ROLE_CLIENT, R_RTC_CRYPTO_ROLE_SERVER };
   static const rchar * mids[] = { "audio0", "audio1" };
@@ -1974,10 +2013,10 @@ SOCKETS_RTEST_LOOP (rrtc, dtls_over_ice, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEME
   TestDtlsPeer peers[R_N_ELEMENTS (roles)];
   RRtcRtpReceiver * recv[R_N_ELEMENTS (roles)];
   RRtcRtpParameters * params;
-  rsize i;
+  rsize i, closer = test_ice_ends[__i].closer, other = 1 - closer;
 
   r_memset (peers, 0, sizeof (peers));
-  test_ice_pair_setup (&pair, test_ice_roles[__i]);
+  test_ice_pair_setup_full (&pair, test_ice_ends[__i].role, test_ice_ends[__i].proto);
   r_assert_cmpptr ((params = r_rtc_rtp_parameters_new ("audio", -1)), !=, NULL);
   for (i = 0; i < R_N_ELEMENTS (roles); i++) {
     test_ice_pair_add_dtls (&pair, (ruint) i, roles[i]);
@@ -1993,14 +2032,15 @@ SOCKETS_RTEST_LOOP (rrtc, dtls_over_ice, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEME
     r_ev_loop_run (pair.loop, R_EV_LOOP_RUN_ONCE);
   r_assert_cmpuint (peers[0].ready, ==, 1);
   r_assert_cmpuint (peers[1].ready, ==, 1);
-  r_assert_cmpuint (peers[1].closed, ==, 0);
+  r_assert_cmpuint (peers[other].closed, ==, 0);
 
-  r_assert_cmpint (r_rtc_crypto_transport_close (pair.crypto[0]), ==, R_RTC_OK);
-  for (i = 0; i < 1000 && peers[1].closed == 0; i++)
+  r_assert_cmpint (r_rtc_crypto_transport_close (pair.crypto[closer]), ==, R_RTC_OK);
+  for (i = 0; i < 1000 && peers[other].closed == 0; i++)
     r_ev_loop_run (pair.loop, R_EV_LOOP_RUN_ONCE);
-  r_assert_cmpuint (peers[0].closed, ==, 1);
-  r_assert_cmpuint (peers[1].closed, ==, 1);
-  r_assert_cmpint (r_rtc_ice_transport_get_state (pair.ice[1]), ==, R_RTC_ICE_STATE_CLOSED);
+  r_assert_cmpuint (peers[closer].closed, ==, 1);
+  r_assert_cmpuint (peers[other].closed, ==, 1);
+  r_assert_cmpint (r_rtc_crypto_transport_get_state (pair.crypto[other]), ==, R_RTC_CRYPTO_STATE_CLOSED);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (pair.ice[other]), ==, R_RTC_ICE_STATE_CLOSED);
 
   for (i = 0; i < R_N_ELEMENTS (roles); i++) {
     r_assert_cmpint (r_rtc_rtp_receiver_stop (recv[i]), ==, R_RTC_OK);

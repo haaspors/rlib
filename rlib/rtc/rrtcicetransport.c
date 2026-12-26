@@ -43,6 +43,9 @@
  * so a large check list is paced instead of blasted at once. */
 #define R_RTC_ICE_TA              (50 * R_MSECOND)
 
+/* What is queued on the selected TCP connection has this long to get out after the close. */
+#define R_RTC_ICE_TCP_LINGER      R_SECOND
+
 /* A STUN message / media packet over TCP is framed with a 2-byte
  * big-endian length prefix (RFC 4571, as ICE-TCP mandates in RFC 6544). */
 #define R_RTC_ICE_TCP_FRAME_HDR   2
@@ -209,6 +212,55 @@ r_rtc_ice_tcp_conn_free (rpointer data)
     r_socket_address_unref (conn->remote);
   r_free (conn->rx);
   r_free (conn);
+}
+
+typedef struct {
+  REvTCP * tcp;               /* borrowed: it frees this when it's closed */
+  REvLoop * loop;             /* likewise */
+  RRtcIceTimer timer;
+} RRtcIceTcpLinger;
+
+static void
+r_rtc_ice_tcp_linger_free (rpointer data)
+{
+  RRtcIceTcpLinger * linger = data;
+
+  r_rtc_ice_timer_clear (&linger->timer, linger->loop);
+  r_free (linger);
+}
+
+static void
+r_rtc_ice_tcp_linger_end (rpointer data, REvLoop * loop)
+{
+  RRtcIceTcpLinger * linger = data;
+  (void) loop;
+
+  linger->timer.armed = FALSE;
+  r_ev_tcp_abort (linger->tcp, NULL, NULL, NULL);
+}
+
+/* The last that is sent tells the peer that it's over, which is still queued. A peer that
+ * doesn't read can't keep the connection for long. */
+static void
+r_rtc_ice_tcp_conn_linger (RRtcIceTcpConn * conn)
+{
+  RRtcIceTcpLinger * linger;
+
+  if (R_UNLIKELY ((linger = r_mem_new0 (RRtcIceTcpLinger)) == NULL))
+    return;
+  linger->tcp = conn->tcp;
+  linger->loop = conn->ice->loop;
+  if (R_UNLIKELY (!r_rtc_ice_timer_init (&linger->timer, r_rtc_ice_tcp_linger_end, linger))) {
+    r_free (linger);
+    return;
+  }
+
+  r_ev_tcp_set_error_handler (conn->tcp, NULL, NULL, NULL);
+  r_ev_tcp_close (conn->tcp, NULL, linger, r_rtc_ice_tcp_linger_free);
+  if (!R_EV_IO_IS_CLOSED (((REvIO *) conn->tcp)))
+    r_rtc_ice_timer_arm (&linger->timer, linger->loop, R_RTC_ICE_TCP_LINGER);
+  r_ev_tcp_unref (conn->tcp);
+  conn->tcp = NULL;
 }
 
 static void r_rtc_ice_schedule_redial (RRtcIceTransport * ice);
@@ -2818,6 +2870,8 @@ r_rtc_ice_transport_close (RRtcIceTransport * ice)
   r_ptr_array_clear (ice->srflx);
   r_ptr_array_clear (ice->turn);
   r_ptr_array_clear (ice->allocs);
+  if (ice->selected_conn != NULL)
+    r_rtc_ice_tcp_conn_linger (ice->selected_conn);
   r_ptr_array_clear (ice->tcpconns);
   ice->selected_conn = NULL;
   ice->selected_alloc = NULL;
