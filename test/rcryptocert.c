@@ -1870,6 +1870,10 @@ static const struct { ruint8 certid, tbsid; ruint part; const rchar * hex; rbool
   { 0x30, 0x30, R_TEST_CERT_ALGORITHMS, "301226092a864886f70d01010a3005a203020120", FALSE },
   { 0x30, 0x30, R_TEST_CERT_ALGORITHMS, "301204092a864886f70d01010a3005a203020120", FALSE },
   { 0x30, 0x30, R_TEST_CERT_ALGORITHMS, "301286092a864886f70d01010a3005a203020120", FALSE },
+  /* a signature of 12 bits, of 7, and of none */
+  { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "0303040110", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "03020180", FALSE },
+  { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "030100", FALSE },
   /* a signature that is a [3], and something after it */
   { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "83020001", FALSE },
   { 0x30, 0x30, R_TEST_CERT_SIGNATURE, "030200010500", FALSE },
