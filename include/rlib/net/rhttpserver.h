@@ -117,7 +117,13 @@ typedef void (*RHttpServerStop) (rpointer data, RHttpServer * server);
 R_API RHttpServer * r_http_server_new (REvLoop * loop);
 /** @brief Take a reference (alias for @ref r_ref_ref). */
 #define r_http_server_ref    r_ref_ref
-/** @brief Drop a reference (alias for @ref r_ref_unref). */
+/**
+ * @brief Drop a reference (alias for @ref r_ref_unref).
+ *
+ * Each connection holds a reference too. So a server with connections goes on, and
+ * accepts new ones, until the last of them has ended. Use @ref r_http_server_stop first
+ * to end them all, also when the loop has been stopped: nothing else ends them then.
+ */
 #define r_http_server_unref  r_ref_unref
 
 /**
