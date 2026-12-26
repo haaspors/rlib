@@ -338,6 +338,47 @@ RTEST (rjson, string_escape, RTEST_FAST)
 }
 RTEST_END;
 
+static const rchar * const json_invalid_utf8[] = {
+  "caf\xe9 au lait",       /* Latin-1 */
+  "a\x80" "b",             /* continuation byte without a start */
+  "a\xe2\x82",             /* cut short by the end of the string */
+  "a\xe2\x82" "b",         /* cut short by another letter */
+  "\xe2\x82\xac\xff",      /* after a valid letter */
+  "\xc0\xaf",              /* overlong */
+  "\xed\xa0\x80",          /* surrogate */
+};
+
+RTEST_LOOP (rjson, serialize_invalid_utf8, RTEST_FAST, 0, R_N_ELEMENTS (json_invalid_utf8))
+{
+  RJsonValue * s, * ok, * array, * object;
+  RJsonResult res;
+
+  r_assert_cmpptr ((s = r_json_string_new_static_unescaped (json_invalid_utf8[__i])), !=, NULL);
+  r_assert_cmpptr ((ok = r_json_string_new_static_unescaped ("ok")), !=, NULL);
+
+  r_assert_cmpptr (r_json_value_get_string_quoted (s), ==, NULL);
+  r_assert_cmpptr (r_json_value_to_buffer (s, R_JSON_COMPACT, &res), ==, NULL);
+  r_assert_cmpint (res, ==, R_JSON_FAILED_TO_UNESCAPE_STRING);
+
+  /* What is written after it must not hide the failure. */
+  r_assert_cmpptr ((array = r_json_array_new ()), !=, NULL);
+  r_assert_cmpint (r_json_array_add_value (array, s), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_array_add_value (array, ok), ==, R_JSON_OK);
+  r_assert_cmpptr (r_json_value_to_buffer (array, R_JSON_COMPACT, &res), ==, NULL);
+  r_assert_cmpint (res, ==, R_JSON_FAILED_TO_UNESCAPE_STRING);
+  r_json_value_unref (array);
+
+  r_assert_cmpptr ((object = r_json_object_new ()), !=, NULL);
+  r_assert_cmpint (r_json_object_add_field (object, s, ok), ==, R_JSON_OK);
+  r_assert_cmpptr (r_json_value_to_buffer (object, R_JSON_COMPACT, &res), ==, NULL);
+  r_assert_cmpint (res, ==, R_JSON_FAILED_TO_UNESCAPE_STRING);
+  r_json_value_unref (object);
+
+  r_json_value_unref (ok);
+  r_json_value_unref (s);
+}
+RTEST_END;
+
 RTEST (rjson, serialize_surrogate_pair, RTEST_FAST)
 {
   RJsonValue * v;
