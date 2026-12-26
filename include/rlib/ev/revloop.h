@@ -184,6 +184,13 @@ R_API rboolean r_ev_loop_cancel_timer (REvLoop * loop, RClockEntry * entry);
  * @p datanotify is called on the loop thread either way. The task keeps the
  * loop, but if that has no other reference left when the task ends, nobody runs
  * it, so @p done isn't called and @p datanotify is by the thread of the task.
+ *
+ * Without a @p done the task has nothing to do with the loop but its queue. A
+ * loop that runs doesn't wait for the task, which doesn't keep the loop either.
+ * If the queue goes with the loop, the task is waited for or never run, as
+ * @ref r_task_queue_unref does it.
+ * @p datanotify is called by the thread that drops the last reference to the
+ * task then, mostly the one that ran it.
  * @return The task, or @c NULL if there is no such group or no memory, or if
  *         a dependency can't be used; see @ref r_task_add_dep.
  *         @p datanotify isn't called then.
