@@ -309,6 +309,7 @@ struct RRtcIceTransport {
   RRtcIceTimer consent_timer; /* next request for the consent of the peer */
   RRtcIceTimer expiry_timer; /* until the consent that we have expires */
   ruint8 consent_tids[R_RTC_ICE_CONSENT_REQUESTS][R_STUN_TRANSACTION_ID_SIZE];
+  RRtcIceRole consent_roles[R_RTC_ICE_CONSENT_REQUESTS]; /* what each of them claimed */
   ruint consent_next;     /* the index in there for the next one */
   ruint consent_open;     /* a bit for each that hasn't had its response */
   rboolean nominated;     /* a pair has been selected + ready fired */

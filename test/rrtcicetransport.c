@@ -2459,6 +2459,7 @@ typedef struct {
   ruint responses;
   ruint media;
   rboolean controlling;     /* the transport said so in the last request */
+  ruint64 tiebreaker;       /* and with this */
   RClockTime asked, shortest, longest;
   ruint8 tid[R_STUN_TRANSACTION_ID_SIZE];
   ruint8 first[256];
@@ -2533,8 +2534,10 @@ test_consent_responder (rpointer data, RBuffer * buf, RSocketAddress * addr, REv
     r_assert (r_stun_attr_tlv_first (info.data, &tlv));
     do {
       r_assert_cmpuint (tlv.type, !=, R_STUN_ATTR_TYPE_USE_CANDIDATE);
-      if (tlv.type == R_STUN_ATTR_TYPE_ICE_CONTROLLING || tlv.type == R_STUN_ATTR_TYPE_ICE_CONTROLLED)
+      if (tlv.type == R_STUN_ATTR_TYPE_ICE_CONTROLLING || tlv.type == R_STUN_ATTR_TYPE_ICE_CONTROLLED) {
         st->controlling = tlv.type == R_STUN_ATTR_TYPE_ICE_CONTROLLING;
+        st->tiebreaker = r_load_be64 (tlv.value);
+      }
     } while (r_stun_attr_tlv_next (info.data, &tlv));
     st->shortest = MIN (st->shortest, now - st->asked);
     st->longest = MAX (st->longest, now - st->asked);
@@ -2841,20 +2844,34 @@ RTEST_LOOP (rrtcicetransport, consent_of_each_other, RTEST_FAST | RTEST_SYSTEM, 
 }
 RTEST_END;
 
-/* A peer that has the same role by now says so, and gives its consent to the next request. */
-RTEST (rrtcicetransport, consent_role_conflict, RTEST_FAST | RTEST_SYSTEM)
+static const struct {
+  TestConsentPeer peer;
+  ruint requests;           /* that have come when it has said so for the last time */
+} test_consent_conflicts[] = {
+  { TEST_CONSENT_GIVEN, 1 },
+  { TEST_CONSENT_LATE, 3 },
+};
+
+/* A peer that has the same role by now says so, and gives its consent to the next request. It
+ * can say so more than once for what was sent before we switched. */
+RTEST_LOOP (rrtcicetransport, consent_role_conflict, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_consent_conflicts))
 {
-  TestConsentState st = { .error = 487 };
+  TestConsentState st = { .peer = test_consent_conflicts[__i].peer, .error = 487 };
   TestIceIdCtx * ctx = &st.ctx;
+  ruint64 tiebreaker;
 
   test_consent_connect (&st, test_consent_responder);
   while (st.requests == 0)
     test_consent_step (&st);
   r_assert (st.controlling);
+  tiebreaker = st.tiebreaker;
+  while (st.requests < test_consent_conflicts[__i].requests)
+    test_consent_step (&st);
   st.error = 0;
-  while (st.requests == 1)
+  while (st.requests == test_consent_conflicts[__i].requests)
     test_consent_step (&st);
   r_assert (!st.controlling);
+  r_assert_cmpuint (st.tiebreaker, !=, tiebreaker);
   r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
 
   test_consent_teardown (&st);
@@ -4124,18 +4141,36 @@ typedef struct {
   REvUDP * other;           /* the peer has two sockets, and responds from one of them */
   REvUDP * from;
   ruint error, after;       /* codes ahead of the integrity and behind it, if not 0 */
+  rboolean silent;          /* it doesn't respond by itself */
+  ruint8 tid[R_STUN_TRANSACTION_ID_SIZE];   /* of the last request */
   ruint requests;
   ruint responses;
   ruint media;
 } TestIcePeer;
 
 static void
+test_ice_peer_respond (TestIcePeer * peer, const ruint8 * tid)
+{
+  RStunMsgCtx msg;
+  ruint8 resp[256];
+
+  r_stun_msg_begin (&msg, resp, sizeof (resp), peer->error != 0 ? R_STUN_CLASS_ERROR_RESPONSE :
+      R_STUN_CLASS_SUCCESS_RESPONSE, R_STUN_METHOD_BINDING, tid);
+  if (peer->error != 0)
+    r_stun_msg_add_error_code (&msg, peer->error, NULL);
+  else
+    r_stun_msg_add_xor_address (&msg, R_STUN_ATTR_TYPE_XOR_MAPPED_ADDRESS, peer->ctx.addr);
+  r_stun_msg_add_message_integrity_short_cred (&msg, R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD));
+  if (peer->after != 0)
+    r_stun_msg_add_error_code (&msg, peer->after, NULL);
+  test_ice_send (peer->from, peer->ctx.addr, resp, r_stun_msg_end (&msg, TRUE));
+}
+
+static void
 test_ice_peer_recv (rpointer data, RBuffer * buf, RSocketAddress * addr, REvUDP * udp)
 {
   TestIcePeer * peer = data;
   RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-  RStunMsgCtx msg;
-  ruint8 resp[256];
   (void) udp;
 
   if (!test_ice_id_accept (&peer->ctx, addr))
@@ -4147,16 +4182,9 @@ test_ice_peer_recv (rpointer data, RBuffer * buf, RSocketAddress * addr, REvUDP 
     peer->responses++;
   } else {
     peer->requests++;
-    r_stun_msg_begin (&msg, resp, sizeof (resp), peer->error != 0 ? R_STUN_CLASS_ERROR_RESPONSE :
-        R_STUN_CLASS_SUCCESS_RESPONSE, R_STUN_METHOD_BINDING, r_stun_msg_transaction_id (info.data));
-    if (peer->error != 0)
-      r_stun_msg_add_error_code (&msg, peer->error, NULL);
-    else
-      r_stun_msg_add_xor_address (&msg, R_STUN_ATTR_TYPE_XOR_MAPPED_ADDRESS, addr);
-    r_stun_msg_add_message_integrity_short_cred (&msg, R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD));
-    if (peer->after != 0)
-      r_stun_msg_add_error_code (&msg, peer->after, NULL);
-    test_ice_send (peer->from, addr, resp, r_stun_msg_end (&msg, TRUE));
+    r_memcpy (peer->tid, r_stun_msg_transaction_id (info.data), sizeof (peer->tid));
+    if (!peer->silent)
+      test_ice_peer_respond (peer, peer->tid);
   }
   r_buffer_unmap (buf, &info);
 }
@@ -4230,6 +4258,51 @@ RTEST (rrtcicetransport, check_response_from_other_address, RTEST_FAST | RTEST_S
   test_ice_id_run (&peer.ctx);
   r_assert_cmpuint (peer.media, ==, 1);
   r_buffer_unref (buf);
+
+  test_ice_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* Both are controlling. The peer has the higher tie-breaker, which its check says before its
+ * response to ours does. */
+RTEST (rrtcicetransport, role_conflict_twice, RTEST_FAST | RTEST_SYSTEM)
+{
+  static const ruint8 tid[R_STUN_TRANSACTION_ID_SIZE] = { 1 };
+  TestIcePeer peer;
+  TestIceIdCtx * ctx = &peer.ctx;
+  RStunMsgCtx msg;
+  RStunAttrTLV tlv = R_STUN_ATTR_TLV_INIT;
+  ruint8 data[256], tiebreaker[8];
+
+  test_ice_peer_setup (&peer);
+  r_assert_cmpint (r_rtc_ice_transport_set_role (ctx->ice, R_RTC_ICE_ROLE_CONTROLLING), ==, R_RTC_OK);
+  peer.silent = TRUE;
+  test_ice_id_add_remote (ctx, ctx->udpaddr);
+  test_ice_id_step (ctx);
+  r_assert_cmpuint (peer.requests, ==, 1);
+
+  r_memset (tiebreaker, 0xff, sizeof (tiebreaker));
+  r_stun_msg_begin (&msg, data, sizeof (data), R_STUN_CLASS_REQUEST, R_STUN_METHOD_BINDING, tid);
+  r_stun_msg_add_string (&msg, R_STUN_ATTR_TYPE_USERNAME, "uf:peer", -1);
+  tlv.type = R_STUN_ATTR_TYPE_ICE_CONTROLLING;
+  tlv.len = sizeof (tiebreaker);
+  tlv.value = tiebreaker;
+  r_stun_msg_add_attribute (&msg, &tlv);
+  r_stun_msg_add_message_integrity_short_cred (&msg, R_STR_WITH_SIZE_ARGS ("password01234567"));
+  test_ice_send (ctx->udp, ctx->addr, data, r_stun_msg_end (&msg, TRUE));
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (peer.responses, ==, 1);
+  r_assert_cmpint (r_rtc_ice_transport_get_role (ctx->ice), ==, R_RTC_ICE_ROLE_CONTROLLED);
+
+  peer.error = 487;
+  test_ice_peer_respond (&peer, peer.tid);
+  peer.error = 0;
+  peer.silent = FALSE;
+  test_ice_id_run (ctx);
+  r_assert_cmpint (r_rtc_ice_transport_get_role (ctx->ice), ==, R_RTC_ICE_ROLE_CONTROLLED);
+  r_assert_cmpuint (peer.requests, ==, 2);
+  test_ice_peer_check (&peer, ctx->udp, TRUE);
+  test_ice_peer_step_until (&peer, R_RTC_ICE_STATE_CONNECTED);
 
   test_ice_peer_teardown (&peer);
 }
