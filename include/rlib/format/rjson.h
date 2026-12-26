@@ -226,7 +226,7 @@ R_API const rchar * r_json_value_get_object_field_name (RJsonValue * value, rsiz
 R_API RJsonValue * r_json_value_get_object_field_value (RJsonValue * value, rsize idx);
 /** @brief Look up a field by name (owned reference, @c NULL if absent;
  *  @ref r_json_value_unref when done). A name with U+0000 in it can't be
- *  looked up. */
+ *  looked up. @c NULL also if there is no memory. */
 R_API RJsonValue * r_json_value_get_object_field (RJsonValue * value, const rchar * key);
 /** @brief Iterate every field, calling @p func with the key and value. */
 R_API void r_json_value_foreach_object_field (RJsonValue * value, RKeyValueFunc func, rpointer user);
