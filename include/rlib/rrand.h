@@ -172,7 +172,12 @@ R_API RPrng * r_prng_new_system (void) R_ATTR_MALLOC;
  * @ref r_prng_new_crypto for keys or nonces.
  */
 R_API RPrng * r_prng_new_kiss (void) R_ATTR_MALLOC;
-/** @brief KISS PRNG with explicit four-component seed. */
+/**
+ * @brief KISS PRNG with explicit four-component seed.
+ *
+ * @p y must not be 0, nor @p x and @p c both: the part of the generator
+ * that they seed stays at 0 then, and adds nothing to the output.
+ */
 R_API RPrng * r_prng_new_kiss_with_seed (ruint64 x, ruint64 y, ruint64 z,
     ruint64 c) R_ATTR_MALLOC;
 /**
