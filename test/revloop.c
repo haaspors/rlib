@@ -879,6 +879,60 @@ THREADS_RTEST (revloop, stop_before_task_ends, RTEST_FAST)
 }
 RTEST_END;
 
+typedef struct {
+  REvLoop * loop;
+  ruint notified;
+} RTestLoopFreed;
+
+static void
+r_test_loop_freed_notify (rpointer data)
+{
+  RTestLoopFreed * f = data;
+
+  f->notified++;
+  r_ev_loop_ref (f->loop);
+  r_ev_loop_ref (f->loop);
+  r_ev_loop_unref (f->loop);
+  r_ev_loop_unref (f->loop);
+  r_assert (!r_ev_loop_add_callback (f->loop, FALSE, r_test_loop_stop_last, NULL, NULL));
+  r_assert (!r_ev_loop_add_callback_later (f->loop, NULL, 0, r_test_loop_stop_last, NULL, NULL));
+  r_assert (!r_ev_loop_add_prepare (f->loop, r_test_loop_stop_prepare, NULL, NULL));
+  r_assert (!r_ev_loop_add_idle (f->loop, r_test_loop_stop_prepare, NULL, NULL));
+  r_assert_cmpptr (r_ev_loop_add_task (f->loop, r_test_loop_cancelled_task, r_test_loop_stop_last,
+        NULL, NULL), ==, NULL);
+}
+
+/* What is let go of as the loop is freed can't add anything to it. */
+THREADS_RTEST (revloop, add_in_datanotify_when_freed, RTEST_FAST)
+{
+  RTaskQueue * tq;
+  RTask * first, * task, * last;
+  RTestLoopFreed f = { NULL, 0 };
+  rauint go;
+
+  r_atomic_uint_store (&go, 0);
+  r_assert_cmpptr ((tq = r_task_queue_new (1, 1)), !=, NULL);
+  r_assert_cmpptr ((f.loop = r_ev_loop_new_full (NULL, tq)), !=, NULL);
+  r_task_queue_unref (tq);
+  r_assert (r_ev_loop_add_prepare (f.loop, r_test_loop_stop_prepare, &f, r_test_loop_freed_notify));
+
+  r_assert_cmpptr ((first = r_ev_loop_add_task (f.loop, r_test_loop_wait_task, NULL, (rpointer) &go, NULL)), !=, NULL);
+  r_assert_cmpptr ((task = r_ev_loop_add_task (f.loop, r_test_loop_cancelled_task, NULL, &f,
+          r_test_loop_freed_notify)), !=, NULL);
+  r_assert_cmpptr ((last = r_ev_loop_add_task (f.loop, r_test_loop_cancelled_task, NULL, NULL, NULL)), !=, NULL);
+  /* It stays in the queue, as it waits for the one behind it. */
+  r_assert (r_task_add_dep (task, last, NULL));
+  r_atomic_uint_store (&go, 1);
+  r_assert (r_task_wait (first));
+  r_task_unref (last);
+  r_task_unref (task);
+  r_task_unref (first);
+
+  r_ev_loop_unref (f.loop);
+  r_assert_cmpuint (f.notified, ==, 2);
+}
+RTEST_END;
+
 static const rboolean r_test_loop_shared_queue[] = { FALSE, TRUE };
 
 /* The task has the last reference to the loop, and to the queue if that is the loop's. */
