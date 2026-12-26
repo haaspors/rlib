@@ -224,10 +224,11 @@ r_task_queue_free (RTaskQueue * queue)
     if (queue->pool != NULL) {
       r_thread_pool_join (queue->pool);
       r_thread_pool_unref (queue->pool);
+      queue->pool = NULL;
     }
 
-    /* The dependencies go first, or a chain of tasks is freed from its end, each one
-     * within the other. */
+    /* A datanotify may still try to add a task, to any of the groups. The dependencies
+     * go first, or a chain of tasks is freed from its end, each one within the other. */
     for (i = 0; i < queue->ctxcount; i++) {
       RTask * task;
 
@@ -238,7 +239,9 @@ r_task_queue_free (RTaskQueue * queue)
         r_slist_destroy_full (dep, r_task_unref);
         r_task_unref (task);
       }
+    }
 
+    for (i = 0; i < queue->ctxcount; i++) {
       r_queue_free (queue->ctx[i].q, NULL);
       r_cond_clear (&queue->ctx[i].cond);
       r_mutex_clear (&queue->ctx[i].mutex);
@@ -521,6 +524,7 @@ r_task_queue_add_task_with_group (RTaskQueue * queue,
   if (R_UNLIKELY (queue == NULL)) return FALSE;
   if (R_UNLIKELY (task == NULL)) return FALSE;
   if (R_UNLIKELY (task->queue != queue)) return FALSE;
+  if (R_UNLIKELY (queue->pool == NULL)) return FALSE; /* its threads are gone */
   if (group == RUINT_MAX) group = 0;
   else if (R_UNLIKELY (group >= queue->ctxcount)) return FALSE;
 
@@ -639,23 +643,20 @@ r_task_queue_loop (rpointer common, rpointer spec)
         awaited = task->awaited;
         r_cond_broadcast (&queue->wait_cond);
         r_mutex_unlock (&queue->wait_mutex);
+        r_mutex_unlock (&(ctx)->mutex);
       } else {
         R_LOG_DEBUG ("TQ: %p [%p] - process task %p - not queued 0x%.2x",
             queue, ctx, task, r_atomic_uint_load (&task->state));
-        if (dep != NULL || task->skip != NULL) {
-          r_mutex_unlock (&(ctx)->mutex);
-          r_slist_destroy_full (dep, r_task_unref);
-          if (task->skip != NULL)
-            task->skip (task->data, queue, task);
-          r_mutex_lock (&(ctx)->mutex);
-        }
-      }
-      r_task_unref (task);
-      if (awaited) {
         r_mutex_unlock (&(ctx)->mutex);
-        r_task_queue_wake_groups (queue);
-        r_mutex_lock (&(ctx)->mutex);
+        r_slist_destroy_full (dep, r_task_unref);
+        if (task->skip != NULL)
+          task->skip (task->data, queue, task);
       }
+      /* Without the mutex, as its datanotify may add a task. */
+      r_task_unref (task);
+      if (awaited)
+        r_task_queue_wake_groups (queue);
+      r_mutex_lock (&(ctx)->mutex);
     } else {
       R_LOG_TRACE ("TQ: %p [%p] - wait", queue, ctx);
       r_cond_wait (&(ctx)->cond, &(ctx)->mutex);
@@ -689,6 +690,6 @@ r_task_queue_group_count (const RTaskQueue * queue)
 ruint
 r_task_queue_thread_count (const RTaskQueue * queue)
 {
-  return r_thread_pool_running_threads (queue->pool);
+  return queue->pool != NULL ? r_thread_pool_running_threads (queue->pool) : 0;
 }
 
