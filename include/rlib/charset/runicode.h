@@ -402,7 +402,8 @@ R_API RUnicodeResult r_utf16_encode_codepoint (runichar4 uc,
  * callers care about user-visible character counts: column widths,
  * "first @c N characters", truncating without breaking a sequence.
  * These helpers walk the input one codepoint at a time using the
- * standard decoder, applying the same RFC 3629 rejection rules.
+ * standard decoder, applying the same RFC 3629 rejection rules. An
+ * embedded @c U+0000 is a codepoint like any other.
  * @{
  */
 

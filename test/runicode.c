@@ -1601,6 +1601,27 @@ RTEST (runicode, utf8_strlen_codepoints_rejects, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (runicode, codepoints_go_on_after_nul, RTEST_FAST)
+{
+  static const rchar good[] = { 'a', 0, '\xc3', '\xa5', 'b' }, bad[] = { 'a', 0, 'b', '\xff' };
+  static const runichar2 good16[] = { 'a', 0, 0xd83d, 0xde00, 'b' }, bad16[] = { 'a', 0, 0xdc00 };
+  RUnicodeResult r;
+
+  r_assert_cmpuint (r_utf8_strlen_codepoints (good, sizeof (good), &r), ==, 4);
+  r_assert_cmpint (r, ==, R_UNICODE_OK);
+  r_assert_cmpuint (r_utf8_strlen_codepoints (bad, sizeof (bad), &r), ==, 3);
+  r_assert_cmpint (r, !=, R_UNICODE_OK);
+  r_assert_cmpptr (r_utf8_advance (good, sizeof (good), 3, &r), ==, good + 4);
+  r_assert_cmpint (r, ==, R_UNICODE_OK);
+  r_assert_cmpptr (r_utf8_advance (bad, sizeof (bad), 4, &r), ==, bad + 3);
+  r_assert_cmpint (r, !=, R_UNICODE_OK);
+  r_assert_cmpuint (r_utf16_strlen_codepoints (good16, R_N_ELEMENTS (good16), &r), ==, 4);
+  r_assert_cmpint (r, ==, R_UNICODE_OK);
+  r_assert_cmpuint (r_utf16_strlen_codepoints (bad16, R_N_ELEMENTS (bad16), &r), ==, 2);
+  r_assert_cmpint (r, ==, R_UNICODE_INVALID_CODE_POINT);
+}
+RTEST_END;
+
 RTEST (runicode, utf8_advance_basic, RTEST_FAST)
 {
   static const rchar * input = "a\xCE\xB1\xF0\x9F\x98\x80z";
