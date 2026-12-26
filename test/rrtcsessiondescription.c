@@ -1403,13 +1403,185 @@ RTEST_LOOP (rrtcsessiondescription, direction, RTEST_FAST, 0, R_N_ELEMENTS (r_te
 }
 RTEST_END;
 
+/* What isn't known of a media line is kept as the text it was. */
+static const struct {
+  const rchar * media;
+  RRtcMediaType type;
+  RRtcProtocol proto;
+  const rchar * typestr, * protostr, * fmt[3];
+} r_test_rtc_unknown_media[] = {
+  { "m=image 4242 udptl t38\r\nc=IN IP4 192.0.2.2\r\na=mid:a\r\na=sendrecv\r\n",
+    R_RTC_MEDIA_UNKNOWN, R_RTC_PROTO_NONE, "image", "udptl", { "t38", NULL } },
+  { "m=image 0 udptl t38\r\nc=IN IP4 192.0.2.2\r\na=mid:a\r\na=inactive\r\n",
+    R_RTC_MEDIA_UNKNOWN, R_RTC_PROTO_NONE, "image", "udptl", { "t38", NULL } },
+  { "m=image 0 udptl t38\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=inactive\r\n",
+    R_RTC_MEDIA_UNKNOWN, R_RTC_PROTO_NONE, "image", "udptl", { "t38", NULL } },
+  { "m=audio 4242 udp L16 mpeg\r\nc=IN IP4 192.0.2.2\r\na=mid:a\r\na=recvonly\r\n",
+    R_RTC_MEDIA_AUDIO, R_RTC_PROTO_NONE, "audio", "udp", { "L16", "mpeg", NULL } },
+  { "m=message 2855 TCP/MSRP *\r\nc=IN IP6 2001:db8::1\r\na=mid:a\r\na=sendrecv\r\n",
+    R_RTC_MEDIA_UNKNOWN, R_RTC_PROTO_NONE, "message", "TCP/MSRP", { "*", NULL } },
+  { "m=image 4242 UDP/TLS/RTP/SAVPF 0 8\r\nc=IN IP4 192.0.2.2\r\na=mid:a\r\na=sendonly\r\n",
+    R_RTC_MEDIA_UNKNOWN, R_RTC_PROTO_RTP, "image", "UDP/TLS/RTP/SAVPF", { "0", "8", NULL } },
+  { "m=audio 4242 RTP/AVP 200\r\nc=IN IP4 192.0.2.2\r\na=mid:a\r\na=sendrecv\r\n",
+    R_RTC_MEDIA_AUDIO, R_RTC_PROTO_RTP, "audio", "RTP/AVP", { "200", NULL } },
+  { "m=application 4242 UDP/DTLS/SCTP bfcp\r\nc=IN IP4 192.0.2.2\r\na=mid:a\r\n"
+    "a=sctp-port:5000\r\na=max-message-size:65536\r\na=sendrecv\r\n",
+    R_RTC_MEDIA_APPLICATION, R_RTC_PROTO_SCTP, "application", "UDP/DTLS/SCTP", { "bfcp", NULL } },
+};
+
+RTEST_LOOP (rrtcsessiondescription, unknown_media, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_unknown_media))
+{
+  RRtcSessionDescription * sd;
+  RRtcMediaLineInfo * mline;
+  RRtcError err;
+  RBuffer * buf;
+  rchar * str;
+  rsize i;
+
+  r_assert_cmpptr ((str = r_strprintf (R_TEST_RTC_SDP_HEAD "%s", "",
+          r_test_rtc_unknown_media[__i].media)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_buffer_unref (buf);
+
+  r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line (sd, "a", -1)), !=, NULL);
+  r_assert_cmpint (mline->type, ==, r_test_rtc_unknown_media[__i].type);
+  r_assert_cmpint (mline->proto, ==, r_test_rtc_unknown_media[__i].proto);
+  r_assert_cmpstr (mline->typestr, ==, r_test_rtc_unknown_media[__i].typestr);
+  r_assert_cmpstr (mline->protostr, ==, r_test_rtc_unknown_media[__i].protostr);
+  for (i = 0; r_test_rtc_unknown_media[__i].fmt[i] != NULL; i++)
+    r_assert_cmpstr (r_ptr_array_get (&mline->fmt, i), ==, r_test_rtc_unknown_media[__i].fmt[i]);
+  r_assert_cmpuint (r_ptr_array_size (&mline->fmt), ==, i);
+
+  r_assert_cmpptr ((buf = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_assert_cmpbufmem (buf, 0, -1, ==, str, r_strlen (str));
+  r_buffer_unref (buf);
+  r_free (str);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
+/* An answer has a media line for each one of the offer, with port 0 where it isn't wanted. */
+RTEST (rrtcsessiondescription, refuse_media, RTEST_FAST)
+{
+  static const rchar offer[] =
+    "v=0\r\no=- 1 2 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\n"
+    "m=audio 4242 RTP/AVP 0 8\r\na=mid:a\r\n"
+    "m=image 4244 udptl t38\r\na=mid:i\r\na=T38FaxVersion:0\r\n"
+    "m=application 4246 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:d\r\n";
+  RRtcSessionDescription * sd, * answer;
+  RRtcMediaLineInfo * mline, * refused;
+  RRtcTransportInfo * trans;
+  RRtcError err;
+  RBuffer * buf;
+  rsize i;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (offer))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_buffer_unref (buf);
+
+  r_assert_cmpptr ((answer = r_rtc_session_description_new (R_RTC_SIGNAL_ANSWER)), !=, NULL);
+  r_assert_cmpint (r_rtc_session_description_set_originator_full (answer,
+        "-", -1, "7", -1, 1, "IN", -1, "IP4", -1, "192.0.2.9", -1), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_session_description_set_session_name (answer, "-", -1), ==, R_RTC_OK);
+
+  for (i = 0; i < r_rtc_session_description_media_line_count (sd); i++) {
+    mline = r_rtc_session_description_get_media_line_by_idx (sd, i);
+    r_assert_cmpptr ((trans = r_rtc_transport_info_new (mline->mid, -1)), !=, NULL);
+    trans->port = 0;
+    r_assert_cmpint (r_rtc_session_description_take_transport (answer, trans), ==, R_RTC_OK);
+
+    r_assert_cmpptr ((refused = r_rtc_media_line_info_new_from_str (mline->mid, -1,
+            R_RTC_DIR_NONE, mline->typestr, -1, mline->protostr, -1)), !=, NULL);
+    r_assert_cmpptr ((refused->trans = r_strdup (mline->mid)), !=, NULL);
+    r_assert_cmpint (r_rtc_session_description_take_media_line (answer, refused), ==, R_RTC_OK);
+
+    /* RFC 3264 section 6: there has to be a format, also if it is ignored */
+    if (mline->proto != R_RTC_PROTO_SCTP) {
+      r_assert_cmpptr (r_rtc_session_description_to_sdp (answer, &err), ==, NULL);
+      r_assert_cmpint (err, ==, R_RTC_INCOMPLETE);
+    }
+    r_assert_cmpint (r_rtc_media_line_info_add_fmt (refused, NULL, 0), ==, R_RTC_INVAL);
+    r_assert_cmpint (r_rtc_media_line_info_add_fmt (refused, "", -1), ==, R_RTC_INVAL);
+    r_assert_cmpint (r_rtc_media_line_info_add_fmt (refused, "0", 0), ==, R_RTC_INVAL);
+    r_assert_cmpint (r_rtc_media_line_info_add_fmt (NULL, "0", 1), ==, R_RTC_INVAL);
+    r_assert_cmpint (r_rtc_media_line_info_add_fmt (refused, r_ptr_array_get (&mline->fmt, 0), -1), ==, R_RTC_OK);
+  }
+  r_rtc_session_description_unref (sd);
+
+  r_assert_cmpptr ((buf = r_rtc_session_description_to_sdp (answer, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_assert_cmpbufsstr (buf, 0, -1, ==,
+      "v=0\r\no=- 7 1 IN IP4 192.0.2.9\r\ns=-\r\nt=0 0\r\n"
+      "m=audio 0 RTP/AVP 0\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=inactive\r\n"
+      "m=image 0 udptl t38\r\nc=IN IP4 0.0.0.0\r\na=mid:i\r\na=inactive\r\n"
+      "m=application 0 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:d\r\n"
+      "a=sctp-port:5000\r\na=max-message-size:65536\r\na=inactive\r\n");
+  r_buffer_unref (buf);
+  r_rtc_session_description_unref (answer);
+}
+RTEST_END;
+
+/* Without the string there is nothing to write for what isn't known. */
+RTEST (rrtcsessiondescription, unknown_media_without_string, RTEST_FAST)
+{
+  RRtcSessionDescription * sd;
+  RRtcMediaLineInfo * mline;
+  RRtcError err;
+
+  sd = r_test_rtc_session_description_new_with_connection ("");
+  r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line (sd, "audio", -1)), !=, NULL);
+
+  mline->type = R_RTC_MEDIA_UNKNOWN;
+  r_free (mline->typestr);
+  mline->typestr = NULL;
+  r_assert_cmpptr (r_rtc_session_description_to_sdp (sd, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_RTC_INVALID_MEDIA);
+  mline->type = R_RTC_MEDIA_AUDIO;
+
+  mline->proto = R_RTC_PROTO_NONE;
+  mline->protoflags = R_RTC_PROTO_FLAG_NONE;
+  mline->protostr[0] = 0;
+  r_assert_cmpptr (r_rtc_session_description_to_sdp (sd, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_RTC_INVALID_MEDIA);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
+/* The formats are written once, also when they are there as codecs too. */
+RTEST (rrtcsessiondescription, unknown_protocol_made_rtp, RTEST_FAST)
+{
+  static const rchar sdp[] =
+    "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 4242 udp 0 8\r\na=mid:a\r\n";
+  RRtcSessionDescription * sd;
+  RRtcMediaLineInfo * mline;
+  RRtcError err;
+  RBuffer * buf;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (R_STR_WITH_SIZE_ARGS (sdp))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_buffer_unref (buf);
+
+  r_assert_cmpptr ((mline = r_rtc_session_description_get_media_line (sd, "a", -1)), !=, NULL);
+  mline->proto = R_RTC_PROTO_RTP;
+  mline->protoflags = R_RTC_PROTO_FLAG_AV_PROFILE;
+  r_assert_cmpptr ((buf = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+  r_assert_cmpbufsstr (buf, 0, -1, ==,
+      "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+      "m=audio 4242 RTP/AVP 0 8\r\nc=IN IP4 0.0.0.0\r\na=mid:a\r\na=sendrecv\r\n");
+  r_buffer_unref (buf);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
 /* A media line that can't be written is not left out in silence. */
 static const struct {
   const rchar * media;
   RRtcError err;
 } r_test_rtc_unwritable_media[] = {
-  { "m=image 4242 UDP/TLS/RTP/SAVPF 0\r\na=mid:a\r\n",  R_RTC_INVALID_MEDIA },
-  { "m=audio 4242 udptl t38\r\na=mid:a\r\n",            R_RTC_INVALID_MEDIA },
+  { "m= 4242 udptl t38\r\na=mid:a\r\n",                 R_RTC_INVALID_MEDIA },
   { "a=group:BUNDLE x a\r\nm=audio 4242 UDP/TLS/RTP/SAVPF 0\r\na=mid:a\r\n", R_RTC_INCOMPLETE },
 };
 
@@ -1463,7 +1635,7 @@ RTEST (rrtcsessiondescription, new_from_sdp_to_sdp_symetric, RTEST_FAST)
 RTEST_END;
 
 /* What sdp_rlib_webrtc has none of: a related address, header extensions, feedback,
- * format parameters, layers and a data channel. */
+ * format parameters, layers, a data channel and media that aren't known. */
 static const rchar sdp_other_lines[] =
   "v=0\r\n"
   "o=jdoe 123456789 2 IN IP4 127.0.0.1\r\n"
@@ -1504,7 +1676,11 @@ static const rchar sdp_other_lines[] =
   "a=mid:data\r\n"
   "a=sctp-port:5000\r\n"
   "a=max-message-size:65536\r\n"
-  "a=inactive\r\n";
+  "a=inactive\r\n"
+  "m=image 4242 udptl t38\r\n"
+  "c=IN IP4 192.0.2.2\r\n"
+  "a=mid:fax\r\n"
+  "a=sendrecv\r\n";
 
 static const struct {
   const rchar * sdp;
