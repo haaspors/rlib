@@ -110,6 +110,10 @@ R_API RRtcIceTransport * r_rtc_session_create_ice_transport (RRtcSession * s,
  * resolved from the SDP @c a=setup attribute during negotiation, before the
  * transport is created. Returns @c NULL on an unresolved role or a missing
  * @p cert / @p privkey.
+ *
+ * @p role is our own: the opposite of what the description of the peer has. It
+ * can't start without the fingerprint of the peer, see
+ * @ref r_rtc_crypto_transport_add_remote_fingerprint.
  */
 R_API RRtcCryptoTransport * r_rtc_session_create_dtls_transport (RRtcSession * s,
     RRtcIceTransport * ice,

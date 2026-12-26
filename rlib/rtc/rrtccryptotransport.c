@@ -126,16 +126,27 @@ r_rtc_crypto_transport_start (RRtcCryptoTransport * crypto, REvLoop * loop)
 {
   RRtcError ret;
 
+  if (R_UNLIKELY (crypto == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (loop == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (crypto->loop != NULL)) return R_RTC_WRONG_STATE;
 
   crypto->loop = r_ev_loop_ref (loop);
-  ret = crypto->start (crypto, loop);
-  r_rtc_ice_transport_start (crypto->ice, loop);
+  if ((ret = crypto->start (crypto, loop)) == R_RTC_OK) {
+    r_rtc_ice_transport_start (crypto->ice, loop);
+  } else {
+    r_ev_loop_unref (crypto->loop);
+    crypto->loop = NULL;
+  }
 
   R_LOG_TRACE ("RtcCryptoTransport %p start %d", crypto, (int)ret);
 
   return ret;
+}
+
+RRtcError
+r_rtc_crypto_transport_ensure_started (RRtcCryptoTransport * crypto, REvLoop * loop)
+{
+  return crypto->loop != NULL ? R_RTC_OK : r_rtc_crypto_transport_start (crypto, loop);
 }
 
 RRtcError

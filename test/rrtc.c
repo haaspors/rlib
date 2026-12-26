@@ -539,6 +539,20 @@ test_dtls_peer_noop_buf (rpointer data, RBuffer * buf, rpointer ctx)
   (void) data; (void) buf; (void) ctx;
 }
 
+/* That of @cert, or one that is almost it. */
+static void
+test_dtls_add_fingerprint (RRtcCryptoTransport * dtls, const RCryptoCert * cert, RMsgDigestType md, rboolean match)
+{
+  rchar * str, * last;
+
+  r_assert_cmpptr ((str = r_crypto_cert_fingerprint_str (cert, md, ":", 1)), !=, NULL);
+  last = &str[r_strlen (str) - 1];
+  if (!match)
+    *last = *last == '0' ? '1' : '0';
+  r_assert_cmpint (r_rtc_crypto_transport_add_remote_fingerprint (dtls, md, str, -1), ==, R_RTC_OK);
+  r_free (str);
+}
+
 typedef struct {
   RPrng * prng;
   REvLoop * loop;
@@ -577,6 +591,8 @@ test_dtls_pair_setup (TestDtlsPair * pair)
           R_RTC_CRYPTO_ROLE_SERVER, pair->cert, pair->pk)), !=, NULL);
   r_assert_cmpptr ((pair->cli = r_rtc_session_create_dtls_transport (pair->clises, pair->b,
           R_RTC_CRYPTO_ROLE_CLIENT, pair->cert, pair->pk)), !=, NULL);
+  test_dtls_add_fingerprint (pair->srv, pair->cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
+  test_dtls_add_fingerprint (pair->cli, pair->cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
 
   r_assert_cmpptr ((pair->srvrecv = r_rtc_session_create_rtp_receiver (pair->srvses,
           R_STR_WITH_SIZE_ARGS ("audio"), &cbs, &pair->srvpeer, NULL,
@@ -724,6 +740,7 @@ typedef struct {
   ruint ready, closed;
   rboolean done;
   ruint ended;                  /* times it was told that the transport is gone */
+  RTLSAlertType alert;          /* what it failed with, or 0 */
 } TestDtls13Peer;
 
 static void
@@ -786,10 +803,10 @@ test_dtls13_peer_add_receiver (TestDtls13Peer * peer, const rchar * mid, const R
   return recv;
 }
 
+/* With what is to be done before it's started left out. */
 static void
-test_dtls13_peer_setup (TestDtls13Peer * peer, RRtcCryptoRole role, const RRtcRtpReceiverCallbacks * cbs)
+test_dtls13_peer_init (TestDtls13Peer * peer, RRtcCryptoRole role)
 {
-
   r_memset (peer, 0, sizeof (*peer));
   r_queue_init (&peer->in);
   r_assert_cmpptr ((peer->prng = r_prng_new_mt ()), !=, NULL);
@@ -805,6 +822,13 @@ test_dtls13_peer_setup (TestDtls13Peer * peer, RRtcCryptoRole role, const RRtcRt
 
   r_assert_cmpptr ((peer->dtls = r_rtc_session_create_dtls_transport (peer->session, peer->a,
           role, peer->cert, peer->pk)), !=, NULL);
+}
+
+static void
+test_dtls13_peer_setup (TestDtls13Peer * peer, RRtcCryptoRole role, const RRtcRtpReceiverCallbacks * cbs)
+{
+  test_dtls13_peer_init (peer, role);
+  test_dtls_add_fingerprint (peer->dtls, peer->cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
   peer->recv = test_dtls13_peer_add_receiver (peer, "audio", cbs);
 }
 
@@ -815,17 +839,25 @@ test_dtls13_session_closed (rpointer data, rpointer session)
   ((TestDtls13Peer *) data)->ended++;
 }
 
+static void
+test_dtls13_session_error (rpointer data, RTLSAlertType alert, rpointer session)
+{
+  (void) session;
+  ((TestDtls13Peer *) data)->alert = alert;
+}
+
 static const RTLSCallbacks test_dtls13_session_cbs = {
   NULL, test_dtls13_session_done, test_dtls13_session_out,
-  test_dtls13_session_appdata, NULL, NULL, test_dtls13_session_closed, NULL,
+  test_dtls13_session_appdata, test_dtls13_session_error, NULL, test_dtls13_session_closed, NULL,
 };
 
 static void
-test_dtls13_peer_start_client (TestDtls13Peer * peer)
+test_dtls13_peer_start_client (TestDtls13Peer * peer, RTLSVersion max, rboolean cert)
 {
   r_assert_cmpptr ((peer->client = r_tls_client_new (&test_dtls13_session_cbs, peer, NULL)), !=, NULL);
-  r_assert_cmpint (r_tls_client_start (peer->client, peer->loop, peer->prng, R_TLS_VERSION_DTLS_1_3),
-      ==, R_TLS_ERROR_OK);
+  if (cert)
+    r_assert_cmpint (r_tls_client_set_cert (peer->client, peer->cert, peer->pk), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (peer->client, peer->loop, peer->prng, max), ==, R_TLS_ERROR_OK);
 }
 
 static void
@@ -839,12 +871,12 @@ test_dtls13_peer_start_server (TestDtls13Peer * peer, RTLSVersion max)
 
 /* As the opposite of what the transport is. */
 static void
-test_dtls13_peer_start_session (TestDtls13Peer * peer, RRtcCryptoRole role)
+test_dtls13_peer_start_session (TestDtls13Peer * peer, RRtcCryptoRole role, RTLSVersion max)
 {
   if (role == R_RTC_CRYPTO_ROLE_SERVER)
-    test_dtls13_peer_start_client (peer);
+    test_dtls13_peer_start_client (peer, max, TRUE);
   else
-    test_dtls13_peer_start_server (peer, R_TLS_VERSION_DTLS_1_3);
+    test_dtls13_peer_start_server (peer, max);
 }
 
 static void
@@ -862,8 +894,10 @@ test_dtls13_peer_pump (TestDtls13Peer * peer)
 static void
 test_dtls13_peer_drop (TestDtls13Peer * peer)
 {
-  r_rtc_rtp_receiver_stop (peer->recv);
-  r_rtc_rtp_receiver_unref (peer->recv);
+  if (peer->recv != NULL) {
+    r_rtc_rtp_receiver_stop (peer->recv);
+    r_rtc_rtp_receiver_unref (peer->recv);
+  }
   if (peer->video != NULL) {
     r_rtc_rtp_receiver_stop (peer->video);
     r_rtc_rtp_receiver_unref (peer->video);
@@ -872,12 +906,13 @@ test_dtls13_peer_drop (TestDtls13Peer * peer)
   r_rtc_session_unref (peer->session);
   r_rtc_ice_transport_unref (peer->a);
   peer->recv = peer->video = NULL;
+  peer->dtls = NULL;
 }
 
 static void
 test_dtls13_peer_teardown (TestDtls13Peer * peer)
 {
-  if (peer->recv != NULL)
+  if (peer->dtls != NULL)
     test_dtls13_peer_drop (peer);
   if (peer->client != NULL)
     r_tls_client_unref (peer->client);
@@ -913,7 +948,7 @@ RTEST (rrtc, dtls13_client, RTEST_FAST)
   TestDtls13Peer peer;
 
   test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &test_dtls13_peer_cbs);
-  test_dtls13_peer_start_client (&peer);
+  test_dtls13_peer_start_client (&peer, R_TLS_VERSION_DTLS_1_3, TRUE);
   test_dtls13_peer_pump (&peer);
 
   r_assert (peer.done);
@@ -963,7 +998,7 @@ RTEST (rrtc, dtls13_record_before_client_hello, RTEST_FAST)
   r_buffer_unref (buf);
   r_assert_cmpuint (r_queue_size (&peer.in), ==, 0);
 
-  test_dtls13_peer_start_client (&peer);
+  test_dtls13_peer_start_client (&peer, R_TLS_VERSION_DTLS_1_3, TRUE);
   test_dtls13_peer_pump (&peer);
   r_assert (peer.done);
   r_assert_cmpuint (peer.ready, ==, 1);
@@ -981,7 +1016,7 @@ RTEST_LOOP (rrtc, dtls_close_during_handshake, RTEST_FAST, 0, R_N_ELEMENTS (test
 
   test_dtls13_peer_setup (&peer, test_dtls_roles[__i], &test_dtls13_peer_cbs);
   if (test_dtls_roles[__i] == R_RTC_CRYPTO_ROLE_SERVER) {
-    test_dtls13_peer_start_client (&peer);
+    test_dtls13_peer_start_client (&peer, R_TLS_VERSION_DTLS_1_3, TRUE);
     r_tls_client_unref (peer.client);
     peer.client = NULL;
   }
@@ -1032,7 +1067,7 @@ RTEST_LOOP (rrtc, dtls_drop_when_ready, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls13
   TestDtls13Peer peer;
 
   test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &test_dtls13_ready_cbs[__i]);
-  test_dtls13_peer_start_client (&peer);
+  test_dtls13_peer_start_client (&peer, R_TLS_VERSION_DTLS_1_3, TRUE);
   test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ready, ==, 1);
   test_dtls13_peer_teardown (&peer);
@@ -1055,7 +1090,7 @@ RTEST_LOOP (rrtc, dtls_close_tells_peer, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_
   TestDtls13Peer peer;
 
   test_dtls13_peer_setup (&peer, test_dtls_ends[__i].role, &test_dtls13_peer_cbs);
-  test_dtls13_peer_start_session (&peer, test_dtls_ends[__i].role);
+  test_dtls13_peer_start_session (&peer, test_dtls_ends[__i].role, R_TLS_VERSION_DTLS_1_3);
   test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ready, ==, 1);
   r_assert_cmpuint (peer.ended, ==, 0);
@@ -1084,7 +1119,7 @@ RTEST_LOOP (rrtc, dtls_closed_by_peer, RTEST_FAST,
 
   test_dtls13_peer_setup (&peer, role, &test_dtls13_closed_cbs[__i / R_N_ELEMENTS (test_dtls_roles)]);
   ice = r_rtc_ice_transport_ref (peer.a);
-  test_dtls13_peer_start_session (&peer, role);
+  test_dtls13_peer_start_session (&peer, role, R_TLS_VERSION_DTLS_1_3);
   test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ready, ==, 1);
   r_assert_cmpuint (peer.closed, ==, 0);
@@ -1107,7 +1142,7 @@ RTEST_LOOP (rrtc, dtls_peer_never_answers, RTEST_FAST,
 
   test_dtls13_peer_setup (&peer, role, &test_dtls13_closed_cbs[__i / R_N_ELEMENTS (test_dtls_roles)]);
   if (role == R_RTC_CRYPTO_ROLE_SERVER) {
-    test_dtls13_peer_start_client (&peer);
+    test_dtls13_peer_start_client (&peer, R_TLS_VERSION_DTLS_1_3, TRUE);
     r_tls_client_unref (peer.client);
     peer.client = NULL;
   }
@@ -1123,6 +1158,195 @@ RTEST_LOOP (rrtc, dtls_peer_never_answers, RTEST_FAST,
 }
 RTEST_END;
 
+/* What the transport was told to expect, and whether that is the certificate the peer has. Only
+ * the strongest hash counts. */
+static const struct {
+  struct {
+    RMsgDigestType md;
+    rboolean match;
+  } added[3];
+  rsize count;
+  rboolean ok;
+} test_dtls_fingerprints[] = {
+  { { { R_MSG_DIGEST_TYPE_SHA1, TRUE } }, 1, TRUE },
+  { { { R_MSG_DIGEST_TYPE_SHA224, TRUE } }, 1, TRUE },
+  { { { R_MSG_DIGEST_TYPE_SHA256, TRUE } }, 1, TRUE },
+  { { { R_MSG_DIGEST_TYPE_SHA384, TRUE } }, 1, TRUE },
+  { { { R_MSG_DIGEST_TYPE_SHA512, TRUE } }, 1, TRUE },
+  { { { R_MSG_DIGEST_TYPE_SHA256, FALSE } }, 1, FALSE },
+  { { { R_MSG_DIGEST_TYPE_SHA256, FALSE }, { R_MSG_DIGEST_TYPE_SHA256, FALSE }, { R_MSG_DIGEST_TYPE_SHA256, TRUE } }, 3, TRUE },
+  { { { R_MSG_DIGEST_TYPE_SHA256, TRUE }, { R_MSG_DIGEST_TYPE_SHA256, FALSE } }, 2, TRUE },
+  { { { R_MSG_DIGEST_TYPE_SHA1, TRUE }, { R_MSG_DIGEST_TYPE_SHA256, FALSE } }, 2, FALSE },
+  { { { R_MSG_DIGEST_TYPE_SHA256, FALSE }, { R_MSG_DIGEST_TYPE_SHA1, TRUE } }, 2, FALSE },
+  { { { R_MSG_DIGEST_TYPE_SHA1, FALSE }, { R_MSG_DIGEST_TYPE_SHA512, TRUE }, { R_MSG_DIGEST_TYPE_SHA256, FALSE } }, 3, TRUE },
+};
+
+RTEST_LOOP (rrtc, dtls_fingerprint, RTEST_FAST,
+    0, R_N_ELEMENTS (test_dtls_fingerprints) * R_N_ELEMENTS (test_dtls_roles) * R_N_ELEMENTS (test_dtls_versions))
+{
+  rsize i, c = __i / (R_N_ELEMENTS (test_dtls_roles) * R_N_ELEMENTS (test_dtls_versions));
+  RRtcCryptoRole role = test_dtls_roles[__i % R_N_ELEMENTS (test_dtls_roles)];
+  RTLSVersion version = test_dtls_versions[__i / R_N_ELEMENTS (test_dtls_roles) % R_N_ELEMENTS (test_dtls_versions)];
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_init (&peer, role);
+  for (i = 0; i < test_dtls_fingerprints[c].count; i++)
+    test_dtls_add_fingerprint (peer.dtls, peer.cert, test_dtls_fingerprints[c].added[i].md, test_dtls_fingerprints[c].added[i].match);
+  peer.recv = test_dtls13_peer_add_receiver (&peer, "audio", &test_dtls13_peer_cbs);
+  test_dtls13_peer_start_session (&peer, role, version);
+  test_dtls13_peer_pump (&peer);
+
+  if (test_dtls_fingerprints[c].ok) {
+    r_assert_cmpuint (peer.ready, ==, 1);
+    r_assert_cmpuint (peer.closed, ==, 0);
+    r_assert_cmpuint (peer.alert, ==, 0);
+  } else {
+    r_assert_cmpuint (peer.ready, ==, 0);
+    r_assert_cmpuint (peer.closed, ==, 1);
+    r_assert_cmpuint (peer.alert, ==, R_TLS_ALERT_TYPE_BAD_CERTIFICATE);
+  }
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* A client that doesn't say who it is can't be the right one. */
+RTEST_LOOP (rrtc, dtls_client_without_certificate, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_versions))
+{
+  static const RTLSAlertType alerts[R_N_ELEMENTS (test_dtls_versions)] = {
+    R_TLS_ALERT_TYPE_HANDSHAKE_FAILURE, R_TLS_ALERT_TYPE_CERTIFICATE_REQUIRED
+  };
+  TestDtls13Peer peer;
+
+  test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &test_dtls13_peer_cbs);
+  test_dtls13_peer_start_client (&peer, test_dtls_versions[__i], FALSE);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ready, ==, 0);
+  r_assert_cmpuint (peer.closed, ==, 1);
+  r_assert_cmpuint (peer.alert, ==, alerts[__i]);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* Without a fingerprint anybody would do, so it doesn't start before it has one. */
+RTEST_LOOP (rrtc, dtls_start_without_fingerprint, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_roles))
+{
+  TestDtls13Peer peer;
+  RRtcRtpParameters * params;
+  RRtcRtpSender * send;
+  static const RRtcRtpSenderCallbacks cbs = { test_dtls_peer_noop, test_dtls_peer_noop, NULL };
+
+  test_dtls13_peer_init (&peer, test_dtls_roles[__i]);
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new ("audio", -1)), !=, NULL);
+  r_assert_cmpptr ((peer.recv = r_rtc_session_create_rtp_receiver (peer.session, "audio", -1,
+          &test_dtls13_peer_cbs, &peer, NULL, peer.dtls, peer.dtls)), !=, NULL);
+  r_assert_cmpptr ((send = r_rtc_session_create_rtp_sender (peer.session, "audio", -1,
+          &cbs, &peer, NULL, peer.dtls, peer.dtls)), !=, NULL);
+
+  r_assert_cmpint (r_rtc_crypto_transport_start (NULL, peer.loop), ==, R_RTC_INVAL);
+  r_assert_cmpint (r_rtc_crypto_transport_start (peer.dtls, NULL), ==, R_RTC_INVAL);
+  r_assert_cmpint (r_rtc_crypto_transport_start (peer.dtls, peer.loop), ==, R_RTC_INCOMPLETE);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (peer.recv, params, peer.loop), ==, R_RTC_INCOMPLETE);
+  r_assert_cmpint (r_rtc_rtp_receiver_stop (peer.recv), ==, R_RTC_WRONG_STATE);
+  r_assert_cmpint (r_rtc_rtp_sender_start (send, params, peer.loop), ==, R_RTC_INCOMPLETE);
+  r_assert_cmpint (r_rtc_rtp_sender_stop (send), ==, R_RTC_WRONG_STATE);
+  r_assert_cmpuint (r_queue_size (&peer.in), ==, 0);
+
+  test_dtls_add_fingerprint (peer.dtls, peer.cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (peer.recv, params, peer.loop), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_rtp_sender_start (send, params, peer.loop), ==, R_RTC_OK);
+  r_assert_cmpint (r_rtc_crypto_transport_start (peer.dtls, peer.loop), ==, R_RTC_WRONG_STATE);
+  test_dtls13_peer_start_session (&peer, test_dtls_roles[__i], R_TLS_VERSION_DTLS_1_3);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ready, ==, 1);
+
+  r_assert_cmpint (r_rtc_rtp_sender_stop (send), ==, R_RTC_OK);
+  r_rtc_rtp_sender_unref (send);
+  r_rtc_rtp_parameters_unref (params);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+#define TEST_DTLS_SHA1    "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:AA:BB:CC:DD"
+#define TEST_DTLS_SHA256  TEST_DTLS_SHA1 ":00:01:02:03:04:05:06:07:08:09:0a:0b"
+
+static const struct {
+  RMsgDigestType md;
+  const rchar * str;
+  rssize size;
+  RRtcError res;
+} test_dtls_fingerprint_args[] = {
+  { R_MSG_DIGEST_TYPE_SHA1, TEST_DTLS_SHA1, -1, R_RTC_OK },
+  { R_MSG_DIGEST_TYPE_SHA256, TEST_DTLS_SHA256, -1, R_RTC_OK },
+  { R_MSG_DIGEST_TYPE_SHA1, TEST_DTLS_SHA256, 59, R_RTC_OK },
+  { R_MSG_DIGEST_TYPE_SHA1, TEST_DTLS_SHA256, 60, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_SHA1, TEST_DTLS_SHA256, 58, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_SHA1, TEST_DTLS_SHA1, 0, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_SHA1, NULL, 0, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_SHA256, TEST_DTLS_SHA1, -1, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_SHA1, TEST_DTLS_SHA256, -1, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_SHA1, "00 11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:AA:BB:CC:DD", -1, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_SHA1, "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:AA:BB:CC:DG", -1, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_SHA1, "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:AA:BB:CC:-1", -1, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_MD5, "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff", -1, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_MD2, "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff", -1, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_SHAKE256, "", -1, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_NONE, TEST_DTLS_SHA1, -1, R_RTC_INVAL },
+  { R_MSG_DIGEST_TYPE_COUNT, TEST_DTLS_SHA1, -1, R_RTC_INVAL },
+};
+
+/* What isn't a fingerprint is no reason to start either. */
+RTEST_LOOP (rrtc, dtls_fingerprint_args, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_fingerprint_args))
+{
+  TestDtls13Peer peer;
+  RRtcError res = test_dtls_fingerprint_args[__i].res;
+
+  test_dtls13_peer_init (&peer, R_RTC_CRYPTO_ROLE_SERVER);
+  r_assert_cmpint (r_rtc_crypto_transport_add_remote_fingerprint (peer.dtls, test_dtls_fingerprint_args[__i].md,
+        test_dtls_fingerprint_args[__i].str, test_dtls_fingerprint_args[__i].size), ==, res);
+  r_assert_cmpint (r_rtc_crypto_transport_start (peer.dtls, peer.loop), ==,
+      res == R_RTC_OK ? R_RTC_OK : R_RTC_INCOMPLETE);
+  if (res == R_RTC_OK)
+    r_assert_cmpint (r_rtc_crypto_transport_add_remote_fingerprint (peer.dtls,
+          R_MSG_DIGEST_TYPE_SHA1, TEST_DTLS_SHA1, -1), ==, R_RTC_WRONG_STATE);
+
+  r_assert_cmpint (r_rtc_crypto_transport_add_remote_fingerprint (peer.raw,
+        R_MSG_DIGEST_TYPE_SHA1, TEST_DTLS_SHA1, -1), ==, R_RTC_INVALID_TYPE);
+  r_assert_cmpint (r_rtc_crypto_transport_add_remote_fingerprint (NULL,
+        R_MSG_DIGEST_TYPE_SHA1, TEST_DTLS_SHA1, -1), ==, R_RTC_INVAL);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* A fingerprint that there is no memory for leaves those that were there. */
+RTEST (rrtc, dtls_fingerprint_out_of_memory, RTEST_FAST)
+{
+  static const RMsgDigestType mds[] = { R_MSG_DIGEST_TYPE_SHA256, R_MSG_DIGEST_TYPE_SHA512 };
+  static const rchar sha512[] = TEST_DTLS_SHA256 ":" TEST_DTLS_SHA256;
+  TestDtls13Peer peer;
+  RRtcError ret;
+  rsize i;
+
+  test_dtls13_peer_init (&peer, R_RTC_CRYPTO_ROLE_SERVER);
+  test_dtls_add_fingerprint (peer.dtls, peer.cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  for (i = 0; i < R_N_ELEMENTS (mds); i++) {
+    r_test_oom_arm (0);
+    ret = r_rtc_crypto_transport_add_remote_fingerprint (peer.dtls, mds[i], sha512,
+        3 * (rssize) r_msg_digest_type_size (mds[i]) - 1);
+    r_assert_cmpuint (r_test_oom_disarm (), ==, 1);
+    r_assert_cmpint (ret, ==, R_RTC_OOM);
+  }
+  r_test_oom_uninstall ();
+
+  peer.recv = test_dtls13_peer_add_receiver (&peer, "audio", &test_dtls13_peer_cbs);
+  test_dtls13_peer_start_client (&peer, R_TLS_VERSION_DTLS_1_3, TRUE);
+  test_dtls13_peer_pump (&peer);
+  r_assert_cmpuint (peer.ready, ==, 1);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
 /* What the first receiver lets go of can be the second one, which isn't told anything then. */
 RTEST (rrtc, drop_all_receivers_when_ready, RTEST_FAST)
 {
@@ -1130,7 +1354,7 @@ RTEST (rrtc, drop_all_receivers_when_ready, RTEST_FAST)
 
   test_dtls13_peer_setup (&peer, R_RTC_CRYPTO_ROLE_SERVER, &test_dtls13_ready_cbs[0]);
   peer.video = test_dtls13_peer_add_receiver (&peer, "video", &test_dtls13_peer_cbs);
-  test_dtls13_peer_start_client (&peer);
+  test_dtls13_peer_start_client (&peer, R_TLS_VERSION_DTLS_1_3, TRUE);
   test_dtls13_peer_pump (&peer);
   r_assert_cmpuint (peer.ready, ==, 1);
   test_dtls13_peer_teardown (&peer);
@@ -1241,6 +1465,7 @@ test_ice_pair_add_dtls (TestIcePair * pair, ruint i, RRtcCryptoRole role)
 {
   r_assert_cmpptr ((pair->crypto[i] = r_rtc_session_create_dtls_transport (pair->session, pair->ice[i],
           role, pair->cert, pair->pk)), !=, NULL);
+  test_dtls_add_fingerprint (pair->crypto[i], pair->cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
 }
 
 /* The transports have to be started, as only that gives them an address. */
@@ -1381,6 +1606,7 @@ SOCKETS_RTEST (rrtc, dtls_client_cant_start, RTEST_FAST | RTEST_SYSTEM)
   r_assert_cmpptr ((session = r_rtc_session_new_full ("fail", -1, prng)), !=, NULL);
   r_assert_cmpptr ((pair.crypto[0] = r_rtc_session_create_dtls_transport (session, pair.ice[0],
           R_RTC_CRYPTO_ROLE_CLIENT, pair.cert, pair.pk)), !=, NULL);
+  test_dtls_add_fingerprint (pair.crypto[0], pair.cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
   test_ice_pair_add_raw (&pair, 1);
   r_assert_cmpptr ((recv = r_rtc_session_create_rtp_receiver (pair.session, "audio", -1,
           &cbs, &peer, NULL, pair.crypto[0], pair.crypto[0])), !=, NULL);
@@ -1402,6 +1628,53 @@ SOCKETS_RTEST (rrtc, dtls_client_cant_start, RTEST_FAST | RTEST_SYSTEM)
   test_ice_pair_teardown (&pair);
   r_rtc_session_unref (session);
   r_prng_unref (prng);
+}
+RTEST_END;
+
+/* All of it at once, between two DTLS transports, until one is closed. */
+SOCKETS_RTEST_LOOP (rrtc, dtls_over_ice, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_roles))
+{
+  static const RRtcCryptoRole roles[] = { R_RTC_CRYPTO_ROLE_CLIENT, R_RTC_CRYPTO_ROLE_SERVER };
+  static const rchar * mids[] = { "audio0", "audio1" };
+  static const RRtcRtpReceiverCallbacks cbs = {
+    test_dtls_peer_ready, test_dtls_peer_closed, test_dtls_peer_noop_buf, test_dtls_peer_noop_buf,
+  };
+  TestIcePair pair;
+  TestDtlsPeer peers[R_N_ELEMENTS (roles)];
+  RRtcRtpReceiver * recv[R_N_ELEMENTS (roles)];
+  RRtcRtpParameters * params;
+  rsize i;
+
+  r_memset (peers, 0, sizeof (peers));
+  test_ice_pair_setup (&pair, test_ice_roles[__i]);
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new ("audio", -1)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (roles); i++) {
+    test_ice_pair_add_dtls (&pair, (ruint) i, roles[i]);
+    r_assert_cmpptr ((recv[i] = r_rtc_session_create_rtp_receiver (pair.session, mids[i], -1,
+            &cbs, &peers[i], NULL, pair.crypto[i], pair.crypto[i])), !=, NULL);
+    r_assert_cmpint (r_rtc_rtp_receiver_start (recv[i], params, pair.loop), ==, R_RTC_OK);
+  }
+  r_rtc_rtp_parameters_unref (params);
+
+  test_ice_pair_connect (&pair);
+  for (i = 0; i < 1000 && (peers[0].ready == 0 || peers[1].ready == 0); i++)
+    r_ev_loop_run (pair.loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (peers[0].ready, ==, 1);
+  r_assert_cmpuint (peers[1].ready, ==, 1);
+  r_assert_cmpuint (peers[1].closed, ==, 0);
+
+  r_assert_cmpint (r_rtc_crypto_transport_close (pair.crypto[0]), ==, R_RTC_OK);
+  for (i = 0; i < 1000 && peers[1].closed == 0; i++)
+    r_ev_loop_run (pair.loop, R_EV_LOOP_RUN_ONCE);
+  r_assert_cmpuint (peers[0].closed, ==, 1);
+  r_assert_cmpuint (peers[1].closed, ==, 1);
+  r_assert_cmpint (r_rtc_ice_transport_get_state (pair.ice[1]), ==, R_RTC_ICE_STATE_CLOSED);
+
+  for (i = 0; i < R_N_ELEMENTS (roles); i++) {
+    r_assert_cmpint (r_rtc_rtp_receiver_stop (recv[i]), ==, R_RTC_OK);
+    r_rtc_rtp_receiver_unref (recv[i]);
+  }
+  test_ice_pair_teardown (&pair);
 }
 RTEST_END;
 
@@ -1482,6 +1755,8 @@ RTEST (rrtc, create_rtp_sender, RTEST_FAST)
   RRtcSession * session;
   RRtcIceTransport * ice;
   RRtcCryptoTransport * crypto;
+  RRtcRtpParameters * params;
+  REvLoop * loop;
 
   RRtcRtpSender * sender;
 
@@ -1516,6 +1791,13 @@ RTEST (rrtc, create_rtp_sender, RTEST_FAST)
   r_assert_cmpptr ((sender = r_rtc_session_create_rtp_sender (session,
           R_STR_WITH_SIZE_ARGS ("audio"), &cbs, NULL, NULL,
           crypto, crypto)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new (R_STR_WITH_SIZE_ARGS ("audio"))), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_sender_start (NULL, params, loop), ==, R_RTC_INVAL);
+  r_assert_cmpint (r_rtc_rtp_sender_start (sender, NULL, loop), ==, R_RTC_INVAL);
+  r_assert_cmpint (r_rtc_rtp_sender_start (sender, params, NULL), ==, R_RTC_INVAL);
+  r_rtc_rtp_parameters_unref (params);
+  r_ev_loop_unref (loop);
   r_rtc_rtp_sender_unref (sender);
 
   r_rtc_crypto_transport_unref (crypto);
@@ -1535,6 +1817,8 @@ RTEST (rrtc, create_rtp_receiver, RTEST_FAST)
   RRtcSession * session;
   RRtcIceTransport * ice;
   RRtcCryptoTransport * crypto;
+  RRtcRtpParameters * params;
+  REvLoop * loop;
 
   RRtcRtpReceiver * receiver;
 
@@ -1573,6 +1857,13 @@ RTEST (rrtc, create_rtp_receiver, RTEST_FAST)
   r_assert_cmpptr ((receiver = r_rtc_session_create_rtp_receiver (session,
           R_STR_WITH_SIZE_ARGS ("audio"), &cbs, NULL, NULL,
           crypto, crypto)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new (R_STR_WITH_SIZE_ARGS ("audio"))), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (NULL, params, loop), ==, R_RTC_INVAL);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (receiver, NULL, loop), ==, R_RTC_INVAL);
+  r_assert_cmpint (r_rtc_rtp_receiver_start (receiver, params, NULL), ==, R_RTC_INVAL);
+  r_rtc_rtp_parameters_unref (params);
+  r_ev_loop_unref (loop);
   r_rtc_rtp_receiver_unref (receiver);
 
   r_rtc_crypto_transport_unref (crypto);

@@ -74,11 +74,15 @@ R_API const rchar * r_rtc_rtp_receiver_get_id (RRtcRtpReceiver * r);
 /** @brief Return the media-stream ID (m-line @c mid) the receiver is bound to. */
 R_API const rchar * r_rtc_rtp_receiver_get_mid (RRtcRtpReceiver * r);
 /**
- * @brief Configure and start the receiver.
+ * @brief Configure and start the receiver, and its transports if they aren't started.
  * @param r The receiver.
  * @param params RTP parameters (codecs, encodings, header extensions).
  * @param loop Event loop driving the receiver's I/O.
- * @return @ref R_RTC_OK on success, otherwise an @ref RRtcError.
+ * @return @ref R_RTC_OK on success, @ref R_RTC_INVAL if an argument is missing,
+ *         @ref R_RTC_WRONG_STATE if it is started already, or another
+ *         @ref RRtcError with the receiver stopped, which can be from
+ *         @ref r_rtc_crypto_transport_start. A transport that was started for it
+ *         before the other one failed goes on.
  */
 R_API RRtcError r_rtc_rtp_receiver_start (RRtcRtpReceiver * r,
     RRtcRtpParameters * params, REvLoop * loop);

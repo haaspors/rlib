@@ -32,6 +32,7 @@
 #include <rlib/rtc/rrtctypes.h>
 #include <rlib/rref.h>
 
+#include <rlib/crypto/rmsgdigest.h>
 #include <rlib/ev/revloop.h>
 
 /**
@@ -46,6 +47,11 @@
  * driven by an @c REvLoop via @ref r_rtc_crypto_transport_start /
  * @ref r_rtc_crypto_transport_close. Its DTLS role is selected by
  * @ref RRtcCryptoRole.
+ *
+ * The certificates of DTLS-SRTP are self-signed, so it is the fingerprint in the
+ * description of the peer that says who it is (RFC 5763 section 5). A DTLS
+ * transport must have it before it starts, see
+ * @ref r_rtc_crypto_transport_add_remote_fingerprint.
  *
  * @{
  */
@@ -68,9 +74,46 @@ typedef struct RRtcCryptoTransport RRtcCryptoTransport;
 #define r_rtc_crypto_transport_unref  r_ref_unref
 
 /**
- * @brief Start the crypto transport on @p loop, along with its ICE transport.
+ * @brief Add a fingerprint that the certificate of the DTLS peer can have.
+ *
+ * It is what the peer has as @c a=fingerprint in its description, see
+ * @c RRtcDtlsTransportParameters. The handshake fails with a @c bad_certificate
+ * alert unless the certificate matches one of those added. One with an RSA key of
+ * less than 2048 bits is refused in any case.
+ *
+ * With different hashes only the fingerprints with the strongest one count
+ * (RFC 8122 section 5.1). The others are ignored, without an error.
+ *
+ * @param crypto      A DTLS transport that isn't started.
+ * @param md          The hash, from SHA-1 to SHA-512. RFC 8122 section 5 forbids
+ *                    MD2 and MD5.
+ * @param fingerprint Each byte of the digest as two hex digits, with a colon in
+ *                    between.
+ * @param size        Size of @p fingerprint, or -1 if it is zero-terminated.
+ * @return @ref R_RTC_OK, @ref R_RTC_INVAL for another hash or a malformed
+ *         fingerprint, @ref R_RTC_INVALID_TYPE for a raw transport,
+ *         @ref R_RTC_WRONG_STATE if it is started, or @ref R_RTC_OOM.
+ */
+R_API RRtcError r_rtc_crypto_transport_add_remote_fingerprint (RRtcCryptoTransport * crypto,
+    RMsgDigestType md, const rchar * fingerprint, rssize size);
+
+/**
+ * @brief Start the crypto transport on @p loop, along with its ICE transport if
+ * that isn't started.
  *
  * A DTLS client begins the handshake once ICE is connected.
+ *
+ * A DTLS transport needs a fingerprint of the peer first, see
+ * @ref r_rtc_crypto_transport_add_remote_fingerprint. Whoever makes the offer has
+ * none before the answer, but may need the address of its ICE transport for the
+ * offer. Start that by itself then (@c r_rtc_ice_transport_start), and the crypto
+ * transport with the answer.
+ *
+ * @return @ref R_RTC_OK, or an error with nothing started:
+ *         @ref R_RTC_INCOMPLETE for a DTLS transport without a fingerprint, which
+ *         can be started once it has one, @ref R_RTC_INVAL if an argument is
+ *         missing, or @ref R_RTC_WRONG_STATE if it is started already or DTLS
+ *         can't begin.
  */
 R_API RRtcError r_rtc_crypto_transport_start (RRtcCryptoTransport * crypto, REvLoop * loop);
 /**
