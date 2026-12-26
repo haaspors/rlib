@@ -1067,6 +1067,85 @@ RTEST (rcryptopem, pkcs8_pbes2_aes192_sha512, RTEST_FAST)
 }
 RTEST_END;
 
+/* The bytes that come after an unencrypted key. The encrypted ones have theirs. */
+static const struct { const rchar * pem; rsize n; ruint8 after[2]; rboolean loads; } r_test_pem_after_key[] = {
+  { pem_rsa_pubkey, 0, { 0 }, TRUE },
+  { pem_rsa_pubkey, 1, { 0 }, FALSE },
+  { pem_rsa_pubkey, 2, { 0, 0 }, FALSE },
+  { pem_rsa_pubkey, 2, { 0x05, 0 }, FALSE },
+  { pem_rsa_pubkey, 1, { 0x30 }, FALSE },
+  { pem_rsa_privkey, 0, { 0 }, TRUE },
+  { pem_rsa_privkey, 1, { 0 }, FALSE },
+  /* Ed25519 with PBES2, without and with a zero after it */
+  {
+    "-----BEGIN ENCRYPTED PRIVATE KEY-----\n"
+    "MIGbMFcGCSqGSIb3DQEFDTBKMCkGCSqGSIb3DQEFDDAcBAgBAgMEBQYHCAICA+gw\n"
+    "DAYIKoZIhvcNAgkFADAdBglghkgBZQMEAQIEEBAREhMUFRYXGBkaGxwdHh8EQKmI\n"
+    "g4vbACdWD7wMgVyEktpud/Ehuk8elQYtKzkYtsopBLFtQh0gK+TLmBej0aNRodO4\n"
+    "YzdF4sSCBHJ2an5+Uag=\n"
+    "-----END ENCRYPTED PRIVATE KEY-----\n", 0, { 0 }, TRUE },
+  {
+    "-----BEGIN ENCRYPTED PRIVATE KEY-----\n"
+    "MIGbMFcGCSqGSIb3DQEFDTBKMCkGCSqGSIb3DQEFDDAcBAgBAgMEBQYHCAICA+gw\n"
+    "DAYIKoZIhvcNAgkFADAdBglghkgBZQMEAQIEEBAREhMUFRYXGBkaGxwdHh8EQKmI\n"
+    "g4vbACdWD7wMgVyEktpud/Ehuk8elQYtKzkYtsopBLFtQh0gK+TLmBej0aNRoY9O\n"
+    "KGQRRIc5y1DJjoq/Cp0=\n"
+    "-----END ENCRYPTED PRIVATE KEY-----\n", 0, { 0 }, FALSE },
+  /* P-256 with the headers of RFC 1421, without and with one */
+  {
+    "-----BEGIN EC PRIVATE KEY-----\n"
+    "Proc-Type: 4,ENCRYPTED\n"
+    "DEK-Info: AES-128-CBC,101112131415161718191A1B1C1D1E1F\n"
+    "\n"
+    "gOGZCL/567+RmqST0h6jD/pDvwLtXfg8vNbQ/t0QppuEkm6XTz0lzoCpJXF/OGhM\n"
+    "QYnNY53+gy15pW3tiNimUg1ecJD3U4nHtwwr4bgHb0azWEv4pMpAUyKl9c0jy8Wu\n"
+    "ZC3sOoXSkYOeEjPvuqzOQ/JS5w0/H83pzY+lJmlvN7E=\n"
+    "-----END EC PRIVATE KEY-----\n", 0, { 0 }, TRUE },
+  {
+    "-----BEGIN EC PRIVATE KEY-----\n"
+    "Proc-Type: 4,ENCRYPTED\n"
+    "DEK-Info: AES-128-CBC,101112131415161718191A1B1C1D1E1F\n"
+    "\n"
+    "gOGZCL/567+RmqST0h6jD/pDvwLtXfg8vNbQ/t0QppuEkm6XTz0lzoCpJXF/OGhM\n"
+    "QYnNY53+gy15pW3tiNimUg1ecJD3U4nHtwwr4bgHb0azWEv4pMpAUyKl9c0jy8Wu\n"
+    "ZC3sOoXSkYOeEjPvuqzOQwm1c+yCLkANENy6GT8ismA=\n"
+    "-----END EC PRIVATE KEY-----\n", 0, { 0 }, FALSE },
+};
+
+RTEST_LOOP (rcryptopem, more_after_key, RTEST_FAST, 0, R_N_ELEMENTS (r_test_pem_after_key))
+{
+  const rchar * orig = r_test_pem_after_key[__i].pem;
+  const rsize n = r_test_pem_after_key[__i].n;
+  RPemParser * parser;
+  RPemBlock * block;
+  RCryptoKey * key;
+  ruint8 * der;
+  rchar * b64, * pem = NULL;
+  rsize size, head;
+
+  if (n > 0) {
+    r_assert_cmpptr ((parser = r_pem_parser_new (orig, -1)), !=, NULL);
+    r_assert_cmpptr ((block = r_pem_parser_next_block (parser)), !=, NULL);
+    r_assert_cmpptr ((der = r_pem_block_decode_base64 (block, &size)), !=, NULL);
+    r_pem_block_unref (block);
+    r_pem_parser_unref (parser);
+    r_assert_cmpptr ((der = r_realloc (der, size + n)), !=, NULL);
+    r_memcpy (der + size, r_test_pem_after_key[__i].after, n);
+    r_assert_cmpptr ((b64 = r_base64_encode_dup (der, size + n, NULL)), !=, NULL);
+    head = RPOINTER_TO_SIZE (r_strstr (orig, "\n") - orig);
+    r_assert_cmpptr ((pem = r_strprintf ("%.*s\n%s\n%s", (int)head, orig, b64, r_strstr (orig, "-----END "))), !=, NULL);
+    r_free (b64);
+    r_free (der);
+  }
+
+  key = r_pem_parse_key_from_data (pem != NULL ? pem : orig, -1, "test123", 7);
+  r_assert_cmpint (key != NULL, ==, r_test_pem_after_key[__i].loads);
+  if (key != NULL)
+    r_crypto_key_unref (key);
+  r_free (pem);
+}
+RTEST_END;
+
 RTEST (rcryptopem, pkcs8_pbes2_plaintext_wiped, RTEST_FAST)
 {
   /* The PBES2 path AES-decrypts into a buffer holding the recovered
