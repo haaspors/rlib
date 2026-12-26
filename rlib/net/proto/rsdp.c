@@ -392,7 +392,8 @@ _r_sdp_msg_add_c_line (rpointer data, rpointer user)
   _r_sdp_msg_add_netaddr (user, c->nettype, c->addrtype, c->addr,
       "IN IP4 0.0.0.0");
   if (c->addr != NULL && c->addrtype != NULL) {
-    if (c->ttl > 0 && r_str_equals (c->addrtype, "IP4"))
+    /* Without the TTL the number of addresses would be taken for it */
+    if ((c->ttl > 0 || c->addrcount > 1) && r_strcasecmp (c->addrtype, "IP4") == 0)
       r_sdp_writer_add (user, "/%u", c->ttl);
     if (c->addrcount > 1)
       r_sdp_writer_add (user, "/%u", c->addrcount);
