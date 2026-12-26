@@ -42,8 +42,9 @@
  * interop with existing systems that mandate it.
  *
  * A key with a @c g or @c y outside @c [2, p-2] isn't constructed (SP 800-89 section
- * 5.3.1): with 1 or @c p-1 anyone could make a signature that verifies. That @c g and
- * @c y are of order @c q isn't checked.
+ * 5.3.1): with 1 or @c p-1 anyone could make a signature that verifies. Nor is one with a
+ * @c p or @c q that is even, or a @c q outside @c [3, p-2]. That @c p and @c q are primes, and
+ * that @c g and @c y are of order @c q, isn't checked.
  *
  * A key that takes too long to use, as one that a peer sends could, loads but
  * every operation gives @c R_CRYPTO_NOT_AVAILABLE. That is one with a @c p over
@@ -86,7 +87,7 @@ R_BEGIN_DECLS
  * @c R_CRYPTO_NOT_AVAILABLE.
  *
  * @return The public key, or @c NULL if @p y is @c NULL, if there are just some of the domain
- *         parameters, or if @p g or @p y isn't in @c [2, p-2] of a key with them.
+ *         parameters, or if one of them or @p y is out of range, see @ref r_crypto_dsa.
  */
 R_API RCryptoKey * r_dsa_pub_key_new_full (const rmpint * p, const rmpint * q,
     const rmpint * g, const rmpint * y) R_ATTR_MALLOC;
@@ -107,8 +108,8 @@ R_API RCryptoKey * r_dsa_pub_key_new_binary (rconstpointer p, rsize psize,
  *
  * That @p y belongs to @p x is not checked.
  *
- * @return The private key, or @c NULL if @p q is even, @p x isn't in @c [1, q-1], @p g or
- *         @p y isn't in @c [2, p-2], or a domain parameter is zero.
+ * @return The private key, or @c NULL if @p x isn't in @c [1, q-1], or if another value is out
+ *         of range, see @ref r_crypto_dsa.
  */
 R_API RCryptoKey * r_dsa_priv_key_new (const rmpint * p, const rmpint * q,
     const rmpint * g, const rmpint * y, const rmpint * x) R_ATTR_MALLOC;

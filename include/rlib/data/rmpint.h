@@ -499,7 +499,7 @@ R_API rboolean r_mpint_exp (rmpint * dst, const rmpint * b, ruint16 e);
 /** @name Number-theoretic operations
  *  @{ */
 
-/** @brief Modular inverse: @c dst = a^-1 mod m. */
+/** @brief Modular inverse: @c dst = a^-1 mod m, or 0 if there is none. */
 R_API rboolean r_mpint_invmod (rmpint * dst, const rmpint * a, const rmpint * m);
 
 /**

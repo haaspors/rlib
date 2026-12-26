@@ -82,7 +82,9 @@ r_dsa_pub_key_is_in_range (const RDsaPubKey * pub)
   rboolean ret;
 
   r_mpint_init (&p_1);
-  ret = r_mpint_sub_i32 (&p_1, &pub->p, 1) &&
+  ret = r_mpint_isodd (&pub->p) && r_mpint_isodd (&pub->q) &&
+    r_mpint_cmp_i32 (&pub->q, 1) > 0 && r_mpint_cmp (&pub->q, &pub->p) < 0 &&
+    r_mpint_sub_i32 (&p_1, &pub->p, 1) &&
     r_mpint_cmp_i32 (&pub->g, 1) > 0 && r_mpint_cmp (&pub->g, &p_1) < 0 &&
     r_mpint_cmp_i32 (&pub->y, 1) > 0 && r_mpint_cmp (&pub->y, &p_1) < 0;
   r_mpint_clear (&p_1);
@@ -105,10 +107,9 @@ r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
     return FALSE;
   if (r_mpint_iszero (&pub->p) && r_mpint_iszero (&pub->q) && r_mpint_iszero (&pub->g))
     return priv == NULL;
-  if (r_mpint_iszero (&pub->q) || !r_dsa_pub_key_is_in_range (pub))
+  if (!r_dsa_pub_key_is_in_range (pub))
     return FALSE;
-  if (priv != NULL && (!r_mpint_isodd (&pub->q) ||
-        r_mpint_cmp_i32 (&priv->x, 1) < 0 || r_mpint_cmp (&priv->x, &pub->q) >= 0))
+  if (priv != NULL && (r_mpint_cmp_i32 (&priv->x, 1) < 0 || r_mpint_cmp (&priv->x, &pub->q) >= 0))
     return FALSE;
   if (r_dsa_key_costs_too_much (pub) ||
       !r_crypto_key_backend_init (&pub->key, &ops->base) ||
