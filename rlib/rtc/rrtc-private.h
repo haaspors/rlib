@@ -283,7 +283,7 @@ struct RRtcIceTransport {
 
   RRtcIceCandidateCb on_candidate; /* fired for each gathered srflx candidate */
   rpointer on_candidate_data;
-  RRtcIceTransport * related; /* FIXME: Make weak? */
+  RRtcIceTransport * related; /* the other one of a fake pair, until that is freed */
 };
 
 R_API_HIDDEN RRtcIceTransport * r_rtc_ice_transport_new (RPrng * prng,

@@ -260,6 +260,8 @@ r_rtc_ice_transport_free (RRtcIceTransport * ice)
    * freed transport if it were still receiving. */
   if (ice->state != R_RTC_ICE_STATE_CLOSED)
     r_rtc_ice_transport_close (ice);
+  if (ice->related != NULL)
+    ice->related->related = NULL;
 
   r_rtc_ice_timer_clear (&ice->ta_timer, ice->loop);
   r_rtc_ice_timer_clear (&ice->redial_timer, ice->loop);
