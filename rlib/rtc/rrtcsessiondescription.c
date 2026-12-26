@@ -759,8 +759,8 @@ r_rtc_session_description_parse_sdp_transport (RRtcTransportInfo * trans,
 
     if ((cur = r_sdp_media_buf_attrib_find (media, "fingerprint", -1, NULL)) != NULL ||
         (cur = r_sdp_buf_attrib_find (sdp, "fingerprint", -1, NULL)) != NULL) {
-      RStrChunk md, f;
-      if (r_str_chunk_split ((RStrChunk *)cur, " ", &md, &f, NULL) == 2) {
+      RStrChunk val = *cur, md, f;
+      if (r_str_chunk_split (&val, " ", &md, &f, NULL) == 2) {
         if ((trans->rtp.dtls.md = r_msg_digest_type_from_str (md.str, md.size)) != R_MSG_DIGEST_TYPE_NONE)
           trans->rtp.dtls.fingerprint = r_rtc_str_chunk_dup (&f, oom);
       }

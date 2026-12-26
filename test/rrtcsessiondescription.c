@@ -1403,6 +1403,44 @@ RTEST_LOOP (rrtcsessiondescription, direction, RTEST_FAST, 0, R_N_ELEMENTS (r_te
 }
 RTEST_END;
 
+#define R_TEST_RTC_FINGERPRINT  "sha-256 DC:1A:C4:76:1E:FF:22:64:75:B8:66:87:F2:BC:D3:17:F5:04:6F:F8:D4:C6:01:36:F5:49:E6:4F:D5:BC:E9:49"
+
+/* What becomes of a description that is read and written, after its s= line. */
+static const struct {
+  const rchar * sdp, * written;
+} r_test_rtc_rewritten[] = {
+  { "t=0 0\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\na=setup:active\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:a\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:b\r\n",
+    "t=0 0\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVP 0\r\nc=IN IP4 0.0.0.0\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\na=setup:active\r\na=mid:a\r\na=sendrecv\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVP 0\r\nc=IN IP4 0.0.0.0\r\na=fingerprint:" R_TEST_RTC_FINGERPRINT "\r\na=setup:active\r\na=mid:b\r\na=sendrecv\r\n" },
+};
+
+RTEST_LOOP (rrtcsessiondescription, rewritten, RTEST_FAST, 0, R_N_ELEMENTS (r_test_rtc_rewritten))
+{
+  static const rchar head[] = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\n";
+  RRtcSessionDescription * sd;
+  RRtcError err;
+  RBuffer * buf;
+  rchar * str;
+
+  r_assert_cmpptr ((str = r_strprintf ("%s%s", head, r_test_rtc_rewritten[__i].sdp)), !=, NULL);
+  r_assert_cmpptr ((buf = r_buffer_new_take (str, r_strlen (str))), !=, NULL);
+  r_assert_cmpptr ((sd = r_rtc_session_description_new_from_sdp (R_RTC_SIGNAL_OFFER, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_buffer_unref (buf);
+
+  r_assert_cmpptr ((str = r_strprintf ("%s%s", head, r_test_rtc_rewritten[__i].written)), !=, NULL);
+  r_assert_cmpptr ((buf = r_rtc_session_description_to_sdp (sd, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_RTC_OK);
+  r_assert_cmpbufmem (buf, 0, -1, ==, str, r_strlen (str));
+  r_buffer_unref (buf);
+  r_free (str);
+  r_rtc_session_description_unref (sd);
+}
+RTEST_END;
+
 /* What isn't known of a media line is kept as the text it was. */
 static const struct {
   const rchar * media;
