@@ -315,6 +315,50 @@ RTEST (rjson, string_unescape, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson, string_unescape_surrogate_pair, RTEST_FAST)
+{
+  static const struct {
+    const rchar * json;
+    const rchar * str;    /* NULL if it is to be refused */
+  } cases[] = {
+    { "\"\\ud83d\\ude00\"",             "\xf0\x9f\x98\x80" },
+    { "\"a\\uD83D\\uDE00b\"",           "a\xf0\x9f\x98\x80" "b" },
+    { "\"\\ud800\\udc00\\udbff\\udfff\"", "\xf0\x90\x80\x80\xf4\x8f\xbf\xbf" },
+    { "\"\\ud7ff\\ue000\"",             "\xed\x9f\xbf\xee\x80\x80" },
+    { "\"\\ud83d\"",                    NULL },
+    { "\"\\ud83d-ude00\"",              NULL },
+    { "\"\\ud83d\\nde00\"",             NULL },
+    { "\"\\ud83d\\u0041\"",             NULL },
+    { "\"\\ud83d\\ud83d\\ude00\"",      NULL },
+    { "\"\\ud83d\\ude0\"",              NULL },
+    { "\"\\ud83d\\u\"",                 NULL },
+    { "\"\\ude00\"",                    NULL },
+    { "\"\\ude00\\ud83d\"",             NULL },
+  };
+  RJsonResult res;
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RJsonValue * v = r_json_parse (cases[i].json, r_strlen (cases[i].json), &res);
+
+    if (cases[i].str != NULL) {
+      r_assert_cmpptr (v, !=, NULL);
+      r_assert_cmpstr (r_json_value_get_string (v), ==, cases[i].str);
+      r_json_value_unref (v);
+    } else {
+      r_assert_cmpptr (v, ==, NULL);
+      r_assert_cmpint (res, ==, R_JSON_FAILED_TO_UNESCAPE_STRING);
+    }
+  }
+
+  /* The last digit is outside of the size given. */
+  r_assert_cmpptr (r_json_string_new ("\\u0041", 5, &res), ==, NULL);
+  r_assert_cmpint (res, ==, R_JSON_FAILED_TO_UNESCAPE_STRING);
+  r_assert_cmpptr (r_json_string_new ("\\ud83d\\ude00", 11, &res), ==, NULL);
+  r_assert_cmpint (res, ==, R_JSON_FAILED_TO_UNESCAPE_STRING);
+}
+RTEST_END;
+
 RTEST (rjson, string_unescape_lone_backslash, RTEST_FAST)
 {
   /* What follows the size given isn't part of the string, whatever it would make of it. */

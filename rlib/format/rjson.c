@@ -27,6 +27,24 @@
 
 #include <math.h>
 
+/* The four hex digits of a \uXXXX. */
+static rboolean
+r_json_str_unescape_unit (const rchar * src, const rchar * end, runichar2 * unit)
+{
+  int i;
+
+  if (end - src < 4)
+    return FALSE;
+
+  for (*unit = 0, i = 0; i < 4; i++) {
+    if (!r_ascii_isxdigit (src[i]))
+      return FALSE;
+    *unit = (runichar2)((*unit << 4) | r_ascii_xdigit_value (src[i]));
+  }
+
+  return TRUE;
+}
+
 static RJsonResult
 r_json_str_unescape (rchar * dst, const rchar * src, rssize size, rsize * dstsize)
 {
@@ -38,6 +56,9 @@ r_json_str_unescape (rchar * dst, const rchar * src, rssize size, rsize * dstsiz
 
   end = src + size;
   for (ptr = last = src, dstptr = dst; ptr < end; ptr = next) {
+    runichar2 uc2[2];
+    runichar4 uc;
+    rsize units, s;
     rchar c;
 
     if ((next = r_str_ptr_of_c (ptr, RPOINTER_TO_SIZE (end - ptr), '\\')) == NULL)
@@ -71,26 +92,22 @@ r_json_str_unescape (rchar * dst, const rchar * src, rssize size, rsize * dstsiz
         dstptr += next - last;
         next += 2;
 
-        if (next + 4 <= end &&
-            r_ascii_isxdigit (next[0]) && r_ascii_isxdigit (next[1]) &&
-            r_ascii_isxdigit (next[2]) && r_ascii_isxdigit (next[3])) {
-          rsize s;
-          runichar4 uc;
-          runichar2 uc2 = ((r_ascii_xdigit_value (next[0]) & 0xf) << 12) |
-            ((r_ascii_xdigit_value (next[1]) & 0xf) << 8) |
-            ((r_ascii_xdigit_value (next[2]) & 0xf) << 4) |
-             (r_ascii_xdigit_value (next[3]) & 0xf);
-
-          if (r_utf16_decode_codepoint (&uc2, 1, &uc, NULL) != R_UNICODE_OK ||
-              r_utf8_encode_codepoint (uc, dstptr, 4, &s) != R_UNICODE_OK)
-            return R_JSON_FAILED_TO_UNESCAPE_STRING;
-
-          dstptr += s;
-        } else {
+        if (!r_json_str_unescape_unit (next, end, &uc2[0]))
           return R_JSON_FAILED_TO_UNESCAPE_STRING;
+        next += 4;
+        units = 1;
+        if (uc2[0] >= 0xd800 && uc2[0] < 0xdc00 && end - next >= 2 &&
+            next[0] == '\\' && next[1] == 'u' &&
+            r_json_str_unescape_unit (next + 2, end, &uc2[1])) {
+          next += 6;
+          units = 2;
         }
 
-        next += 4;
+        if (r_utf16_decode_codepoint (uc2, units, &uc, NULL) != R_UNICODE_OK ||
+            r_utf8_encode_codepoint (uc, dstptr, 4, &s) != R_UNICODE_OK)
+          return R_JSON_FAILED_TO_UNESCAPE_STRING;
+
+        dstptr += s;
         last = next;
         continue;
       default:
