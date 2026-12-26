@@ -98,7 +98,9 @@ R_API RCryptoKey * r_ecdh_pub_key_new (REcurveID curve,
  * and private scalar.
  *
  * @param curve       The short-Weierstrass curve.
- * @param ecp         Encoded public point @c Q.
+ * @param ecp         Encoded public point @c Q, or @c NULL. If there is none, or
+ *                    it can't be read, it is computed from @p scalar, unless rlib
+ *                    can't compute with @p curve.
  * @param ecpsize     Length of @p ecp.
  * @param scalar      Big-endian private scalar @c d.
  * @param scalarsize  Length of @p scalar.
