@@ -28,11 +28,12 @@
 static void
 r_rtc_rtp_sender_free (RRtcRtpSender * s)
 {
+  /* The transports can outlast it, and have it without a reference. */
+  if (s->params != NULL)
+    r_rtc_rtp_sender_stop (s);
   r_rtc_crypto_transport_unref (s->rtp);
   r_rtc_crypto_transport_unref (s->rtcp);
 
-  if (s->params != NULL)
-    r_rtc_rtp_parameters_unref (s->params);
   if (s->notify != NULL)
     s->notify (s->data);
 

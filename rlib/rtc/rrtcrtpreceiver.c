@@ -26,11 +26,12 @@
 static void
 r_rtc_rtp_receiver_free (RRtcRtpReceiver * r)
 {
+  /* The transports can outlast it, and have it without a reference. */
+  if (r->params != NULL)
+    r_rtc_rtp_receiver_stop (r);
   r_rtc_crypto_transport_unref (r->rtp);
   r_rtc_crypto_transport_unref (r->rtcp);
 
-  if (r->params != NULL)
-    r_rtc_rtp_parameters_unref (r->params);
   if (r->notify != NULL)
     r->notify (r->data);
 
