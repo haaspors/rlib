@@ -160,6 +160,9 @@ R_API REvTCP * r_ev_tcp_accept (REvTCP * evtcp, RSocketStatus * res);
 /**
  * @brief Begin connecting to @p address; @p connected fires with the result.
  *
+ * One connection can be under way at a time. If it fails, @p connected may start
+ * another one, though not every system lets the same socket try again.
+ *
  * @param evtcp       the socket to connect.
  * @param address     where to connect it to.
  * @param connected   called with the result.
