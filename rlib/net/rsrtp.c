@@ -1811,7 +1811,7 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         goto beach_map;
       }
 
-      tagsize = stream->cctx->csinfo->srtp_tagbits / 8;
+      tagsize = stream->cctx->csinfo->srtcp_tagbits / 8;
       /* EKT (RFC 8870): Full field in the startup burst, else Short; it trails
        * the auth tag, so srtcplen bounds the SRTP-authenticated part. */
       ektkey = ctx->ekt != NULL ? ctx->ekt->sendkey : NULL;
@@ -1971,7 +1971,7 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 
     if ((stream = r_srtp_get_stream (ctx, r_rtcp_packet_get_ssrc (rtcppacket),
             R_SRTP_DIRECTION_INBOUND, &err)) != NULL) {
-      rsize tagsize = stream->cctx->csinfo->srtp_tagbits / 8;
+      rsize tagsize = stream->cctx->csinfo->srtcp_tagbits / 8;
       const ruint8 * authtag;
       const ruint8 * srtpidx;
       ruint32 idx;
