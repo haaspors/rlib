@@ -98,6 +98,7 @@ typedef enum {
   R_HTTP_CLIENT_PARSE_FAILED,   /**< Malformed response, one of another major version than HTTP/1, or one that begins a tunnel. */
   R_HTTP_CLIENT_TLS_FAILED,     /**< TLS handshake failed or the session was aborted by an alert. */
   R_HTTP_CLIENT_TIMEOUT,        /**< Not complete within @ref r_http_client_set_request_timeout. */
+  R_HTTP_CLIENT_CANCELED,       /**< Ended by @ref r_http_client_cancel. */
 } RHttpClientResult;
 
 /**
@@ -275,6 +276,23 @@ R_API rboolean r_http_client_request_to_addr (RHttpClient * client, RHttpRequest
  */
 R_API rboolean r_http_client_request (RHttpClient * client, RHttpRequest * req,
     RHttpClientResponseFunc cb, rpointer data, RDestroyNotify notify);
+
+/**
+ * @brief End requests that are under way.
+ *
+ * Their callbacks are called before this returns, with @ref R_HTTP_CLIENT_CANCELED, and
+ * the connections that they had are closed. The server may have handled them. A request
+ * that a callback makes meanwhile isn't cancelled.
+ *
+ * Call it on the thread of the loop. It is fine to do so from a callback. Outside of one, the
+ * connections keep the loop until it has run again.
+ *
+ * @param client The client.
+ * @param req    The request, as given to @ref r_http_client_request or
+ *               @ref r_http_client_request_to_addr, or @c NULL for all of them.
+ * @return @c TRUE if there was one to cancel.
+ */
+R_API rboolean r_http_client_cancel (RHttpClient * client, RHttpRequest * req);
 
 
 /**
