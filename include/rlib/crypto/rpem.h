@@ -152,6 +152,8 @@ R_API void r_pem_parser_reset (RPemParser * parser);
 /**
  * @brief Return the next PEM block in the input, or @c NULL at EOF.
  *
+ * One that has no END line, or whose BEGIN line isn't whole, is passed over.
+ *
  * The block is refcounted; the caller owns one reference and must
  * @ref r_pem_block_unref it.
  */
