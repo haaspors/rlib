@@ -41,7 +41,7 @@ struct RX509GeneralName {
   ruint8 id;        /* original identifier octet (context tag) */
   ruint8 * raw;     /* content bytes of the chosen alternative */
   rsize rawsize;
-  rchar * str;      /* IA5String (rfc822/dns/uri) or DN (directoryName); else NULL */
+  rchar * str;      /* IA5String (rfc822/dns/uri) or DN (directoryName); else NULL, as with a NUL in it */
 };
 
 /* One PolicyMappings entry: a pair of dotted-OID strings. */
@@ -149,6 +149,9 @@ r_x509_general_name_new_from_tlv (const RAsn1BinTLV * tlv)
     case R_X509_GENERAL_NAME_RFC822:
     case R_X509_GENERAL_NAME_DNS:
     case R_X509_GENERAL_NAME_URI:
+      /* Up to a NUL it would be another name, which the issuer didn't attest. */
+      if (tlv->len > 0 && r_mem_scan_byte (tlv->value, tlv->len, 0) != NULL)
+        break;
       if ((gn->str = r_strndup ((const rchar *) tlv->value, tlv->len)) == NULL)
         goto oom;
       break;
@@ -1962,11 +1965,7 @@ r_crypto_x509_cert_verify_host (const RCryptoCert * cert, const rchar * host)
        * SAN-only matching matches modern TLS clients and is intentional. */
       if (r_x509_general_name_type (gn) == R_X509_GENERAL_NAME_DNS) {
         const rchar * dns = r_x509_general_name_as_string (gn);
-        /* Reject a dNSName carrying an embedded NUL: its NUL-terminated form is
-         * shorter than the attested bytes, so "good.example.com\0.evil" must
-         * not be allowed to match "good.example.com". */
-        if (dns != NULL && r_strlen (dns) == gn->rawsize &&
-            r_x509_host_match_dns (host, hostlen, dns))
+        if (dns != NULL && r_x509_host_match_dns (host, hostlen, dns))
           return TRUE;
       }
     }
