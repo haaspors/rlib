@@ -74,6 +74,16 @@ RTEST (rprng_mt, seed_long_array_reference, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rprng_mt, seed_array_empty, RTEST_FAST)
+{
+  static const ruint64 seed[] = { 1 };
+
+  r_assert_cmpptr (r_prng_new_mt_with_seed_array (NULL, 0), ==, NULL);
+  r_assert_cmpptr (r_prng_new_mt_with_seed_array (NULL, 1), ==, NULL);
+  r_assert_cmpptr (r_prng_new_mt_with_seed_array (seed, 0), ==, NULL);
+}
+RTEST_END;
+
 RTEST (rprng_mt, seed_reference, RTEST_FAST)
 {
   RPrng * prng;

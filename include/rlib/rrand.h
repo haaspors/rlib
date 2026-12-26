@@ -188,6 +188,8 @@ R_API RPrng * r_prng_new_mt_with_seed (ruint64 seed) R_ATTR_MALLOC;
  * @brief Mersenne Twister PRNG seeded from an array of 64-bit values
  * (recommended for reproducing a specific state), with the output of
  * mt19937-64.
+ * @return The generator, or @c NULL if @p array is @c NULL or empty, or
+ * when out of memory.
  */
 R_API RPrng * r_prng_new_mt_with_seed_array (const ruint64 * array,
     rsize size) R_ATTR_MALLOC;

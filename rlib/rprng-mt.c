@@ -88,6 +88,9 @@ r_prng_new_mt_with_seed_array (const ruint64 * array, rsize size)
 {
   RPrng * ret;
 
+  if (R_UNLIKELY (array == NULL || size == 0))
+    return NULL;
+
   if ((ret = r_prng_new_mt_with_seed (RUINT64_CONSTANT (19650218))) != NULL) {
     rsize i, j, k;
 
