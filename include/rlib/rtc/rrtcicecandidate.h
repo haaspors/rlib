@@ -84,7 +84,7 @@ typedef struct RRtcIceCandidate RRtcIceCandidate;
 
 /**
  * @brief Create an ICE candidate from an existing @ref RSocketAddress.
- * @param foundation ICE foundation string.
+ * @param foundation ICE foundation string, which must not be @c NULL.
  * @param fsize      Length of @p foundation in bytes, or -1 if NUL-terminated.
  * @param pri        Candidate priority.
  * @param component  ICE component (RTP / RTCP).
@@ -99,7 +99,7 @@ R_API RRtcIceCandidate * r_rtc_ice_candidate_new_full (
     RRtcIceCandidateType type) R_ATTR_MALLOC;
 /**
  * @brief Create an ICE candidate from a textual @p ip and @p port.
- * @param foundation ICE foundation string.
+ * @param foundation ICE foundation string, which must not be @c NULL.
  * @param fsize      Length of @p foundation in bytes, or -1 if NUL-terminated.
  * @param pri        Candidate priority.
  * @param component  ICE component (RTP / RTCP).

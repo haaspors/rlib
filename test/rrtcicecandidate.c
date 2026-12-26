@@ -15,6 +15,8 @@ RTEST (rrtcicecandidate, new, RTEST_FAST)
         R_RTC_ICE_COMPONENT_RTP, 42, "10.0.0.1", 47523, R_RTC_ICE_CANDIDATE_HOST), ==, NULL);
   r_assert_cmpptr (r_rtc_ice_candidate_new (R_STR_WITH_SIZE_ARGS ("tmp"), 0,
         42, R_RTC_ICE_PROTO_UDP, "10.0.0.1", 47523, R_RTC_ICE_CANDIDATE_HOST), ==, NULL);
+  r_assert_cmpptr (r_rtc_ice_candidate_new (NULL, 0, 0,
+        R_RTC_ICE_COMPONENT_RTP, R_RTC_ICE_PROTO_UDP, "10.0.0.1", 47523, R_RTC_ICE_CANDIDATE_HOST), ==, NULL);
 
   r_assert_cmpptr ((cand = r_rtc_ice_candidate_new (R_STR_WITH_SIZE_ARGS ("tmp"), 0,
         R_RTC_ICE_COMPONENT_RTP, R_RTC_ICE_PROTO_UDP, "10.0.0.1", 47523,
