@@ -9,6 +9,7 @@ RTEST (rbase64, is_valid_char, RTEST_FAST)
     if (r_base64_is_valid_char (c)) count++;
 
   r_assert_cmpuint (count, ==, 64);
+  r_assert (!r_base64_is_valid_char ('='));
 }
 RTEST_END;
 
