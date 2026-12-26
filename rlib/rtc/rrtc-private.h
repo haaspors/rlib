@@ -199,6 +199,7 @@ typedef struct  {
     RTLSClient * cli;
   } dtls;
   rboolean started;
+  RRtcCryptoState result;       /* what the handshake came to, or NEW until it's done */
   RPrng * prng;
 
   RMsgDigestType md;
