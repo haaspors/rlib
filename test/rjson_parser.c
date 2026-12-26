@@ -348,6 +348,36 @@ RTEST (rjson_parser, scan_end_without_start, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rjson_parser, scan_wrong_context, RTEST_FAST)
+{
+  RJsonParser * parser;
+  RJsonScanCtx ctx = R_JSON_SCAN_CTX_INIT, value = R_JSON_SCAN_CTX_INIT;
+  RStrChunk str = R_STR_CHUNK_INIT;
+  RJsonResult res;
+
+  r_assert_cmpint (r_json_scan_ctx_scan_object_field (NULL, &str, &value), ==, R_JSON_INVAL);
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (NULL, &value), ==, R_JSON_INVAL);
+  r_assert_cmpint (r_json_scan_ctx_parse_object_foreach_field (NULL, NULL, NULL, NULL), ==, R_JSON_INVAL);
+  r_assert_cmpint (r_json_scan_ctx_parse_array_foreach_value (NULL, NULL, NULL, NULL), ==, R_JSON_INVAL);
+  r_assert_cmpint (r_json_scan_ctx_parse_number (NULL, &str, NULL), ==, R_JSON_INVAL);
+  r_assert_cmpint (r_json_scan_ctx_parse_string (NULL, &str, NULL), ==, R_JSON_INVAL);
+
+  r_assert_cmpptr ((parser = r_json_parser_new (R_STR_WITH_SIZE_ARGS ("true"))), !=, NULL);
+  r_assert_cmpint (r_json_parser_scan_start (parser, &ctx), ==, R_JSON_OK);
+  r_assert_cmpint (r_json_scan_ctx_scan_object_field (&ctx, &str, &value), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_scan_ctx_scan_array_value (&ctx, &value), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_scan_ctx_parse_object_foreach_field (&ctx, NULL, NULL, NULL), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_scan_ctx_parse_array_foreach_value (&ctx, NULL, NULL, NULL), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_scan_ctx_parse_number (&ctx, &str, NULL), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_scan_ctx_parse_string (&ctx, &str, NULL), ==, R_JSON_WRONG_TYPE);
+  r_assert_cmpint (r_json_parser_scan_end (parser, &ctx), ==, R_JSON_OK);
+  r_json_parser_unref (parser);
+
+  r_assert_cmpptr (r_test_json_parse_exact ("{1:2}", &res), ==, NULL);
+  r_assert_cmpint (res, ==, R_JSON_WRONG_TYPE);
+}
+RTEST_END;
+
 /* The end of the input isn't the end of the array or the object. */
 RTEST (rjson_parser, scan_broken_container, RTEST_FAST)
 {
