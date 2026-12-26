@@ -181,11 +181,13 @@ R_API RPrng * r_prng_new_kiss_with_seed (ruint64 x, ruint64 y, ruint64 z,
  * @ref r_prng_new_crypto for keys or nonces.
  */
 R_API RPrng * r_prng_new_mt (void) R_ATTR_MALLOC;
-/** @brief Mersenne Twister PRNG seeded from a single 64-bit value. */
+/** @brief Mersenne Twister PRNG seeded from a single 64-bit value, with the
+ *  output of mt19937-64. */
 R_API RPrng * r_prng_new_mt_with_seed (ruint64 seed) R_ATTR_MALLOC;
 /**
  * @brief Mersenne Twister PRNG seeded from an array of 64-bit values
- * (recommended for reproducing a specific state).
+ * (recommended for reproducing a specific state), with the output of
+ * mt19937-64.
  */
 R_API RPrng * r_prng_new_mt_with_seed_array (const ruint64 * array,
     rsize size) R_ATTR_MALLOC;
