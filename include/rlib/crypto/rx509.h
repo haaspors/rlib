@@ -138,7 +138,7 @@ R_API RX509GeneralNameType r_x509_general_name_type (const RX509GeneralName * gn
  * @brief Return the textual value for the IA5String alternatives
  * (@c rfc822Name, @c dNSName, @c uniformResourceIdentifier).
  * @return NUL-terminated string owned by @p gn, or @c NULL for any
- *         other alternative.
+ *         other alternative and for a name with a NUL in it.
  */
 R_API const rchar * r_x509_general_name_as_string (const RX509GeneralName * gn);
 /**

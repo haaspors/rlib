@@ -1898,6 +1898,33 @@ RTEST_LOOP (rcryptocert, x509_parts, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_pa
 }
 RTEST_END;
 
+/* A subjectAltName, the string of the name in it, and whether it is good for "a.b". */
+static const struct { const rchar * hex, * str; rboolean host; } r_test_cert_names[] = {
+  { "a3123010300e0603551d11040730058203612e62", "a.b", TRUE },
+  { "a3133011300f0603551d11040830068204612e6200", NULL, FALSE },
+  { "a314301230100603551d11040930078205612e620063", NULL, FALSE },
+  { "a314301230100603551d110409300781057840612e62", "x@a.b", FALSE },
+  { "a316301430120603551d11040b300981077840612e620063", NULL, FALSE },
+  { "a31b301930170603551d110410300e860c68747470733a2f2f612e622f", "https://a.b/", FALSE },
+  { "a31d301b30190603551d1104123010860e68747470733a2f2f612e6200632f", NULL, FALSE },
+  { "a30f300d300b0603551d11040430028200", "", FALSE },
+};
+
+RTEST_LOOP (rcryptocert, x509_name_with_nul, RTEST_FAST, 0, R_N_ELEMENTS (r_test_cert_names))
+{
+  RCryptoCert * cert;
+  const RX509GeneralName * gn;
+
+  r_assert_cmpptr ((cert = r_test_cert_new_with ("", "", r_test_cert_names[__i].hex)), !=, NULL);
+  r_assert_cmpuint (r_crypto_x509_cert_subject_alt_name_count (cert), ==, 1);
+  r_assert_cmpptr ((gn = r_crypto_x509_cert_subject_alt_name (cert, 0)), !=, NULL);
+  r_assert_cmpstr (r_x509_general_name_as_string (gn), ==, r_test_cert_names[__i].str);
+  r_assert_cmpint (r_crypto_x509_cert_verify_host (cert, "a.b"), ==, r_test_cert_names[__i].host);
+  r_test_cert_assert_export (cert, TRUE);
+  r_crypto_cert_unref (cert);
+}
+RTEST_END;
+
 static const struct { const rchar * der, * serial; ruint64 number; } r_test_cert_serials[] = {
   { "020100", "00", 0 },
   { "02020080", "80", 0x80 },
