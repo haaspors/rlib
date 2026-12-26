@@ -75,6 +75,10 @@ struct RAsn1BinEncoder
  * text or read from it. One that is made of a UUID has 19, and the time is quadratic in this. */
 #define R_ASN1_OID_MAX_OCTETS   64
 
+/* How many digits the number at @ptr has, in an OBJECT IDENTIFIER such as "2.5.4.3" that goes on to
+ * @end, or 0 if there isn't one. */
+R_API_HIDDEN rsize r_asn1_oid_dot_digits (const rchar * ptr, const rchar * end);
+
 /* An OBJECT IDENTIFIER such as "2.5.4.3", which is all of @dot if @size is -1. */
 R_API_HIDDEN RAsn1EncoderStatus r_asn1_bin_encoder_add_oid_dot (RAsn1BinEncoder * enc,
     const rchar * dot, rssize size);

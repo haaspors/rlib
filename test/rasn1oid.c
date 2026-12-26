@@ -87,10 +87,63 @@ RTEST (rasn1oid, from_dot_single_arc, RTEST_FAST)
 }
 RTEST_END;
 
+/* @len is 0 for what isn't an OID, though it has numbers in it. */
+static const struct { const rchar * dot; rsize len; ruint32 oid[4]; } r_test_oid_dots[] = {
+  { "0.0", 2, { 0, 0 } },
+  { "0.39", 2, { 0, 39 } },
+  { "1.0", 2, { 1, 0 } },
+  { "1.39", 2, { 1, 39 } },
+  { "2.40", 2, { 2, 40 } },
+  { "2.999.0.10", 4, { 2, 999, 0, 10 } },
+  { "2.4294967295", 2, { 2, RUINT32_MAX } },
+  { "1.2.4294967295", 3, { 1, 2, RUINT32_MAX } },
+  { "1.2.4294967296", 0, { 0 } },
+  { "4294967298.2", 0, { 0 } },
+  { "", 0, { 0 } },
+  { "1", 0, { 0 } },
+  { "1.", 0, { 0 } },
+  { ".", 0, { 0 } },
+  { "0.40", 0, { 0 } },
+  { "1.40", 0, { 0 } },
+  { "1.99", 0, { 0 } },
+  { "1.99.1", 0, { 0 } },
+  { "3.5", 0, { 0 } },
+  { "1.02", 0, { 0 } },
+  { "1.00", 0, { 0 } },
+  { "01.2", 0, { 0 } },
+  { "1.2.03", 0, { 0 } },
+  { "1.2.", 0, { 0 } },
+  { ".1.2", 0, { 0 } },
+  { "1..2", 0, { 0 } },
+  { " 1.2", 0, { 0 } },
+  { "1.2 ", 0, { 0 } },
+  { "1 .2", 0, { 0 } },
+  { "1. 2", 0, { 0 } },
+  { "+1.2", 0, { 0 } },
+  { "1.-2", 0, { 0 } },
+  { "1.0x2", 0, { 0 } },
+  { "1.2a", 0, { 0 } },
+};
+
+RTEST_LOOP (rasn1oid, from_dot_is_oid, RTEST_FAST, 0, R_N_ELEMENTS (r_test_oid_dots))
+{
+  const rsize expected = r_test_oid_dots[__i].len;
+  rsize len = 0;
+  ruint32 * res;
+
+  res = r_asn1_oid_from_dot (r_test_oid_dots[__i].dot, -1, &len);
+  r_assert_cmpuint (len, ==, expected);
+  r_assert_cmpint (res != NULL, ==, expected > 0);
+  if (res != NULL)
+    r_assert_cmpmem (res, ==, r_test_oid_dots[__i].oid, expected * sizeof (ruint32));
+  r_free (res);
+}
+RTEST_END;
+
 RTEST (rasn1oid, from_dot_non_null_terminated, RTEST_FAST)
 {
-  /* Heap-allocated buffer with NO NUL terminator: r_str_to_uint32
-   * inside r_asn1_oid_from_dot must not read past oidsize. */
+  /* Heap-allocated buffer with NO NUL terminator:
+   * r_asn1_oid_from_dot must not read past oidsize. */
   static const rchar src[] = "1.2.840";
   rchar * buf = r_memdup (src, r_strlen (src));   /* no trailing NUL */
   rsize len;
