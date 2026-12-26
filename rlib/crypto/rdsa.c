@@ -73,6 +73,22 @@ r_dsa_pub_key_has_values (const RDsaPubKey * pub)
     !r_mpint_isoom (&pub->g) && !r_mpint_isoom (&pub->y);
 }
 
+/* SP 800-89, section 5.3.1, for y. It goes for g too: the order of 1 is 1 and that of p - 1
+ * is 2, not q, and with either of them anyone can make a signature that verifies. */
+static rboolean
+r_dsa_pub_key_is_in_range (const RDsaPubKey * pub)
+{
+  rmpint p_1;
+  rboolean ret;
+
+  r_mpint_init (&p_1);
+  ret = r_mpint_sub_i32 (&p_1, &pub->p, 1) &&
+    r_mpint_cmp_i32 (&pub->g, 1) > 0 && r_mpint_cmp (&pub->g, &p_1) < 0 &&
+    r_mpint_cmp_i32 (&pub->y, 1) > 0 && r_mpint_cmp (&pub->y, &p_1) < 0;
+  r_mpint_clear (&p_1);
+  return ret;
+}
+
 /* Set the size and attach the backend once the key's fields are final; priv is
  * NULL for a public key. Returns FALSE for a key rlib itself rejects, or has no memory
  * for; a public key without domain parameters is kept, without a backend. */
@@ -85,8 +101,11 @@ r_dsa_key_setup (RDsaPubKey * pub, const RDsaPrivKey * priv)
     priv != NULL ? &priv->x : NULL };
 
   pub->key.bits = r_mpint_bits_used (r_mpint_iszero (&pub->p) ? &pub->y : &pub->p);
-  if (r_mpint_iszero (&pub->p) || r_mpint_iszero (&pub->q) ||
-      r_mpint_iszero (&pub->g) || !r_dsa_pub_key_has_values (pub))
+  if (!r_dsa_pub_key_has_values (pub))
+    return FALSE;
+  if (r_mpint_iszero (&pub->p) && r_mpint_iszero (&pub->q) && r_mpint_iszero (&pub->g))
+    return priv == NULL;
+  if (r_mpint_iszero (&pub->q) || !r_dsa_pub_key_is_in_range (pub))
     return FALSE;
   if (priv != NULL && (!r_mpint_isodd (&pub->q) ||
         r_mpint_cmp_i32 (&priv->x, 1) < 0 || r_mpint_cmp (&priv->x, &pub->q) >= 0))
@@ -317,7 +336,6 @@ RCryptoKey *
 r_dsa_pub_key_new_full (const rmpint * p, const rmpint * q,
     const rmpint * g, const rmpint * y)
 {
-  const ruint failures = r_mem_failures ();
   RDsaPubKey * ret;
 
   if (y != NULL) {
@@ -330,17 +348,16 @@ r_dsa_pub_key_new_full (const rmpint * p, const rmpint * q,
       else            r_mpint_init (&ret->g);
       r_mpint_init_copy (&ret->y, y);
       r_dsa_pub_key_init (&ret->key);
-      if (!r_dsa_pub_key_has_values (ret)) {
+      if (!r_dsa_key_setup (ret, NULL)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         return NULL;
       }
-      r_dsa_key_setup (ret, NULL);
     }
   } else {
     ret = NULL;
   }
 
-  return r_crypto_key_unless_oom ((RCryptoKey *)ret, failures);
+  return (RCryptoKey *)ret;
 }
 
 RCryptoKey *
@@ -348,7 +365,6 @@ r_dsa_pub_key_new_binary (rconstpointer p, rsize psize,
     rconstpointer q, rsize qsize, rconstpointer g, rsize gsize,
     rconstpointer y, rsize ysize)
 {
-  const ruint failures = r_mem_failures ();
   RDsaPubKey * ret;
 
   if (p != NULL && psize > 0 && q != NULL && qsize > 0 &&
@@ -359,17 +375,16 @@ r_dsa_pub_key_new_binary (rconstpointer p, rsize psize,
       r_mpint_init_binary (&ret->g, g, gsize);
       r_mpint_init_binary (&ret->y, y, ysize);
       r_dsa_pub_key_init (&ret->key);
-      if (!r_dsa_pub_key_has_values (ret)) {
+      if (!r_dsa_key_setup (ret, NULL)) {
         r_crypto_key_unref ((RCryptoKey *)ret);
         return NULL;
       }
-      r_dsa_key_setup (ret, NULL);
     }
   } else {
     ret = NULL;
   }
 
-  return r_crypto_key_unless_oom ((RCryptoKey *)ret, failures);
+  return (RCryptoKey *)ret;
 }
 
 RCryptoKey *

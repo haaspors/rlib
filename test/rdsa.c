@@ -762,12 +762,12 @@ RTEST_END;
 #define R_TEST_DSA_BAD_PARAMETERS   R_CRYPTO_SIGN_FAILED
 #endif
 
-/* r or s is zero whatever the nonce is. */
+/* r is zero whatever the nonce is, as g is a multiple of q and p too. */
 RTEST (rdsa, sign_gives_up_on_bad_parameters, RTEST_FAST)
 {
   static const struct { const rchar * p, * q, * g; } params[] = {
-    { "10007", "5003", "10007" },
-    { "1", "5003", "2" },
+    { "15009", "5003", "5003" },
+    { "25015", "5003", "10006" },
   };
   RCryptoKey * key;
   RPrng * prng;
@@ -1190,6 +1190,105 @@ RTEST (rdsa, gen_rejects_unsupported_sizes, RTEST_FAST)
   r_assert_cmpptr (r_dsa_priv_key_new_gen (2048, 160, NULL), ==, NULL);
   r_assert_cmpptr (r_dsa_priv_key_new_gen ( 512, 160, NULL), ==, NULL);
   r_assert_cmpptr (r_dsa_priv_key_new_gen (4096, 256, NULL), ==, NULL);
+}
+RTEST_END;
+
+/* What is added to 0 or to p */
+static const struct {
+  rboolean p;
+  rint32 add;
+  rboolean valid;
+} r_test_dsa_ranges[] = {
+  { FALSE, -2, FALSE }, { FALSE, -1, FALSE }, { FALSE, 1, FALSE }, { FALSE, 2, TRUE }, { FALSE, 3, TRUE },
+  { TRUE, -3, TRUE }, { TRUE, -2, TRUE }, { TRUE, -1, FALSE }, { TRUE, 0, FALSE }, { TRUE, 1, FALSE },
+  { TRUE, 2, FALSE },
+};
+
+/* Anyone can make a signature that verifies with a g or y of 1, and one in two tries with p - 1. */
+RTEST_LOOP (rdsa, key_new_checks_range_of_g_and_y, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dsa_ranges))
+{
+  const rboolean valid = r_test_dsa_ranges[__i].valid;
+  rmpint p, q, g, y, x, v;
+  ruint8 pb[64], qb[20], gb[65], yb[65], xb[20];
+  RCryptoKey * keys[4];
+  rsize i, j;
+
+  init_dsa_mpints (&p, &q, &g, &y, &x);
+  r_mpint_init (&v);
+  if (r_test_dsa_ranges[__i].p)
+    r_mpint_set (&v, &p);
+  r_assert (r_mpint_add_i32 (&v, &v, r_test_dsa_ranges[__i].add));
+
+  for (i = 0; i < 2; i++) {
+    const rmpint * kg = i == 0 ? &v : &g, * ky = i == 0 ? &y : &v;
+
+    keys[0] = r_dsa_pub_key_new_full (&p, &q, kg, ky);
+    keys[1] = r_dsa_priv_key_new (&p, &q, kg, ky, &x);
+    keys[2] = keys[3] = NULL;
+    if (!r_mpint_isneg (&v)) {
+      r_assert (r_mpint_to_binary_with_size (&p, pb, sizeof (pb)));
+      r_assert (r_mpint_to_binary_with_size (&q, qb, sizeof (qb)));
+      r_assert (r_mpint_to_binary_with_size (kg, gb, sizeof (gb)));
+      r_assert (r_mpint_to_binary_with_size (ky, yb, sizeof (yb)));
+      r_assert (r_mpint_to_binary_with_size (&x, xb, sizeof (xb)));
+      keys[2] = r_dsa_pub_key_new_binary (pb, sizeof (pb), qb, sizeof (qb),
+          gb, sizeof (gb), yb, sizeof (yb));
+      keys[3] = r_dsa_priv_key_new_binary (pb, sizeof (pb), qb, sizeof (qb),
+          gb, sizeof (gb), yb, sizeof (yb), xb, sizeof (xb));
+    }
+    for (j = 0; j < R_N_ELEMENTS (keys); j++) {
+      r_assert_cmpint (keys[j] != NULL, ==, valid);
+      if (keys[j] != NULL)
+        r_crypto_key_unref (keys[j]);
+    }
+  }
+
+  r_mpint_clear (&v);
+  clear_dsa_mpints (&p, &q, &g, &y, &x);
+}
+RTEST_END;
+
+/* A key has all of its domain parameters, or takes them from elsewhere. */
+RTEST (rdsa, key_new_with_some_parameters, RTEST_FAST)
+{
+  rmpint v[3], y, x, zero;
+  RCryptoKey * key;
+  rsize i, j;
+
+  init_dsa_mpints (&v[0], &v[1], &v[2], &y, &x);
+  r_mpint_init (&zero);
+  for (i = 0; i < R_N_ELEMENTS (v); i++) {
+    const rmpint * with[3] = { NULL, NULL, NULL }, * without[3], * with_zero[3];
+
+    for (j = 0; j < R_N_ELEMENTS (v); j++) {
+      without[j] = i == j ? NULL : &v[j];
+      with_zero[j] = i == j ? &zero : &v[j];
+    }
+    with[i] = &v[i];
+    r_assert_cmpptr (r_dsa_pub_key_new_full (with[0], with[1], with[2], &y), ==, NULL);
+    r_assert_cmpptr (r_dsa_pub_key_new_full (without[0], without[1], without[2], &y), ==, NULL);
+    r_assert_cmpptr (r_dsa_priv_key_new (with_zero[0], with_zero[1], with_zero[2], &y, &x), ==, NULL);
+  }
+  r_assert_cmpptr ((key = r_dsa_pub_key_new_full (&v[0], &v[1], &v[2], &y)), !=, NULL);
+  r_crypto_key_unref (key);
+  r_mpint_clear (&zero);
+  clear_dsa_mpints (&v[0], &v[1], &v[2], &y, &x);
+}
+RTEST_END;
+
+/* A y of zero is out of range too, but without p there is no range. */
+RTEST (rdsa, key_new_y_of_zero, RTEST_FAST)
+{
+  rmpint p, q, g, y, x;
+  RCryptoKey * key;
+
+  init_dsa_mpints (&p, &q, &g, &y, &x);
+  r_mpint_zero (&y);
+  r_assert_cmpptr (r_dsa_pub_key_new_full (&p, &q, &g, &y), ==, NULL);
+  r_assert_cmpptr (r_dsa_priv_key_new (&p, &q, &g, &y, &x), ==, NULL);
+  r_assert_cmpptr ((key = r_dsa_pub_key_new (&y)), !=, NULL);
+  r_crypto_key_unref (key);
+  clear_dsa_mpints (&p, &q, &g, &y, &x);
 }
 RTEST_END;
 
