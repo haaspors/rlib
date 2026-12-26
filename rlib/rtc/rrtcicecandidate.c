@@ -217,12 +217,15 @@ r_rtc_ice_candidate_new_from_sdp_attrib_value_full (const rchar * value, rssize 
             R_STR_WITH_SIZE_ARGS (" "), R_STR_WITH_SIZE_ARGS (" "), &rnext) == R_STR_PARSE_OK &&
             r_str_chunk_casecmp (&kv.key, R_STR_WITH_SIZE_ARGS ("rport")) == 0) {
           rboolean raddroom = FALSE;
-          ruint16 rport = r_str_to_uint16_size (kv.val.str, kv.val.size, NULL, 10, NULL);
-          ret->raddr = r_socket_address_new_from_str_chunk (&ip,
-              R_SOCKET_FAMILY_NONE, rport, &raddroom);
+          ruint64 rport;
+
+          /* What isn't an IP address and a port stays with the extensions */
+          if (r_rtc_ice_chunk_to_uint64 (&kv.val, RUINT16_MAX, &rport) &&
+              (ret->raddr = r_socket_address_new_from_str_chunk (&ip,
+                  R_SOCKET_FAMILY_NONE, (ruint16)rport, &raddroom)) != NULL)
+            next = rnext;
           if (R_UNLIKELY (raddroom))
             goto oom;
-          next = rnext;
         }
       }
 
