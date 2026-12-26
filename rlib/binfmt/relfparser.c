@@ -108,6 +108,9 @@ _check_elf32_header (RElf32EHdr * hdr, rsize size)
 
   if (R_UNLIKELY (size < sizeof (RElf32EHdr) || size < hdr->ehsize))
     return -1;
+  if (R_UNLIKELY ((hdr->phnum > 0 && hdr->phentsize < sizeof (RElf32PHdr)) ||
+        (hdr->shnum > 0 && hdr->shentsize < sizeof (RElf32SHdr))))
+    return -1;
 
   phsize = (rsize)hdr->phentsize * hdr->phnum;
   shsize = (rsize)hdr->shentsize * hdr->shnum;
@@ -125,6 +128,9 @@ _check_elf64_header (RElf64EHdr * hdr, rsize size)
   rsize phsize, shsize;
 
   if (R_UNLIKELY (size < sizeof (RElf64EHdr) || size < hdr->ehsize))
+    return -1;
+  if (R_UNLIKELY ((hdr->phnum > 0 && hdr->phentsize < sizeof (RElf64PHdr)) ||
+        (hdr->shnum > 0 && hdr->shentsize < sizeof (RElf64SHdr))))
     return -1;
 
   phsize = (rsize)hdr->phentsize * hdr->phnum;
@@ -334,7 +340,7 @@ r_elf_normalize_notes (ruint8 * data, rsize size)
     esz = sizeof (RElf32NHdr) +
         (((rsize) n->namesz + 3) & ~(rsize)3) +
         (((rsize) n->descsz + 3) & ~(rsize)3);
-    if (esz < sizeof (RElf32NHdr) || off + esz > size)
+    if (esz < sizeof (RElf32NHdr) || esz > size - off)
       break;
     off += esz;
   }
@@ -363,19 +369,19 @@ r_elf_normalize_section32 (ruint8 * base, rsize size, RElf32SHdr * sh)
   switch (sh->type) {
     case R_ELF_STYPE_SYMTAB:
     case R_ELF_STYPE_DYNSYM:
-      for (i = 0; i < n; i++)
+      for (i = 0; i < n && es >= sizeof (RElf32Sym); i++)
         r_elf_swap_sym32 ((RElf32Sym *)(base + off + i * es));
       break;
     case R_ELF_STYPE_REL:
-      for (i = 0; i < n; i++)
+      for (i = 0; i < n && es >= sizeof (RElf32Rel); i++)
         r_elf_swap_rel32 ((RElf32Rel *)(base + off + i * es));
       break;
     case R_ELF_STYPE_RELA:
-      for (i = 0; i < n; i++)
+      for (i = 0; i < n && es >= sizeof (RElf32Rela); i++)
         r_elf_swap_rela32 ((RElf32Rela *)(base + off + i * es));
       break;
     case R_ELF_STYPE_DYNAMIC:
-      for (i = 0; i < n; i++)
+      for (i = 0; i < n && es >= sizeof (RElf32Dyn); i++)
         r_elf_swap_dyn32 ((RElf32Dyn *)(base + off + i * es));
       break;
     default:
@@ -403,19 +409,19 @@ r_elf_normalize_section64 (ruint8 * base, rsize size, RElf64SHdr * sh)
   switch (sh->type) {
     case R_ELF_STYPE_SYMTAB:
     case R_ELF_STYPE_DYNSYM:
-      for (i = 0; i < n; i++)
+      for (i = 0; i < n && es >= sizeof (RElf64Sym); i++)
         r_elf_swap_sym64 ((RElf64Sym *)(base + off + i * es));
       break;
     case R_ELF_STYPE_REL:
-      for (i = 0; i < n; i++)
+      for (i = 0; i < n && es >= sizeof (RElf64Rel); i++)
         r_elf_swap_rel64 ((RElf64Rel *)(base + off + i * es));
       break;
     case R_ELF_STYPE_RELA:
-      for (i = 0; i < n; i++)
+      for (i = 0; i < n && es >= sizeof (RElf64Rela); i++)
         r_elf_swap_rela64 ((RElf64Rela *)(base + off + i * es));
       break;
     case R_ELF_STYPE_DYNAMIC:
-      for (i = 0; i < n; i++)
+      for (i = 0; i < n && es >= sizeof (RElf64Dyn); i++)
         r_elf_swap_dyn64 ((RElf64Dyn *)(base + off + i * es));
       break;
     default:
@@ -426,14 +432,14 @@ r_elf_normalize_section64 (ruint8 * base, rsize size, RElf64SHdr * sh)
 static void
 r_elf_normalize_tables32 (ruint8 * base, rsize size)
 {
-  RElf32EHdr * eh = (RElf32EHdr *) base;
+  const RElf32EHdr eh = *(RElf32EHdr *) base;   /* it may be in one of the tables */
   ruint16 i;
 
-  for (i = 0; i < eh->phnum; i++)
-    r_elf_swap_phdr32 ((RElf32PHdr *)(base + eh->phoff + (rsize)i * eh->phentsize));
+  for (i = 0; i < eh.phnum; i++)
+    r_elf_swap_phdr32 ((RElf32PHdr *)(base + eh.phoff + (rsize)i * eh.phentsize));
 
-  for (i = 0; i < eh->shnum; i++) {
-    RElf32SHdr * sh = (RElf32SHdr *)(base + eh->shoff + (rsize)i * eh->shentsize);
+  for (i = 0; i < eh.shnum; i++) {
+    RElf32SHdr * sh = (RElf32SHdr *)(base + eh.shoff + (rsize)i * eh.shentsize);
     r_elf_swap_shdr32 (sh);
     r_elf_normalize_section32 (base, size, sh);
   }
@@ -441,9 +447,9 @@ r_elf_normalize_tables32 (ruint8 * base, rsize size)
   /* A section-less image (e.g. a core dump) carries notes only in PT_NOTE
    * segments; with sections present, those bytes alias a NOTE section already
    * normalized above, so only swap segment notes when there are no sections. */
-  if (eh->shnum == 0) {
-    for (i = 0; i < eh->phnum; i++) {
-      RElf32PHdr * ph = (RElf32PHdr *)(base + eh->phoff + (rsize)i * eh->phentsize);
+  if (eh.shnum == 0) {
+    for (i = 0; i < eh.phnum; i++) {
+      RElf32PHdr * ph = (RElf32PHdr *)(base + eh.phoff + (rsize)i * eh.phentsize);
       if (ph->type == R_ELF_PTYPE_NOTE && ph->offset <= size &&
           size - ph->offset >= ph->filesz)
         r_elf_normalize_notes (base + ph->offset, ph->filesz);
@@ -454,14 +460,14 @@ r_elf_normalize_tables32 (ruint8 * base, rsize size)
 static void
 r_elf_normalize_tables64 (ruint8 * base, rsize size)
 {
-  RElf64EHdr * eh = (RElf64EHdr *) base;
+  const RElf64EHdr eh = *(RElf64EHdr *) base;   /* it may be in one of the tables */
   ruint16 i;
 
-  for (i = 0; i < eh->phnum; i++)
-    r_elf_swap_phdr64 ((RElf64PHdr *)(base + eh->phoff + (rsize)i * eh->phentsize));
+  for (i = 0; i < eh.phnum; i++)
+    r_elf_swap_phdr64 ((RElf64PHdr *)(base + eh.phoff + (rsize)i * eh.phentsize));
 
-  for (i = 0; i < eh->shnum; i++) {
-    RElf64SHdr * sh = (RElf64SHdr *)(base + eh->shoff + (rsize)i * eh->shentsize);
+  for (i = 0; i < eh.shnum; i++) {
+    RElf64SHdr * sh = (RElf64SHdr *)(base + eh.shoff + (rsize)i * eh.shentsize);
     r_elf_swap_shdr64 (sh);
     r_elf_normalize_section64 (base, size, sh);
   }
@@ -469,9 +475,9 @@ r_elf_normalize_tables64 (ruint8 * base, rsize size)
   /* A section-less image (e.g. a core dump) carries notes only in PT_NOTE
    * segments; with sections present, those bytes alias a NOTE section already
    * normalized above, so only swap segment notes when there are no sections. */
-  if (eh->shnum == 0) {
-    for (i = 0; i < eh->phnum; i++) {
-      RElf64PHdr * ph = (RElf64PHdr *)(base + eh->phoff + (rsize)i * eh->phentsize);
+  if (eh.shnum == 0) {
+    for (i = 0; i < eh.phnum; i++) {
+      RElf64PHdr * ph = (RElf64PHdr *)(base + eh.phoff + (rsize)i * eh.phentsize);
       if (ph->type == R_ELF_PTYPE_NOTE && ph->offset <= size &&
           size - ph->offset >= ph->filesz)
         r_elf_normalize_notes (base + ph->offset, ph->filesz);
@@ -490,9 +496,11 @@ r_elf_normalize_copy (rpointer mem, rsize size)
 
   switch (ident[R_ELF_IDX_CLASS]) {
     case R_ELF_CLASS32:
+      if (R_UNLIKELY (size < sizeof (RElf32EHdr))) return -1;
       r_elf_swap_ehdr32 (mem);
       break;
     case R_ELF_CLASS64:
+      if (R_UNLIKELY (size < sizeof (RElf64EHdr))) return -1;
       r_elf_swap_ehdr64 (mem);
       break;
     default:
@@ -507,7 +515,8 @@ r_elf_normalize_copy (rpointer mem, rsize size)
   else
     r_elf_normalize_tables64 (mem, size);
 
-  return elfidx;
+  /* A table or a section on top of the header has swapped it once more. */
+  return _check_elf_header (mem, size) == elfidx ? elfidx : -1;
 }
 
 /* Validate the ELF at @mem and pick the memory the parser should read from.
@@ -1603,7 +1612,7 @@ r_elf_note_walk (ruint8 * data, rsize size, rsize want, rsize * out_count)
     RElf32NHdr * n = (RElf32NHdr *)(data + off);
     rsize esz = sizeof (RElf32NHdr) +
         R_ELF_NOTE_ALIGN ((rsize) n->namesz) + R_ELF_NOTE_ALIGN ((rsize) n->descsz);
-    if (esz < sizeof (RElf32NHdr) || off + esz > size)
+    if (esz < sizeof (RElf32NHdr) || esz > size - off)
       break;                                /* truncated or overflow */
     if (out_count == NULL && idx == want)
       return n;

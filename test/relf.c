@@ -973,6 +973,102 @@ RTEST (relf, load, RTEST_FAST)
 }
 RTEST_END;
 
+typedef struct {
+  ruint8 cls;
+  rsize size, tblsize;            /* of the file, and of the entries of the table */
+  rsize shoff;
+  ruint32 type;                   /* what is in the section, which is the whole file */
+  rsize entsize;
+  rboolean ok;
+} RTestElfTable;
+
+static const RTestElfTable r_test_elf_tables[] = {
+  { R_ELF_CLASS32, sizeof (RElf32EHdr) + sizeof (RElf32SHdr), sizeof (RElf32SHdr), sizeof (RElf32EHdr), 0, 0, TRUE },
+  { R_ELF_CLASS64, sizeof (RElf64EHdr) + sizeof (RElf64SHdr), sizeof (RElf64SHdr), sizeof (RElf64EHdr), 0, 0, TRUE },
+  /* No room for the header, or for an entry of the table. */
+  { R_ELF_CLASS32, R_ELF_NIDENT, 0, 0, 0, 0, FALSE },
+  { R_ELF_CLASS64, R_ELF_NIDENT, 0, 0, 0, 0, FALSE },
+  { R_ELF_CLASS32, sizeof (RElf32EHdr), 0, sizeof (RElf32EHdr), 0, 0, FALSE },
+  { R_ELF_CLASS64, sizeof (RElf64EHdr), 0, sizeof (RElf64EHdr), 0, 0, FALSE },
+  /* The entries of the section are too small, so there are none to swap. */
+  { R_ELF_CLASS32, sizeof (RElf32EHdr) + sizeof (RElf32SHdr), sizeof (RElf32SHdr), sizeof (RElf32EHdr), R_ELF_STYPE_SYMTAB, 1, TRUE },
+  { R_ELF_CLASS64, sizeof (RElf64EHdr) + sizeof (RElf64SHdr), sizeof (RElf64SHdr), sizeof (RElf64EHdr), R_ELF_STYPE_SYMTAB, 1, TRUE },
+  { R_ELF_CLASS64, sizeof (RElf64EHdr) + sizeof (RElf64SHdr), sizeof (RElf64SHdr), sizeof (RElf64EHdr), R_ELF_STYPE_REL, 1, TRUE },
+  { R_ELF_CLASS64, sizeof (RElf64EHdr) + sizeof (RElf64SHdr), sizeof (RElf64SHdr), sizeof (RElf64EHdr), R_ELF_STYPE_RELA, 1, TRUE },
+  { R_ELF_CLASS64, sizeof (RElf64EHdr) + sizeof (RElf64SHdr), sizeof (RElf64SHdr), sizeof (RElf64EHdr), R_ELF_STYPE_DYNAMIC, 1, TRUE },
+};
+
+/* Nothing outside of the file is touched, whichever byte order it has. */
+RTEST_LOOP (relf, malformed_tables, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_tables) * 2)
+{
+  const RTestElfTable * t = &r_test_elf_tables[__i / 2];
+  const rboolean be = (__i % 2) != 0, is64 = t->cls == R_ELF_CLASS64;
+  RElfParser * parser;
+  ruint8 * buf, * sh;
+
+  /* It has no bytes to spare. */
+  r_assert_cmpptr ((buf = r_malloc0 (t->size)), !=, NULL);
+  buf[R_ELF_IDX_MAG0] = R_ELF_MAG0; buf[R_ELF_IDX_MAG1] = R_ELF_MAG1;
+  buf[R_ELF_IDX_MAG2] = R_ELF_MAG2; buf[R_ELF_IDX_MAG3] = R_ELF_MAG3;
+  buf[R_ELF_IDX_CLASS] = t->cls;
+  buf[R_ELF_IDX_DATA] = be ? R_ELF_DATA2MSB : R_ELF_DATA2LSB;
+  if (t->shoff > 0) {
+    if (is64) {
+      w64 (buf + 40, be, t->shoff);
+      w16 (buf + 58, be, t->tblsize);
+      w16 (buf + 60, be, 1);
+    } else {
+      w32 (buf + 32, be, t->shoff);
+      w16 (buf + 46, be, t->tblsize);
+      w16 (buf + 48, be, 1);
+    }
+  }
+  if (t->entsize > 0) {
+    sh = buf + t->shoff;
+    if (is64) {
+      wr_shdr64 (sh, be, 0, t->type, 0, 0, t->shoff, sizeof (RElf64SHdr), 0, 0, 0, t->entsize);
+    } else {
+      w32 (sh + 4, be, t->type);
+      w32 (sh + 16, be, t->shoff);
+      w32 (sh + 20, be, sizeof (RElf32SHdr));
+      w32 (sh + 36, be, t->entsize);
+    }
+  }
+
+  parser = r_elf_parser_new_from_mem (buf, t->size);
+  r_assert_cmpint (parser != NULL, ==, t->ok);
+  if (parser != NULL)
+    r_elf_parser_unref (parser);
+  r_free (buf);
+}
+RTEST_END;
+
+/* The header is in the section, so that swapping that changes the header again. */
+RTEST_LOOP (relf, section_on_header, RTEST_FAST, 0, 2)
+{
+  const ruint8 data = __i == 0 ? R_ELF_DATA2LSB : R_ELF_DATA2MSB;
+  ruint8 buf[1024], * sh;
+  RElfParser * parser;
+  RElf64EHdr * hdr;
+  rsize i, sz = build_min_elf64 (buf, data);
+
+  sh = buf + sz - 6 * sizeof (RElf64SHdr);    /* .symtab */
+  if (data == R_ELF_DATA2MSB) {
+    r_store_be64 (sh + 24, 0); r_store_be64 (sh + 32, 4 * sizeof (RElf64Sym));
+  } else {
+    r_store_le64 (sh + 24, 0); r_store_le64 (sh + 32, 4 * sizeof (RElf64Sym));
+  }
+
+  if ((parser = r_elf_parser_new_from_mem (buf, sz)) != NULL) {
+    r_assert_cmpptr ((hdr = r_elf_parser_get_ehdr64 (parser)), !=, NULL);
+    r_assert_cmpuint (hdr->shoff + hdr->shnum * sizeof (RElf64SHdr), <=, sz);
+    for (i = 0; i < hdr->shnum; i++)
+      r_assert_cmpptr (r_elf_parser_get_shdr64 (parser, (ruint16) i), !=, NULL);
+    r_elf_parser_unref (parser);
+  }
+}
+RTEST_END;
+
 RTEST (relf, load_malformed, RTEST_FAST)
 {
   ruint8 buf[2048];
