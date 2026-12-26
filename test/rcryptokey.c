@@ -58,7 +58,7 @@ typedef enum {
   R_TEST_KEY_SPKI_PARAMS_INDEFINITE,        /* as one of indefinite length, in one too */
 } RTestKeySpkiParams;
 
-/* SubjectPublicKeyInfo with n numbers as parameters: 11, 12, 13... and a public value
+/* SubjectPublicKeyInfo with n numbers as parameters: 101, 100, 99... and a public value
  * of 42. */
 static rsize
 r_test_key_spki_new (ruint8 buf[128], const ruint8 * oid, rsize oidsize, RTestKeySpkiParams params, ruint n)
@@ -80,7 +80,7 @@ r_test_key_spki_new (ruint8 buf[128], const ruint8 * oid, rsize oidsize, RTestKe
     for (i = 0; i < n; i++) {
       *a++ = 0x02;
       *a++ = 0x01;
-      *a++ = (ruint8)(11 + i);
+      *a++ = (ruint8)(101 - i);
     }
   }
   if (params == R_TEST_KEY_SPKI_PARAMS_INDEFINITE) {
@@ -128,7 +128,7 @@ RTEST_LOOP (rcryptokey, public_key_params, RTEST_FAST, 0, R_N_ELEMENTS (r_test_k
   static const ruint8 oid_dsa[] = { 0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x01 };
   static const ruint8 oid_dh[] = { 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x03, 0x01 };
   const rboolean dsa = r_test_key_spki_params[__i].algo == R_CRYPTO_ALGO_DSA;
-  const rint32 first = r_test_key_spki_params[__i].n > 0 ? 11 : 0;
+  const rint32 first = r_test_key_spki_params[__i].n > 0 ? 101 : 0;
   ruint8 buf[128];
   rsize size;
   RAsn1BinDecoder * dec;
@@ -151,22 +151,22 @@ RTEST_LOOP (rcryptokey, public_key_params, RTEST_FAST, 0, R_N_ELEMENTS (r_test_k
   } else {
     r_assert_cmpptr (key, !=, NULL);
     r_assert_cmpuint (r_crypto_key_get_algo (key), ==, r_test_key_spki_params[__i].algo);
-    /* 11, or 42 when there is no p */
-    r_assert_cmpuint (r_crypto_key_get_bitsize (key), ==, first > 0 ? 4 : 6);
+    /* 101, or 42 when there is no p */
+    r_assert_cmpuint (r_crypto_key_get_bitsize (key), ==, first > 0 ? 7 : 6);
     r_mpint_init (&v);
     if (dsa) {
       r_assert (r_dsa_pub_key_get_p (key, &v));
       r_assert_cmpint (r_mpint_cmp_i32 (&v, first), ==, 0);
       r_assert (r_dsa_pub_key_get_q (key, &v));
-      r_assert_cmpint (r_mpint_cmp_i32 (&v, first > 0 ? 12 : 0), ==, 0);
+      r_assert_cmpint (r_mpint_cmp_i32 (&v, first > 0 ? 100 : 0), ==, 0);
       r_assert (r_dsa_pub_key_get_g (key, &v));
-      r_assert_cmpint (r_mpint_cmp_i32 (&v, first > 0 ? 13 : 0), ==, 0);
+      r_assert_cmpint (r_mpint_cmp_i32 (&v, first > 0 ? 99 : 0), ==, 0);
       r_assert (r_dsa_pub_key_get_y (key, &v));
     } else {
       r_assert (r_dh_pub_key_get_p (key, &v));
-      r_assert_cmpint (r_mpint_cmp_i32 (&v, 11), ==, 0);
+      r_assert_cmpint (r_mpint_cmp_i32 (&v, 101), ==, 0);
       r_assert (r_dh_pub_key_get_g (key, &v));
-      r_assert_cmpint (r_mpint_cmp_i32 (&v, 12), ==, 0);
+      r_assert_cmpint (r_mpint_cmp_i32 (&v, 100), ==, 0);
       r_assert (r_dh_pub_key_get_y (key, &v));
     }
     r_assert_cmpint (r_mpint_cmp_i32 (&v, 42), ==, 0);

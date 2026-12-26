@@ -41,6 +41,10 @@
  * depend on per-signature randomness. DSA is documented here for
  * interop with existing systems that mandate it.
  *
+ * A key with a @c g or @c y outside @c [2, p-2] isn't constructed (SP 800-89 section
+ * 5.3.1): with 1 or @c p-1 anyone could make a signature that verifies. That @c g and
+ * @c y are of order @c q isn't checked.
+ *
  * A key that takes too long to use, as one that a peer sends could, loads but
  * every operation gives @c R_CRYPTO_NOT_AVAILABLE. That is one with a @c p over
  * 10000 bits or a @c q over 256 bits. The OpenSSL crypto backend also requires a
@@ -77,6 +81,12 @@ R_BEGIN_DECLS
 /**
  * @brief Build a DSA public key from already-parsed @c rmpint
  * components @c (p, q, g, y).
+ *
+ * A key without @p p, @p q and @p g isn't checked, and every operation gives
+ * @c R_CRYPTO_NOT_AVAILABLE.
+ *
+ * @return The public key, or @c NULL if @p y is @c NULL, if there are just some of the domain
+ *         parameters, or if @p g or @p y isn't in @c [2, p-2] of a key with them.
  */
 R_API RCryptoKey * r_dsa_pub_key_new_full (const rmpint * p, const rmpint * q,
     const rmpint * g, const rmpint * y) R_ATTR_MALLOC;
@@ -97,8 +107,8 @@ R_API RCryptoKey * r_dsa_pub_key_new_binary (rconstpointer p, rsize psize,
  *
  * That @p y belongs to @p x is not checked.
  *
- * @return The private key, or @c NULL if @p q is even, @p x isn't in @c [1, q-1], or a
- *         domain parameter is zero.
+ * @return The private key, or @c NULL if @p q is even, @p x isn't in @c [1, q-1], @p g or
+ *         @p y isn't in @c [2, p-2], or a domain parameter is zero.
  */
 R_API RCryptoKey * r_dsa_priv_key_new (const rmpint * p, const rmpint * q,
     const rmpint * g, const rmpint * y, const rmpint * x) R_ATTR_MALLOC;
