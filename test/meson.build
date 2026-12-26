@@ -146,7 +146,7 @@ if get_option('b_sanitize').contains('thread')
 endif
 
 # The whole suite is one test to meson. With sanitizers it takes several minutes on CI.
-test('rlib test', rlibtest, env : rlibtest_env, timeout : 600)
+test('rlib test', rlibtest, env : rlibtest_env, timeout : 1200)
 
 if host_machine.system() == 'android'
   # JNI bridge for the instrumented trust-store test (test/android). meson builds
