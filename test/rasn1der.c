@@ -1054,6 +1054,27 @@ RTEST (rasn1der, parse_string_bmp_universal, RTEST_FAST)
 RTEST_END;
 
 
+static const RAsn1EncodingRules r_test_asn1_rules[] = { R_ASN1_DER, R_ASN1_BER };
+
+RTEST_LOOP (rasn1der, parse_string_constructed, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_rules))
+{
+  static const ruint8 encoded[] = { 0x2c, 0x05, 0x0c, 0x03, 'a', 'b', 'c' };
+  RAsn1BinDecoder * dec;
+  RAsn1BinTLV tlv = R_ASN1_BIN_TLV_INIT;
+  rchar * str = NULL;
+
+  r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (r_test_asn1_rules[__i], encoded, sizeof (encoded))), !=, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_string (&tlv, &str), ==, R_ASN1_DECODER_WRONG_TYPE);
+  r_assert_cmpptr (str, ==, NULL);
+  r_assert_cmpint (r_asn1_bin_decoder_into (dec, &tlv), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_string (&tlv, &str), ==, R_ASN1_DECODER_OK);
+  r_assert_cmpstr (str, ==, "abc");
+  r_free (str);
+  r_asn1_bin_decoder_unref (dec);
+}
+RTEST_END;
+
 RTEST (rasn1der, parse_string_out_of_memory, RTEST_FAST)
 {
   static const struct { ruint8 der[6]; rsize len; } cases[] = {
@@ -1135,8 +1156,6 @@ RTEST (rasn1der, parse_bit_string_without_bits, RTEST_FAST)
   r_asn1_bin_decoder_unref (dec);
 }
 RTEST_END;
-
-static const RAsn1EncodingRules r_test_asn1_rules[] = { R_ASN1_DER, R_ASN1_BER };
 
 /* What was last inside an element isn't what comes after it. */
 RTEST_LOOP (rasn1der, out_of_last_element, RTEST_FAST, 0, R_N_ELEMENTS (r_test_asn1_rules))

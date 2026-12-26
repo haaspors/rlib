@@ -350,6 +350,9 @@ r_asn1_bin_tlv_parse_string (const RAsn1BinTLV * tlv, rchar ** str)
 
   if (R_UNLIKELY (tlv == NULL || str == NULL))
     return R_ASN1_DECODER_INVALID_ARG;
+  /* What is in it is other elements, not text. */
+  if (R_UNLIKELY (R_ASN1_BIN_TLV_ID_PC (tlv) == R_ASN1_ID_CONSTRUCTED))
+    return R_ASN1_DECODER_WRONG_TYPE;
 
   switch (R_ASN1_BIN_TLV_ID_TAG (tlv)) {
     /* X.680 requires the encoded value to be valid UTF-8. */
