@@ -523,3 +523,44 @@ RTEST (rsocket, sendmsg_recvmsg, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* What became of a connection has a status of its own on every system. */
+RTEST (rsocket, connection_lost, RTEST_FAST | RTEST_SYSTEM)
+{
+  RSocket * listener, * sock[2], * held;
+  RSocketAddress * addr;
+  ruint8 buf[4];
+  rsize size, i;
+
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((listener = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert (r_socket_set_blocking (listener, TRUE));
+  r_assert_cmpint (r_socket_bind (listener, addr, TRUE), ==, R_SOCKET_OK);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_socket_get_local_address (listener)), !=, NULL);
+  r_assert_cmpint (r_socket_listen (listener), ==, R_SOCKET_OK);
+  for (i = 0; i < R_N_ELEMENTS (sock); i++) {
+    r_assert_cmpptr ((sock[i] = r_socket_new (R_SOCKET_FAMILY_IPV4,
+            R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+    r_assert (r_socket_set_blocking (sock[i], TRUE));
+  }
+  r_assert_cmpint (r_socket_connect (sock[0], addr), ==, R_SOCKET_OK);
+  r_assert_cmpptr ((held = r_socket_accept (listener, NULL)), !=, NULL);
+  r_assert_cmpint (r_socket_close (listener), ==, R_SOCKET_OK);
+  r_socket_unref (listener);
+
+  /* The one that was accepted keeps the port from others. */
+  r_assert_cmpint (r_socket_connect (sock[1], addr), ==, R_SOCKET_CONN_REFUSED);
+
+  r_assert (r_socket_set_linger (held, TRUE, 0));
+  r_assert_cmpint (r_socket_close (held), ==, R_SOCKET_OK);
+  r_socket_unref (held);
+  r_assert_cmpint (r_socket_receive (sock[0], buf, sizeof (buf), &size), ==, R_SOCKET_CONN_RESET);
+
+  for (i = 0; i < R_N_ELEMENTS (sock); i++) {
+    r_socket_close (sock[i]);
+    r_socket_unref (sock[i]);
+  }
+  r_socket_address_unref (addr);
+}
+RTEST_END;

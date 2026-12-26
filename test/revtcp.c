@@ -256,6 +256,73 @@ RTEST (revtcp, listen_connect_accept_send_recv, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+typedef struct {
+  RSocketAddress * peer;
+  rboolean accepted;
+} RTestAcceptFrom;
+
+static void
+connection_from (rpointer data, REvTCP * newtcp, REvTCP * listening)
+{
+  RTestAcceptFrom * from = data;
+  RSocketAddress * addr = r_ev_tcp_get_remote_address (newtcp);
+
+  (void) listening;
+  if (addr != NULL) {
+    if (r_socket_address_is_equal (addr, from->peer))
+      from->accepted = TRUE;
+    r_socket_address_unref (addr);
+  }
+}
+
+/* One that is gone before it was accepted doesn't make the next one wait. The clock
+ * stands still, so waiting would be for ever. */
+RTEST (revtcp, accept_after_reset, RTEST_FAST | RTEST_SYSTEM)
+{
+  REvLoop * loop;
+  RClock * clock;
+  RSocketAddress * addr;
+  REvTCP * server;
+  RSocket * peers[2];
+  RTestAcceptFrom from = { NULL, FALSE };
+  ruint i;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+  r_clock_unref (clock);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
+  r_assert_cmpptr ((server = r_ev_tcp_new_bind (addr, loop)), !=, NULL);
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_local_address (server)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (server, 10, connection_from, &from, NULL), ==, R_SOCKET_OK);
+
+  for (i = 0; i < R_N_ELEMENTS (peers); i++) {
+    r_assert_cmpptr ((peers[i] = r_socket_new (R_SOCKET_FAMILY_IPV4,
+            R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+    r_assert (r_socket_set_blocking (peers[i], TRUE));
+    r_assert_cmpint (r_socket_connect (peers[i], addr), ==, R_SOCKET_OK);
+  }
+  r_socket_address_unref (addr);
+  r_assert_cmpptr ((from.peer = r_socket_get_local_address (peers[1])), !=, NULL);
+  r_assert (r_socket_set_linger (peers[0], TRUE, 0));
+  r_socket_close (peers[0]);
+
+  for (i = 0; i < 2000 && !from.accepted; i++) {
+    r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+    r_thread_usleep (1000);
+  }
+  r_assert (from.accepted);
+
+  for (i = 0; i < R_N_ELEMENTS (peers); i++)
+    r_socket_unref (peers[i]);
+  r_socket_address_unref (from.peer);
+  r_ev_tcp_abort (server, NULL, NULL, NULL);
+  r_ev_tcp_unref (server);
+  r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_ev_loop_unref (loop);
+}
+RTEST_END;
+
 /* Queue several sends back-to-back and confirm every byte arrives, exercising
  * the ordered send queue (a completion backend posts one send at a time and
  * re-arms the next from each completion) and repeated receive completions. */

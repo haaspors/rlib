@@ -54,10 +54,19 @@ r_socket_err_to_socket_status (int err)
 #endif
     case ENOTCONN:
       return R_SOCKET_NOT_CONNECTED;
+#ifdef WSAECONNABORTED
+    case WSAECONNABORTED:
+#endif
     case ECONNABORTED:
       return R_SOCKET_CONN_ABORTED;
+#ifdef WSAECONNREFUSED
+    case WSAECONNREFUSED:
+#endif
     case ECONNREFUSED:
       return R_SOCKET_CONN_REFUSED;
+#ifdef WSAECONNRESET
+    case WSAECONNRESET:
+#endif
     case ECONNRESET:
       return R_SOCKET_CONN_RESET;
 #ifdef WSAEOPNOTSUPP

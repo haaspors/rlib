@@ -1125,7 +1125,7 @@ r_ev_tcp_listen_cb (rpointer data, REvIOEvents events, REvIO * evio)
       r_ev_tcp_unref (newtcp);
     } else if (res == R_SOCKET_WOULD_BLOCK) {
       break;
-    } else if (res != R_SOCKET_CONN_ABORTED) {
+    } else if (res != R_SOCKET_CONN_ABORTED && res != R_SOCKET_CONN_RESET) {
       /* The connection still waits, so the watcher would either go off at once or
        * not before there is another one. */
       R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" accept res %d",
