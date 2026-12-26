@@ -106,9 +106,9 @@ r_rtc_protocol_from_string (const rchar * proto, rssize size, RRtcProtocolFlags 
     return R_RTC_PROTO_NONE;
   }
 
-  if (r_str_chunk_casecmp (&f[1], R_STR_WITH_SIZE_ARGS ("DTLS")) == 0) {
-    return (r_str_chunk_casecmp (&f[2], R_STR_WITH_SIZE_ARGS ("SCTP")) == 0) ?
-      R_RTC_PROTO_SCTP : R_RTC_PROTO_NONE;
+  if (r_str_chunk_casecmp (&f[1], R_STR_WITH_SIZE_ARGS ("DTLS")) == 0 &&
+      r_str_chunk_casecmp (&f[2], R_STR_WITH_SIZE_ARGS ("SCTP")) == 0) {
+    return R_RTC_PROTO_SCTP;
   } else if (r_str_chunk_casecmp (&f[1], R_STR_WITH_SIZE_ARGS ("RTP")) == 0) {
     if ((*flags = r_rtc_protocol_parse_rtp_profile (&f[2])) == R_RTC_PROTO_FLAG_NONE)
       return R_RTC_PROTO_NONE;
