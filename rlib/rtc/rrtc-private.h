@@ -208,9 +208,9 @@ R_API_HIDDEN void r_rtc_crypto_transport_clear (RRtcCryptoTransport * crypto);
 /* Closes it, and has @state say why. */
 R_API_HIDDEN void r_rtc_crypto_transport_end (RRtcCryptoTransport * crypto, RRtcCryptoState state);
 #define r_rtc_crypto_transport_has_ended(t) ((t)->state >= R_RTC_CRYPTO_STATE_CLOSED)
-/* Not an error if it is started, as there can be several to use it. */
-R_API_HIDDEN RRtcError r_rtc_crypto_transport_ensure_started (RRtcCryptoTransport * crypto,
-    REvLoop * loop);
+/* Not an error if they are started, as there can be several to use them. They can be the same. */
+R_API_HIDDEN RRtcError r_rtc_crypto_transports_ensure_started (RRtcCryptoTransport * rtp,
+    RRtcCryptoTransport * rtcp, REvLoop * loop);
 R_API_HIDDEN RRtcCryptoTransport * r_rtc_crypto_transport_new_raw (
     RRtcIceTransport * ice);
 R_API_HIDDEN RRtcCryptoTransport * r_rtc_crypto_transport_new_dtls (

@@ -120,8 +120,10 @@ r_rtc_crypto_transport_start (RRtcCryptoTransport * crypto, REvLoop * loop)
 
   if (R_UNLIKELY (crypto == NULL)) return R_RTC_INVAL;
   if (R_UNLIKELY (loop == NULL)) return R_RTC_INVAL;
-  if (R_UNLIKELY (crypto->loop != NULL)) return R_RTC_WRONG_STATE;
+  if (R_UNLIKELY (crypto->state != R_RTC_CRYPTO_STATE_NEW)) return R_RTC_WRONG_STATE;
+  if (R_UNLIKELY (crypto->ice->state == R_RTC_ICE_STATE_CLOSED)) return R_RTC_WRONG_STATE;
 
+  r_rtc_crypto_transport_ref (crypto);    /* a callback may drop the last one */
   crypto->loop = r_ev_loop_ref (loop);
   crypto->state = R_RTC_CRYPTO_STATE_CONNECTING;
   if ((ret = crypto->start (crypto, loop)) == R_RTC_OK) {
@@ -129,18 +131,34 @@ r_rtc_crypto_transport_start (RRtcCryptoTransport * crypto, REvLoop * loop)
   } else {
     r_ev_loop_unref (crypto->loop);
     crypto->loop = NULL;
-    crypto->state = R_RTC_CRYPTO_STATE_NEW;
+    if (!r_rtc_crypto_transport_has_ended (crypto))
+      crypto->state = R_RTC_CRYPTO_STATE_NEW;
   }
 
   R_LOG_TRACE ("RtcCryptoTransport %p start %d", crypto, (int)ret);
+  r_rtc_crypto_transport_unref (crypto);
 
   return ret;
 }
 
-RRtcError
+static RRtcError
 r_rtc_crypto_transport_ensure_started (RRtcCryptoTransport * crypto, REvLoop * loop)
 {
-  return crypto->loop != NULL ? R_RTC_OK : r_rtc_crypto_transport_start (crypto, loop);
+  if (crypto->state == R_RTC_CRYPTO_STATE_NEW)
+    return r_rtc_crypto_transport_start (crypto, loop);
+  return r_rtc_crypto_transport_has_ended (crypto) ? R_RTC_WRONG_STATE : R_RTC_OK;
+}
+
+RRtcError
+r_rtc_crypto_transports_ensure_started (RRtcCryptoTransport * rtp,
+    RRtcCryptoTransport * rtcp, REvLoop * loop)
+{
+  RRtcError ret = r_rtc_crypto_transport_ensure_started (rtp, loop);
+
+  /* When it's the same one, a callback may have closed it by now. */
+  if (ret == R_RTC_OK && rtcp != rtp)
+    ret = r_rtc_crypto_transport_ensure_started (rtcp, loop);
+  return ret;
 }
 
 void

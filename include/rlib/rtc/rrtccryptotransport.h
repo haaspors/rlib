@@ -93,7 +93,7 @@ typedef struct RRtcCryptoTransport RRtcCryptoTransport;
  * With different hashes only the fingerprints with the strongest one count
  * (RFC 8122 section 5.1). The others are ignored, without an error.
  *
- * @param crypto      A DTLS transport that isn't started.
+ * @param crypto      A DTLS transport that is new, so neither started nor closed.
  * @param md          The hash, from SHA-1 to SHA-512. RFC 8122 section 5 forbids
  *                    MD2 and MD5.
  * @param fingerprint Each byte of the digest as two hex digits, with a colon in
@@ -101,7 +101,7 @@ typedef struct RRtcCryptoTransport RRtcCryptoTransport;
  * @param size        Size of @p fingerprint, or -1 if it is zero-terminated.
  * @return @ref R_RTC_OK, @ref R_RTC_INVAL for another hash or a malformed
  *         fingerprint, @ref R_RTC_INVALID_TYPE for a raw transport,
- *         @ref R_RTC_WRONG_STATE if it is started, or @ref R_RTC_OOM.
+ *         @ref R_RTC_WRONG_STATE if it isn't new, or @ref R_RTC_OOM.
  */
 R_API RRtcError r_rtc_crypto_transport_add_remote_fingerprint (RRtcCryptoTransport * crypto,
     RMsgDigestType md, const rchar * fingerprint, rssize size);
@@ -121,8 +121,8 @@ R_API RRtcError r_rtc_crypto_transport_add_remote_fingerprint (RRtcCryptoTranspo
  * @return @ref R_RTC_OK, or an error with nothing started:
  *         @ref R_RTC_INCOMPLETE for a DTLS transport without a fingerprint, which
  *         can be started once it has one, @ref R_RTC_INVAL if an argument is
- *         missing, or @ref R_RTC_WRONG_STATE if it is started already or DTLS
- *         can't begin.
+ *         missing, or @ref R_RTC_WRONG_STATE if it is started already, if it or its
+ *         ICE transport is closed, or if DTLS can't begin.
  */
 R_API RRtcError r_rtc_crypto_transport_start (RRtcCryptoTransport * crypto, REvLoop * loop);
 /**
