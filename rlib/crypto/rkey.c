@@ -223,6 +223,20 @@ r_crypto_key_decode_bin_lv (const ruint8 ** v, rsize * l,
   return TRUE;
 }
 
+/* An mpint (RFC 4251 section 5) above zero, without the zeros it may begin with. */
+static rboolean
+r_crypto_key_decode_bin_positive (const ruint8 ** v, rsize * l,
+    const ruint8 ** data, rsize * size)
+{
+  if (!r_crypto_key_decode_bin_lv (v, l, data, size) || (*l > 0 && (*v)[0] >= 0x80))
+    return FALSE;
+  while (*l > 0 && (*v)[0] == 0) {
+    (*v)++;
+    (*l)--;
+  }
+  return *l > 0;
+}
+
 static RCryptoKey *
 r_crypto_key_decode_bin_rsa_pub (const ruint8 * keydata, rsize size)
 {
@@ -230,8 +244,8 @@ r_crypto_key_decode_bin_rsa_pub (const ruint8 * keydata, rsize size)
   rsize nsize, esize;
   RCryptoKey * ret = NULL;
 
-  if (r_crypto_key_decode_bin_lv (&eptr, &esize, &keydata, &size) &&
-      r_crypto_key_decode_bin_lv (&nptr, &nsize, &keydata, &size))
+  if (r_crypto_key_decode_bin_positive (&eptr, &esize, &keydata, &size) &&
+      r_crypto_key_decode_bin_positive (&nptr, &nsize, &keydata, &size) && size == 0)
     ret = r_rsa_pub_key_new_binary (nptr, nsize, eptr, esize);
 
   return ret;
@@ -244,10 +258,10 @@ r_crypto_key_decode_bin_dsa_pub (const ruint8 * keydata, rsize size)
   rsize psize, qsize, gsize, ysize;
   RCryptoKey * ret = NULL;
 
-  if (r_crypto_key_decode_bin_lv (&pptr, &psize, &keydata, &size) &&
-      r_crypto_key_decode_bin_lv (&qptr, &qsize, &keydata, &size) &&
-      r_crypto_key_decode_bin_lv (&gptr, &gsize, &keydata, &size) &&
-      r_crypto_key_decode_bin_lv (&yptr, &ysize, &keydata, &size)) {
+  if (r_crypto_key_decode_bin_positive (&pptr, &psize, &keydata, &size) &&
+      r_crypto_key_decode_bin_positive (&qptr, &qsize, &keydata, &size) &&
+      r_crypto_key_decode_bin_positive (&gptr, &gsize, &keydata, &size) &&
+      r_crypto_key_decode_bin_positive (&yptr, &ysize, &keydata, &size) && size == 0) {
     ret = r_dsa_pub_key_new_binary (pptr, psize, qptr, qsize,
         gptr, gsize, yptr, ysize);
   }
@@ -258,8 +272,10 @@ r_crypto_key_decode_bin_dsa_pub (const ruint8 * keydata, rsize size)
 RCryptoKey *
 r_crypto_key_import_ssh_public_key (const rchar * data, rsize size)
 {
-  const rchar * next, * end;
+  const rchar * algo, * next, * end;
+  const ruint8 * name, * ptr;
   ruint8 * keydata;
+  rsize algosize, namesize;
   RCryptoKey * ret = NULL;
 
   if (R_UNLIKELY (data == NULL))
@@ -270,32 +286,20 @@ r_crypto_key_import_ssh_public_key (const rchar * data, rsize size)
 
   /* A comment may follow, and its words can be valid Base64. */
   end = data + size;
-  for (next = data; next < end && r_ascii_isspace (*next);) next++;
-  while (next < end && *next != 0 && !r_ascii_isspace (*next)) next++;
-  while (next < end && r_ascii_isspace (*next)) next++;
+  for (algo = data; algo < end && r_ascii_isspace (*algo);) algo++;
+  for (next = algo; next < end && *next != 0 && !r_ascii_isspace (*next);) next++;
+  algosize = RPOINTER_TO_SIZE (next - algo);
+  while (next < end && (*next == ' ' || *next == '\t')) next++;
   for (size = 0; next + size < end && next[size] != 0 && !r_ascii_isspace (next[size]);) size++;
 
   if ((keydata = r_base64_decode_dup (next, size, &size)) != NULL) {
-    if (size > sizeof (ruint32)) {
-      /* Read length big-endian byte-by-byte (no alignment assumption
-       * on the malloc return, even though malloc typically aligns). */
-      rsize algsize = ((ruint32)keydata[0] << 24) |
-                      ((ruint32)keydata[1] << 16) |
-                      ((ruint32)keydata[2] <<  8) |
-                      (ruint32)keydata[3];
-      ruint8 * algptr = keydata + sizeof (ruint32);
-
-      /* Overflow-safe: algsize <= UINT32_MAX, size > 4, so the
-       * subtraction is well-defined. */
-      if (algsize < size - sizeof (ruint32)) {
-        ruint8 * bindata = algptr + algsize;
-        rsize binsize = size - (algsize + sizeof (ruint32));
-        if (algsize == 7 && r_memcmp (algptr, "ssh-rsa", 7) == 0) {
-          ret = r_crypto_key_decode_bin_rsa_pub (bindata, binsize);
-        } else if (algsize == 7 && r_memcmp (algptr, "ssh-dss", 7) == 0) {
-          ret = r_crypto_key_decode_bin_dsa_pub (bindata, binsize);
-        }
-      }
+    ptr = keydata;
+    if (r_crypto_key_decode_bin_lv (&name, &namesize, &ptr, &size) &&
+        namesize == algosize && r_memcmp (name, algo, algosize) == 0) {
+      if (algosize == 7 && r_memcmp (algo, "ssh-rsa", 7) == 0)
+        ret = r_crypto_key_decode_bin_rsa_pub (ptr, size);
+      else if (algosize == 7 && r_memcmp (algo, "ssh-dss", 7) == 0)
+        ret = r_crypto_key_decode_bin_dsa_pub (ptr, size);
     }
     r_free (keydata);
   }

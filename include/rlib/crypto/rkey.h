@@ -220,7 +220,8 @@ R_API RCryptoKey * r_crypto_key_import_ssh_public_key_file (const rchar * file);
  * @brief Load an SSH public key of one line, as in OpenSSH's @c .pub files.
  *
  * That is @c ssh-rsa or @c ssh-dss, a space, the key in Base64 (RFC 4253 section 6.6), and
- * maybe white space and a comment, which isn't read.
+ * maybe white space and a comment, which isn't read. The key says what it is too, and that has
+ * to be the same.
  *
  * @param data  The line. What follows it isn't read.
  * @param size  Bytes in @p data, or 0 to fall back to @c r_strlen.
