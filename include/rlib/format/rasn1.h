@@ -239,7 +239,7 @@ R_API RAsn1DecoderStatus r_asn1_bin_tlv_parse_bit_string_bits (const RAsn1BinTLV
  * | Type                                                  | Result |
  * | ----------------------------------------------------- | ------ |
  * | UTF8String, NumericString, PrintableString, IA5String | As it is, or @c R_ASN1_DECODER_PARSE_ERROR if the type doesn't allow the bytes. |
- * | BMPString, UniversalString                            | Converted to UTF-8. |
+ * | BMPString, UniversalString                            | Converted to UTF-8, or @c R_ASN1_DECODER_PARSE_ERROR if it isn't well-formed. |
  * | T61String, VideotexString, VisibleString, GeneralString, GraphicString | As it is; the bytes aren't checked. |
  *
  * A string with a NUL in it is an @c R_ASN1_DECODER_PARSE_ERROR, whatever its type.

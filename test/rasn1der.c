@@ -1024,12 +1024,12 @@ RTEST (rasn1der, parse_string_bmp_universal, RTEST_FAST)
   r_free (str);
   r_asn1_bin_decoder_unref (dec);
 
-  /* Odd byte length isn't a valid BMPString -> OOM (NULL str). */
+  /* Odd byte length isn't a valid BMPString. */
   tlv = (RAsn1BinTLV)R_ASN1_BIN_TLV_INIT;
   r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, bmp_odd_len, sizeof (bmp_odd_len))), !=, NULL);
   r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
   str = NULL;
-  r_assert_cmpint (r_asn1_bin_tlv_parse_string (&tlv, &str), ==, R_ASN1_DECODER_OOM);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_string (&tlv, &str), ==, R_ASN1_DECODER_PARSE_ERROR);
   r_assert_cmpptr (str, ==, NULL);
   r_asn1_bin_decoder_unref (dec);
 
@@ -1047,12 +1047,41 @@ RTEST (rasn1der, parse_string_bmp_universal, RTEST_FAST)
   r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, uni_surrogate, sizeof (uni_surrogate))), !=, NULL);
   r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
   str = NULL;
-  r_assert_cmpint (r_asn1_bin_tlv_parse_string (&tlv, &str), ==, R_ASN1_DECODER_OOM);
+  r_assert_cmpint (r_asn1_bin_tlv_parse_string (&tlv, &str), ==, R_ASN1_DECODER_PARSE_ERROR);
   r_assert_cmpptr (str, ==, NULL);
   r_asn1_bin_decoder_unref (dec);
 }
 RTEST_END;
 
+
+RTEST (rasn1der, parse_string_out_of_memory, RTEST_FAST)
+{
+  static const struct { ruint8 der[6]; rsize len; } cases[] = {
+    { { 0x0c, 0x01, 'a' }, 3 }, { { 0x1e, 0x02, 0, 'a' }, 4 }, { { 0x1c, 0x04, 0, 0, 0, 'a' }, 6 },
+  };
+  rsize i;
+
+  for (i = 0; i < R_N_ELEMENTS (cases); i++) {
+    RAsn1BinDecoder * dec;
+    RAsn1BinTLV tlv = (RAsn1BinTLV)R_ASN1_BIN_TLV_INIT;
+    RAsn1DecoderStatus ret;
+    rchar * str = NULL;
+    ruint failed;
+
+    r_assert_cmpptr ((dec = r_asn1_bin_decoder_new (R_ASN1_DER, cases[i].der, cases[i].len)), !=, NULL);
+    r_assert_cmpint (r_asn1_bin_decoder_next (dec, &tlv), ==, R_ASN1_DECODER_OK);
+    r_test_oom_install ();
+    r_test_oom_arm (0);
+    ret = r_asn1_bin_tlv_parse_string (&tlv, &str);
+    failed = r_test_oom_disarm ();
+    r_test_oom_uninstall ();
+    r_assert_cmpuint (failed, >, 0);
+    r_assert_cmpint (ret, ==, R_ASN1_DECODER_OOM);
+    r_assert_cmpptr (str, ==, NULL);
+    r_asn1_bin_decoder_unref (dec);
+  }
+}
+RTEST_END;
 
 RTEST (rasn1der, tlv_kept_when_length_does_not_fit, RTEST_FAST)
 {
