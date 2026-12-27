@@ -36,6 +36,10 @@
 #define R_SRTCP_E_BIT             0x80000000
 #define R_SRTCP_HDR_SIZE          (2 * sizeof (ruint32))  /* up to and including the sender SSRC */
 
+/* The padding is encrypted along with the payload, and what is last in a protected packet is no
+ * count of it (RFC 3711 3.1). */
+#define R_SRTP_RTP_MAP            ((RMemMapFlags) ((int) R_MEM_MAP_READ | (int) R_RTP_BUFFER_MAP_FLAG_SKIP_PADDING))
+
 /* EKT (RFC 8870). The FullEKTField is EKTCiphertext || SPI(2) || Epoch(2) ||
  * Length(2) || MessageType(1); the ShortEKTField is a single 0x00 byte. */
 #define R_SRTP_EKT_TYPE_SHORT     0x00
@@ -1441,7 +1445,7 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
   if (R_UNLIKELY (ctx == NULL)) R_SRTP_ERRRET (R_SRTP_ERROR_INVAL, beach);
   if (R_UNLIKELY (packet == NULL)) R_SRTP_ERRRET (R_SRTP_ERROR_INVAL, beach);
 
-  if (r_rtp_buffer_map (&rtp, packet, R_MEM_MAP_READ)) {
+  if (r_rtp_buffer_map (&rtp, packet, R_SRTP_RTP_MAP)) {
     RMemMapInfo info = R_MEM_MAP_INFO_INIT;
     RBuffer * payload = NULL;
     RSRTPStream * stream;
@@ -1645,7 +1649,7 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     srtp = ektview;
   }
 
-  if (r_rtp_buffer_map (&rtp, srtp, R_MEM_MAP_READ)) {
+  if (r_rtp_buffer_map (&rtp, srtp, R_SRTP_RTP_MAP)) {
     RMemMapInfo info = R_MEM_MAP_INFO_INIT;
     RBuffer * payload = NULL;
     RSRTPStream * stream;

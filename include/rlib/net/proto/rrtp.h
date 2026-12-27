@@ -117,7 +117,7 @@ typedef struct {
 
 /** @brief Flags controlling how an @ref RRTPBuffer is mapped. */
 typedef enum {
-  R_RTP_BUFFER_MAP_FLAG_SKIP_PADDING  = (R_MEM_MAP_FLAG_LAST << 0), /**< Exclude trailing padding from the payload mapping. */
+  R_RTP_BUFFER_MAP_FLAG_SKIP_PADDING  = (R_MEM_MAP_FLAG_LAST << 0), /**< Leave trailing padding in the payload mapping, rather than take it off. */
   R_RTP_BUFFER_MAP_FLAG_LAST          = (R_MEM_MAP_FLAG_LAST << 8)  /**< First flag bit free for derived use. */
 } RRTPBufferMapFlags;
 
