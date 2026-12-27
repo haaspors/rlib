@@ -39,6 +39,17 @@
 #include <signal.h>
 #endif
 
+/* A jump out of a signal handler has to unblock the signal too. */
+#if defined (R_OS_UNIX) && defined (RLIB_HAVE_SIGNALS)
+typedef sigjmp_buf RTestJmpBuf;
+#define r_test_setjmp(jb)         sigsetjmp (jb, 1)
+#define r_test_longjmp(jb, val)   siglongjmp (jb, val)
+#else
+typedef jmp_buf RTestJmpBuf;
+#define r_test_setjmp(jb)         setjmp (jb)
+#define r_test_longjmp(jb, val)   longjmp (jb, val)
+#endif
+
 #if defined (HAVE_WINDOWS_H)
 #include <windows.h>
 #include <dbghelp.h>   /* linked via meson (Windows libs), for MSVC and mingw */
@@ -146,7 +157,7 @@ typedef struct {
   RThread * thread;
   RSigAlrmTimer * timer;
 
-  jmp_buf jb;
+  RTestJmpBuf jb;
 
   /* The test currently in flight (for diagnostic signal handlers).
    * Set by r_test_run_nofork before test->func runs. */
@@ -446,7 +457,7 @@ static inline R_ATTR_NORETURN void
 r_test_abort (void)
 {
   if (g__r_test_nofork_ctx != NULL && g__r_test_nofork_ctx->thread == r_thread_current ())
-    longjmp (g__r_test_nofork_ctx->jb, R_TEST_RUN_STATE_FAILED);
+    r_test_longjmp (g__r_test_nofork_ctx->jb, R_TEST_RUN_STATE_FAILED);
   else
     abort ();
 }
@@ -811,7 +822,7 @@ _r_test_nofork_timeout_handler (int sig)
   r_log (R_LOG_CAT_DEFAULT, R_LOG_LEVEL_WARNING, "???", 0, "???", "test timeout");
   _r_test_dump_progress (stderr);
   if (g__r_test_nofork_ctx->thread == r_thread_current ()) {
-    longjmp (g__r_test_nofork_ctx->jb, R_TEST_RUN_STATE_TIMEOUT);
+    r_test_longjmp (g__r_test_nofork_ctx->jb, R_TEST_RUN_STATE_TIMEOUT);
   } else {
     /* SIGALRM could be raised in any thread, so marshal it over! */
     R_LOG_WARNING ("SIGALRM - Kill test thread %p", g__r_test_nofork_ctx->thread);
@@ -915,7 +926,7 @@ _r_test_win32_abort_current (RTestRunState state)
     return;
 
   if (g__r_test_nofork_ctx->thread == r_thread_current ()) {
-    longjmp (g__r_test_nofork_ctx->jb, state);
+    r_test_longjmp (g__r_test_nofork_ctx->jb, state);
   } else {
     _r_test_nofork_win32_kill_test_thread (state);
     r_thread_exit (RINT_TO_POINTER (state));
@@ -1052,7 +1063,7 @@ _r_test_nofork_signalhandler (int sig, siginfo_t * si, rpointer uctx)
     r_log (R_LOG_CAT_DEFAULT, R_LOG_LEVEL_ERROR, errfile, errline, errfunc,
         "signal: %d", sig);
 #endif
-    longjmp (g__r_test_nofork_ctx->jb, val);
+    r_test_longjmp (g__r_test_nofork_ctx->jb, val);
   }
 }
 #endif
@@ -1237,7 +1248,7 @@ r_test_run_nofork (const RTest * test, rsize __i, rboolean notimeout,
   ctx.__i = __i;
   ctx.start_ts = r_time_get_ts_monotonic ();
   R_LOG_DEBUG ("About to run: /%s/%s/%"RSIZE_FMT, test->suite, test->name, __i);
-  if ((jmpres = setjmp (ctx.jb)) == 0) {
+  if ((jmpres = r_test_setjmp (ctx.jb)) == 0) {
 #if defined (_MSC_VER)
     ret = _r_test_run_guarded (test, __i, &ctx);
 #else
