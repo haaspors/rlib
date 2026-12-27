@@ -418,12 +418,13 @@ R_API RTLSError r_tls_server_set_key_share_group (RTLSServer * server,
 R_API RTLSError r_tls_server_set_connection_id (RTLSServer * server,
     const ruint8 * cid, ruint8 len);
 /**
- * @brief Cap the DTLS 1.3 handshake fragment size (RFC 9147 5.5).
+ * @brief Cap the DTLS handshake fragment size (RFC 6347 4.2.3, RFC 9147 5.5).
  *
  * Splits handshake messages whose body exceeds @p size into DTLS fragments so a
  * large flight (e.g. the Certificate) fits the path MTU; the peer reassembles
- * them. @p size 0 (the default) sends each message in a single record. Applies
- * to DTLS 1.3 only.
+ * them. Each goes out in a datagram of its own, along with the headers of the
+ * record and of the fragment, and what the encryption adds. With @p size 0 (the
+ * default) only what is too large for a record is split. TLS ignores it.
  *
  * @param server The server.
  * @param size   Maximum handshake fragment body in bytes, or 0 to disable.

@@ -199,12 +199,17 @@ R_API RTLSError r_tls_client_set_record_size_limit (RTLSClient * client,
 R_API RTLSError r_tls_client_set_connection_id (RTLSClient * client,
     const ruint8 * cid, ruint8 len);
 /**
- * @brief Cap the DTLS 1.3 handshake fragment size (RFC 9147 5.5).
+ * @brief Cap the DTLS handshake fragment size (RFC 6347 4.2.3, RFC 9147 5.5).
  *
  * Splits handshake messages whose body exceeds @p size into DTLS fragments so a
  * large flight (e.g. the Certificate) fits the path MTU; the peer reassembles
- * them. @p size 0 (the default) sends each message in a single record. Applies
- * to DTLS 1.3 only; must be called before @ref r_tls_client_start.
+ * them. Each goes out in a datagram of its own, along with the headers of the
+ * record and of the fragment, and what the encryption adds. With @p size 0 (the
+ * default) only what is too large for a record is split. TLS ignores it. Must be called
+ * before @ref r_tls_client_start.
+ *
+ * That goes for the ClientHello as well. A server that keeps no state until it
+ * gets its cookie back can't put one together, so leave room for all of it.
  *
  * @param client The client.
  * @param size   Maximum handshake fragment body in bytes, or 0 to disable.

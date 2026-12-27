@@ -6621,6 +6621,76 @@ RTEST_LOOP_F (rtlsclient, dtls_lost_record, RTEST_FAST, 0, R_N_ELEMENTS (r_test_
 }
 RTEST_END;
 
+#define R_TEST_DTLS_FRAG          100
+#define R_TEST_DTLS_FRAG_RECORDS  36      /* no less than any of them has with that */
+
+static void
+r_test_dtls_start_fragmented (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rsize which)
+{
+  r_assert_cmpint (r_tls_client_set_dtls_handshake_fragment (fixture->client, R_TEST_DTLS_FRAG), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_dtls_handshake_fragment (fixture->server, R_TEST_DTLS_FRAG), ==, R_TLS_ERROR_OK);
+  r_test_dtls_start_handshake (fixture, which);
+}
+
+/* No datagram of a handshake is larger than the path takes, the hellos in the clear included.
+ * That is for the handshake alone: application data is not split. */
+RTEST_LOOP_F (rtlsclient, dtls_fragmented, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_handshakes))
+{
+  static const rsize hdrs = R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE, sealed = 24;
+  ruint8 data[4 * R_TEST_DTLS_FRAG];
+  rsize full[2] = { 0, 0 }, size, count = 0;
+  rboolean server = TRUE;
+  RBuffer * buf;
+  ruint8 ct = 0;
+
+  r_test_dtls_start_fragmented (fixture, __i);
+  do {
+    while ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)) != NULL) {
+      size = r_buffer_get_size (buf);
+      r_buffer_extract (buf, 0, &ct, 1);
+      r_assert_cmpuint (size, <=, hdrs + R_TEST_DTLS_FRAG + sealed);
+      full[server] += ct == R_TLS_CONTENT_TYPE_HANDSHAKE && size == hdrs + R_TEST_DTLS_FRAG;
+      r_test_tls_deliver_buffer (fixture, server, buf);
+      r_buffer_unref (buf);
+      count++;
+    }
+    server = !server;
+  } while (!r_queue_is_empty (&fixture->cli_out) || !r_queue_is_empty (&fixture->srv_out));
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpuint (full[TRUE], >, 0);
+  r_assert_cmpuint (full[FALSE], >, 0);
+  r_assert_cmpuint (count, <=, R_TEST_DTLS_FRAG_RECORDS);
+
+  r_memset (data, 0x55, sizeof (data));
+  r_assert_cmpptr ((buf = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+  r_assert (r_tls_client_send_appdata (fixture->client, buf));
+  r_assert (r_tls_server_send_appdata (fixture->server, buf));
+  r_buffer_unref (buf);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
+  r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, 1);
+  r_test_tls_loopback_pump (fixture);
+  r_test_tls_assert_appdata (&fixture->srv_app, data, sizeof (data));
+  r_test_tls_assert_appdata (&fixture->cli_app, data, sizeof (data));
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* A fragment that is lost comes again. */
+RTEST_LOOP_F (rtlsclient, dtls_lost_fragment, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_handshakes) * R_TEST_DTLS_FRAG_RECORDS)
+{
+  rsize left = __i, i, count = 0;
+
+  r_test_dtls_start_fragmented (fixture, r_test_pick_index (&left, R_N_ELEMENTS (r_test_dtls_handshakes)));
+  r_test_dtls_pump_lossy (fixture, RUINT64_CONSTANT (1) << left, &count);
+  for (i = 0; i < 2 && !(fixture->cli_hs_done && fixture->srv_hs_done); i++) {
+    r_test_tls_wait (fixture, 2 * R_SECOND);
+    r_test_dtls_pump_lossy (fixture, 0, &count);
+  }
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
 /* The same with a quarter of all records, those that are sent again included. */
 RTEST_LOOP_F (rtlsclient, dtls_lost_records, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_handshakes) * R_TEST_DTLS_LOSSY_RUNS)
 {
@@ -7297,9 +7367,13 @@ r_test_dtls13_ack_count (RQueue * q)
 }
 
 /* A gap within a message is one too. If the ACK for all that has come is more than what
- * fits, there is one more, but what has been in an ACK is left out after that. */
+ * fits, there is one more, but what has been in an ACK is left out after that. What anyone
+ * sent ahead of it is in none. */
 RTEST_LOOP_F (rtlsclient, dtls13_gap_in_message, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
 {
+  static const ruint8 forged[R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE] = {
+    R_TLS_CONTENT_TYPE_HANDSHAKE, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 9, 0, R_DTLS_HS_HDR_SIZE,
+    R_TLS_HANDSHAKE_TYPE_SERVER_HELLO, 0, 0, 0, 0xff, 0xff };
   rboolean server = r_test_tls_ends[__i];
   RQueue * out = server ? &fixture->srv_out : &fixture->cli_out;
   RQueue * in = server ? &fixture->cli_out : &fixture->srv_out;
@@ -7313,6 +7387,8 @@ RTEST_LOOP_F (rtlsclient, dtls13_gap_in_message, RTEST_FAST, 0, R_N_ELEMENTS (r_
   if (server)
     r_test_tls_relay (fixture, FALSE);
   r_assert_cmpuint (r_queue_size (in), >, 10);
+  for (i = 0; i < 80; i++)
+    r_test_tls_deliver (fixture, server, forged, sizeof (forged));
 
   for (i = 0; i < 9; i++) {
     r_assert_cmpptr ((buf = r_queue_pop (in)), !=, NULL);
@@ -7482,7 +7558,7 @@ RTEST_LOOP_F (rtlsclient, dtls13_timeout_after_flight, RTEST_FAST, 0, R_N_ELEMEN
 RTEST_END;
 
 /* A fragment that is the next one of its message shows no gap, so there is no ACK for it, but
- * only every now and then while they go on arriving. */
+ * only every now and then while they go on arriving. Without keys there is none at all. */
 RTEST_LOOP_F (rtlsclient, dtls13_no_ack_for_next_fragment, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_ends))
 {
   rboolean server = r_test_tls_ends[__i];
@@ -7491,6 +7567,7 @@ RTEST_LOOP_F (rtlsclient, dtls13_no_ack_for_next_fragment, RTEST_FAST, 0, R_N_EL
   RQueue flight = R_QUEUE_INIT;
   RBuffer * buf;
   rsize i = 0;
+  ruint8 ct = 0;
 
   r_assert_cmpint (r_tls_client_set_dtls_handshake_fragment (fixture->client, 100), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_set_dtls_handshake_fragment (fixture->server, 100), ==, R_TLS_ERROR_OK);
@@ -7505,12 +7582,14 @@ RTEST_LOOP_F (rtlsclient, dtls13_no_ack_for_next_fragment, RTEST_FAST, 0, R_N_EL
   while ((buf = r_queue_pop (&flight)) != NULL) {
     r_assert (!*done);
     r_assert (r_queue_is_empty (out));
+    r_buffer_extract (buf, 0, &ct, 1);
     r_test_tls_deliver_buffer (fixture, server, buf);
     r_buffer_unref (buf);
     if (!r_queue_is_empty (&flight)) {
       r_assert (r_queue_is_empty (out));
       r_test_tls_wait (fixture, 90 * R_MSECOND);
-      r_assert_cmpuint (r_queue_size (out), ==, ++i % 3 == 0 ? 1 : 0);
+      i = r_dtls13_is_unified_hdr (ct) ? i + 1 : 1;     /* the time runs from the end of the ServerHello */
+      r_assert_cmpuint (r_queue_size (out), ==, i % 3 == 0 ? 1 : 0);
       r_queue_clear (out, r_buffer_unref);
     }
   }
@@ -13199,7 +13278,7 @@ RTEST_LOOP_F (rtlsclient, dtls13_ack_epoch, RTEST_FAST, 0, R_N_ELEMENTS (r_test_
 }
 RTEST_END;
 
-static const ruint16 r_test_dtls13_ack_frags[] = { 0, 100 };
+static const ruint16 r_test_dtls13_ack_frags[] = { 0, 400 };    /* room for a whole hello */
 
 /* The records come with falling numbers and then rising ones, and none of them is what comes
  * next. The numbers in an ACK rise (RFC 9147 7), with the latest among them, and it is
@@ -13210,7 +13289,7 @@ RTEST_LOOP_F (rtlsclient, dtls13_ack_numbers, RTEST_FAST, 0, R_N_ELEMENTS (r_tes
   rsize left = __i, i, j, count, had = 0;
   rboolean server = R_TEST_PICK (&left, r_test_tls_ends);
   ruint16 frag = r_test_dtls13_ack_frags[left];
-  rsize max = frag > 0 ? 6 : 64;
+  rsize max = frag > 0 ? (frag + R_DTLS_HS_HDR_SIZE - sizeof (ruint16)) / 16 : 64;
   RQueue * q = server ? &fixture->srv_out : &fixture->cli_out;
   RTestTls13Peer peer, other;
   RTLSParser parser = R_TLS_PARSER_INIT;
