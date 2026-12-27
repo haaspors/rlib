@@ -43,7 +43,11 @@
 
 
 struct RSigAlrmTimer {
+#if !defined (R_OS_WIN32) && defined (HAVE_SIGACTION)
+  struct sigaction osa;
+#else
   RSignalFunc ofunc;
+#endif
 #if defined (R_OS_WIN32)
   HANDLE timer;
 #elif defined (HAVE_TIMER_CREATE)
@@ -69,9 +73,42 @@ _r_sig_alrm_win32_cb (PVOID data, BOOLEAN timeout)
   /* This is actually threadsafe! See r_sig_alrm_timer_delete */
   ((RSigAlrmTimer *)data)->ofunc (SIGALRM);
 }
+#else
+/* The old handler can have flags and a mask, which signal knows nothing about. */
+static R_ATTR_UNUSED void
+r_sig_alrm_take_handler (RSigAlrmTimer * timer, RSignalFunc func)
+{
+#ifdef HAVE_SIGACTION
+  struct sigaction sa;
+
+  r_memset (&sa, 0, sizeof (sa));
+  sa.sa_handler = func;
+  sa.sa_flags = SA_RESTART;
+  sigemptyset (&sa.sa_mask);
+  sigaction (SIGALRM, &sa, &timer->osa);
+#else
+  timer->ofunc = signal (SIGALRM, func);
+#endif
+}
+
+static void
+r_sig_alrm_give_handler_back (RSigAlrmTimer * timer)
+{
+#ifdef HAVE_SIGACTION
+  /* An alarm that another thread has yet to take would end the process now. It is
+   * dropped when it is ignored, which can also stop what others have set. */
+  if (timer->osa.sa_handler == SIG_DFL)
+    signal (SIGALRM, SIG_IGN);
+  sigaction (SIGALRM, &timer->osa, NULL);
+#else
+  if (timer->ofunc == SIG_DFL)
+    signal (SIGALRM, SIG_IGN);
+  signal (SIGALRM, timer->ofunc);
+#endif
+}
 #endif
 
-/* Without an @interval it fires once. */
+/* Without an @interval it fires once. The handler is only taken over by a timer that runs. */
 static RSigAlrmTimer *
 r_sig_alrm_timer_new (RClockTime timeout, RClockTime interval, RSignalFunc func)
 {
@@ -96,23 +133,26 @@ r_sig_alrm_timer_new (RClockTime timeout, RClockTime interval, RSignalFunc func)
   ret->sigev.sigev_notify = SIGEV_SIGNAL;
   ret->sigev.sigev_signo = SIGALRM;
   ret->sigev.sigev_value.sival_ptr = &ret->timer;
-  ret->ofunc = signal (SIGALRM, func);
   if (timer_create (CLOCK_MONOTONIC, &ret->sigev, &ret->timer) == 0) {
+    r_sig_alrm_take_handler (ret, func);
     R_TIME_TO_TIMESPEC (timeout, ret->its.it_value);
     R_TIME_TO_TIMESPEC (interval, ret->its.it_interval);
     if (timer_settime (ret->timer, 0, &ret->its, NULL) == 0)
       return ret;
+    r_sig_alrm_give_handler_back (ret);
     timer_delete (ret->timer);
   }
 #elif defined (HAVE_SETITIMER)
-  ret->ofunc = signal (SIGALRM, func);
+  r_sig_alrm_take_handler (ret, func);
   R_TIME_TO_TIMEVAL (timeout, ret->itv.it_value);
   R_TIME_TO_TIMEVAL (interval, ret->itv.it_interval);
-  setitimer (ITIMER_REAL, &ret->itv, NULL);
-  g__r_sig_alrm_in_use = TRUE;
-  return ret;
+  if (setitimer (ITIMER_REAL, &ret->itv, NULL) == 0) {
+    g__r_sig_alrm_in_use = TRUE;
+    return ret;
+  }
+  r_sig_alrm_give_handler_back (ret);
 #elif defined (HAVE_ALARM)
-  ret->ofunc = signal (SIGALRM, func);
+  r_sig_alrm_take_handler (ret, func);
   ret->secs = R_TIME_AS_SECONDS (timeout) + ((timeout % R_SECOND) > 0 ? 1 : 0);
   alarm (ret->secs);
   g__r_sig_alrm_in_use = TRUE;
@@ -182,11 +222,7 @@ r_sig_alrm_timer_delete (RSigAlrmTimer * timer)
 #elif defined (HAVE_ALARM)
   alarm (0);
 #endif
-  /* An alarm that another thread has yet to take would do that as well. It is dropped
-   * when it is ignored, which can also stop what others have set. */
-  if (timer->ofunc == SIG_DFL)
-    signal (SIGALRM, SIG_IGN);
-  signal (SIGALRM, timer->ofunc);
+  r_sig_alrm_give_handler_back (timer);
 #endif
   g__r_sig_alrm_in_use = FALSE;
   r_free (timer);
