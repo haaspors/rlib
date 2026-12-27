@@ -1571,6 +1571,64 @@ RTEST (rsrtcp, mki_roundtrip, RTEST_FAST)
 RTEST_END;
 
 
+/* The new context has no MKI, and neither has a packet of a stream from before it. */
+RTEST (rsrtp, update_context_with_mki, RTEST_FAST)
+{
+  RSRTPCtx * enc, * dec, * peer;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)];
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((peer = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc_with_mki (enc, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, sizeof (mkiA), masterkey, masterkey, mkiA), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc_with_mki (dec, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, sizeof (mkiA), masterkey, masterkey, mkiA), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (peer, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2), ==, R_SRTP_ERROR_OK);
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+  r_buffer_unref (out);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+
+  r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (enc, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (dec, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2), ==, R_SRTP_ERROR_OK);
+
+  raw[3]++;
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+  r_assert_cmpuint (r_buffer_get_size (res), ==, sizeof (raw) + 10);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+  r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+  r_buffer_unref (out);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (peer, res, &err)), !=, NULL);
+  r_buffer_unref (out);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes))), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtcp (enc, buf, &err)), !=, NULL);
+  r_assert_cmpuint (r_buffer_get_size (res), ==, sizeof (pkt_rtcp_sr_sdes) + 4 + 10);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtcp (dec, res, &err)), !=, NULL);
+  r_assert_cmpbufmem (out, 0, -1, ==, pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes));
+  r_buffer_unref (out);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+  r_srtp_ctx_unref (peer);
+}
+RTEST_END;
+
 /* RFC 8870 has no EKT field for SRTCP, so the key has to come with SRTP. */
 RTEST (rsrtcp, ekt_key_from_rtp, RTEST_FAST)
 {

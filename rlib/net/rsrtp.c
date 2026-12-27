@@ -147,7 +147,6 @@ typedef struct {
   const RSRTPCryptoCtx * cctx;
   RSRTPDirection dir;
   rboolean kept;                    /* in RSRTPCtx.streams */
-  ruint8 rtpmkisize;
 
   /* Master key the session state below was derived from, NULL until first
    * keyed. On an MKI context this tracks the selected key so a rollover
@@ -455,7 +454,6 @@ r_srtp_stream_new (ruint32 ssrc, const RSRTPCryptoCtx * cctx, RSRTPDirection dir
     ret->ssrc = ssrc;
     ret->cctx = cctx;
     ret->dir = dir;
-    ret->rtpmkisize = cctx->mkisize;
     ret->wanthdrext = hdrext;
     ret->mkey = NULL;
     if (R_UNLIKELY (!r_bitset_init_heap (ret->rtp.window, R_SRTP_WINDOW_SIZE) ||
@@ -1484,7 +1482,7 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         const RSRTPEktKey * ektkey = ctx->ekt != NULL ? ctx->ekt->sendkey : NULL;
         rboolean ekt_full = FALSE;
         rsize ektlen = 0;
-        rsize srtplen = extlead + rtp.pay.size + tagsize + stream->rtpmkisize;
+        rsize srtplen = extlead + rtp.pay.size + tagsize + stream->cctx->mkisize;
         rsize payloadsize;
 
         if (ctx->ekt != NULL) {
@@ -1530,10 +1528,10 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 
             /* MKI (RFC 3711 3.1): between the encrypted payload and the auth
              * tag, identifying the send key. Not covered by the auth tag. */
-            if (stream->rtpmkisize > 0)
+            if (stream->cctx->mkisize > 0)
               r_memcpy (info.data + extlead + rtp.pay.size,
                   r_srtp_master_key_mki (stream->cctx->sendkey),
-                  stream->rtpmkisize);
+                  stream->cctx->mkisize);
 
             /* add auth tag */
             if (stream->rtp.mac != NULL && tagsize > 0) {
@@ -1677,16 +1675,16 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         rsize extlead;
         rsize payloadsize;
 
-        if (R_UNLIKELY (rtp.pay.size < tagsize + stream->rtpmkisize)) {
+        if (R_UNLIKELY (rtp.pay.size < tagsize + stream->cctx->mkisize)) {
           err = R_SRTP_ERROR_INVAL;
           goto beach_map;
         }
-        payloadsize = rtp.pay.size - tagsize - stream->rtpmkisize;
+        payloadsize = rtp.pay.size - tagsize - stream->cctx->mkisize;
 
         /* Select the master key: by the packet's MKI when the context uses
          * one, else the sole key. A wrong pick just fails auth below, so
          * reading the MKI ahead of verification is not an oracle. */
-        if (stream->rtpmkisize > 0) {
+        if (stream->cctx->mkisize > 0) {
           const ruint8 * mki = rtp.pay.data + payloadsize;
           const RSRTPMasterKey * mk = r_srtp_find_master_key (stream->cctx, mki);
           if (R_UNLIKELY (mk == NULL)) {
@@ -1857,7 +1855,7 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       }
 
       tagsize = stream->cctx->csinfo->srtcp_tagbits / 8;
-      newsize = rtcp.info.size + sizeof (ruint32) + tagsize + stream->rtpmkisize;
+      newsize = rtcp.info.size + sizeof (ruint32) + tagsize + stream->cctx->mkisize;
       if ((ret = r_buffer_new_alloc (NULL, newsize, NULL)) != NULL) {
         if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
           rsize ivsize = stream->rtcp.cipher->info->ivsize;
@@ -1884,17 +1882,17 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 
           /* MKI (RFC 3711 3.4): after the SRTCP index, before the auth tag,
            * identifying the send key. Not covered by the auth tag. */
-          if (stream->rtpmkisize > 0) {
+          if (stream->cctx->mkisize > 0) {
             r_memcpy (ptr, r_srtp_master_key_mki (stream->cctx->sendkey),
-                stream->rtpmkisize);
-            ptr += stream->rtpmkisize;
+                stream->cctx->mkisize);
+            ptr += stream->cctx->mkisize;
           }
 
           /* add auth tag */
           if (stream->rtcp.mac != NULL && tagsize > 0) {
             r_hmac_reset (stream->rtcp.mac);
             if (r_hmac_update (stream->rtcp.mac, info.data,
-                  newsize - stream->rtpmkisize - tagsize)) {
+                  newsize - stream->cctx->mkisize - tagsize)) {
               ruint8 calctag[32];
               rsize calcsize;
 
@@ -1965,12 +1963,12 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       rboolean ebit;
 
       if (R_UNLIKELY (rtcp.info.size < R_SRTCP_HDR_SIZE + sizeof (ruint32) +
-            stream->rtpmkisize + tagsize)) {
+            stream->cctx->mkisize + tagsize)) {
         err = R_SRTP_ERROR_INVAL;
         goto beach_map;
       }
       authtag = rtcp.info.data + rtcp.info.size - tagsize;
-      srtpidx = authtag - stream->rtpmkisize - sizeof (ruint32);
+      srtpidx = authtag - stream->cctx->mkisize - sizeof (ruint32);
 
       if (R_UNLIKELY (stream->dir != R_SRTP_DIRECTION_INBOUND)) {
         if (stream->dir == R_SRTP_DIRECTION_UNKNOWN) {
@@ -1995,7 +1993,7 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         /* Select the master key by the packet's MKI, which sits between the
          * SRTCP index and the auth tag (RFC 3711 3.4). A wrong pick just fails
          * auth below, so this is not a decryption oracle. */
-        if (stream->rtpmkisize > 0) {
+        if (stream->cctx->mkisize > 0) {
           const RSRTPMasterKey * mk = r_srtp_find_master_key (stream->cctx,
               srtpidx + sizeof (ruint32));
           if (R_UNLIKELY (mk == NULL)) {
