@@ -1980,15 +1980,16 @@ r_elf_image_vaddr (RElfImage * img, ruint64 vaddr, rsize need)
 }
 
 /* Apply one relocation to the 64-bit image. @rela selects RELA (use @addend)
- * vs REL (the addend is the slot's existing value). */
+ * vs REL (the addend is the slot's existing value). The slot can be at any
+ * address, whatever its alignment. */
 static void
 r_elf_image_apply64 (RElfImage * img, ruint64 offset, ruint64 info,
     rint64 addend, RElf64Sym * symtab, ruint64 symcount, rboolean rela)
 {
   ruint32 type = R_ELF64_RELINFO_TYPE (info);
   ruint64 symidx = R_ELF64_RELINFO_SYM (info);
-  ruint64 * slot = r_elf_image_vaddr (img, offset, sizeof (ruint64));
-  ruint64 symval = 0;
+  ruint8 * slot = r_elf_image_vaddr (img, offset, sizeof (ruint64));
+  ruint64 symval = 0, val;
 
   if (slot == NULL)
     return;
@@ -1997,20 +1998,26 @@ r_elf_image_apply64 (RElfImage * img, ruint64 offset, ruint64 info,
     symval = (symtab[symidx].shndx == R_ELF_SHN_ABS)
         ? symtab[symidx].value : img->bias + symtab[symidx].value;
 
+  if (rela)
+    val = (ruint64) addend;
+  else
+    r_memcpy (&val, slot, sizeof (val));
+
   switch (type) {
     case R_ELF_RELTYPE_X86_64_RELATIVE:
-      *slot = img->bias + (rela ? (ruint64) addend : *slot);
+      val += img->bias;
       break;
     case R_ELF_RELTYPE_X86_64_64:
-      *slot = symval + (rela ? (ruint64) addend : *slot);
+      val += symval;
       break;
     case R_ELF_RELTYPE_X86_64_GLOB_DAT:
     case R_ELF_RELTYPE_X86_64_JUMP_SLOT:
-      *slot = symval + (rela ? (ruint64) addend : 0);
+      val = symval + (rela ? (ruint64) addend : 0);
       break;
     default:                                /* unsupported: leave untouched */
-      break;
+      return;
   }
+  r_memcpy (slot, &val, sizeof (val));
 }
 
 static void
