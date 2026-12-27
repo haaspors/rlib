@@ -34,6 +34,7 @@ struct RElfParser {
   rboolean owns_mem;
   rsize size;
   int elfidx;
+  ruint64 tls;      /* where the segment for thread-local storage starts, or 0 */
 };
 
 /* TRUE when the ELF's e_ident[EI_DATA] byte order differs from the host, so
@@ -562,33 +563,51 @@ r_elf_parser_prepare (rpointer mem, rsize size, rpointer * out_mem,
   }
 }
 
-static RElfParser *
-r_elf_parser_new_from_mem_file (RMemFile * file)
+/* Once and for all, as it would take a look at every program header for each symbol. */
+static ruint64
+r_elf_parser_find_tls (RElfParser * parser)
 {
-  RElfParser * ret = NULL;
+  if (parser->elfidx == RELF32_IDX) {
+    const RElf32PHdr * tls = r_elf_parser_find_phdr32_by_type (parser, R_ELF_PTYPE_TLS);
+    return tls != NULL ? tls->vaddr : 0;
+  } else {
+    const RElf64PHdr * tls = r_elf_parser_find_phdr64_by_type (parser, R_ELF_PTYPE_TLS);
+    return tls != NULL ? tls->vaddr : 0;
+  }
+}
+
+/* @file is what @mem is in, or NULL. */
+static RElfParser *
+r_elf_parser_new_full (rpointer mem, rsize size, RMemFile * file)
+{
+  RElfParser * ret;
   int elfidx;
+  rboolean owns;
 
-  if (file != NULL) {
-    rpointer mem = r_mem_file_get_mem (file);
-    rsize size = r_mem_file_get_size (file);
-    rpointer pmem;
-    rboolean owns;
+  if ((elfidx = r_elf_parser_prepare (mem, size, &mem, &owns)) < 0)
+    return NULL;
 
-    if ((elfidx = r_elf_parser_prepare (mem, size, &pmem, &owns)) >= 0) {
-      if (R_LIKELY (ret = r_mem_new (RElfParser))) {
-        r_atomic_uint_store (&ret->refcount, 1);
-        ret->file = owns ? NULL : r_mem_file_ref (file);
-        ret->mem = pmem;
-        ret->owns_mem = owns;
-        ret->size = size;
-        ret->elfidx = elfidx;
-      } else if (owns) {
-        r_free (pmem);
-      }
-    }
+  if (R_LIKELY ((ret = r_mem_new (RElfParser)) != NULL)) {
+    r_atomic_uint_store (&ret->refcount, 1);
+    ret->file = file != NULL && !owns ? r_mem_file_ref (file) : NULL;
+    ret->mem = mem;
+    ret->owns_mem = owns;
+    ret->size = size;
+    ret->elfidx = elfidx;
+    ret->tls = r_elf_parser_find_tls (ret);
+  } else if (owns) {
+    r_free (mem);
   }
 
   return ret;
+}
+
+static RElfParser *
+r_elf_parser_new_from_mem_file (RMemFile * file)
+{
+  if (file == NULL)
+    return NULL;
+  return r_elf_parser_new_full (r_mem_file_get_mem (file), r_mem_file_get_size (file), file);
 }
 
 RElfParser *
@@ -624,25 +643,7 @@ r_elf_parser_new_from_handle (RIOHandle handle)
 RElfParser *
 r_elf_parser_new_from_mem (rpointer mem, rsize size)
 {
-  RElfParser * ret = NULL;
-  int elfidx;
-  rpointer pmem;
-  rboolean owns;
-
-  if ((elfidx = r_elf_parser_prepare (mem, size, &pmem, &owns)) >= 0) {
-    if (R_LIKELY (ret = r_mem_new (RElfParser))) {
-      r_atomic_uint_store (&ret->refcount, 1);
-      ret->file = NULL;
-      ret->mem = pmem;
-      ret->owns_mem = owns;
-      ret->size = size;
-      ret->elfidx = elfidx;
-    } else if (owns) {
-      r_free (pmem);
-    }
-  }
-
-  return ret;
+  return r_elf_parser_new_full (mem, size, NULL);
 }
 
 static void
@@ -699,13 +700,13 @@ r_elf_parser_get_str (const RElfParser * parser, ruint64 offset, ruint64 size, r
   return table + idx;
 }
 
-/* The @need bytes at @offset in a section. */
+/* The @need bytes at @addr in a section that starts at @base. */
 static rpointer
-r_elf_parser_get_at (ruint8 * data, rsize size, ruint64 offset, ruint64 need)
+r_elf_parser_get_at_addr (ruint8 * data, rsize size, ruint64 base, ruint64 addr, ruint64 need)
 {
-  if (offset > size || need > size - offset)
+  if (addr < base || addr - base > size || need > size - (addr - base))
     return NULL;
-  return data + offset;
+  return data + (addr - base);
 }
 
 ruint8
@@ -1273,6 +1274,36 @@ r_elf_parser_symtbl64_sym64_get_name (RElfParser * parser, RElf64SHdr * shdr, RE
   return NULL;
 }
 
+/* Where the addresses in a section start. In a relocatable file they count from the start
+ * of it, also if that has an address. */
+static ruint32
+r_elf_parser_shdr32_get_base (RElfParser * parser, const RElf32SHdr * shdr)
+{
+  return r_elf_parser_get_ehdr32 (parser)->type == R_ELF_ETYPE_REL ? 0 : shdr->addr;
+}
+
+/* What the value of a symbol says about its address isn't the same for all of them. */
+static ruint32
+r_elf_parser_sym32_get_addr (RElfParser * parser, const RElf32Sym * sym)
+{
+  const RElf32EHdr * ehdr = r_elf_parser_get_ehdr32 (parser);
+
+  switch (R_ELF_SYMINFO_TYPE (sym->info)) {
+    case R_ELF_SYMTYPE_TLS:   /* from the start of the segment */
+      if (ehdr->type != R_ELF_ETYPE_REL)
+        return (ruint32) parser->tls + sym->value;
+      break;
+    case R_ELF_SYMTYPE_FUNC:  /* the last bit is set for Thumb code */
+    case R_ELF_SYMTYPE_GNU_IFUNC:
+      if (ehdr->machine == R_ELF_MACHINE_ARM)
+        return sym->value & ~(ruint32) 1;
+      break;
+    default:
+      break;
+  }
+  return sym->value;
+}
+
 rpointer
 r_elf_parser_symtbl32_sym32_get_data (RElfParser * parser, RElf32SHdr * shdr, RElf32Sym * sym, rsize * size)
 {
@@ -1285,12 +1316,43 @@ r_elf_parser_symtbl32_sym32_get_data (RElfParser * parser, RElf32SHdr * shdr, RE
     ruint8 * data;
 
     if ((data = r_elf_parser_shdr32_get_data (parser, sec, &secsize)) != NULL)
-      ret = r_elf_parser_get_at (data, secsize, sym->value, sym->size);
+      ret = r_elf_parser_get_at_addr (data, secsize, r_elf_parser_shdr32_get_base (parser, sec),
+          r_elf_parser_sym32_get_addr (parser, sym), sym->size);
   }
 
   if (size != NULL)
     *size = ret != NULL ? sym->size : 0;
   return ret;
+}
+
+/* Where the addresses in a section start. In a relocatable file they count from the start
+ * of it, also if that has an address. */
+static ruint64
+r_elf_parser_shdr64_get_base (RElfParser * parser, const RElf64SHdr * shdr)
+{
+  return r_elf_parser_get_ehdr64 (parser)->type == R_ELF_ETYPE_REL ? 0 : shdr->addr;
+}
+
+/* What the value of a symbol says about its address isn't the same for all of them. */
+static ruint64
+r_elf_parser_sym64_get_addr (RElfParser * parser, const RElf64Sym * sym)
+{
+  const RElf64EHdr * ehdr = r_elf_parser_get_ehdr64 (parser);
+
+  switch (R_ELF_SYMINFO_TYPE (sym->info)) {
+    case R_ELF_SYMTYPE_TLS:   /* from the start of the segment */
+      if (ehdr->type != R_ELF_ETYPE_REL)
+        return parser->tls + sym->value;
+      break;
+    case R_ELF_SYMTYPE_FUNC:  /* the last bit is set for Thumb code */
+    case R_ELF_SYMTYPE_GNU_IFUNC:
+      if (ehdr->machine == R_ELF_MACHINE_ARM)
+        return sym->value & ~(ruint64) 1;
+      break;
+    default:
+      break;
+  }
+  return sym->value;
 }
 
 rpointer
@@ -1305,7 +1367,8 @@ r_elf_parser_symtbl64_sym64_get_data (RElfParser * parser, RElf64SHdr * shdr, RE
     ruint8 * data;
 
     if ((data = r_elf_parser_shdr64_get_data (parser, sec, &secsize)) != NULL)
-      ret = r_elf_parser_get_at (data, secsize, sym->value, sym->size);
+      ret = r_elf_parser_get_at_addr (data, secsize, r_elf_parser_shdr64_get_base (parser, sec),
+          r_elf_parser_sym64_get_addr (parser, sym), sym->size);
   }
 
   if (size != NULL)
@@ -1456,7 +1519,7 @@ r_elf_parser_reloc32_get_dst (RElfParser * parser, RElf32SHdr * shdr, ruint32 of
   sec = r_elf_parser_get_shdr32 (parser, shdr->info);
   if ((data = r_elf_parser_shdr32_get_data (parser, sec, &size)) == NULL)
     return NULL;
-  return r_elf_parser_get_at (data, size, offset, 1);
+  return r_elf_parser_get_at_addr (data, size, r_elf_parser_shdr32_get_base (parser, sec), offset, 1);
 }
 
 ruint32 *
@@ -1484,7 +1547,7 @@ r_elf_parser_reloc64_get_dst (RElfParser * parser, RElf64SHdr * shdr, ruint64 of
   sec = r_elf_parser_get_shdr64 (parser, shdr->info);
   if ((data = r_elf_parser_shdr64_get_data (parser, sec, &size)) == NULL)
     return NULL;
-  return r_elf_parser_get_at (data, size, offset, 1);
+  return r_elf_parser_get_at_addr (data, size, r_elf_parser_shdr64_get_base (parser, sec), offset, 1);
 }
 
 ruint64 *
@@ -2146,7 +2209,8 @@ r_elf_image_resolve (RElfImage * img, const rchar * name)
           R_ELF_STYPE_DYNSYM)) == NULL)
     return NULL;
   if ((sym = r_elf_parser_symtbl64_find_sym_by_name (img->parser, dynsym,
-          name, -1)) == NULL || sym->shndx == R_ELF_SHN_UNDEF)
+          name, -1)) == NULL || sym->shndx == R_ELF_SHN_UNDEF ||
+      sym->shndx == R_ELF_SHN_ABS || R_ELF_SYMINFO_TYPE (sym->info) == R_ELF_SYMTYPE_TLS)
     return NULL;
 
   return r_elf_image_vaddr (img, sym->value, 0);
