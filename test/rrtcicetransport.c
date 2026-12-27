@@ -4632,6 +4632,14 @@ typedef struct {
       r_ev_loop_run ((ctx)->loop, R_EV_LOOP_RUN_NOWAIT);                      \
   } R_STMT_END
 
+/* For the next check or attempt to connect. What limits these takes longer. */
+static rboolean
+test_ice_tcp_is_waiting (TestIceTcpCtx * ctx)
+{
+  return r_clock_timeout_count (ctx->clock) > 0 &&
+    r_clock_first_timeout (ctx->clock) - r_clock_get_time (ctx->clock) < 5 * R_SECOND;
+}
+
 /* The clock stands still, except to skip to the next timer. */
 static void
 test_ice_tcp_skip (TestIceTcpCtx * ctx)
@@ -4947,7 +4955,7 @@ static void
 test_ice_tcp_be_dialed (TestIceTcpCtx * ctx, rboolean raw)
 {
   test_ice_tcp_run_until (ctx, ctx->tcp != NULL);
-  test_ice_tcp_run_until (ctx, r_clock_timeout_count (ctx->clock) > 0);
+  test_ice_tcp_run_until (ctx, test_ice_tcp_is_waiting (ctx));
   test_ice_tcp_skip (ctx);
   ctx->answer = TRUE;
   test_ice_tcp_run_until (ctx, ctx->checks > 0);
@@ -5521,6 +5529,71 @@ RTEST (rrtcicetransport, tcp_peer_unreachable, RTEST_FAST | RTEST_SYSTEM)
   test_ice_tcp_teardown (&ctx);
 }
 RTEST_END;
+
+/* A listener with no room for another connection, so that one to it doesn't come up. */
+static void
+test_ice_tcp_listen_full (RSocketAddress * addr, RSocket ** full, RSocket ** first)
+{
+  RSocketAddress * bound;
+
+  r_assert_cmpptr ((*full = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert_cmpint (r_socket_bind (*full, addr, TRUE), ==, R_SOCKET_OK);
+  r_assert_cmpint (r_socket_listen_full (*full, 0), ==, R_SOCKET_OK);
+  r_assert_cmpptr ((bound = r_socket_get_local_address (*full)), !=, NULL);
+  r_assert_cmpptr ((*first = r_socket_new (R_SOCKET_FAMILY_IPV4,
+          R_SOCKET_TYPE_STREAM, R_SOCKET_PROTOCOL_TCP)), !=, NULL);
+  r_assert_cmpint (r_socket_connect (*first, bound), >=, R_SOCKET_OK);
+  r_socket_address_unref (bound);
+}
+
+/* Skips until there is no timer left. */
+static void
+test_ice_tcp_wait_none (TestIceTcpCtx * ctx)
+{
+  while (r_clock_timeout_count (ctx->clock) > 0) {
+    test_ice_tcp_skip (ctx);
+    test_ice_tcp_settle (ctx);
+  }
+}
+
+static const rboolean test_ice_tcp_was_up[] = { FALSE, TRUE };
+
+/* A peer that is gone doesn't answer when it is dialed, for the first time or once more. It isn't
+ * waited for as long as the system would. */
+RTEST_LOOP (rrtcicetransport, tcp_peer_doesnt_answer, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_was_up))
+{
+  const rboolean again = test_ice_tcp_was_up[__i];
+  TestIceTcpCtx ctx;
+  RSocket * full, * first;
+  RClockTime start;
+
+  if (again)
+    test_ice_tcp_connect_active (&ctx, TRUE);
+  else
+    test_ice_tcp_setup (&ctx, "active", "127.0.0.1", TRUE);
+  test_ice_tcp_stop_listening (&ctx);
+  test_ice_tcp_settle (&ctx);
+  test_ice_tcp_listen_full (ctx.addr, &full, &first);
+
+  start = r_clock_get_time (ctx.clock);
+  if (again)
+    test_ice_tcp_hangup (&ctx);
+  else
+    test_ice_tcp_add_remote (&ctx, test_ice_tcp_candidate ("2", ctx.addr, "passive"));
+  while (!test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_FAILED)) {
+    r_assert (test_ice_tcp_is (&ctx, again ? R_RTC_ICE_STATE_DISCONNECTED : R_RTC_ICE_STATE_CHECKING));
+    test_ice_tcp_skip (&ctx);
+    test_ice_tcp_settle (&ctx);
+  }
+  r_assert_cmpuint (r_clock_get_time (ctx.clock) - start, ==, (again ? 30 : 10) * R_SECOND);
+  test_ice_tcp_wait_none (&ctx);
+
+  r_socket_unref (first);
+  r_socket_unref (full);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
 #endif
 
 /* The transport loses a connection it made before the pair is selected, and
@@ -5532,7 +5605,7 @@ RTEST (rrtcicetransport, tcp_dials_peer_again, RTEST_FAST | RTEST_SYSTEM)
   test_ice_tcp_setup (&ctx, "active", "127.0.0.1", TRUE);
   test_ice_tcp_add_remote (&ctx, test_ice_tcp_candidate ("2", ctx.addr, "passive"));
   test_ice_tcp_run_until (&ctx, ctx.tcp != NULL);
-  test_ice_tcp_run_until (&ctx, r_clock_timeout_count (ctx.clock) > 0);
+  test_ice_tcp_run_until (&ctx, test_ice_tcp_is_waiting (&ctx));
   test_ice_tcp_skip (&ctx);
   test_ice_tcp_run_until (&ctx, ctx.checks > 0);
   test_ice_tcp_hangup (&ctx);
@@ -5540,7 +5613,7 @@ RTEST (rrtcicetransport, tcp_dials_peer_again, RTEST_FAST | RTEST_SYSTEM)
 
   test_ice_tcp_add_remote (&ctx, test_ice_host_candidate ("3", ctx.addr));
   test_ice_tcp_run_until (&ctx, ctx.tcp != NULL);
-  test_ice_tcp_run_until (&ctx, r_clock_timeout_count (ctx.clock) > 0);
+  test_ice_tcp_run_until (&ctx, test_ice_tcp_is_waiting (&ctx));
   test_ice_tcp_skip (&ctx);
   ctx.answer = TRUE;
   test_ice_tcp_run_until (&ctx, ctx.checks > 0);
@@ -5576,7 +5649,7 @@ RTEST (rrtcicetransport, tcp_dials_other_candidate, RTEST_FAST | RTEST_SYSTEM)
   /* It dials only the selected one again when it loses both. */
   test_ice_tcp_hangup (&ctx);
   test_ice_tcp_reset (&ctx, other);
-  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 1);
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 2);    /* the other is until it fails */
   test_ice_tcp_stop_listening (&ctx);
   ctx.listener = listener;
   test_ice_tcp_skip (&ctx);
@@ -5925,7 +5998,7 @@ test_ice_tcp_start_check (TestIceTcpCtx * ctx)
   test_ice_tcp_setup (ctx, "active", "127.0.0.1", TRUE);
   test_ice_tcp_add_remote (ctx, test_ice_tcp_candidate ("2", ctx->addr, "passive"));
   test_ice_tcp_run_until (ctx, ctx->tcp != NULL);
-  test_ice_tcp_run_until (ctx, r_clock_timeout_count (ctx->clock) > 0);
+  test_ice_tcp_run_until (ctx, test_ice_tcp_is_waiting (ctx));
 }
 
 /* Any new candidate gives a transport that has failed another chance. */
@@ -5942,7 +6015,7 @@ test_ice_tcp_start_over (TestIceTcpCtx * ctx)
   test_ice_tcp_add_remote (ctx, test_ice_host_candidate ("3", ctx->addr));
   r_assert (test_ice_tcp_is (ctx, R_RTC_ICE_STATE_CHECKING));
   test_ice_tcp_run_until (ctx, ctx->tcp != NULL);
-  test_ice_tcp_run_until (ctx, r_clock_timeout_count (ctx->clock) > 0);
+  test_ice_tcp_run_until (ctx, test_ice_tcp_is_waiting (ctx));
   test_ice_tcp_skip (ctx);
   test_ice_tcp_run_until (ctx, ctx->checks > 0);
   test_ice_tcp_send_check (ctx);
@@ -6146,7 +6219,7 @@ RTEST (rrtcicetransport, tcp_redial_gives_up, RTEST_FAST | RTEST_SYSTEM)
     r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_DISCONNECTED));
     test_ice_tcp_skip (&ctx);
     r_ev_loop_run (ctx.loop, R_EV_LOOP_RUN_NOWAIT);
-    test_ice_tcp_run_until (&ctx, r_clock_timeout_count (ctx.clock) > 0 ||
+    test_ice_tcp_run_until (&ctx, test_ice_tcp_is_waiting (&ctx) ||
         test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_FAILED));
   }
   r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_FAILED));
@@ -6335,7 +6408,7 @@ RTEST_LOOP (rrtcicetransport, close_before_tcp_redial, RTEST_FAST | RTEST_SYSTEM
   test_ice_tcp_connect_active (&ctx, test_ice_tcp_closes[__i]);
   test_ice_tcp_hangup (&ctx);
   r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_DISCONNECTED));
-  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 1);
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 2);
   if (!test_ice_tcp_closes[__i]) {
     r_rtc_ice_transport_unref (ctx.ice);
     ctx.ice = NULL;
