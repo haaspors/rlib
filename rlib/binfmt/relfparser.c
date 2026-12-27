@@ -2110,7 +2110,7 @@ r_elf_load64 (RElfParser * parser)
       if (p->vaddr + p->memsz > end) end = p->vaddr + p->memsz;
     }
   }
-  if (!have || end <= base)
+  if (eh->machine != R_ELF_MACHINE_X86_64 || !have || end <= base)
     return NULL;
 
   size = (rsize) (end - base);
@@ -2139,7 +2139,7 @@ r_elf_load64 (RElfParser * parser)
   img->size = size;
   img->base = base;
   img->bias = (ruint64)(ruintptr) image - base;
-  img->entry = (eh != NULL && eh->entry != 0) ? img->bias + eh->entry : 0;
+  img->entry = eh->entry != 0 ? img->bias + eh->entry : 0;
 
   r_elf_image_reloc64 (img);
 
