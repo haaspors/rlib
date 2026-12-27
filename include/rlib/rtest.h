@@ -68,7 +68,9 @@
  * **Wire-up:** put @c RTEST_MAIN(version_str) at the bottom of your
  * test runner source file; it expands to a @c main that parses the
  * standard CLI options (@c -f, @c -p, @c --heavy, etc.) and prints
- * a summary via @c r_test_report_print.
+ * a summary via @c r_test_report_print. Its exit status is 0 if no test
+ * failed, 1 if any did, however many, or if the options are wrong, and
+ * another one if the results can't be written.
  *
  * **Environment:** read when a run starts.
  *  - @c RTIMEOUT_MULTIPLIER - multiply the timeout of every test by this
@@ -415,7 +417,7 @@ typedef struct {
 /**
  * @brief Define a @c main() that parses the standard rlibtest CLI
  * options, runs all registered tests, prints the summary, and
- * returns the failure + error count as the process exit code, or -1
+ * returns 1 as the process exit code if any of them failed, or -1
  * if the file given with @c --output can't be written.
  *
  * Use at the bottom of your test runner source file; @p version_str
@@ -477,7 +479,7 @@ int main (int argc, rchar ** argv) {                                            
         (report = r_test_run_tests (tests, count, run_flags, f,                 \
             R_TEST_ALL_MASK, filters)) != NULL) {                               \
       r_test_report_print (report, report_flags, f);                            \
-      ret = (int) (report->fail + report->error);                               \
+      ret = report->fail + report->error > 0 ? 1 : 0;                           \
       r_test_report_free (report);                                              \
     }                                                                           \
     if (f != NULL && f != stdout && fclose (f) != 0)                            \

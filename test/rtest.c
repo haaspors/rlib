@@ -104,14 +104,70 @@ RTEST (rtest, assert_logs, RTEST_FAST)
 RTEST_END;
 
 #if defined (R_OS_UNIX) && defined (RLIB_HAVE_SIGNALS)
-#define TEST_TIMEOUT_ENV  "R_TEST_RTEST_TIMEOUT"
+#define TEST_RTEST_ENV    "R_TEST_RTEST"    /* set for the tests that others run */
+
+/* Runs the tests of @filter in a runner of their own, also those that are skipped. Returns
+ * what waitpid () gives, and the start of what it printed in @out, unless that is NULL. */
+static int
+r_test_rtest_run (const rchar * filter, const rchar * multiplier, rboolean nofork,
+    rchar * out, rsize size)
+{
+  rchar * exe;
+  rsize used = 0;
+  int status, fds[2];
+  ssize_t n;
+  pid_t pid;
+
+  r_assert_cmpptr ((exe = r_proc_get_exe_path ()), !=, NULL);
+  r_assert_cmpint (pipe (fds), ==, 0);
+  r_assert_cmpint ((pid = fork ()), >=, 0);
+  if (pid == 0) {
+    int fd;
+
+    /* The failures that are expected would look like those of this run, and a
+     * runner takes over the signals of a terminal that it reads from. */
+    if ((fd = open ("/dev/null", O_RDWR)) >= 0) {
+      dup2 (fd, STDIN_FILENO);
+      dup2 (out != NULL ? fds[1] : fd, STDOUT_FILENO);
+      dup2 (fd, STDERR_FILENO);
+    }
+    close (fds[0]);
+    close (fds[1]);
+
+    r_setenv (TEST_RTEST_ENV, "1", TRUE);
+    r_unsetenv ("RNOTIMEOUT");
+    r_unsetenv ("RNOFORK");
+    r_unsetenv ("RTIMEOUT_MULTIPLIER");
+    r_unsetenv ("R_DEBUG_FILE");
+    if (nofork)
+      r_setenv ("RNOFORK", "1", TRUE);
+    if (multiplier != NULL)
+      r_setenv ("RTIMEOUT_MULTIPLIER", multiplier, TRUE);
+
+    execl (exe, exe, "-i", "-f", filter, (char *) NULL);
+    _exit (127);
+  }
+
+  close (fds[1]);
+  if (out != NULL) {
+    while ((n = read (fds[0], out + used, size - 1 - used)) > 0)
+      used += (rsize) n;
+    out[used] = 0;
+  }
+  close (fds[0]);
+
+  r_assert_cmpint (waitpid (pid, &status, 0), ==, pid);
+  r_assert (!WIFEXITED (status) || WEXITSTATUS (status) != 127);
+  r_free (exe);
+  return status;
+}
 
 /* What timeout_multiplier runs: it takes longer than its timeout, but only then.
  * Skipped otherwise, as a slow machine could go over so short a timeout. */
 RTEST_DEFINE_TEST (rtest, timeout_multiplier_slow, R_TEST_SKIP_TEMP,
     RTEST_FAST | R_TEST_FLAG_LOOP, 100 * R_MSECOND, 0, 2)
 {
-  if (r_getenv (TEST_TIMEOUT_ENV) != NULL)
+  if (r_getenv (TEST_RTEST_ENV) != NULL)
     r_thread_usleep (300 * 1000);
 }
 RTEST_END;
@@ -134,50 +190,42 @@ static const struct {
 
 RTEST_LOOP (rtest, timeout_multiplier, RTEST_SLOW, 0, R_N_ELEMENTS (test_timeout_multipliers))
 {
-  const rchar * multiplier = test_timeout_multipliers[__i].multiplier;
-  rchar * exe;
+  rchar out[4096];
   int status;
-  pid_t pid;
 
   /* What it runs would be traced as well, and has no timeouts then. */
   if (r_proc_is_debugger_attached ())
     return;
 
-  r_assert_cmpptr ((exe = r_proc_get_exe_path ()), !=, NULL);
-  r_assert_cmpint ((pid = fork ()), >=, 0);
-  if (pid == 0) {
-    int fd;
-
-    /* The timeouts that are expected would look like those of this run, and a
-     * runner takes over the signals of a terminal that it reads from. */
-    if ((fd = open ("/dev/null", O_RDWR)) >= 0) {
-      dup2 (fd, STDIN_FILENO);
-      dup2 (fd, STDOUT_FILENO);
-      dup2 (fd, STDERR_FILENO);
-    }
-
-    r_setenv (TEST_TIMEOUT_ENV, "1", TRUE);
-    r_unsetenv ("RNOTIMEOUT");
-    r_unsetenv ("RNOFORK");
-    r_unsetenv ("RTIMEOUT_MULTIPLIER");
-    r_unsetenv ("R_DEBUG_FILE");
-    if (test_timeout_multipliers[__i].nofork)
-      r_setenv ("RNOFORK", "1", TRUE);
-    if (multiplier != NULL)
-      r_setenv ("RTIMEOUT_MULTIPLIER", multiplier, TRUE);
-
-    execl (exe, exe, "-i", "-f", "/rtest/timeout_multiplier_slow", (char *) NULL);
-    _exit (127);
-  }
-
-  r_assert_cmpint (waitpid (pid, &status, 0), ==, pid);
-  r_assert (!WIFEXITED (status) || WEXITSTATUS (status) != 127);
+  status = r_test_rtest_run ("/rtest/timeout_multiplier_slow",
+      test_timeout_multipliers[__i].multiplier, test_timeout_multipliers[__i].nofork, out, sizeof (out));
   /* With a sanitizer a timeout may also end it with a signal, or with another status. */
-  if (test_timeout_multipliers[__i].passes)
+  if (test_timeout_multipliers[__i].passes) {
     r_assert (WIFEXITED (status) && WEXITSTATUS (status) == 0);
-  else
-    r_assert (!WIFEXITED (status) || WEXITSTATUS (status) > 1); /* Both of them */
-  r_free (exe);
+    r_assert_cmpptr (r_strstr (out, " 2 passed,"), !=, NULL);
+  } else {
+    r_assert (!WIFEXITED (status) || WEXITSTATUS (status) != 0);
+    r_assert_cmpptr (r_strstr (out, " 1 passed,"), ==, NULL);
+  }
+}
+RTEST_END;
+
+#define TEST_RTEST_FAILURES   256
+
+/* What exit_status runs. */
+SKIP_RTEST_LOOP (rtest, exit_status_failure, RTEST_FAST, 0, TEST_RTEST_FAILURES)
+{
+  r_assert (r_getenv (TEST_RTEST_ENV) == NULL);
+}
+RTEST_END;
+
+/* The system keeps 8 bits of it, so the number of failures can look like a success. */
+RTEST (rtest, exit_status, RTEST_SLOW)
+{
+  int status = r_test_rtest_run ("/rtest/exit_status_failure", NULL, TRUE, NULL, 0);
+
+  r_assert (WIFEXITED (status));
+  r_assert_cmpint (WEXITSTATUS (status), ==, 1);
 }
 RTEST_END;
 #endif
