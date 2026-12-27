@@ -238,7 +238,12 @@ R_API RElf32SHdr * r_elf_parser_get_strtbl32 (RElfParser * parser);
 /** @brief ELF64 section header of the section-header string table. */
 R_API RElf64SHdr * r_elf_parser_get_strtbl64 (RElfParser * parser);
 
-/** @brief String at offset @p idx in the section-header string table. */
+/**
+ * @brief String at offset @p idx in the section-header string table.
+ *
+ * This and all else that returns a string from a string table gives @c NULL if
+ * the table isn't in the file, or doesn't end with a NUL.
+ */
 R_API rchar * r_elf_parser_strtbl_get_str (RElfParser * parser, ruint32 idx);
 /** @brief String at offset @p idx in an arbitrary ELF32 string-table section. */
 R_API rchar * r_elf_parser_strtbl32_get_str (RElfParser * parser, RElf32SHdr * shdr, ruint32 idx);
@@ -387,9 +392,9 @@ R_API ruint64 r_elf_parser_phdr64_note_count (RElfParser * parser, RElf64PHdr * 
 R_API RElf32NHdr * r_elf_parser_phdr32_get_note (RElfParser * parser, RElf32PHdr * phdr, ruint32 idx);
 /** @brief Note header at @p idx within an ELF64 PT_NOTE segment, or @c NULL. */
 R_API RElf64NHdr * r_elf_parser_phdr64_get_note (RElfParser * parser, RElf64PHdr * phdr, ruint64 idx);
-/** @brief Name string of an ELF32 note (NUL-terminated), or @c NULL when empty. */
+/** @brief Name string of an ELF32 note, or @c NULL when empty or not NUL-terminated. */
 R_API const rchar * r_elf_nhdr32_get_name (RElf32NHdr * nhdr);
-/** @brief Name string of an ELF64 note, or @c NULL when empty. */
+/** @brief Name string of an ELF64 note, or @c NULL when empty or not NUL-terminated. */
 R_API const rchar * r_elf_nhdr64_get_name (RElf64NHdr * nhdr);
 /**
  * @brief Descriptor payload of an ELF32 note.

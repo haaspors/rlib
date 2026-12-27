@@ -688,6 +688,17 @@ r_elf_parser_count_entries (const RElfParser * parser, ruint64 offset, ruint64 s
   return size / entsize;
 }
 
+/* The string at @idx in a string table. The last byte of that has to be a NUL. */
+static rchar *
+r_elf_parser_get_str (const RElfParser * parser, ruint64 offset, ruint64 size, ruint64 idx)
+{
+  rchar * table = r_elf_parser_get_range (parser, offset, size);
+
+  if (table == NULL || idx >= size || table[size - 1] != 0)
+    return NULL;
+  return table + idx;
+}
+
 /* The @need bytes at @offset in a section. */
 static rpointer
 r_elf_parser_get_at (ruint8 * data, rsize size, ruint64 offset, ruint64 need)
@@ -1173,12 +1184,7 @@ r_elf_parser_strtbl32_get_str (RElfParser * parser, RElf32SHdr * shdr, ruint32 i
   if (shdr->type != R_ELF_STYPE_STRTAB)
     return NULL;
 
-  if (R_UNLIKELY (shdr->offset > parser->size ||
-        shdr->size > parser->size - shdr->offset ||
-        idx >= shdr->size))
-    return NULL;
-
-  return (rchar *)parser->mem + shdr->offset + idx;
+  return r_elf_parser_get_str (parser, shdr->offset, shdr->size, idx);
 }
 
 rchar *
@@ -1192,12 +1198,7 @@ r_elf_parser_strtbl64_get_str (RElfParser * parser, RElf64SHdr * shdr, ruint64 i
   if (shdr->type != R_ELF_STYPE_STRTAB)
     return NULL;
 
-  if (R_UNLIKELY (shdr->offset > parser->size ||
-        shdr->size > parser->size - shdr->offset ||
-        idx >= shdr->size))
-    return NULL;
-
-  return (rchar *)parser->mem + shdr->offset + idx;
+  return r_elf_parser_get_str (parser, shdr->offset, shdr->size, idx);
 }
 
 ruint32
@@ -1690,16 +1691,22 @@ r_elf_parser_notetbl64_get_note (RElfParser * parser, RElf64SHdr * shdr, ruint64
 const rchar *
 r_elf_nhdr32_get_name (RElf32NHdr * nhdr)
 {
-  if (nhdr != NULL && nhdr->namesz > 0)
-    return (const rchar *)(nhdr + 1);
+  if (nhdr != NULL && nhdr->namesz > 0) {
+    const rchar * name = (const rchar *)(nhdr + 1);
+    if (name[nhdr->namesz - 1] == 0)
+      return name;
+  }
   return NULL;
 }
 
 const rchar *
 r_elf_nhdr64_get_name (RElf64NHdr * nhdr)
 {
-  if (nhdr != NULL && nhdr->namesz > 0)
-    return (const rchar *)(nhdr + 1);
+  if (nhdr != NULL && nhdr->namesz > 0) {
+    const rchar * name = (const rchar *)(nhdr + 1);
+    if (name[nhdr->namesz - 1] == 0)
+      return name;
+  }
   return NULL;
 }
 
