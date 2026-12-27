@@ -42,9 +42,11 @@
  * async-signal-safe. Times are rounded up to what the system has, which is 1 ms on
  * Windows.
  *
- * Not every system can have more than one timer at a time, and then there is
- * @c NULL instead of another one. Where it can, delete the last one first: each
- * puts back the handler that it has found.
+ * There is @c NULL instead of a timer without memory, or if the system can't have
+ * it. Not every system can have more than one at a time, one that recurs, or one of
+ * more than 49 days.
+ *
+ * Delete the last one first: each puts back the handler that it has found.
  *
  * @{
  */

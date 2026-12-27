@@ -128,7 +128,9 @@ r_sig_alrm_timer_new (RClockTime timeout, RClockTime interval, RSignalFunc func)
 
 #if defined (R_OS_WIN32)
   ret->ofunc = func;
-  if (CreateTimerQueueTimer (&ret->timer, NULL, _r_sig_alrm_win32_cb, ret,
+  /* It has them in ms, and in 32 bits, of which the largest means never. */
+  if (MAX (timeout, interval) <= (RUINT32_MAX - 1) * R_MSECOND &&
+      CreateTimerQueueTimer (&ret->timer, NULL, _r_sig_alrm_win32_cb, ret,
         (DWORD)R_SIG_ALRM_ROUND_UP (timeout, R_MSECOND),
         (DWORD)R_SIG_ALRM_ROUND_UP (interval, R_MSECOND),
         WT_EXECUTEINTIMERTHREAD | (interval > 0 ? 0 : WT_EXECUTEONLYONCE)))
