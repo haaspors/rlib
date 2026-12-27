@@ -918,7 +918,7 @@ r_rtc_ice_checking (RRtcIceTransport * ice)
 static rboolean
 r_rtc_ice_is_reconnect (const RRtcIceTransport * ice, const RRtcIceCheckPair * pair)
 {
-  if (pair->conn == NULL || !pair->conn->late || pair->local != ice->selected.local)
+  if (pair->conn == NULL || !pair->conn->late || pair->local != ice->selected.local || ice->revoked)
     return FALSE;
   return pair->conn->remotecand != NULL ?
       r_rtc_ice_addr_is_equal (pair->remote->addr, ice->selected.remote->addr) :
@@ -2136,6 +2136,15 @@ r_rtc_ice_consent_ask (rpointer data, REvLoop * loop)
   }
 }
 
+static void
+r_rtc_ice_consent_end (RRtcIceTransport * ice)
+{
+  r_rtc_ice_consent_stop (ice);
+  r_rtc_ice_timer_cancel (&ice->redial_timer, ice->loop);
+  ice->send = NULL;
+  r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_FAILED);
+}
+
 /* The selected pair can't be used again, so it is over unless that is a connection: another one
  * can get the consent of the peer. */
 static void
@@ -2143,14 +2152,25 @@ r_rtc_ice_consent_lost (RRtcIceTransport * ice)
 {
   R_LOG_INFO ("RtcIceTransport %p has no consent to send any longer", ice);
 
-  if (ice->selected_conn != NULL) {
+  if (ice->selected_conn != NULL)
     r_rtc_ice_drop_conn (ice, ice->selected_conn);
-  } else {
-    r_rtc_ice_consent_stop (ice);
-    r_rtc_ice_timer_cancel (&ice->redial_timer, ice->loop);
-    ice->send = NULL;
-    r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_FAILED);
-  }
+  else
+    r_rtc_ice_consent_end (ice);
+}
+
+/* The peer has said so over @conn, or over UDP if that is NULL. It isn't to be asked again over
+ * another connection (RFC 7675 5.2). */
+static void
+r_rtc_ice_consent_revoked (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
+{
+  R_LOG_INFO ("RtcIceTransport %p peer has revoked its consent", ice);
+
+  ice->revoked = TRUE;
+  r_rtc_ice_consent_end (ice);
+  if (ice->selected_conn != NULL && ice->selected_conn != conn)
+    r_rtc_ice_drop_conn (ice, ice->selected_conn);
+  if (conn != NULL)
+    r_rtc_ice_drop_conn (ice, conn);
 }
 
 static void
@@ -2359,7 +2379,7 @@ r_rtc_ice_handle_binding_request (RRtcIceTransport * ice, rconstpointer msg,
   /* A request is also a triggered check (RFC 8445 7.3.1.4): (re)probe the
    * pair unless a check is already in flight or the pair is already valid, so
    * a frozen or previously failed pair is revived when the peer probes it. */
-  if (ice->rpwd != NULL && pair->state != R_RTC_ICE_CHECK_IN_PROGRESS &&
+  if (ice->rpwd != NULL && !ice->revoked && pair->state != R_RTC_ICE_CHECK_IN_PROGRESS &&
       pair->state != R_RTC_ICE_CHECK_SUCCEEDED) {
     r_rtc_ice_checking (ice);
     r_rtc_ice_transmit_check (ice, pair, TRUE);
@@ -2445,7 +2465,7 @@ r_rtc_ice_consent_response (RRtcIceTransport * ice, rconstpointer msg, const RRt
     ice->redials = 0;
     r_rtc_ice_timer_arm (&ice->expiry_timer, ice->loop, R_RTC_ICE_CONSENT_EXPIRY);
   } else if ((code = r_rtc_ice_get_error_code (msg)) == 403) {
-    r_rtc_ice_consent_lost (ice);
+    r_rtc_ice_consent_revoked (ice, ice->selected_conn);
   } else if (code == 487) {
     r_rtc_ice_role_conflict (ice, ice->consent_roles[i]);
   }
@@ -2490,10 +2510,14 @@ r_rtc_ice_handle_binding_response (RRtcIceTransport * ice, rconstpointer msg,
     }
 
     if (err) {
-      if (r_rtc_ice_get_error_code (msg) == 487) {
+      const ruint code = r_rtc_ice_get_error_code (msg);
+
+      if (code == 487) {
         r_rtc_ice_role_conflict (ice, pair->role);
         pair->nominating = FALSE;
         r_rtc_ice_transmit_check (ice, pair, TRUE);
+      } else if (code == 403 && r_rtc_ice_is_reconnect (ice, pair)) {
+        r_rtc_ice_consent_revoked (ice, pair->conn);
       } else {
         r_rtc_ice_check_failed (ice, pair);
       }
@@ -3199,7 +3223,7 @@ r_rtc_ice_tcp_start_candidate (RRtcIceTransport * ice, RRtcIceCandidate * local)
 
   if (r_rtc_ice_candidate_tcptype (local) != R_RTC_ICE_TCP_ACTIVE)
     return TRUE;
-  if (ice->loop == NULL || ice->rpwd == NULL || ice->rufrag == NULL)
+  if (ice->loop == NULL || ice->rpwd == NULL || ice->rufrag == NULL || ice->revoked)
     return TRUE;
 
   for (i = 0, c = r_ptr_array_size (ice->remote); i < c; i++) {

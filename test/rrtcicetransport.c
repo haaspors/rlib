@@ -6201,6 +6201,96 @@ RTEST_LOOP (rrtcicetransport, tcp_consent, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELE
 }
 RTEST_END;
 
+/* Whether the peer says so over a new connection, and the state it finds then. */
+static const struct {
+  rboolean active, again;
+  RRtcIceState state;
+} test_ice_tcp_revoked[] = {
+  { FALSE, FALSE, R_RTC_ICE_STATE_CONNECTED },
+  { TRUE,  FALSE, R_RTC_ICE_STATE_CONNECTED },
+  { FALSE, TRUE,  R_RTC_ICE_STATE_CONNECTED },
+  { FALSE, TRUE,  R_RTC_ICE_STATE_DISCONNECTED },
+  { TRUE,  TRUE,  R_RTC_ICE_STATE_DISCONNECTED },
+  { FALSE, TRUE,  R_RTC_ICE_STATE_FAILED },
+};
+
+/* A peer that says that it doesn't consent any longer isn't asked over another connection. It can
+ * say so when it is asked for that, or when it is checked over a new connection. */
+RTEST_LOOP (rrtcicetransport, tcp_consent_revoked, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_revoked))
+{
+  const rboolean active = test_ice_tcp_revoked[__i].active;
+  const RRtcIceState state = test_ice_tcp_revoked[__i].state;
+  const ruint states = state == R_RTC_ICE_STATE_CONNECTED ? 1 : 2;
+  static TestIceTcpCtx prev;
+  TestIceTcpCtx ctx;
+  TestIceStates told = { 0 };
+  REvTCP * old = NULL;
+
+  if (active) {
+    test_ice_tcp_connect_active (&ctx, TRUE);
+  } else {
+    test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+    test_ice_tcp_connect (&ctx);
+  }
+  test_ice_tcp_wait_checks (&ctx);
+  r_assert_cmpint (r_rtc_ice_transport_set_on_state_change (ctx.ice, test_ice_state_changed, &told), ==, R_RTC_OK);
+
+  ctx.error = 403;
+  if (test_ice_tcp_revoked[__i].again) {
+    if (state == R_RTC_ICE_STATE_CONNECTED) {
+      r_memset (&prev, 0, sizeof (prev));
+      old = test_ice_tcp_keep (&ctx);
+      r_assert (r_ev_tcp_recv_stop (old));
+      r_assert (r_ev_tcp_recv_start (old, NULL, test_ice_tcp_recv, &prev, NULL));
+    } else {
+      test_ice_tcp_hangup (&ctx);
+      test_ice_tcp_run_until (&ctx, told.count == 1);
+      r_assert_cmpint (told.states[0], ==, R_RTC_ICE_STATE_DISCONNECTED);
+    }
+    if (state == R_RTC_ICE_STATE_FAILED) {
+      test_ice_tcp_skip (&ctx);
+      test_ice_tcp_run_until (&ctx, told.count == 2);
+    }
+    if (active) {
+      test_ice_tcp_skip (&ctx);
+      test_ice_tcp_run_until (&ctx, ctx.tcp != NULL);
+    } else {
+      test_ice_tcp_dial (&ctx);
+      test_ice_tcp_send_check (&ctx);
+    }
+  } else {
+    test_ice_tcp_skip (&ctx);
+  }
+  test_ice_tcp_run_until (&ctx, ctx.closed);
+  test_ice_tcp_settle (&ctx);
+  r_assert_cmpuint (told.count, ==, states);
+  r_assert_cmpint (told.states[states - 1], ==, R_RTC_ICE_STATE_FAILED);
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 0);
+  test_ice_tcp_send_media (&ctx, R_RTC_WRONG_STATE);
+  if (old != NULL) {
+    test_ice_tcp_run_until (&ctx, prev.closed);
+    test_ice_tcp_reset (&ctx, old);
+  }
+
+  ctx.error = 0;
+  test_ice_tcp_hangup (&ctx);
+  if (active) {
+    test_ice_tcp_add_remote (&ctx, test_ice_tcp_candidate ("3", ctx.addr, "passive"));
+  } else {
+    /* A check has its response, as over UDP, but is not a reason to check the peer. */
+    test_ice_tcp_dial (&ctx);
+    test_ice_tcp_send_check (&ctx);
+    test_ice_tcp_run_until (&ctx, ctx.responses > 0);
+    test_ice_tcp_settle (&ctx);
+    r_assert_cmpuint (ctx.checks, ==, 0);
+  }
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 0);
+  test_ice_tcp_send_media (&ctx, R_RTC_WRONG_STATE);
+  r_assert_cmpuint (told.count, ==, states);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
 /* A small packet doesn't wait for the one before it to be acknowledged. */
 RTEST_LOOP (rrtcicetransport, tcp_sends_at_once, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_active))
 {

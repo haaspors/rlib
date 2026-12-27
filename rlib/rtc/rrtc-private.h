@@ -315,6 +315,7 @@ struct RRtcIceTransport {
   ruint consent_next;     /* the index in there for the next one */
   ruint consent_open;     /* a bit for each that hasn't had its response */
   rboolean nominated;     /* a pair has been selected + ready fired */
+  rboolean revoked;       /* the peer has taken back its consent to be sent to */
 
   RRtcIceCandidateCb on_candidate; /* fired for each gathered srflx candidate */
   rpointer on_candidate_data;
