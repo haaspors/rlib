@@ -119,7 +119,7 @@ r_sig_alrm_timer_new_oneshot (RClockTime timeout, RSignalFunc func)
   ret->ofunc = signal (SIGALRM, func);
   g__r_sig_alrm_in_use = TRUE;
   ret->secs = R_TIME_AS_SECONDS (timeout) + ((timeout % R_SECOND) > 0 ? 1 : 0);
-  alarm (secs);
+  alarm (ret->secs);
 #else
   (void) func;
   ret = NULL;
