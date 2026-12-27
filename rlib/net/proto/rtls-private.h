@@ -49,6 +49,7 @@ R_BEGIN_DECLS
 #define R_DTLS_RTX_WHOLE        3                 /* back off to smaller records after this many */
 #define R_DTLS_RTX_FRAGMENT     1100              /* of a message then, which fits the smallest IPv6 MTU */
 #define R_DTLS13_ACK_MAX          64                /* record numbers tracked for ACKs */
+#define R_DTLS13_WINDOW           10                /* records in a single transmission (RFC 9147 5.8.3) */
 
 /* One captured flight record. It goes out in the same epoch each time, but as a record
  * of its own (RFC 6347 4.2.2, RFC 9147 4.2.1, 5.2): the peer drops a number that it has
@@ -58,7 +59,7 @@ typedef struct {
   ruint64 epoch;
   ruint64 seq[R_DTLS_RTX_TRIES + 1];
   ruint nseq;
-  rboolean lost;                          /* to be sent again */
+  rboolean lost;                          /* to be sent, again or for the first time */
 } RDtlsFlightRec;
 
 /* Per-endpoint retransmission state. The outstanding flight is captured as it is
@@ -73,6 +74,8 @@ typedef struct {
   rboolean resent;                        /* the flight has not got through at once */
   ruint tries;                            /* over R_DTLS_RTX_TRIES once given up on */
   rboolean capturing;                     /* accumulate emitted records into the flight */
+  rboolean paced;                         /* 1.3, so a large flight goes out bit by bit */
+  rsize window;                           /* how many records of it can be under way then */
   rboolean fresh;                         /* the flight has got more since the timer was armed */
   rint32 answers;                           /* message_seq that ends what the flight answers, or -1 */
   ruint8 answers_type;
@@ -84,13 +87,21 @@ R_API_HIDDEN void r_dtls_rtx_init (RDtlsRtx * rtx);
 /* Cancel any timer and release the flight (teardown). */
 R_API_HIDDEN void r_dtls_rtx_clear (RDtlsRtx * rtx, REvLoop * loop);
 /* Add @rec, sent as record @epoch/@seq, to the flight when capturing is enabled. FALSE if it
- * isn't there after that. */
+ * isn't there after that. If there is no room for it now, @later is TRUE: it isn't to be sent
+ * then, but is one of those that are lost. */
 R_API_HIDDEN rboolean r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec,
-    ruint64 epoch, ruint64 seq);
+    ruint64 epoch, ruint64 seq, rboolean * later);
 /* The last one that was added didn't go out after all. */
 R_API_HIDDEN void r_dtls_rtx_uncapture (RDtlsRtx * rtx);
-/* Add the DTLSPlaintext @rec if it is one that belongs to a flight. */
-R_API_HIDDEN void r_dtls_rtx_capture_record (RDtlsRtx * rtx, RBuffer * rec);
+/* Add the DTLSPlaintext @rec if it is one that belongs to a flight. TRUE if it is to be sent
+ * later, as above. */
+R_API_HIDDEN rboolean r_dtls_rtx_capture_record (RDtlsRtx * rtx, RBuffer * rec);
+/* The next record to be sent, again or for the first time, that is at @i or after it. NULL if
+ * there is none, or no room for it now. It is no longer lost after that. */
+R_API_HIDDEN RDtlsFlightRec * r_dtls_rtx_next_lost (RDtlsRtx * rtx, rsize * i);
+/* The timer fired. TRUE if that was for the rest of a flight which is too large to be sent at
+ * once: the peer hasn't acknowledged any of it, but doesn't have to, so go on with it. */
+R_API_HIDDEN rboolean r_dtls_rtx_more (RDtlsRtx * rtx);
 /* @rec went out once more, as record @seq. */
 R_API_HIDDEN void r_dtls_rtx_sent (RDtlsFlightRec * rec, ruint64 seq);
 /* Arm the retransmit timer for the captured flight, if not already armed. What is new in
@@ -154,6 +165,8 @@ R_API_HIDDEN void r_dtls13_ack_list_add (RDtls13AckList * acks, ruint64 epoch, r
 R_API_HIDDEN rsize r_dtls13_ack_list_fit (RDtls13AckList * acks, rsize recmax, rsize frag);
 /* All of them have been in an ACK. */
 R_API_HIDDEN void r_dtls13_ack_list_sent (RDtls13AckList * acks);
+/* Whether there are so many without one that the peer can be waiting for it to go on. */
+R_API_HIDDEN rboolean r_dtls13_ack_list_is_due (const RDtls13AckList * acks);
 
 /* --- DTLS handshake reassembly (RFC 6347 4.2.3, RFC 9147 5.5) -----------------
  * Buffers fragmented / out-of-order handshake messages keyed by message_seq and

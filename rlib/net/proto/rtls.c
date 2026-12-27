@@ -1576,6 +1576,7 @@ r_dtls_rtx_init (RDtlsRtx * rtx)
   r_ptr_array_init (&rtx->flight);
   rtx->sent = R_CLOCK_TIME_NONE;
   rtx->timeout = R_DTLS_RTX_INITIAL;
+  rtx->window = R_DTLS13_WINDOW;
   rtx->answers = -1;
 }
 
@@ -1617,8 +1618,57 @@ r_dtls_rtx_lose (RDtlsRtx * rtx)
 
   rtx->resent = TRUE;
   rtx->wait = 0;
+  rtx->window = R_DTLS13_WINDOW;
   for (i = 0; i < r_ptr_array_size (&rtx->flight); i++)
     ((RDtlsFlightRec *) r_ptr_array_get (&rtx->flight, i))->lost = TRUE;
+}
+
+/* How many records of the flight have been sent, and neither acknowledged nor lost. */
+static rsize
+r_dtls_rtx_under_way (RDtlsRtx * rtx)
+{
+  rsize i, ret = 0;
+
+  for (i = 0; i < r_ptr_array_size (&rtx->flight); i++) {
+    if (!((RDtlsFlightRec *) r_ptr_array_get (&rtx->flight, i))->lost)
+      ret++;
+  }
+  return ret;
+}
+
+static rboolean
+r_dtls_rtx_has_room (RDtlsRtx * rtx)
+{
+  return !rtx->paced || r_dtls_rtx_under_way (rtx) < rtx->window;
+}
+
+RDtlsFlightRec *
+r_dtls_rtx_next_lost (RDtlsRtx * rtx, rsize * i)
+{
+  for (; *i < r_ptr_array_size (&rtx->flight); (*i)++) {
+    RDtlsFlightRec * fr = r_ptr_array_get (&rtx->flight, *i);
+    if (fr->lost) {
+      if (!r_dtls_rtx_has_room (rtx))
+        return NULL;
+      /* What the peer answers in the end is the last part of a large flight. */
+      if (fr->nseq == 0)
+        rtx->sent = R_CLOCK_TIME_NONE;
+      fr->lost = FALSE;
+      return fr;
+    }
+  }
+  return NULL;
+}
+
+rboolean
+r_dtls_rtx_more (RDtlsRtx * rtx)
+{
+  rsize under_way = r_dtls_rtx_under_way (rtx);
+
+  if (under_way == r_ptr_array_size (&rtx->flight))
+    return FALSE;
+  rtx->window = under_way + R_DTLS13_WINDOW;
+  return TRUE;
 }
 
 static void
@@ -1630,17 +1680,20 @@ r_dtls_flight_rec_free (rpointer p)
 }
 
 rboolean
-r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec, ruint64 epoch, ruint64 seq)
+r_dtls_rtx_capture (RDtlsRtx * rtx, RBuffer * rec, ruint64 epoch, ruint64 seq, rboolean * later)
 {
   RDtlsFlightRec * fr;
+  rsize count = r_ptr_array_size (&rtx->flight);
 
   if (!rtx->capturing || (fr = r_mem_new (RDtlsFlightRec)) == NULL)
     return FALSE;
   fr->rec = r_buffer_ref (rec);
   fr->epoch = epoch;
   fr->seq[0] = seq;
-  fr->nseq = 1;
-  fr->lost = FALSE;
+  /* They go out in order, so it is also after one that waits. */
+  fr->lost = *later = (count > 0 && ((RDtlsFlightRec *) r_ptr_array_get (&rtx->flight, count - 1))->lost) ||
+      !r_dtls_rtx_has_room (rtx);
+  fr->nseq = fr->lost ? 0 : 1;
   if (r_ptr_array_add (&rtx->flight, fr, r_dtls_flight_rec_free) == R_PTR_ARRAY_INVALID_IDX) {
     r_dtls_flight_rec_free (fr);
     return FALSE;
@@ -1655,15 +1708,16 @@ r_dtls_rtx_uncapture (RDtlsRtx * rtx)
   r_ptr_array_remove_idx (&rtx->flight, r_ptr_array_size (&rtx->flight) - 1);
 }
 
-void
+rboolean
 r_dtls_rtx_capture_record (RDtlsRtx * rtx, RBuffer * rec)
 {
   ruint8 hdr[R_DTLS_RECORD_HDR_SIZE];
+  rboolean later = FALSE;
 
-  if (rtx->capturing && r_buffer_extract (rec, 0, hdr, sizeof (hdr)) == sizeof (hdr) &&
-      (hdr[0] == R_TLS_CONTENT_TYPE_HANDSHAKE || hdr[0] == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC))
-    r_dtls_rtx_capture (rtx, rec, r_load_be16 (hdr + 3),
-        r_load_be64 (hdr + 3) & RUINT64_CONSTANT (0xffffffffffff));
+  return rtx->capturing && r_buffer_extract (rec, 0, hdr, sizeof (hdr)) == sizeof (hdr) &&
+      (hdr[0] == R_TLS_CONTENT_TYPE_HANDSHAKE || hdr[0] == R_TLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC) &&
+      r_dtls_rtx_capture (rtx, rec, r_load_be16 (hdr + 3),
+        r_load_be64 (hdr + 3) & RUINT64_CONSTANT (0xffffffffffff), &later) && later;
 }
 
 void
@@ -1748,9 +1802,12 @@ r_dtls_rtx_ack (RDtlsRtx * rtx, REvLoop * loop, ruint64 epoch, const ruint8 * ac
    * still be under way, unless we have given up on that. */
   for (i = 0; i < r_ptr_array_size (&rtx->flight); i++) {
     RDtlsFlightRec * fr = r_ptr_array_get (&rtx->flight, i);
-    if (rtx->tries > R_DTLS_RTX_TRIES || fr->epoch < last || (fr->epoch == last && fr->seq[fr->nseq - 1] < seq))
-      lost = fr->lost = rtx->resent = TRUE;
+    if (!fr->lost && (rtx->tries > R_DTLS_RTX_TRIES || fr->nseq == 0 || fr->epoch < last ||
+          (fr->epoch == last && fr->seq[fr->nseq - 1] < seq)))
+      fr->lost = rtx->resent = TRUE;
+    lost |= fr->lost;
   }
+  rtx->window = R_DTLS13_WINDOW;
   if (rtx->sent != R_CLOCK_TIME_NONE) {
     RClockTimeDiff wait = (RClockTimeDiff) (r_clock_get_time (r_ev_loop_get_clock (loop)) - rtx->sent);
     rtx->wait = CLAMP (wait, (RClockTimeDiff) R_DTLS_RTX_INITIAL / 4, rtx->timeout);
@@ -1820,6 +1877,18 @@ r_dtls13_ack_list_sent (RDtls13AckList * acks)
 
   for (i = 0; i < acks->count; i++)
     acks->sent[i] = TRUE;
+}
+
+rboolean
+r_dtls13_ack_list_is_due (const RDtls13AckList * acks)
+{
+  ruint i, n = 0;
+
+  for (i = 0; i < acks->count; i++) {
+    if (!acks->sent[i])
+      n++;
+  }
+  return n >= R_DTLS13_WINDOW;
 }
 
 static rboolean
@@ -1989,7 +2058,12 @@ r_dtls_rtx_arm (RDtlsRtx * rtx, REvLoop * loop, rboolean more, REvFunc fire, rpo
   if (rtx->timer != NULL || rtx->tries > R_DTLS_RTX_TRIES)
     return;
   if (r_ptr_array_size (&rtx->flight) > 0) {
-    wait = rtx->wait > 0 ? rtx->wait : rtx->timeout;
+    /* The rest of the flight waits for an ACK, which it takes the peer about as long to send
+     * unless it does so sooner (RFC 9147 7.1). */
+    if (r_dtls_rtx_under_way (rtx) < r_ptr_array_size (&rtx->flight))
+      wait = rtx->timeout / 4;
+    else
+      wait = rtx->wait > 0 ? rtx->wait : rtx->timeout;
     if (rtx->sent == R_CLOCK_TIME_NONE)
       rtx->sent = r_clock_get_time (r_ev_loop_get_clock (loop));
   } else if (more) {
@@ -2009,6 +2083,7 @@ r_dtls_rtx_cancel (RDtlsRtx * rtx, REvLoop * loop)
   r_ptr_array_clear (&rtx->flight);
   rtx->sent = R_CLOCK_TIME_NONE;
   rtx->wait = 0;
+  rtx->window = R_DTLS13_WINDOW;
   rtx->resent = FALSE;
   rtx->tries = 0;
   rtx->answers = -1;
