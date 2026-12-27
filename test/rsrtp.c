@@ -1715,25 +1715,10 @@ RTEST_LOOP (rsrtp, packet_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srt
 }
 RTEST_END;
 
-#ifdef R_OS_LINUX
 typedef RBuffer * (*TestSrtpFunc) (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err);
-
-static const struct {
-  TestSrtpFunc encrypt;
-  TestSrtpFunc decrypt;
-  rboolean decrypts;      /* which of them is under test */
-  ruint ciphers;          /* cipher calls it makes for a packet */
-} test_srtp_ops[] = {
-  { r_srtp_encrypt_rtp, r_srtp_decrypt_rtp, FALSE, 2 },   /* header extension, payload */
-  { r_srtp_encrypt_rtp, r_srtp_decrypt_rtp, TRUE, 2 },
-  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, FALSE, 1 },
-  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, TRUE, 1 },
-};
 
 static RMemVTable test_srtp_mem;
 static rssize test_srtp_blocks;           /* allocated and not freed */
-static RCryptoCipherInfo test_srtp_cipher;
-static ruint test_srtp_failing;           /* cipher call that fails, or 0 */
 
 static rpointer
 test_srtp_malloc (rsize size)
@@ -1765,6 +1750,87 @@ test_srtp_free (rpointer ptr)
   test_srtp_mem.free (ptr);
 }
 
+static void
+test_srtp_count_blocks (void)
+{
+  static RMemVTable vtable = {
+    test_srtp_malloc, test_srtp_calloc, test_srtp_realloc, test_srtp_free
+  };
+
+  r_mem_get_vtable (&test_srtp_mem);
+  r_mem_set_vtable (&vtable);
+  test_srtp_blocks = 0;
+}
+
+static const struct {
+  TestSrtpFunc encrypt;
+  TestSrtpFunc decrypt;
+  const ruint8 * plain;
+  rsize size;
+} test_srtp_kinds[] = {
+  { r_srtp_encrypt_rtp,  r_srtp_decrypt_rtp,  pkt_rtp_opus,     sizeof (pkt_rtp_opus) },
+  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes) },
+};
+
+/* Anyone can send one, with any SSRC, so nothing may be left of it. It can be the SSRC that we
+ * are about to send with ourselves. */
+RTEST_LOOP (rsrtp, forged_packet_leaves_nothing, RTEST_FAST, 0, R_N_ELEMENTS (test_srtp_kinds))
+{
+  RSRTPCtx * peer, * ctx;
+  RBuffer * plain, * srtp, * out;
+  RSRTPError err;
+  ruint8 pkt[256];
+  rsize size;
+  ruint i;
+
+  r_assert_cmpptr ((peer = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_test_srtp_add_filter (peer), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtp_add_filter (ctx), ==, R_SRTP_ERROR_OK);
+
+  r_assert_cmpptr ((plain = r_buffer_new_dup (test_srtp_kinds[__i].plain, test_srtp_kinds[__i].size)), !=, NULL);
+  r_assert_cmpptr ((srtp = test_srtp_kinds[__i].encrypt (peer, plain, &err)), !=, NULL);
+  size = r_buffer_extract (srtp, 0, pkt, sizeof (pkt));
+  r_buffer_unref (srtp);
+  pkt[size - 1] ^= 1;
+
+  for (i = 0; i < 3; i++) {
+    r_assert_cmpptr ((srtp = r_buffer_new_dup (pkt, size)), !=, NULL);
+    test_srtp_count_blocks ();
+    out = test_srtp_kinds[__i].decrypt (ctx, srtp, &err);
+    r_mem_set_vtable (&test_srtp_mem);
+    r_assert_cmpptr (out, ==, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_AUTH);
+    r_assert_cmpint (test_srtp_blocks, ==, 0);
+    r_buffer_unref (srtp);
+  }
+
+  r_assert_cmpptr ((srtp = test_srtp_kinds[__i].encrypt (ctx, plain, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+  r_buffer_unref (srtp);
+
+  r_buffer_unref (plain);
+  r_srtp_ctx_unref (peer);
+  r_srtp_ctx_unref (ctx);
+}
+RTEST_END;
+
+#ifdef R_OS_LINUX
+static const struct {
+  TestSrtpFunc encrypt;
+  TestSrtpFunc decrypt;
+  rboolean decrypts;      /* which of them is under test */
+  ruint ciphers;          /* cipher calls it makes for a packet */
+} test_srtp_ops[] = {
+  { r_srtp_encrypt_rtp, r_srtp_decrypt_rtp, FALSE, 2 },   /* header extension, payload */
+  { r_srtp_encrypt_rtp, r_srtp_decrypt_rtp, TRUE, 2 },
+  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, FALSE, 1 },
+  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, TRUE, 1 },
+};
+
+static RCryptoCipherInfo test_srtp_cipher;
+static ruint test_srtp_failing;           /* cipher call that fails, or 0 */
+
 static RCryptoCipherResult
 test_srtp_cipher_encrypt (const RCryptoCipher * cipher, ruint8 * dst, rsize size,
     rconstpointer data, ruint8 * iv, rsize ivsize)
@@ -1789,9 +1855,6 @@ test_srtp_cipher_decrypt (const RCryptoCipher * cipher, ruint8 * dst, rsize size
 static RSRTPError
 test_srtp_run (rsize op, ruint failing)
 {
-  RMemVTable vtable = {
-    test_srtp_malloc, test_srtp_calloc, test_srtp_realloc, test_srtp_free
-  };
   RSRTPCtx * enc, * dec;
   RBuffer * plain, * srtp, * out;
   RSRTPError err = R_SRTP_ERROR_OK;
@@ -1826,9 +1889,7 @@ test_srtp_run (rsize op, ruint failing)
       r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
       r_buffer_unref (out);
     } else {
-      r_mem_get_vtable (&test_srtp_mem);
-      r_mem_set_vtable (&vtable);
-      test_srtp_blocks = 0;
+      test_srtp_count_blocks ();
       test_srtp_failing = failing;
       if (test_srtp_ops[op].decrypts)
         out = test_srtp_ops[op].decrypt (dec, srtp, &err);
