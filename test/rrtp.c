@@ -690,6 +690,40 @@ RTEST (rrtp, read_plain_hdr_pcmu_payload, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rrtp, no_payload, RTEST_FAST)
+{
+  /* A CSRC, and an extension of one word. */
+  static const ruint8 pkt[] = {
+    0x91, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x02,
+    0xbe, 0xde, 0x00, 0x01, 0x10, 0x2a, 0x00, 0x00
+  };
+  RBuffer * buf;
+  RRTPBuffer rtp = R_RTP_BUFFER_INIT;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt, sizeof (pkt))), !=, NULL);
+  r_assert (r_rtp_buffer_map (&rtp, buf, R_MEM_MAP_READ));
+  r_assert_cmpuint (rtp.hdr.size, ==, 16);
+  r_assert_cmpuint (rtp.ext.size, ==, 8);
+  r_assert_cmpuint (rtp.pay.size, ==, 0);
+  r_assert_cmpptr (rtp.pay.data, ==, NULL);
+  r_assert (r_rtp_buffer_unmap (&rtp, buf));
+  r_buffer_unref (buf);
+
+  /* The extension must be there still. */
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt, sizeof (pkt) - 1)), !=, NULL);
+  r_assert (!r_rtp_buffer_map (&rtp, buf, R_MEM_MAP_READ));
+  r_buffer_unref (buf);
+
+  r_assert_cmpptr ((buf = r_buffer_new_rtp_buffer_alloc (0, 0, 0)), !=, NULL);
+  r_assert_cmpuint (r_buffer_get_size (buf), ==, R_RTP_HDR_SIZE);
+  r_assert (r_rtp_buffer_map (&rtp, buf, R_MEM_MAP_WRITE));
+  r_assert_cmpuint (rtp.pay.size, ==, 0);
+  r_assert (r_rtp_buffer_unmap (&rtp, buf));
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 RTEST (rrtp, padding_underflow, RTEST_FAST)
 {
   /* P bit set but the trailing pad-count byte (0xff) exceeds the 2-byte

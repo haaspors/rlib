@@ -1521,7 +1521,7 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
             R_LOG_TRACE ("Encrypting %u bytes", (ruint)rtp.pay.size);
             /* Fail closed: never emit an unencrypted payload if the cipher
              * rejects the request (e.g. an AEAD suite used on this path). */
-            if (R_UNLIKELY (r_crypto_cipher_encrypt (stream->rtp.cipher,
+            if (R_UNLIKELY (rtp.pay.size > 0 && r_crypto_cipher_encrypt (stream->rtp.cipher,
                     info.data + extlead, rtp.pay.size, rtp.pay.data, iv, ivsize)
                     != R_CRYPTO_CIPHER_OK)) {
               err = R_SRTP_ERROR_INTERNAL;
@@ -1741,7 +1741,10 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         if (R_UNLIKELY ((err = r_srtp_keep_stream (ctx, stream)) != R_SRTP_ERROR_OK))
           goto beach_map;
 
-        if ((payload = r_buffer_new_alloc (NULL, extlead + payloadsize, NULL)) != NULL) {
+        if (extlead + payloadsize == 0) {
+          if (R_UNLIKELY ((ret = r_buffer_view (srtp, 0, rtp.hdr.size + rtp.ext.size)) == NULL))
+            err = R_SRTP_ERROR_OOM;
+        } else if ((payload = r_buffer_new_alloc (NULL, extlead + payloadsize, NULL)) != NULL) {
           if (r_buffer_map (payload, &info, R_MEM_MAP_WRITE)) {
             rsize ivsize = stream->rtp.cipher->info->ivsize;
             ruint8 * iv = r_alloca0 (ivsize);
@@ -1757,7 +1760,7 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
                 stream->rtp.saltsize, stream->ssrc, idx);
 
             R_LOG_TRACE ("Decrypting %u bytes", (ruint)payloadsize);
-            if (R_UNLIKELY (r_crypto_cipher_decrypt (stream->rtp.cipher,
+            if (R_UNLIKELY (payloadsize > 0 && r_crypto_cipher_decrypt (stream->rtp.cipher,
                     info.data + extlead, payloadsize, rtp.pay.data, iv, ivsize)
                     != R_CRYPTO_CIPHER_OK)) {
               err = R_SRTP_ERROR_INTERNAL;

@@ -164,6 +164,64 @@ RTEST_LOOP (rsrtp, padding, RTEST_FAST, 0, 256)
 }
 RTEST_END;
 
+/* A packet can be sent for its header alone. */
+RTEST_LOOP (rsrtp, no_payload, RTEST_FAST, 0, 4)
+{
+  static const ruint8 pkt[] = {
+    0x90, 0x6f, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0xca, 0xfe, 0xba, 0xbe,
+    0xbe, 0xde, 0x00, 0x01, 0x10, 0x2a, 0x00, 0x00
+  };
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt)];
+  rsize size = (__i & 1) ? sizeof (pkt) : R_RTP_HDR_SIZE;
+
+  r_memcpy (raw, pkt, sizeof (pkt));
+  if (size == R_RTP_HDR_SIZE)
+    raw[0] = 0x80;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (enc, 0xcafebabe,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (dec, 0xcafebabe,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+  if (__i & 2) {
+    r_assert_cmpint (r_srtp_set_encrypted_header_extension (enc, 1, TRUE), ==, R_SRTP_ERROR_OK);
+    r_assert_cmpint (r_srtp_set_encrypted_header_extension (dec, 1, TRUE), ==, R_SRTP_ERROR_OK);
+  }
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, size)), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+  r_assert_cmpuint (r_buffer_get_size (res), ==, size + 10);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+  r_assert_cmpbufmem (out, 0, -1, ==, raw, size);
+  r_buffer_unref (out);
+
+  /* It's authentic all the same. */
+  r_assert_cmpptr (r_srtp_decrypt_rtp (dec, res, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_REPLAYED);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+
+  /* The shortest SRTCP packet is just the sender's SSRC. */
+  r_memcpy (raw, "\x80\xc9\x00\x01\xca\xfe\xba\xbe", 8);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, 8)), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtcp (enc, buf, &err)), !=, NULL);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtcp (dec, res, &err)), !=, NULL);
+  r_assert_cmpbufmem (out, 0, -1, ==, raw, 8);
+  r_buffer_unref (out);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
 RTEST (rsrtp, encrypt_aes_128_cm, RTEST_FAST)
 {
   RSRTPCtx * ctx;
