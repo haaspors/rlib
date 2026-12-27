@@ -1555,6 +1555,149 @@ RTEST (rsrtp, ekt_rekey, RTEST_FAST)
 }
 RTEST_END;
 
+/* A sender may go on with its old key for a while after it has told of the new one, and what it
+ * sent before can come late. */
+RTEST_LOOP (rsrtp, ekt_old_key_goes_on, RTEST_SLOW, 0, 2)
+{
+  const rboolean expires = __i == 1;
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * srtp[9], * srtcp[2], * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)], key[sizeof (masterkey)], pkt[256];
+  rsize i, size, newsize;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  r_memcpy (key, masterkey2, 16);
+  r_memcpy (key + 16, masterkey + 16, 14);
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  raw[3] = 0x10;
+  for (i = 0; i < R_N_ELEMENTS (srtp); i++) {
+    if (i == 7) {
+      r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (enc, ssrc,
+            R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, key), ==, R_SRTP_ERROR_OK);
+    }
+    raw[3]++;
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    r_assert_cmpptr ((srtp[i] = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    r_buffer_unref (buf);
+    if (i == 0 || i == 7) {
+      r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes))), !=, NULL);
+      r_assert_cmpptr ((srtcp[i / 7] = r_srtp_encrypt_rtcp (enc, buf, &err)), !=, NULL);
+      r_buffer_unref (buf);
+    }
+  }
+
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, srtp[0], &err)), !=, NULL);
+  r_buffer_unref (out);
+
+  /* The field with the new key in place of the short one that this packet has. */
+  size = r_buffer_get_size (srtp[4]) - 1;
+  newsize = r_buffer_get_size (srtp[7]) - EKT_FULL_LEN;
+  r_assert_cmpuint (size, ==, newsize);
+  r_assert_cmpuint (r_buffer_extract (srtp[4], 0, pkt, size), ==, size);
+  r_assert_cmpuint (r_buffer_extract (srtp[7], newsize, pkt + size, EKT_FULL_LEN), ==, EKT_FULL_LEN);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt, size + EKT_FULL_LEN)), !=, NULL);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+  r_assert_cmpbufmem (out, 4, -1, ==, raw + 4, sizeof (raw) - 4);
+  r_buffer_unref (out);
+  r_assert_cmpptr (r_srtp_decrypt_rtp (dec, buf, &err), ==, NULL);
+  r_buffer_unref (buf);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, srtp[5], &err)), !=, NULL);
+  r_buffer_unref (out);
+
+  /* The first one with the new key, from when the old one has some time left. */
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, srtp[7], &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+  r_buffer_unref (out);
+  if (expires)
+    r_thread_usleep (R_USEC_PER_SEC + R_USEC_PER_SEC / 20);
+
+  for (i = 0; i < 2; i++) {
+    out = i == 0 ? r_srtp_decrypt_rtp (dec, srtp[6], &err) : r_srtp_decrypt_rtcp (dec, srtcp[0], &err);
+    if (expires) {
+      r_assert_cmpptr (out, ==, NULL);
+      r_assert_cmpint (err, ==, R_SRTP_ERROR_AUTH);
+    } else {
+      r_assert_cmpptr (out, !=, NULL);
+      r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+      r_buffer_unref (out);
+    }
+  }
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtcp (dec, srtcp[1], &err)), !=, NULL);
+  r_buffer_unref (out);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, srtp[8], &err)), !=, NULL);
+  r_buffer_unref (out);
+
+  /* No packet counts twice, whichever key it came under. */
+  for (i = 4; i < R_N_ELEMENTS (srtp); i++)
+    r_assert_cmpptr (r_srtp_decrypt_rtp (dec, srtp[i], &err), ==, NULL);
+
+  for (i = 0; i < R_N_ELEMENTS (srtp); i++)
+    r_buffer_unref (srtp[i]);
+  r_buffer_unref (srtcp[0]);
+  r_buffer_unref (srtcp[1]);
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
+/* A key that nothing came under yet doesn't take the place of the one that is in use. */
+RTEST (rsrtp, ekt_two_new_keys, RTEST_FAST)
+{
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * srtp[6], * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)], key[sizeof (masterkey)], pkt[256];
+  rsize i, size;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  r_memcpy (key, masterkey2, 16);
+  r_memcpy (key + 16, masterkey + 16, 14);
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  raw[3] = 0x10;
+  for (i = 0; i < R_N_ELEMENTS (srtp); i++) {
+    if (i >= 2 && i <= 4) {
+      key[0]++;
+      r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (enc, ssrc,
+            R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, key), ==, R_SRTP_ERROR_OK);
+    }
+    raw[3]++;
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    r_assert_cmpptr ((srtp[i] = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    r_buffer_unref (buf);
+  }
+
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, srtp[0], &err)), !=, NULL);
+  r_buffer_unref (out);
+  for (i = 2; i < 4; i++) {
+    size = r_buffer_extract (srtp[i], 0, pkt, sizeof (pkt));
+    pkt[20] ^= 1;
+    r_assert_cmpptr ((buf = r_buffer_new_dup (pkt, size)), !=, NULL);
+    r_assert_cmpptr (r_srtp_decrypt_rtp (dec, buf, &err), ==, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_AUTH);
+    r_buffer_unref (buf);
+  }
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, srtp[1], &err)), !=, NULL);
+  r_buffer_unref (out);
+  for (i = 4; i < R_N_ELEMENTS (srtp); i++) {
+    r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, srtp[i], &err)), !=, NULL);
+    r_buffer_unref (out);
+  }
+
+  for (i = 0; i < R_N_ELEMENTS (srtp); i++)
+    r_buffer_unref (srtp[i]);
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
 RTEST (rsrtp, ekt_multi_spi_no_downgrade, RTEST_FAST)
 {
   RSRTPCtx * enca, * encb, * dec;
@@ -2351,6 +2494,61 @@ RTEST_LOOP (rsrtp, key_change_out_of_memory, RTEST_FAST, 0, 4)
 
     r_srtp_ctx_unref (ctx[0]);
     r_srtp_ctx_unref (ctx[1]);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 6);
+}
+RTEST_END;
+
+/* If there is no memory for a new key, the next field brings it, and the old one goes on. */
+RTEST (rsrtp, ekt_rekey_out_of_memory, RTEST_FAST)
+{
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * srtp[4], * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)], key[sizeof (masterkey)];
+  ruint i, n = 0, failed;
+
+  r_memcpy (key, masterkey2, 16);
+  r_memcpy (key + 16, masterkey + 16, 14);
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+    r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+    ekt_setup (enc, dec);
+
+    for (i = 0; i < R_N_ELEMENTS (srtp); i++) {
+      if (i == 2) {
+        r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (enc, ssrc,
+              R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, key), ==, R_SRTP_ERROR_OK);
+      }
+      raw[3] = (ruint8) i;
+      r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+      r_assert_cmpptr ((srtp[i] = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+      r_buffer_unref (buf);
+    }
+
+    r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, srtp[0], &err)), !=, NULL);
+    r_buffer_unref (out);
+    r_test_oom_arm (n++);
+    out = r_srtp_decrypt_rtp (dec, srtp[2], &err);
+    failed = r_test_oom_disarm ();
+    r_assert_cmpint (out == NULL, ==, failed > 0);
+    if (out != NULL)
+      r_buffer_unref (out);
+
+    r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, srtp[1], &err)), !=, NULL);
+    r_buffer_unref (out);
+    r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, srtp[3], &err)), !=, NULL);
+    r_buffer_unref (out);
+
+    for (i = 0; i < R_N_ELEMENTS (srtp); i++)
+      r_buffer_unref (srtp[i]);
+    r_srtp_ctx_unref (enc);
+    r_srtp_ctx_unref (dec);
   } while (failed > 0);
   r_test_oom_uninstall ();
   r_assert_cmpuint (n, >, 6);

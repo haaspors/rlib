@@ -301,6 +301,10 @@ typedef enum {
  * SSRC has come under one of them, fields under those added before it are taken
  * for replays, and the key stays as it is.
  *
+ * When a new key comes for an SSRC, its packets are decrypted with either key
+ * until a second after the first one that is under the new key, as a sender may
+ * go on with the old key for a while (RFC 8870 4.3.1).
+ *
  * EKT and MKI (@ref r_srtp_add_crypto_context_for_ssrc_with_mki) are mutually
  * exclusive on one context -- an EKT-ingested key installs an MKI-less crypto
  * context -- so this returns @ref R_SRTP_ERROR_INVAL if an MKI crypto context
