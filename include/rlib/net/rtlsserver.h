@@ -428,6 +428,10 @@ R_API RTLSError r_tls_server_set_connection_id (RTLSServer * server,
  * unanswered a few times: then it can be the size, and the rest of the handshake
  * goes out in fragments that fit the smallest IPv6 MTU. TLS ignores it.
  *
+ * DTLS 1.3 sends 10 fragments at once. The rest goes out as the peer acknowledges
+ * those, or after a while if it doesn't (RFC 9147 5.8.3), so with a @p size that
+ * is smaller than it has to be the handshake takes longer.
+ *
  * @param server The server.
  * @param size   Maximum handshake fragment body in bytes, or 0 to disable.
  * @return @c R_TLS_ERROR_OK or @c R_TLS_ERROR_WRONG_STATE.

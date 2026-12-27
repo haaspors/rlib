@@ -213,6 +213,10 @@ R_API RTLSError r_tls_client_set_connection_id (RTLSClient * client,
  * That goes for the ClientHello as well. A server that keeps no state until it
  * gets its cookie back can't put one together, so leave room for all of it.
  *
+ * DTLS 1.3 sends 10 fragments at once. The rest goes out as the peer acknowledges
+ * those, or after a while if it doesn't (RFC 9147 5.8.3), so with a @p size that
+ * is smaller than it has to be the handshake takes longer.
+ *
  * @param client The client.
  * @param size   Maximum handshake fragment body in bytes, or 0 to disable.
  * @return @c R_TLS_ERROR_OK or @c R_TLS_ERROR_WRONG_STATE.

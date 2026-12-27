@@ -724,7 +724,8 @@ r_tls_client_send_record_one (RTLSClient * client, RBuffer * buf)
   RTLSError ret;
   RBuffer * encbuf;
 
-  r_dtls_rtx_capture_record (&client->rtx, buf);
+  if (r_dtls_rtx_capture_record (&client->rtx, buf))
+    return R_TLS_ERROR_OK;
   if ((encbuf = client->encrypt (client, buf)) != NULL) {
     if (r_queue_push (&client->qsend, encbuf) != NULL) {
       client->client.seqno++;
@@ -822,13 +823,12 @@ r_tls_client_resend_record (RTLSClient * client, RDtlsFlightRec * fr)
 static void
 r_tls_client_resend_lost (RTLSClient * client)
 {
-  rsize i;
+  RDtlsFlightRec * fr;
+  rsize i = 0;
 
-  for (i = 0; i < r_ptr_array_size (&client->rtx.flight); i++) {
-    RDtlsFlightRec * fr = r_ptr_array_get (&client->rtx.flight, i);
-    if (fr->lost)
-      r_tls_client_resend_record (client, fr);
-  }
+  /* One that can't be sent is as good as lost on the way. */
+  while ((fr = r_dtls_rtx_next_lost (&client->rtx, &i)) != NULL)
+    r_tls_client_resend_record (client, fr);
 }
 
 /* A session goes on without what is given up on after the handshake, but it can't get new keys.
@@ -845,6 +845,12 @@ r_tls_client_revive_flight (RTLSClient * client)
 static void
 r_tls_client_retransmit (RTLSClient * client)
 {
+  if (r_dtls_rtx_more (&client->rtx)) {
+    r_tls_client_resend_lost (client);
+    r_tls_client_send_out (client);
+    return;
+  }
+
   if (!r_dtls_rtx_retry (&client->rtx)) {
     if (client->state == R_TLS_CLIENT_APPDATA &&
         (client->served || !r_dtls_rtx_has_before (&client->rtx, R_DTLS13_EPOCH_APPLICATION)))
@@ -1852,7 +1858,7 @@ r_tls_client_start (RTLSClient * client, REvLoop * loop, RPrng * prng,
     client->version = client->max_version;
   else
     client->version = client->max_version == R_TLS_VERSION_TLS_1_3 ? R_TLS_VERSION_DTLS_1_3 : R_TLS_VERSION_DTLS_1_2;
-  client->dtls13 = (client->version == R_TLS_VERSION_DTLS_1_3);
+  client->dtls13 = client->rtx.paced = (client->version == R_TLS_VERSION_DTLS_1_3);
 
   if (client->resume != NULL && (client->resume->version != client->version ||
         r_tls_client_now (client) >= client->resume->expires)) {
@@ -1970,16 +1976,19 @@ r_tls_client_protect_record13_one (RTLSClient * client, RTLSContentType ct,
   RTLSError ret;
   RBuffer * buf;
   rboolean keep = client->dtls13 && ct == R_TLS_CONTENT_TYPE_HANDSHAKE && client->rtx.capturing;
+  rboolean later = FALSE;
 
   /* Keep handshake records (not ACKs) for as long as the peer can miss them. One that can't be
    * kept isn't sent either, as the peer waits for good for a message that is lost. */
   if (keep) {
     if ((buf = r_buffer_new_dup (plain, plainlen)) == NULL)
       return R_TLS_ERROR_OOM;
-    keep = r_dtls_rtx_capture (&client->rtx, buf, client->rk_write.epoch, client->rk_write.seq);
+    keep = r_dtls_rtx_capture (&client->rtx, buf, client->rk_write.epoch, client->rk_write.seq, &later);
     r_buffer_unref (buf);
     if (!keep)
       return R_TLS_ERROR_OOM;
+    if (later)
+      return R_TLS_ERROR_OK;
   }
   if ((ret = r_tls_client_protect_record13_with (client, &client->rk_write, ct, plain, plainlen)) != R_TLS_ERROR_OK && keep)
     r_dtls_rtx_uncapture (&client->rtx);
@@ -2776,7 +2785,7 @@ r_tls_client_fall_back (RTLSClient * client)
   if (client->early13_sent || client->min_version > R_TLS_VERSION_TLS_1_2)
     return R_TLS_ERROR_VERSION;
   client->version = r_tls_record_version (client->version);
-  client->dtls13 = FALSE;
+  client->dtls13 = client->rtx.paced = FALSE;
   if (client->ecdhe_key != NULL) {
     r_crypto_key_unref (client->ecdhe_key);
     client->ecdhe_key = NULL;
@@ -4309,13 +4318,15 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
    * ACK only when the record could not be processed in order -- a gap in the
    * flight (this record isn't the next piece of it) or a post-handshake message -- so the
    * peer retransmits just the missing pieces (RFC 9147 7.1) rather than being
-   * prompted after every in-order record. The ACK needs a write key, so it is
+   * prompted after every in-order record. And when so much has come that it sends no more
+   * of the flight before it has one (RFC 9147 5.8.3). The ACK needs a write key, so it is
    * held until one is installed (the pre-key ClientHello / HRR exchange is
    * covered by the peer's own retransmit timer). Nor can it go out under the keys for
    * early data, as they are older than those of what it is for (RFC 9147 7). */
   if (!done && r_queue_size (&client->qsend) > queued)
     client->rx_acks.count = 0;
-  else if (client->rk_write.epoch > 1 && (!progressed || done) && client->state < R_TLS_CLIENT_CLOSED)
+  else if (client->rk_write.epoch > 1 && (!progressed || done || r_dtls13_ack_list_is_due (&client->rx_acks)) &&
+      client->state < R_TLS_CLIENT_CLOSED)
     r_tls_client_send_ack13 (client);
   return R_TLS_ERROR_OK;
 }

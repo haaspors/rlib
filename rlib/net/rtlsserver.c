@@ -735,7 +735,8 @@ r_tls_server_send_record_one (RTLSServer * server, RBuffer * buf)
   RTLSError ret;
   RBuffer * encbuf;
 
-  r_dtls_rtx_capture_record (&server->rtx, buf);
+  if (r_dtls_rtx_capture_record (&server->rtx, buf))
+    return R_TLS_ERROR_OK;
   if ((encbuf = server->encrypt (server, buf)) != NULL) {
     if (r_queue_push (&server->qsend, encbuf) != NULL) {
       server->server.seqno++;
@@ -2675,16 +2676,19 @@ r_tls_server_protect_record13_one (RTLSServer * server, RTLSContentType ct,
   RTLSError ret;
   RBuffer * buf;
   rboolean keep = server->dtls13 && ct == R_TLS_CONTENT_TYPE_HANDSHAKE && server->rtx.capturing;
+  rboolean later = FALSE;
 
   /* Keep handshake records (not ACKs) for as long as the peer can miss them. One that can't be
    * kept isn't sent either, as the peer waits for good for a message that is lost. */
   if (keep) {
     if ((buf = r_buffer_new_dup (plain, plainlen)) == NULL)
       return R_TLS_ERROR_OOM;
-    keep = r_dtls_rtx_capture (&server->rtx, buf, server->rk_write.epoch, server->rk_write.seq);
+    keep = r_dtls_rtx_capture (&server->rtx, buf, server->rk_write.epoch, server->rk_write.seq, &later);
     r_buffer_unref (buf);
     if (!keep)
       return R_TLS_ERROR_OOM;
+    if (later)
+      return R_TLS_ERROR_OK;
   }
   if ((ret = r_tls_server_protect_record13_with (server, &server->rk_write, ct, plain, plainlen)) != R_TLS_ERROR_OK && keep)
     r_dtls_rtx_uncapture (&server->rtx);
@@ -3989,6 +3993,7 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
   switch (err) {
     case R_TLS_ERROR_OK:
       /* DTLS retransmits its handshake flights until they are answered or acknowledged. */
+      server->rtx.paced = server->dtls13;
       if ((server->rtx.capturing = r_tls_version_is_dtls (server->version)))
         r_dtls_rtx_begin (&server->rtx, server->loop, server->reasm);
 
@@ -4811,13 +4816,12 @@ r_tls_server_resend_record (RTLSServer * server, RDtlsFlightRec * fr)
 static void
 r_tls_server_resend_lost (RTLSServer * server)
 {
-  rsize i;
+  RDtlsFlightRec * fr;
+  rsize i = 0;
 
-  for (i = 0; i < r_ptr_array_size (&server->rtx.flight); i++) {
-    RDtlsFlightRec * fr = r_ptr_array_get (&server->rtx.flight, i);
-    if (fr->lost)
-      r_tls_server_resend_record (server, fr);
-  }
+  /* One that can't be sent is as good as lost on the way. */
+  while ((fr = r_dtls_rtx_next_lost (&server->rtx, &i)) != NULL)
+    r_tls_server_resend_record (server, fr);
 }
 
 /* A session goes on without what is given up on after the handshake, but it can't get new keys.
@@ -4834,6 +4838,12 @@ r_tls_server_revive_flight (RTLSServer * server)
 static void
 r_tls_server_retransmit (RTLSServer * server)
 {
+  if (r_dtls_rtx_more (&server->rtx)) {
+    r_tls_server_resend_lost (server);
+    r_tls_server_send_out (server);
+    return;
+  }
+
   if (!r_dtls_rtx_retry (&server->rtx)) {
     /* The session works without what comes after the handshake. */
     if (server->state == R_TLS_SERVER_APPDATA)
@@ -5093,9 +5103,11 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
 
   /* Nothing that we send answers the client's final flight, or what comes after the
    * handshake, so the client goes on with it until there is an ACK. Before that it is told
-   * of a gap, for it to send again just what is missing (RFC 9147 7.1). */
+   * of a gap, for it to send again just what is missing (RFC 9147 7.1), and when so much has
+   * come that it sends no more before it has an ACK (5.8.3). */
   if (server->dtls13 && (server->state == R_TLS_SERVER_APPDATA ||
-        (server->state < R_TLS_SERVER_APPDATA && !progressed && server->rk_write.epoch > 1)))
+        (server->state < R_TLS_SERVER_APPDATA && server->rk_write.epoch > 1 &&
+         (!progressed || r_dtls13_ack_list_is_due (&server->rx_acks)))))
     r_tls_server_send_ack13 (server);
   return R_TLS_ERROR_OK;
 }
