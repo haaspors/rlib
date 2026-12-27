@@ -2046,6 +2046,64 @@ RTEST (rsrtp, ekt_ttl_expires_for_receiving, RTEST_FAST)
 }
 RTEST_END;
 
+RTEST (rsrtp, ekt_remove_key, RTEST_FAST)
+{
+  RSRTPCtx * enc, * enc2, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)], tail;
+  ruint i;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((enc2 = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_remove_ekt_key (NULL, EKT_SPI), ==, R_SRTP_ERROR_INVAL);
+  r_assert_cmpint (r_srtp_remove_ekt_key (dec, EKT_SPI), ==, R_SRTP_ERROR_NO_CRYPTO_CTX);
+  ekt_setup (enc, dec);
+  r_assert_cmpint (r_srtp_add_ekt_key (dec, EKT_SPI2, R_SRTP_EKT_CIPHER_AESKW_128,
+        ektkek128b, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey + 16, 14), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_remove_ekt_key (dec, 0x9999), ==, R_SRTP_ERROR_NO_CRYPTO_CTX);
+
+  /* The stream that has a key goes on without the EKTKey, which each end removes in turn. */
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  for (i = 0; i < 4; i++) {
+    raw[3]++;
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    r_assert_cmpuint (r_buffer_extract (res, r_buffer_get_size (res) - 1, &tail, 1), ==, 1);
+    r_assert_cmphex (tail, ==, i == 0 ? 0x02 : 0x00);
+    r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+    r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+    r_buffer_unref (out);
+    r_buffer_unref (res);
+    r_buffer_unref (buf);
+    if (i == 0)
+      r_assert_cmpint (r_srtp_remove_ekt_key (enc, EKT_SPI), ==, R_SRTP_ERROR_OK);
+    else if (i == 1)
+      r_assert_cmpint (r_srtp_remove_ekt_key (dec, EKT_SPI), ==, R_SRTP_ERROR_OK);
+  }
+  r_assert_cmpint (r_srtp_set_ekt_send_key (enc, EKT_SPI), ==, R_SRTP_ERROR_NO_CRYPTO_CTX);
+  r_assert_cmpint (r_srtp_remove_ekt_key (dec, EKT_SPI), ==, R_SRTP_ERROR_NO_CRYPTO_CTX);
+
+  /* Someone who joins under it gets nowhere. */
+  r_assert_cmpint (r_test_srtp_add_ssrc (enc2), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_ekt_key (enc2, EKT_SPI, R_SRTP_EKT_CIPHER_AESKW_128,
+        ektkek128, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey + 16, 14), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_set_ekt_send_key (enc2, EKT_SPI), ==, R_SRTP_ERROR_OK);
+  raw[3]++;
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc2, buf, &err)), !=, NULL);
+  r_assert_cmpptr (r_srtp_decrypt_rtp (dec, res, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_NO_CRYPTO_CTX);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (enc2);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
 RTEST (rsrtp, ekt_ttl_bad_args, RTEST_FAST)
 {
   RSRTPCtx * ctx;

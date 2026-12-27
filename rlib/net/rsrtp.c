@@ -578,17 +578,23 @@ r_srtp_stream_new (ruint32 ssrc, const RSRTPCryptoCtx * cctx, RSRTPDirection dir
 }
 
 static void
+r_srtp_ekt_key_free (RSRTPEktKey * k)
+{
+  if (k->kek != NULL)
+    r_crypto_cipher_unref (k->kek);
+  /* The master salt is key-derived material paired with the KEK. */
+  r_memclear (k->salt, sizeof (k->salt));
+  r_free (k);
+}
+
+static void
 r_srtp_ekt_free (RSRTPEkt * ekt)
 {
   RSRTPEktKey * k = ekt->keys;
 
   while (k != NULL) {
     RSRTPEktKey * next = k->next;
-    if (k->kek != NULL)
-      r_crypto_cipher_unref (k->kek);
-    /* The master salt is key-derived material paired with the KEK. */
-    r_memclear (k->salt, sizeof (k->salt));
-    r_free (k);
+    r_srtp_ekt_key_free (k);
     k = next;
   }
 
@@ -989,6 +995,28 @@ r_srtp_add_ekt_key (RSRTPCtx * ctx, ruint16 spi, RSRTPEktCipher cipher,
   ctx->ekt->keys = k;
   R_LOG_TRACE ("ctx: %p ekt spi: 0x%.4x crypto: %s", ctx, spi, info->str);
   return R_SRTP_ERROR_OK;
+}
+
+RSRTPError
+r_srtp_remove_ekt_key (RSRTPCtx * ctx, ruint16 spi)
+{
+  RSRTPEktKey ** it, * k;
+
+  if (R_UNLIKELY (ctx == NULL)) return R_SRTP_ERROR_INVAL;
+  if (R_UNLIKELY (ctx->ekt == NULL)) return R_SRTP_ERROR_NO_CRYPTO_CTX;
+
+  for (it = &ctx->ekt->keys; (k = *it) != NULL; it = &k->next) {
+    if (k->spi == spi) {
+      if (ctx->ekt->sendkey == k)
+        ctx->ekt->sendkey = NULL;
+      *it = k->next;
+      r_srtp_ekt_key_free (k);
+      R_LOG_TRACE ("ctx: %p removed ekt spi: 0x%.4x", ctx, spi);
+      return R_SRTP_ERROR_OK;
+    }
+  }
+
+  return R_SRTP_ERROR_NO_CRYPTO_CTX;
 }
 
 RSRTPError
