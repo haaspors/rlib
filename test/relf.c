@@ -1271,6 +1271,70 @@ static rsize (* const r_test_elf_files[]) (ruint8 * buf, ruint8 data) = {
 
 static const ruint8 r_test_elf_encs[] = { R_ELF_DATA2LSB, R_ELF_DATA2MSB };
 
+static const ruint64 r_test_elf_bases[] = { 0, (ruint64) 1 << 40 };
+
+/* As if it had been linked at @p by instead of 0. */
+static void
+r_test_elf_move (RElfParser * parser, ruint64 by)
+{
+  RElf64SHdr * shdr;
+  RElf64PHdr * phdr;
+  ruint16 s;
+  ruint64 i;
+
+  r_elf_parser_get_ehdr64 (parser)->entry += by;
+  for (s = 0; (phdr = r_elf_parser_get_phdr64 (parser, s)) != NULL; s++)
+    phdr->vaddr += by;
+  for (s = 0; (shdr = r_elf_parser_get_shdr64 (parser, s)) != NULL; s++) {
+    rsize size;
+    ruint8 * data = r_elf_parser_shdr64_get_data (parser, shdr, &size);
+
+    for (i = 0; shdr->entsize > 0 && i < size / shdr->entsize; i++, data += shdr->entsize) {
+      RElf64Dyn * dyn = (RElf64Dyn *) data;
+
+      if (shdr->type == R_ELF_STYPE_REL || shdr->type == R_ELF_STYPE_RELA)
+        ((RElf64Rel *) data)->offset += by;
+      else if (shdr->type == R_ELF_STYPE_DYNSYM && ((RElf64Sym *) data)->shndx != R_ELF_SHN_UNDEF)
+        ((RElf64Sym *) data)->value += by;
+      else if (shdr->type == R_ELF_STYPE_DYNAMIC && (dyn->tag == R_ELF_DTYPE_SYMTAB ||
+            dyn->tag == R_ELF_DTYPE_RELA || dyn->tag == R_ELF_DTYPE_REL ||
+            dyn->tag == R_ELF_DTYPE_JMPREL))
+        dyn->un.ptr += by;
+    }
+  }
+}
+
+/* The slots of build_min_load_elf64 (), which was linked at @p base. */
+static void
+r_test_elf_assert_relocated (RElfImage * img, rsize slot_off, ruint64 base)
+{
+  const ruint64 mem = (ruint64) (ruintptr) r_elf_image_get_mem (img), bias = mem - base;
+  const ruint64 expected[] = { bias + 0x1000, mem + slot_off + 2, mem + slot_off, mem + slot_off, 0, bias };
+
+  r_assert_cmpmem ((ruint8 *) r_elf_image_get_mem (img) + slot_off, ==, expected, sizeof (expected));
+}
+
+RTEST_LOOP (relf, load_linked_at_address, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_encs))
+{
+  const ruint64 base = r_test_elf_bases[1];
+  ruint8 buf[2048], * mem;
+  RElfParser * parser;
+  RElfImage * img;
+  rsize slot_off, sz = build_min_load_elf64 (buf, r_test_elf_encs[__i], &slot_off);
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  r_test_elf_move (parser, base);
+  r_assert_cmpptr ((img = r_elf_parser_load (parser)), !=, NULL);
+  r_assert_cmpuint (r_elf_image_get_size (img), ==, sz + 16);
+  r_test_elf_assert_relocated (img, slot_off, base);
+  mem = r_elf_image_get_mem (img);
+  r_assert_cmpptr (r_elf_image_get_entry (img), ==, mem + slot_off);
+  r_assert_cmpptr (r_elf_image_resolve (img, "datasym"), ==, mem + slot_off);
+  r_elf_image_unref (img);
+  r_elf_parser_unref (parser);
+}
+RTEST_END;
+
 RTEST (relf, load_other_machine, RTEST_FAST)
 {
   static const ruint16 machines[] = { R_ELF_MACHINE_NONE, R_ELF_MACHINE_386, R_ELF_MACHINE_AARCH64 };
@@ -1476,6 +1540,124 @@ RTEST_LOOP (relf, load_at_odd_address, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_e
   r_memcpy (&val, mem + rel->offset, sizeof (val));
   r_assert_cmpuint (val, ==, (ruint64) (ruintptr) mem);
   r_elf_image_unref (img);
+  r_elf_parser_unref (parser);
+}
+RTEST_END;
+
+/* With any word of it damaged, a file doesn't touch anything outside of its image. That
+ * is up to the program headers for its size, so they stay as they are. */
+RTEST_LOOP (relf, load_damaged, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_encs))
+{
+  static const rchar * const names[] = { "datasym", "undefsym", "nope" };
+  const ruint8 enc = r_test_elf_encs[__i];
+  ruint8 org[2048], * buf, * sym;
+  rsize slot_off, sz = build_min_load_elf64 (org, enc, &slot_off), i, j, k;
+  const rsize values[] = { 0, 1, 8, 15, sz, sz + 8, sz + 15, 0x7fffffff, 0xffffffff };
+  RElfParser * parser;
+  RElfImage * img;
+
+  r_assert_cmpptr ((buf = r_malloc (sz)), !=, NULL);
+  for (i = sizeof (RElf64EHdr) + 2 * sizeof (RElf64PHdr); i + 4 <= sz; i += 4) {
+    for (j = 0; j < R_N_ELEMENTS (values); j++) {
+      r_memcpy (buf, org, sz);
+      w32 (buf + i, enc == R_ELF_DATA2MSB, values[j]);
+      if ((parser = r_elf_parser_new_from_mem (buf, sz)) == NULL)
+        continue;
+      img = r_elf_parser_load (parser);
+      /* A section on top of the header swaps that once more. */
+      r_assert_cmpint (img != NULL, ==, r_elf_parser_get_ehdr64 (parser)->machine == R_ELF_MACHINE_X86_64);
+      if (img == NULL) {
+        r_elf_parser_unref (parser);
+        continue;
+      }
+      r_assert_cmpuint (r_elf_image_get_size (img), ==, sz + 16);
+      for (k = 0; k < R_N_ELEMENTS (names); k++) {
+        if ((sym = r_elf_image_resolve (img, names[k])) != NULL)
+          r_assert_cmpuint ((rsize) (sym - (ruint8 *) r_elf_image_get_mem (img)), <=, sz + 16);
+      }
+      r_elf_image_unref (img);
+      r_elf_parser_unref (parser);
+    }
+  }
+  r_free (buf);
+}
+RTEST_END;
+
+/* Sets an entry of .dynamic. */
+static void
+r_test_elf_set_dyn (RElfParser * parser, rint64 tag, ruint64 val)
+{
+  RElf64SHdr * sec;
+  RElf64Dyn * dyn;
+
+  r_assert_cmpptr ((sec = r_elf_parser_find_shdr64_by_type (parser, R_ELF_STYPE_DYNAMIC)), !=, NULL);
+  r_assert_cmpptr ((dyn = r_elf_parser_dyntbl64_find_dyn_by_tag (parser, sec, tag)), !=, NULL);
+  dyn->un.val = (rint64) val;
+}
+
+/* So can a table be in the image, and still be more than a file of this size can fill. */
+RTEST_LOOP (relf, load_table_larger_than_file, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_encs))
+{
+  ruint8 buf[2048];
+  RElfParser * parser;
+  RElfImage * img;
+  RElf64PHdr * ph;
+  rsize i, slot_off, sz = build_min_load_elf64 (buf, r_test_elf_encs[__i], &slot_off);
+  ruint64 slot;
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  r_assert_cmpptr ((ph = r_elf_parser_find_phdr64_by_type (parser, R_ELF_PTYPE_LOAD)), !=, NULL);
+  ph->memsz = 1 << 20;
+  r_test_elf_set_dyn (parser, R_ELF_DTYPE_RELASZ, 1 << 19);
+  r_test_elf_set_dyn (parser, R_ELF_DTYPE_RELSZ, 1 << 19);
+  r_test_elf_set_dyn (parser, R_ELF_DTYPE_PLTRELSZ, 1 << 19);
+  r_assert_cmpptr ((img = r_elf_parser_load (parser)), !=, NULL);
+  for (i = 0; i < 6; i++) {
+    r_memcpy (&slot, (ruint8 *) r_elf_image_get_mem (img) + slot_off + i * 8, sizeof (slot));
+    r_assert_cmpuint (slot, ==, 0);
+  }
+  r_elf_image_unref (img);
+  r_elf_parser_unref (parser);
+}
+RTEST_END;
+
+/* The first entry of a table is in the image, or the first bytes of one, but not the rest. */
+RTEST_LOOP (relf, load_tables_past_end, RTEST_FAST, 0,
+    R_N_ELEMENTS (r_test_elf_encs) * R_N_ELEMENTS (r_test_elf_bases))
+{
+  const ruint64 base = r_test_elf_bases[__i / R_N_ELEMENTS (r_test_elf_encs)];
+  ruint8 buf[2048];
+  RElfParser * parser;
+  RElfImage * img;
+  rsize i, slot_off, sz = build_min_load_elf64 (buf, r_test_elf_encs[__i % R_N_ELEMENTS (r_test_elf_encs)], &slot_off);
+  const ruint64 end = sz + 16;
+  ruint64 * slot, bias;
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  r_test_elf_set_dyn (parser, R_ELF_DTYPE_SYMTAB, end - sizeof (RElf64Sym));
+  r_test_elf_set_dyn (parser, R_ELF_DTYPE_JMPREL, end - 8);
+  r_test_elf_set_dyn (parser, R_ELF_DTYPE_PLTRELSZ, 8);
+  r_test_elf_set_dyn (parser, R_ELF_DTYPE_REL, end - sizeof (RElf64Rel));
+  r_test_elf_set_dyn (parser, R_ELF_DTYPE_RELSZ, RUINT64_MAX);
+  r_test_elf_move (parser, base);
+
+  r_assert_cmpptr ((img = r_elf_parser_load (parser)), !=, NULL);
+  bias = (ruint64) (ruintptr) r_elf_image_get_mem (img) - base;
+  slot = (ruint64 *) ((ruint8 *) r_elf_image_get_mem (img) + slot_off);
+  r_assert_cmpuint (slot[0], ==, bias + 0x1000);
+  r_assert_cmpuint (slot[1], ==, 0x2);      /* there is no symbol */
+  for (i = 2; i < 6; i++)
+    r_assert_cmpuint (slot[i], ==, 0);
+  r_elf_image_unref (img);
+
+  /* Smaller entries than there are. */
+  r_test_elf_set_dyn (parser, R_ELF_DTYPE_RELAENT, 8);
+  r_assert_cmpptr ((img = r_elf_parser_load (parser)), !=, NULL);
+  slot = (ruint64 *) ((ruint8 *) r_elf_image_get_mem (img) + slot_off);
+  for (i = 0; i < 6; i++)
+    r_assert_cmpuint (slot[i], ==, 0);
+  r_elf_image_unref (img);
+
   r_elf_parser_unref (parser);
 }
 RTEST_END;

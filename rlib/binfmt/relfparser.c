@@ -1970,7 +1970,7 @@ struct RElfImage {
 /* Map a link-time vaddr to its location in the loaded image, NULL if the
  * span [vaddr, vaddr+need) falls outside the image. */
 static rpointer
-r_elf_image_vaddr (RElfImage * img, ruint64 vaddr, rsize need)
+r_elf_image_vaddr (RElfImage * img, ruint64 vaddr, ruint64 need)
 {
   if (vaddr >= img->base && (vaddr - img->base) <= img->size &&
       img->size - (vaddr - img->base) >= need)
@@ -2020,6 +2020,27 @@ r_elf_image_apply64 (RElfImage * img, ruint64 offset, ruint64 info,
   r_memcpy (slot, &val, sizeof (val));
 }
 
+/* Apply a table of relocations. All of it has to be in the image, which can be larger than
+ * what the file has to fill it with. */
+static void
+r_elf_image_apply_table64 (RElfImage * img, ruint64 vaddr, ruint64 size, ruint64 ent,
+    RElf64Sym * symtab, ruint64 symcount, rboolean rela)
+{
+  ruint8 * table;
+  ruint64 i, n;
+
+  if (vaddr == 0 || size > img->parser->size ||
+      ent < (rela ? sizeof (RElf64Rela) : sizeof (RElf64Rel)) ||
+      (table = r_elf_image_vaddr (img, vaddr, size)) == NULL)
+    return;
+
+  for (i = 0, n = size / ent; i < n; i++, table += ent) {
+    RElf64Rel * r = (RElf64Rel *) table;    /* a RELA begins with the same */
+    r_elf_image_apply64 (img, r->offset, r->info,
+        rela ? ((RElf64Rela *) table)->addend : 0, symtab, symcount, rela);
+  }
+}
+
 static void
 r_elf_image_reloc64 (RElfImage * img)
 {
@@ -2056,44 +2077,17 @@ r_elf_image_reloc64 (RElfImage * img)
     }
   }
 
-  if (symtab_va != 0)
-    symtab = r_elf_image_vaddr (img, symtab_va, sizeof (RElf64Sym));
   if ((dynsym = r_elf_parser_find_shdr64_by_type (p, R_ELF_STYPE_DYNSYM)) != NULL)
     symcount = r_elf_parser_symtbl64_sym_count (p, dynsym);
+  if (symtab_va != 0)
+    symtab = r_elf_image_vaddr (img, symtab_va, symcount * sizeof (RElf64Sym));
 
-  if (rela_va != 0 && rela_ent != 0) {
-    for (i = 0, n = rela_sz / rela_ent; i < n; i++) {
-      RElf64Rela * r = r_elf_image_vaddr (img, rela_va + i * rela_ent,
-          sizeof (RElf64Rela));
-      if (r != NULL)
-        r_elf_image_apply64 (img, r->offset, r->info, r->addend,
-            symtab, symcount, TRUE);
-    }
-  }
-  if (rel_va != 0 && rel_ent != 0) {
-    for (i = 0, n = rel_sz / rel_ent; i < n; i++) {
-      RElf64Rel * r = r_elf_image_vaddr (img, rel_va + i * rel_ent,
-          sizeof (RElf64Rel));
-      if (r != NULL)
-        r_elf_image_apply64 (img, r->offset, r->info, 0, symtab, symcount, FALSE);
-    }
-  }
-  if (jmp_va != 0) {
-    rboolean rela = (pltrel == R_ELF_DTYPE_RELA);
-    ruint64 ent = rela ? rela_ent : rel_ent;
-    for (i = 0, n = ent ? jmp_sz / ent : 0; i < n; i++) {
-      rpointer rp = r_elf_image_vaddr (img, jmp_va + i * ent, ent);
-      if (rp == NULL) continue;
-      if (rela) {
-        RElf64Rela * r = rp;
-        r_elf_image_apply64 (img, r->offset, r->info, r->addend,
-            symtab, symcount, TRUE);
-      } else {
-        RElf64Rel * r = rp;
-        r_elf_image_apply64 (img, r->offset, r->info, 0, symtab, symcount, FALSE);
-      }
-    }
-  }
+  r_elf_image_apply_table64 (img, rela_va, rela_sz, rela_ent, symtab, symcount, TRUE);
+  r_elf_image_apply_table64 (img, rel_va, rel_sz, rel_ent, symtab, symcount, FALSE);
+  if (pltrel == R_ELF_DTYPE_RELA)
+    r_elf_image_apply_table64 (img, jmp_va, jmp_sz, rela_ent, symtab, symcount, TRUE);
+  else
+    r_elf_image_apply_table64 (img, jmp_va, jmp_sz, rel_ent, symtab, symcount, FALSE);
 }
 
 static RElfImage *
@@ -2204,7 +2198,7 @@ r_elf_image_get_entry (RElfImage * img)
 {
   if (img == NULL || img->entry == 0)
     return NULL;
-  return r_elf_image_vaddr (img, img->entry - img->bias, 0);
+  return r_elf_image_vaddr (img, img->entry - img->bias, 1);
 }
 
 rpointer
@@ -2223,5 +2217,5 @@ r_elf_image_resolve (RElfImage * img, const rchar * name)
       sym->shndx == R_ELF_SHN_ABS || R_ELF_SYMINFO_TYPE (sym->info) == R_ELF_SYMTYPE_TLS)
     return NULL;
 
-  return r_elf_image_vaddr (img, sym->value, 0);
+  return r_elf_image_vaddr (img, sym->value, sym->size);
 }
