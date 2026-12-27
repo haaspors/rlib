@@ -1662,6 +1662,62 @@ beach:
   return ret;
 }
 
+/* Check that @p rtp is authentic as the packet of index @p idx, which keys @p stream for it.
+ * The size of what is encrypted goes to @p paysize. */
+static RSRTPError
+r_srtp_stream_verify_rtp (RSRTPCtx * ctx, RSRTPStream * stream, const RRTPBuffer * rtp,
+    ruint64 idx, rsize * paysize)
+{
+  const RSRTPCryptoCtx * cctx = stream->cctx;
+  const RSRTPMasterKey * mk = cctx->keys;
+  rsize tagsize = cctx->csinfo->srtp_tagbits / 8;
+  RSRTPError err;
+
+  if ((err = r_srtp_stream_replay_check (&stream->rtp, idx, stream->ssrc)) != R_SRTP_ERROR_OK)
+    return err;
+  if (R_UNLIKELY (rtp->pay.size < tagsize + cctx->mkisize))
+    return R_SRTP_ERROR_INVAL;
+  *paysize = rtp->pay.size - tagsize - cctx->mkisize;
+
+  /* Select the master key: by the packet's MKI when the context uses one, else
+   * the sole key. A wrong pick just fails auth below, so reading the MKI ahead
+   * of verification is not an oracle. */
+  if (cctx->mkisize > 0 &&
+      R_UNLIKELY ((mk = r_srtp_find_master_key (cctx, rtp->pay.data + *paysize)) == NULL)) {
+    R_LOG_INFO ("stream: 0x%.8x - no master key matches packet MKI", stream->ssrc);
+    return R_SRTP_ERROR_NO_CRYPTO_CTX;
+  }
+  if ((err = r_srtp_stream_ensure_key (ctx, stream, mk)) != R_SRTP_ERROR_OK)
+    return err;
+
+  if (cctx->csinfo->authprefixlen > 0) {
+    /* FIXME: Handle keystream prefix */
+    R_LOG_ERROR ("SRTP Auth prefix not implmented yet...");
+    return R_SRTP_ERROR_INTERNAL;
+  }
+
+  if (tagsize > 0) {
+    ruint32 roc = RUINT32_TO_BE ((ruint32)(idx >> 16));
+
+    r_hmac_reset (stream->rtp.mac);
+    if (R_UNLIKELY (!r_hmac_update (stream->rtp.mac, rtp->hdr.data, rtp->hdr.size) ||
+          (rtp->ext.data != NULL &&
+           !r_hmac_update (stream->rtp.mac, rtp->ext.data, rtp->ext.size)) ||
+          !r_hmac_update (stream->rtp.mac, rtp->pay.data, *paysize) ||
+          !r_hmac_update (stream->rtp.mac, &roc, sizeof (ruint32)))) {
+      R_LOG_ERROR ("HMAC for SRTP auth failed");
+      return R_SRTP_ERROR_INTERNAL;
+    }
+    if (R_UNLIKELY (!r_hmac_verify (stream->rtp.mac, rtp->pay.data + rtp->pay.size - tagsize, tagsize))) {
+      R_LOG_INFO ("stream: 0x%.8x - SRTP auth failed for idx 0x%"R_RTP_SEQIDX_FMT,
+          stream->ssrc, idx);
+      return R_SRTP_ERROR_AUTH;
+    }
+  }
+
+  return R_SRTP_ERROR_OK;
+}
+
 RBuffer *
 r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 {
@@ -1711,79 +1767,18 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     if ((stream = r_srtp_get_stream (ctx, r_rtp_buffer_get_ssrc (&rtp),
             R_SRTP_DIRECTION_INBOUND, &err)) != NULL) {
       ruint64 idx;
+      rsize payloadsize = 0;
 
       idx = stream->rtp.roconly ? stream->rtp.index | r_rtp_buffer_get_seq (&rtp) :
           r_rtp_buffer_estimate_seq_idx (&rtp, stream->rtp.index);
-      if ((err = r_srtp_stream_replay_check (&stream->rtp, idx, stream->ssrc)) == R_SRTP_ERROR_OK) {
-        rsize tagsize = stream->cctx->csinfo->srtp_tagbits / 8;
+      if ((err = r_srtp_stream_verify_rtp (ctx, stream, &rtp, idx, &payloadsize)) == R_SRTP_ERROR_OK &&
+          (err = r_srtp_keep_stream (ctx, stream)) == R_SRTP_ERROR_OK) {
         ruint16 profile = 0;
-        rboolean do_hdrext;
-        rsize extlead;
-        rsize payloadsize;
-
-        if (R_UNLIKELY (rtp.pay.size < tagsize + stream->cctx->mkisize)) {
-          err = R_SRTP_ERROR_INVAL;
-          goto beach_map;
-        }
-        payloadsize = rtp.pay.size - tagsize - stream->cctx->mkisize;
-
-        /* Select the master key: by the packet's MKI when the context uses
-         * one, else the sole key. A wrong pick just fails auth below, so
-         * reading the MKI ahead of verification is not an oracle. */
-        if (stream->cctx->mkisize > 0) {
-          const ruint8 * mki = rtp.pay.data + payloadsize;
-          const RSRTPMasterKey * mk = r_srtp_find_master_key (stream->cctx, mki);
-          if (R_UNLIKELY (mk == NULL)) {
-            R_LOG_INFO ("stream: 0x%.8x - no master key matches packet MKI",
-                stream->ssrc);
-            err = R_SRTP_ERROR_NO_CRYPTO_CTX;
-            goto beach_map;
-          }
-          if ((err = r_srtp_stream_ensure_key (ctx, stream, mk)) != R_SRTP_ERROR_OK)
-            goto beach_map;
-        } else if ((err = r_srtp_stream_ensure_key (ctx, stream,
-                stream->cctx->keys)) != R_SRTP_ERROR_OK) {
-          goto beach_map;
-        }
-
         /* RFC 6904: an encrypted extension is decrypted into the front of the
          * output buffer (extlead bytes) only after the auth tag verifies. */
-        do_hdrext = stream->hdrcipher != NULL && rtp.ext.data != NULL &&
+        rboolean do_hdrext = stream->hdrcipher != NULL && rtp.ext.data != NULL &&
             r_srtp_hdrext_profile_supported (rtp.ext.data, &profile);
-        extlead = do_hdrext ? rtp.ext.size : 0;
-
-        if (stream->cctx->csinfo->authprefixlen > 0) {
-          /* FIXME: Handle keystream prefix */
-          R_LOG_ERROR ("SRTP Auth prefix not implmented yet...");
-          err = R_SRTP_ERROR_INTERNAL;
-          goto beach_map;
-        }
-
-        if (tagsize > 0) {
-          ruint8 * authtag = rtp.pay.data + rtp.pay.size - tagsize;
-          ruint32 roc = RUINT32_TO_BE ((ruint32)(idx >> 16));
-
-          r_hmac_reset (stream->rtp.mac);
-          if (r_hmac_update (stream->rtp.mac, rtp.hdr.data, rtp.hdr.size) &&
-              (rtp.ext.data == NULL ||
-               r_hmac_update (stream->rtp.mac, rtp.ext.data, rtp.ext.size)) &&
-              r_hmac_update (stream->rtp.mac, rtp.pay.data, payloadsize) &&
-              r_hmac_update (stream->rtp.mac, &roc, sizeof (ruint32))) {
-            if (R_UNLIKELY (!r_hmac_verify (stream->rtp.mac, authtag, tagsize))) {
-              R_LOG_INFO ("stream: 0x%.8x - SRTP auth failed for idx 0x%"R_RTP_SEQIDX_FMT,
-                  stream->ssrc, idx);
-              err = R_SRTP_ERROR_AUTH;
-              goto beach_map;
-            }
-          } else {
-            R_LOG_ERROR ("HMAC for SRTP auth failed");
-            err = R_SRTP_ERROR_INTERNAL;
-            goto beach_map;
-          }
-        }
-
-        if (R_UNLIKELY ((err = r_srtp_keep_stream (ctx, stream)) != R_SRTP_ERROR_OK))
-          goto beach_map;
+        rsize extlead = do_hdrext ? rtp.ext.size : 0;
 
         if (extlead + payloadsize == 0) {
           if (R_UNLIKELY ((ret = r_buffer_view (srtp, 0, rtp.hdr.size + rtp.ext.size)) == NULL))
@@ -1968,6 +1963,73 @@ beach:
   return ret;
 }
 
+/* Check that the SRTCP packet in @p pkt is authentic, which keys @p stream for it. Its index goes
+ * to @p index, and the size of what comes before that to @p size. */
+static RSRTPError
+r_srtp_stream_verify_rtcp (RSRTPCtx * ctx, RSRTPStream * stream, const RMemMapInfo * pkt,
+    ruint32 * index, rsize * size)
+{
+  const RSRTPCryptoCtx * cctx = stream->cctx;
+  const RSRTPMasterKey * mk = cctx->keys;
+  rsize tagsize = cctx->csinfo->srtcp_tagbits / 8;
+  const ruint8 * authtag, * srtpidx;
+  rboolean ebit;
+  RSRTPError err;
+
+  if (R_UNLIKELY (pkt->size < R_SRTCP_HDR_SIZE + sizeof (ruint32) + cctx->mkisize + tagsize))
+    return R_SRTP_ERROR_INVAL;
+  authtag = pkt->data + pkt->size - tagsize;
+  srtpidx = authtag - cctx->mkisize - sizeof (ruint32);
+  *size = srtpidx - pkt->data;
+  *index = r_load_be32 (srtpidx);
+  ebit = (*index & R_SRTCP_E_BIT) != 0;
+  *index &= ~R_SRTCP_E_BIT;
+
+  /* Drop replays before deriving any keys: on an MKI context this keeps an
+   * attacker from forcing repeated key derivation by replaying packets that
+   * alternate between configured MKIs (the RTP path filters first too). */
+  if ((err = r_srtp_stream_replay_check (&stream->rtcp, *index, stream->ssrc)) != R_SRTP_ERROR_OK)
+    return err;
+
+  /* Select the master key by the packet's MKI, which sits between the
+   * SRTCP index and the auth tag (RFC 3711 3.4). A wrong pick just fails
+   * auth below, so this is not a decryption oracle. */
+  if (cctx->mkisize > 0 &&
+      R_UNLIKELY ((mk = r_srtp_find_master_key (cctx, srtpidx + sizeof (ruint32))) == NULL)) {
+    R_LOG_INFO ("stream: 0x%.8x - no master key matches packet MKI", stream->ssrc);
+    return R_SRTP_ERROR_NO_CRYPTO_CTX;
+  }
+  if ((err = r_srtp_stream_ensure_key (ctx, stream, mk)) != R_SRTP_ERROR_OK)
+    return err;
+
+  /* All of the suites encrypt SRTCP. */
+  if (R_UNLIKELY (!ebit)) {
+    R_LOG_INFO ("ssrc (0x%.8x) idx (0x%.8x) SRTCP e-bit mismatch", stream->ssrc, *index);
+    return R_SRTP_ERROR_E_BIT_MISMATCH;
+  }
+
+  if (cctx->csinfo->authprefixlen > 0) {
+    /* FIXME: Handle keystream prefix */
+    R_LOG_ERROR ("SRTP Auth prefix not implmented yet...");
+    return R_SRTP_ERROR_INTERNAL;
+  }
+
+  if (tagsize > 0) {
+    r_hmac_reset (stream->rtcp.mac);
+    if (R_UNLIKELY (!r_hmac_update (stream->rtcp.mac, pkt->data, *size + sizeof (ruint32)))) {
+      R_LOG_ERROR ("HMAC for SRTP auth failed");
+      return R_SRTP_ERROR_INTERNAL;
+    }
+    if (R_UNLIKELY (!r_hmac_verify (stream->rtcp.mac, authtag, tagsize))) {
+      R_LOG_INFO ("stream: 0x%.8x - SRTP auth failed for idx 0x%"R_RTP_SEQIDX_FMT,
+          stream->ssrc, (ruint64)*index);
+      return R_SRTP_ERROR_AUTH;
+    }
+  }
+
+  return R_SRTP_ERROR_OK;
+}
+
 RBuffer *
 r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 {
@@ -1991,83 +2053,11 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 
     if ((stream = r_srtp_get_stream (ctx, r_rtcp_packet_get_ssrc (rtcppacket),
             R_SRTP_DIRECTION_INBOUND, &err)) != NULL) {
-      rsize tagsize = stream->cctx->csinfo->srtcp_tagbits / 8;
-      const ruint8 * authtag;
-      const ruint8 * srtpidx;
-      ruint32 idx;
-      rboolean ebit;
+      ruint32 idx = 0;
+      rsize newsize = 0;
 
-      if (R_UNLIKELY (rtcp.info.size < R_SRTCP_HDR_SIZE + sizeof (ruint32) +
-            stream->cctx->mkisize + tagsize)) {
-        err = R_SRTP_ERROR_INVAL;
-        goto beach_map;
-      }
-      authtag = rtcp.info.data + rtcp.info.size - tagsize;
-      srtpidx = authtag - stream->cctx->mkisize - sizeof (ruint32);
-
-      idx = r_load_be32 (srtpidx);
-      ebit = (idx & R_SRTCP_E_BIT) != 0;
-      idx &= ~R_SRTCP_E_BIT;
-
-      /* Drop replays before deriving any keys: on an MKI context this keeps an
-       * attacker from forcing repeated key derivation by replaying packets that
-       * alternate between configured MKIs (the RTP path filters first too). */
-      if ((err = r_srtp_stream_replay_check (&stream->rtcp, idx, stream->ssrc)) == R_SRTP_ERROR_OK) {
-        rsize newsize = srtpidx - rtcp.info.data;
-
-        /* Select the master key by the packet's MKI, which sits between the
-         * SRTCP index and the auth tag (RFC 3711 3.4). A wrong pick just fails
-         * auth below, so this is not a decryption oracle. */
-        if (stream->cctx->mkisize > 0) {
-          const RSRTPMasterKey * mk = r_srtp_find_master_key (stream->cctx,
-              srtpidx + sizeof (ruint32));
-          if (R_UNLIKELY (mk == NULL)) {
-            R_LOG_INFO ("stream: 0x%.8x - no master key matches packet MKI",
-                stream->ssrc);
-            err = R_SRTP_ERROR_NO_CRYPTO_CTX;
-            goto beach_map;
-          }
-          if ((err = r_srtp_stream_ensure_key (ctx, stream, mk)) != R_SRTP_ERROR_OK)
-            goto beach_map;
-        } else if ((err = r_srtp_stream_ensure_key (ctx, stream,
-                stream->cctx->keys)) != R_SRTP_ERROR_OK) {
-          goto beach_map;
-        }
-
-        /* All of the suites encrypt SRTCP. */
-        if (R_UNLIKELY (!ebit)) {
-          R_LOG_INFO ("ssrc (0x%.8x) idx (0x%.8x) SRTCP e-bit mismatch",
-              stream->ssrc, idx);
-          err = R_SRTP_ERROR_E_BIT_MISMATCH;
-          goto beach_map;
-        }
-
-        if (stream->cctx->csinfo->authprefixlen > 0) {
-          /* FIXME: Handle keystream prefix */
-          R_LOG_ERROR ("SRTP Auth prefix not implmented yet...");
-          err = R_SRTP_ERROR_INTERNAL;
-          goto beach_map;
-        }
-
-        if (tagsize > 0) {
-          r_hmac_reset (stream->rtcp.mac);
-          if (r_hmac_update (stream->rtcp.mac, rtcp.info.data, newsize + sizeof (ruint32))) {
-            if (R_UNLIKELY (!r_hmac_verify (stream->rtcp.mac, authtag, tagsize))) {
-              R_LOG_INFO ("stream: 0x%.8x - SRTP auth failed for idx 0x%"R_RTP_SEQIDX_FMT,
-                  stream->ssrc, (ruint64)idx);
-              err = R_SRTP_ERROR_AUTH;
-              goto beach_map;
-            }
-          } else {
-            R_LOG_ERROR ("HMAC for SRTP auth failed");
-            err = R_SRTP_ERROR_INTERNAL;
-            goto beach_map;
-          }
-        }
-
-        if (R_UNLIKELY ((err = r_srtp_keep_stream (ctx, stream)) != R_SRTP_ERROR_OK))
-          goto beach_map;
-
+      if ((err = r_srtp_stream_verify_rtcp (ctx, stream, &rtcp.info, &idx, &newsize)) == R_SRTP_ERROR_OK &&
+          (err = r_srtp_keep_stream (ctx, stream)) == R_SRTP_ERROR_OK) {
         if ((ret = r_buffer_new_alloc (NULL, newsize, NULL)) != NULL) {
           if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
             rsize ivsize = stream->rtcp.cipher->info->ivsize;
