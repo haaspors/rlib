@@ -110,6 +110,9 @@ R_API RSRTPError r_srtp_add_crypto_context_for_ssrc (RSRTPCtx * ctx,
  * is advertised in a fresh Full-field burst at the next epoch
  * (@ref r_srtp_add_ekt_key). Use it to rotate an EKT sender's own key.
  *
+ * The new context has no MKI, also if it replaces one that has. To roll a key
+ * under an MKI, use @ref r_srtp_add_master_key.
+ *
  * @param ctx   The SRTP context.
  * @param ssrc  The synchronization source to rekey.
  * @param cs    The cipher suite.
