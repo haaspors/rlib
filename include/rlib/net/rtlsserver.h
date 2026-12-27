@@ -439,6 +439,67 @@ R_API RTLSError r_tls_server_set_connection_id (RTLSServer * server,
 R_API RTLSError r_tls_server_set_dtls_handshake_fragment (RTLSServer * server,
     ruint16 size);
 /**
+ * @brief Ask a DTLS client for a cookie before the handshake (RFC 6347 4.2.1,
+ * RFC 9147 5.1).
+ *
+ * Anyone can send a ClientHello with the address of someone else. Without a cookie
+ * the server answers with its whole flight, to that address, and keeps the state of
+ * a handshake that nobody is part of. With one, the first answer is small: a
+ * HelloVerifyRequest, or a HelloRetryRequest in DTLS 1.3. The handshake begins with the
+ * ClientHello that brings the cookie back, as only a client that gets what is sent to
+ * its address can do that. It costs a round trip.
+ *
+ * It is off by default, as the server doesn't know the address, nor whether that has been
+ * verified by other means, which is so with ICE. Turn it on for a server that
+ * anyone can reach.
+ *
+ * Until the cookie is there the server keeps nothing of the client, and
+ * @ref r_tls_server_get_dtls_cookie_verified is @c FALSE:
+ *
+ * - All that it needs is in the cookie, with a MAC made with @p keys. So the ClientHello that
+ *   brings it can go to another server, set up in the same way, with the same
+ *   @p keys and @p addr. Just a ClientHello in several datagrams needs one and the
+ *   same server for all of them.
+ * - @ref RTLSServerNameCb isn't called, so in DTLS 1.3 the @ref RTLSPreferredCipherSuitesCb
+ *   is called before it, and again after. The handshake fails if the suites
+ *   that it prefers by then lead to another one.
+ * - A ClientHello that is in error gets an alert, but the session goes on waiting for
+ *   another, without a call of @ref RTLSErrorCb.
+ *
+ * A cookie is good for 4 minutes, or until its key is gone from @p keys, see
+ * @ref r_tls_session_ticket_keys_rotate. One that isn't good gets the client another in
+ * DTLS 1.2, and ends its handshake in DTLS 1.3. The client is asked even if it resumes a
+ * session, and there is no early data after that. What asks for the cookie has less than
+ * 200 bytes and is not split, whatever @ref r_tls_server_set_dtls_handshake_fragment says.
+ *
+ * It makes the server one for DTLS alone, whatever its version range is: records of TLS
+ * are dropped.
+ *
+ * @param server   The server.
+ * @param keys     What the cookies are made with. The server takes a reference. It can
+ *                 be the store of the session tickets, or one of its own. With @c NULL
+ *                 the server doesn't ask.
+ * @param addr     What the client's address is, such as its IP address and port. The bytes
+ *                 can be anything, as long as they are the same for the same
+ *                 address and for no other. They are copied, and can be @c NULL only without
+ *                 @p keys.
+ * @param addrsize Size of @p addr in bytes, not 0 with @p keys.
+ * @return @c R_TLS_ERROR_OK, @c R_TLS_ERROR_INVAL, @c R_TLS_ERROR_OOM, or
+ *         @c R_TLS_ERROR_WRONG_STATE once the handshake has begun, from the cookie or a
+ *         HelloRetryRequest on.
+ */
+R_API RTLSError r_tls_server_set_dtls_cookie (RTLSServer * server,
+    RTLSSessionTicketKeys * keys, const ruint8 * addr, rsize addrsize);
+/**
+ * @brief Whether the client has brought back a cookie that this server, or another with
+ * the same keys, has asked for.
+ *
+ * While it is @c FALSE the server can be dropped, and a new one made for the next datagram
+ * from that address. See @ref r_tls_server_set_dtls_cookie, without which it is always
+ * @c FALSE.
+ */
+R_API rboolean r_tls_server_get_dtls_cookie_verified (const RTLSServer * server);
+/**
  * @brief Configure the application protocols the server supports for ALPN
  * (RFC 7301), in descending order of preference.
  *
@@ -547,9 +608,10 @@ R_API RTLSError r_tls_server_start (RTLSServer * server, REvLoop * loop,
  * dropped and doesn't affect the session, whereas TLS ends the session with a
  * fatal alert. So does a server that hasn't got a DTLS record yet, as it can't
  * tell which of the two it is, unless @ref r_tls_server_set_version_range was given
- * versions of DTLS. The first messages of the handshake aren't protected, so nothing
- * tells one that the client didn't send from its own, and one that makes no sense ends
- * the session. Until there is a ClientHello, what isn't a handshake message is dropped.
+ * versions of DTLS, or @ref r_tls_server_set_dtls_cookie has it ask for a cookie. The
+ * first messages of the handshake aren't protected, so nothing tells one that the client
+ * didn't send from its own, and one that makes no sense ends the session. Until there is a
+ * ClientHello, what isn't a handshake message is dropped.
  *
  * @return @c FALSE if there was something in @p buffer that can't be a record.
  */
