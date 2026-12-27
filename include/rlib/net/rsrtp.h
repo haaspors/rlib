@@ -79,7 +79,8 @@ typedef enum {
   R_SRTP_ERROR_INTERNAL,          /**< Internal error. */
   R_SRTP_ERROR_NO_CRYPTO_CTX,     /**< No crypto context for the packet's SSRC. */
   R_SRTP_ERROR_CRYPTO_CTX_EXISTS, /**< A context already exists for that SSRC. */
-  R_SRTP_ERROR_WRONG_DIRECTION,   /**< Context used for the wrong direction. */
+  R_SRTP_ERROR_WRONG_DIRECTION,   /**< The other direction of that SSRC has the same key, or EKT
+                                   * brought one for an SSRC that is sent with. */
   R_SRTP_ERROR_BAD_RTP_HDR,       /**< Malformed RTP header. */
   R_SRTP_ERROR_BAD_RTCP_HDR,      /**< Malformed RTCP header. */
   R_SRTP_ERROR_REPLAYED,          /**< Packet rejected as a replay. */
@@ -133,6 +134,10 @@ R_API RSRTPError r_srtp_add_crypto_context_with_filter (RSRTPCtx * ctx,
  * transport keys one @ref R_SRTP_FILTER_ANY context with the peer's write key
  * for receive and its own for send. @ref r_srtp_add_crypto_context_with_filter
  * is the single-key case where both directions share @p key.
+ *
+ * With distinct keys both sides can use the same SSRC. With the same key an SSRC
+ * can go in one direction only, the first that is used, as the two would share a
+ * keystream; packets in the other fail with @ref R_SRTP_ERROR_WRONG_DIRECTION.
  */
 R_API RSRTPError r_srtp_add_crypto_context_with_filter_dual (RSRTPCtx * ctx,
     ruint32 filter, RSRTPCipherSuite cs,
