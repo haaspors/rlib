@@ -5,6 +5,7 @@
 #include "oomhook.h"
 #include <signal.h>
 #ifdef R_OS_LINUX
+#include <sys/resource.h>
 #include <sys/time.h>
 #include <unistd.h>
 #endif
@@ -151,6 +152,55 @@ RTEST (rsignal, alrm_timer_cancel_leaves_pending_itimer, RTEST_FAST)
   r_assert_cmpint (setitimer (ITIMER_REAL, &off, NULL), ==, 0);
   signal (SIGALRM, old);
   r_assert_cmpint (r_test_signal_alrms, >=, 3);
+}
+RTEST_END;
+
+static void
+r_test_signal_alrm_info (int sig, siginfo_t * info, void * ctx)
+{
+  (void) sig;
+  (void) info;
+  (void) ctx;
+}
+
+/* Not only the function of the old handler comes back. */
+RTEST (rsignal, alrm_timer_keeps_sigaction, RTEST_FAST)
+{
+  struct sigaction sa, old;
+  RSigAlrmTimer * timer;
+
+  r_memset (&sa, 0, sizeof (sa));
+  sa.sa_sigaction = r_test_signal_alrm_info;
+  sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+  sigemptyset (&sa.sa_mask);
+  sigaddset (&sa.sa_mask, SIGUSR1);
+  r_assert_cmpint (sigaction (SIGALRM, &sa, &old), ==, 0);
+  r_assert_cmpptr ((timer = r_sig_alrm_timer_new_oneshot (60 * R_SECOND,
+          r_test_signal_alrm)), !=, NULL);
+  r_sig_alrm_timer_cancel (timer);
+  r_assert_cmpint (sigaction (SIGALRM, &old, &sa), ==, 0);
+  r_assert (sa.sa_sigaction == r_test_signal_alrm_info);
+  r_assert_cmpint (sa.sa_flags & (SA_SIGINFO | SA_NODEFER | SA_RESTART), ==, SA_SIGINFO | SA_NODEFER);
+  r_assert_cmpint (sigismember (&sa.sa_mask, SIGUSR1), ==, 1);
+}
+RTEST_END;
+
+RTEST_LOOP (rsignal, alrm_timer_fails, RTEST_FAST, 0, R_N_ELEMENTS (r_test_signal_timers))
+{
+  RSignalFunc old = r_test_signal_alrm_handler ();
+  RSigAlrmTimer * timer;
+  struct rlimit lim, olim;
+
+  r_assert_cmpint (getrlimit (RLIMIT_SIGPENDING, &olim), ==, 0);
+  lim = olim;
+  lim.rlim_cur = 0;
+  r_assert_cmpint (setrlimit (RLIMIT_SIGPENDING, &lim), ==, 0);
+  timer = r_sig_alrm_timer_new_interval_delayed (r_test_signal_timers[__i].timeout,
+      r_test_signal_timers[__i].interval, r_test_signal_alrm);
+  r_assert_cmpint (setrlimit (RLIMIT_SIGPENDING, &olim), ==, 0);
+
+  r_assert_cmpptr (timer, ==, NULL);
+  r_assert (r_test_signal_alrm_handler () == old);
 }
 RTEST_END;
 #endif
