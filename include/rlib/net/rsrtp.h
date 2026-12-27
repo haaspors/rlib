@@ -263,11 +263,18 @@ typedef enum {
  * @brief Install an EKTKey for Encrypted Key Transport (RFC 8870).
  *
  * EKT carries a sender's SRTP master key in-band, in an EKT field appended
- * after the SRTP/SRTCP auth tag, so a peer (typically a conference focus) can
+ * after the SRTP auth tag, so a peer (typically a conference focus) can
  * learn and rotate keys without separate signalling. Configuring at least one
- * EKTKey turns EKT on for @p ctx: protected packets gain an EKT field and, on
+ * EKTKey turns EKT on for @p ctx: SRTP packets gain an EKT field and, on
  * unprotect, a Full EKT field's wrapped key is ingested to key the sending
  * SSRC. Enable this before processing traffic.
+ *
+ * SRTCP packets have no EKT field, as RFC 8870 defines none for them. They are
+ * protected with the same master key, so those of an SSRC can be decrypted once
+ * an SRTP packet has brought its key. That also goes for a new key: after
+ * @ref r_srtp_update_crypto_context_for_ssrc a receiver can't decrypt SRTCP
+ * until an SRTP packet with a Full field has come. An SSRC that sends SRTCP
+ * only, like that of an endpoint without media, needs its key by other means.
  *
  * The @p spi selects this EKTKey in EKT fields. @p cipher and @p key are the
  * AES Key Wrap cipher and key-encryption key that wrap/unwrap the master key.
@@ -298,10 +305,10 @@ R_API RSRTPError r_srtp_add_ekt_key (RSRTPCtx * ctx, ruint16 spi,
 /**
  * @brief Select the EKTKey, by @p spi, used to build outbound Full EKT fields.
  *
- * Sending an SSRC's packets then appends an EKT field carrying that SSRC's
+ * Sending an SSRC's SRTP packets then appends an EKT field carrying that SSRC's
  * SRTP master key (wrapped under this EKTKey) and rollover counter: a Full
  * field in a short startup burst and periodically, a Short field otherwise.
- * Without a send key, protected packets still carry a Short field so the
+ * Without a send key, SRTP packets still carry a Short field so the
  * stream remains EKT-framed. The master key wrapped is the one already
  * installed for the sending SSRC (see @ref r_srtp_add_crypto_context_for_ssrc).
  *
