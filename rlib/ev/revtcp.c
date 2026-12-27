@@ -832,6 +832,8 @@ r_ev_tcp_teardown (REvTCP * evtcp, REvIOFunc close_cb, rpointer data,
   RDestroyNotify acceptnotify;
 
   r_ev_tcp_ref (evtcp);
+  /* First, as what lets go of its data here may close or abort as well. */
+  evtcp->evio.flags |= R_EV_IO_CLOSED;
   r_ev_tcp_accept_stop (evtcp);
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
   /* Cancel every in-flight overlapped op on the socket; each completes with
@@ -852,7 +854,6 @@ r_ev_tcp_teardown (REvTCP * evtcp, REvIOFunc close_cb, rpointer data,
     acceptnotify (evtcp->accept_data);
   }
 
-  evtcp->evio.flags |= R_EV_IO_CLOSED;
   ret = r_ev_io_close ((REvIO *)evtcp, close_cb, data, datanotify);
   r_ev_tcp_unref (evtcp);
   return ret;
@@ -864,21 +865,24 @@ static void
 r_ev_tcp_finalize_teardown (rpointer data, REvLoop * loop)
 {
   REvTCP * evtcp = data;
-  REvIOFunc close_cb = evtcp->close_cb;
-  rpointer cdata = evtcp->close_data;
-  RDestroyNotify cnotify = evtcp->close_datanotify;
+  REvIOFunc close_cb;
+  rpointer cdata;
+  RDestroyNotify cnotify;
   (void) loop;
-
-  /* Aborted meanwhile. */
-  if (evtcp->evio.flags & R_EV_IO_CLOSED)
-    return;
-
-  evtcp->close_cb = NULL;
-  evtcp->close_data = NULL;
-  evtcp->close_datanotify = NULL;
 
   /* What a send that failed has left can hold the last references to us. */
   r_queue_clear (&evtcp->qsend, r_ev_tcp_send_ctx_free);
+
+  /* Aborted meanwhile, or by what that let go of. */
+  if (evtcp->evio.flags & R_EV_IO_CLOSED)
+    return;
+
+  close_cb = evtcp->close_cb;
+  cdata = evtcp->close_data;
+  cnotify = evtcp->close_datanotify;
+  evtcp->close_cb = NULL;
+  evtcp->close_data = NULL;
+  evtcp->close_datanotify = NULL;
   r_ev_tcp_teardown (evtcp, close_cb, cdata, cnotify);
 }
 
@@ -902,6 +906,12 @@ r_ev_tcp_finalize_close (REvTCP * evtcp)
       (RFunc)r_ev_tcp_finalize_teardown, evtcp, r_ev_tcp_unref, evtcp->evio.loop, NULL);
 }
 
+static inline rboolean
+r_ev_tcp_is_closing (const REvTCP * evtcp)
+{
+  return (evtcp->evio.flags & R_EV_IO_CLOSED) || evtcp->closing || evtcp->finishing;
+}
+
 static void
 r_ev_tcp_discard_sends (REvTCP * evtcp)
 {
@@ -921,28 +931,36 @@ r_ev_tcp_close (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
   R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT,
       evtcp->evio.loop, R_EV_IO_ARGS (evtcp));
 
-  /* Already closed, or a graceful close is under way: nothing to add. */
-  if ((evtcp->evio.flags & R_EV_IO_CLOSED) || evtcp->closing || evtcp->finishing) {
+  r_ev_tcp_ref (evtcp);
+  if (!r_ev_tcp_is_closing (evtcp)) {
+    /* Receiving stops immediately; only the write side is drained. */
+    r_ev_tcp_recv_stop (evtcp);
+    if (evtcp->send_failed || r_ev_loop_has_ended (evtcp->evio.loop))
+      r_ev_tcp_discard_sends (evtcp);
+  }
+
+  /* Already closed, or a graceful close is under way: nothing to add. What was
+   * let go of just now may have done that, or dropped the last reference. */
+  if (r_ev_tcp_is_closing (evtcp)) {
+    r_ev_tcp_unref (evtcp);
     if (datanotify != NULL)
       datanotify (data);
     return FALSE;
   }
 
-  /* Receiving stops immediately; only the write side is drained. */
-  r_ev_tcp_recv_stop (evtcp);
-
-  if (evtcp->send_failed || r_ev_loop_has_ended (evtcp->evio.loop))
-    r_ev_tcp_discard_sends (evtcp);
-
   /* With nothing queued there is nothing to flush: half-close and finish now.
    * Otherwise hand off to the send path, which finalizes once the queue
    * drains (or a send fails and the tail becomes undeliverable). */
   if (r_queue_peek (&evtcp->qsend) == NULL) {
+    rboolean ret;
+
     r_io_socket_shutdown (evtcp->evio.handle, FALSE, TRUE);
-    return r_ev_tcp_teardown (evtcp, close_cb, data, datanotify);
+    ret = r_ev_tcp_teardown (evtcp, close_cb, data, datanotify);
+    r_ev_tcp_unref (evtcp);
+    return ret;
   }
 
-  r_ev_tcp_ref (evtcp);       /* until the queue has drained */
+  /* The reference stays until the queue has drained. */
   r_ev_io_hold (&evtcp->evio);
   evtcp->closing = TRUE;
   evtcp->close_cb = close_cb;
@@ -966,6 +984,9 @@ r_ev_tcp_abort (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
       datanotify (data);
     return FALSE;
   }
+
+  r_ev_tcp_ref (evtcp);
+  evtcp->evio.flags |= R_EV_IO_CLOSED;
 
   /* A graceful close may have been mid-drain: drop its deferred state and the
    * data it was holding before tearing the socket down underneath it. */
@@ -996,6 +1017,7 @@ r_ev_tcp_abort (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
   ret = r_ev_tcp_teardown (evtcp, close_cb, data, datanotify);
   if (closing)
     r_ev_tcp_unref (evtcp);
+  r_ev_tcp_unref (evtcp);
   return ret;
 }
 
