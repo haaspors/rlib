@@ -108,7 +108,8 @@ RTEST_END;
 
 /* What timeout_multiplier runs: it takes longer than its timeout, but only then.
  * Skipped otherwise, as a slow machine could go over so short a timeout. */
-RTEST_DEFINE_TEST (rtest, timeout_multiplier_slow, R_TEST_SKIP_TEMP, RTEST_FAST, 100 * R_MSECOND, 0, 1)
+RTEST_DEFINE_TEST (rtest, timeout_multiplier_slow, R_TEST_SKIP_TEMP,
+    RTEST_FAST | R_TEST_FLAG_LOOP, 100 * R_MSECOND, 0, 2)
 {
   if (r_getenv (TEST_TIMEOUT_ENV) != NULL)
     r_thread_usleep (300 * 1000);
@@ -175,7 +176,7 @@ RTEST_LOOP (rtest, timeout_multiplier, RTEST_SLOW, 0, R_N_ELEMENTS (test_timeout
   if (test_timeout_multipliers[__i].passes)
     r_assert (WIFEXITED (status) && WEXITSTATUS (status) == 0);
   else
-    r_assert (!WIFEXITED (status) || WEXITSTATUS (status) != 0);
+    r_assert (!WIFEXITED (status) || WEXITSTATUS (status) > 1); /* Both of them */
   r_free (exe);
 }
 RTEST_END;
