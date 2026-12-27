@@ -170,10 +170,12 @@ r_rtc_rtp_sender_send (RRtcRtpSender * s, RBuffer * packet)
    * rtcp-mux the two point at the same transport so this is a no-op;
    * without rtcp-mux they're separate (own UDP socket, own DTLS) and
    * pushing RTCP through the RTP transport would send it to the wrong
-   * peer endpoint. */
+   * peer endpoint.  RTP with the marker bit can look like RTCP of a
+   * type that isn't in use, so it's only that if it can't be RTP. */
   tx = s->rtp;
   if (r_buffer_map (packet, &info, R_MEM_MAP_READ)) {
-    if (r_rtcp_is_valid_hdr (info.data, info.size))
+    if (!r_rtp_is_valid_hdr (info.data, info.size) &&
+        r_rtcp_is_valid_hdr (info.data, info.size))
       tx = s->rtcp;
     r_buffer_unmap (packet, &info);
   }
