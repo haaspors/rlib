@@ -108,6 +108,9 @@ r_sig_alrm_give_handler_back (RSigAlrmTimer * timer)
 }
 #endif
 
+/* Rounded down, a short time would be 0, which is none. */
+#define R_SIG_ALRM_ROUND_UP(time, unit)   ((time) / (unit) + ((time) % (unit) > 0 ? 1 : 0))
+
 /* Without an @interval it fires once. The handler is only taken over by a timer that runs. */
 static RSigAlrmTimer *
 r_sig_alrm_timer_new (RClockTime timeout, RClockTime interval, RSignalFunc func)
@@ -126,7 +129,8 @@ r_sig_alrm_timer_new (RClockTime timeout, RClockTime interval, RSignalFunc func)
 #if defined (R_OS_WIN32)
   ret->ofunc = func;
   if (CreateTimerQueueTimer (&ret->timer, NULL, _r_sig_alrm_win32_cb, ret,
-        (DWORD)R_TIME_AS_MSECONDS (timeout), (DWORD)R_TIME_AS_MSECONDS (interval),
+        (DWORD)R_SIG_ALRM_ROUND_UP (timeout, R_MSECOND),
+        (DWORD)R_SIG_ALRM_ROUND_UP (interval, R_MSECOND),
         WT_EXECUTEINTIMERTHREAD | (interval > 0 ? 0 : WT_EXECUTEONLYONCE)))
     return ret;
 #elif defined (HAVE_TIMER_CREATE)
@@ -144,8 +148,8 @@ r_sig_alrm_timer_new (RClockTime timeout, RClockTime interval, RSignalFunc func)
   }
 #elif defined (HAVE_SETITIMER)
   r_sig_alrm_take_handler (ret, func);
-  R_TIME_TO_TIMEVAL (timeout, ret->itv.it_value);
-  R_TIME_TO_TIMEVAL (interval, ret->itv.it_interval);
+  R_TIME_TO_TIMEVAL (R_SIG_ALRM_ROUND_UP (timeout, R_USECOND) * R_USECOND, ret->itv.it_value);
+  R_TIME_TO_TIMEVAL (R_SIG_ALRM_ROUND_UP (interval, R_USECOND) * R_USECOND, ret->itv.it_interval);
   if (setitimer (ITIMER_REAL, &ret->itv, NULL) == 0) {
     g__r_sig_alrm_in_use = TRUE;
     return ret;
@@ -153,7 +157,7 @@ r_sig_alrm_timer_new (RClockTime timeout, RClockTime interval, RSignalFunc func)
   r_sig_alrm_give_handler_back (ret);
 #elif defined (HAVE_ALARM)
   r_sig_alrm_take_handler (ret, func);
-  ret->secs = R_TIME_AS_SECONDS (timeout) + ((timeout % R_SECOND) > 0 ? 1 : 0);
+  ret->secs = R_SIG_ALRM_ROUND_UP (timeout, R_SECOND);
   alarm (ret->secs);
   g__r_sig_alrm_in_use = TRUE;
   return ret;
