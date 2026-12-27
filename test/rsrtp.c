@@ -1249,6 +1249,102 @@ RTEST (rsrtp, ekt_own_field_comes_back, RTEST_FAST)
 }
 RTEST_END;
 
+/* A key that came with EKT is for what its sender sends. It's not in place of the one that we
+ * have for that SSRC, nor the other way around. */
+RTEST (rsrtp, ekt_key_is_for_receiving, RTEST_FAST)
+{
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)];
+  ruint i;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  for (i = 0; i < 6; i++) {
+    raw[3]++;
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+    r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+    r_buffer_unref (out);
+    r_buffer_unref (res);
+
+    if (i == 0) {
+      r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (dec, ssrc,
+            R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+      r_assert_cmpptr (r_srtp_encrypt_rtp (dec, buf, &err), ==, NULL);
+      r_assert_cmpint (err, ==, R_SRTP_ERROR_WRONG_DIRECTION);
+    } else if (i == 1) {
+      r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (dec, ssrc,
+            R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2), ==, R_SRTP_ERROR_OK);
+      r_assert_cmpptr ((res = r_srtp_encrypt_rtp (dec, buf, &err)), !=, NULL);
+      r_buffer_unref (res);
+    }
+    r_buffer_unref (buf);
+  }
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
+/* The peer has sent with the key of the app before it told of its own, so we can't. */
+RTEST (rsrtp, ekt_key_after_that_of_app, RTEST_FAST)
+{
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)], key[sizeof (masterkey)];
+  ruint i;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (dec, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+  /* The salt is that of the EKTKey. */
+  r_memcpy (key, masterkey2, 16);
+  r_memcpy (key + 16, masterkey + 16, 14);
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  for (i = 0; i < 6; i++) {
+    raw[3]++;
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    if (i == 5) {
+      r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (enc, ssrc,
+            R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, key), ==, R_SRTP_ERROR_OK);
+    }
+    r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    if (i >= 3) {                           /* after the burst for the first key */
+      r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+      r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+      r_buffer_unref (out);
+      r_assert_cmpptr (r_srtp_encrypt_rtp (dec, buf, &err), ==, NULL);
+      r_assert_cmpint (err, ==, R_SRTP_ERROR_WRONG_DIRECTION);
+    }
+    r_buffer_unref (res);
+    r_buffer_unref (buf);
+  }
+
+  /* With another one we can. */
+  r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (dec, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtp (dec, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
 static const struct {
   ruint8 field[8];
   rsize size;

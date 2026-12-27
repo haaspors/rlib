@@ -114,6 +114,9 @@ R_API RSRTPError r_srtp_add_crypto_context_for_ssrc (RSRTPCtx * ctx,
  * The new context has no MKI, also if it replaces one that has. To roll a key
  * under an MKI, use @ref r_srtp_add_master_key.
  *
+ * A key that EKT has brought for what is received from @p ssrc stays, as it's
+ * for its sender to replace.
+ *
  * @param ctx   The SRTP context.
  * @param ssrc  The synchronization source to rekey.
  * @param cs    The cipher suite.
