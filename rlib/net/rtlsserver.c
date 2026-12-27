@@ -69,6 +69,18 @@ typedef struct {
   ruint64 replay_max, replay_bitmap;    /* DTLS, what has been received of the epoch */
 } RTLSConnectionState;
 
+/* What a DTLS cookie holds besides when it was made: for 1.3 also the suite and the group (0 if
+ * there is a share to use) of the HelloRetryRequest, and the hash of the ClientHello before it. */
+#define R_TLS_SERVER_COOKIE_TIME_SIZE (sizeof (ruint64))
+#define R_TLS_SERVER_COOKIE_HRR_SIZE  (R_TLS_SERVER_COOKIE_TIME_SIZE + 2 * sizeof (ruint16))
+#define R_TLS_SERVER_COOKIE_MAX       (R_TLS_SERVER_COOKIE_HRR_SIZE + R_TLS13_SECRET_MAX)
+/* And a MAC of that. The two make 32 bytes for 1.2, and there are clients that take no more, as
+ * that was the limit of DTLS 1.0 (RFC 6347 4.2.1). */
+#define R_TLS_SERVER_COOKIE_MAC_SIZE  24
+#define R_TLS_SERVER_COOKIE_CTX_SIZE  32
+/* A client goes on with the same ClientHello for about as long. */
+#define R_TLS_SERVER_COOKIE_LIFETIME  (240 * R_SECOND)
+
 struct RTLSServer {
   RRef ref;
   RTLSServerState state;
@@ -121,6 +133,12 @@ struct RTLSServer {
   ruint8 * ticket;
   ruint16 ticketsize;
   RTLSSessionTicketKeys * ticket_keys;  /* shared STEK store; NULL disables tickets */
+
+  /* DTLS, for a client to show that it is where it says before we keep anything for it. */
+  RTLSSessionTicketKeys * cookie_keys;  /* signs the cookies; NULL if we don't ask */
+  ruint8 * cookie_addr;                 /* where the client is, for the application to say (owned) */
+  rsize cookie_addrsize;
+  rboolean cookie_verified;             /* it has shown that */
 
   RTLSConnectionState client;
   RTLSConnectionState server;
@@ -186,7 +204,7 @@ struct RTLSServer {
   RCryptoKey * ks_peer_pub;             /* client key_share public key */
   RTLSSignatureScheme cv_scheme;        /* CertificateVerify signature scheme */
   rboolean hrr_sent;                    /* a HelloRetryRequest was sent */
-  ruint8 cookie[32];                    /* cookie issued in the HRR */
+  ruint8 cookie[R_TLS_SERVER_COOKIE_MAX + R_TLS_SERVER_COOKIE_MAC_SIZE]; /* cookie issued last */
   ruint8 cookielen;
   rboolean resumed13;                   /* 1.3 PSK resumption accepted */
   rboolean psk_dhe_ke13;                /* client offered psk_dhe_ke mode */
@@ -300,6 +318,9 @@ r_tls_server_free (RTLSServer * server)
   r_free (server->sct_list);
   if (server->ticket_keys != NULL)
     r_tls_session_ticket_keys_unref (server->ticket_keys);
+  if (server->cookie_keys != NULL)
+    r_tls_session_ticket_keys_unref (server->cookie_keys);
+  r_free (server->cookie_addr);
   r_queue_clear (&server->qsend, r_buffer_unref);
   r_queue_clear (&server->deferred, r_buffer_unref);
   /* Scrub key material before releasing the struct. */
@@ -568,6 +589,38 @@ r_tls_server_set_dtls_handshake_fragment (RTLSServer * server, ruint16 size)
 
   server->dtls_hs_frag = size;
   return R_TLS_ERROR_OK;
+}
+
+RTLSError
+r_tls_server_set_dtls_cookie (RTLSServer * server, RTLSSessionTicketKeys * keys,
+    const ruint8 * addr, rsize addrsize)
+{
+  ruint8 * dup = NULL;
+
+  if (R_UNLIKELY (server == NULL)) return R_TLS_ERROR_INVAL;
+  if (R_UNLIKELY (keys != NULL && (addr == NULL || addrsize == 0))) return R_TLS_ERROR_INVAL;
+  if (R_UNLIKELY (server->state > R_TLS_SERVER_HELLO || server->hellobuf != NULL || server->hrr_sent || server->cookie_verified))
+    return R_TLS_ERROR_WRONG_STATE;
+
+  if (keys != NULL) {
+    if ((dup = r_memdup (addr, addrsize)) == NULL)
+      return R_TLS_ERROR_OOM;
+    r_tls_session_ticket_keys_ref (keys);
+  }
+  if (server->cookie_keys != NULL)
+    r_tls_session_ticket_keys_unref (server->cookie_keys);
+  r_free (server->cookie_addr);
+  server->cookie_keys = keys;
+  server->cookie_addr = dup;
+  server->cookie_addrsize = keys != NULL ? addrsize : 0;
+
+  return R_TLS_ERROR_OK;
+}
+
+rboolean
+r_tls_server_get_dtls_cookie_verified (const RTLSServer * server)
+{
+  return server != NULL && server->cookie_verified;
 }
 
 RTLSError
@@ -1742,6 +1795,8 @@ r_tls_server_parse_sni (RTLSServer * server)
   RTLSHelloExt hsext = R_TLS_HELLO_EXT_INIT;
   RTLSError r;
 
+  r_free (server->sni);
+  server->sni = NULL;
   for (r = r_tls_hello_msg_extension_first (&server->hello, &hsext);
       r == R_TLS_ERROR_OK;
       r = r_tls_hello_msg_extension_next (&server->hello, &hsext)) {
@@ -1755,10 +1810,8 @@ r_tls_server_parse_sni (RTLSServer * server)
     if ((rsize) listlen + 2 <= hsext.len && listlen >= 3 &&
         hsext.data[2] == 0 /* host_name */) {
       namelen = r_load_be16 (hsext.data + 3);
-      if ((rsize) namelen + 3 <= (rsize) listlen) {
-        r_free (server->sni);
+      if ((rsize) namelen + 3 <= (rsize) listlen)
         server->sni = r_strndup ((const rchar *) (hsext.data + 5), namelen);
-      }
     }
     break;
   }
@@ -2215,6 +2268,7 @@ static RTLSError
 r_tls_server_nego_hello13 (RTLSServer * server)
 {
   RTLSHelloExt sv = R_TLS_HELLO_EXT_INIT, sa = R_TLS_HELLO_EXT_INIT;
+  RTLSSupportedGroup asked = server->ks_group;
   RTLSCipherSuite cs13;
   RTLSError r;
 
@@ -2238,12 +2292,18 @@ r_tls_server_nego_hello13 (RTLSServer * server)
   if ((server->csinfo = r_tls_cipher_suite_get_info (cs13)) == NULL ||
       server->csinfo->cipher == NULL)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  if (server->hrr_sent && cs13 != server->cs13_suite) {
+    R_LOG_WARNING ("%p - the cipher suite is another than when we asked for a cookie", server);
+    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  }
   server->cs13_suite = cs13;
   server->cs13_cipher = server->csinfo->cipher;
   server->cs13_hash = server->csinfo->prf;
 
   if ((r = r_tls_server_choose_group13 (server)) != R_TLS_ERROR_OK)
     return r;
+  if (server->hrr_sent && (server->ks_peer_pub == NULL || (asked != 0 && asked != server->ks_group)))
+    return R_TLS_ERROR_HANDSHAKE_FAILURE;   /* still no usable share: no second HRR */
   if (!r_tls_ecdhe_group_to_curve (server->ks_group, &server->ecdhe_curve))
     server->ecdhe_curve = R_ECURVE_ID_NONE;   /* ffdhe: no curve */
 
@@ -2260,7 +2320,8 @@ r_tls_server_nego_hello13 (RTLSServer * server)
   if (server->session_id_len > 0)
     r_memcpy (server->session_id, server->hello.sid, server->session_id_len);
 
-  if ((server->hshash = r_msg_digest_new (server->cs13_hash)) == NULL)
+  /* It has begun already if the client brings a cookie. */
+  if (server->hshash == NULL && (server->hshash = r_msg_digest_new (server->cs13_hash)) == NULL)
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
 
   /* Whether the client supports (EC)DHE resumption, so we know to issue a
@@ -2370,7 +2431,7 @@ r_tls_server_write_ext13_supported_versions (RTLSServer * server, ruint8 * p)
 {
   r_store_be16 (p, R_TLS_EXT_TYPE_SUPPORTED_VERSIONS);
   r_store_be16 (p + 2, sizeof (ruint16));
-  r_store_be16 (p + 4, server->dtls13 ? R_TLS_VERSION_DTLS_1_3 : R_TLS_VERSION_TLS_1_3);
+  r_store_be16 (p + 4, (ruint16) server->version);
   return 6;
 }
 
@@ -2405,10 +2466,13 @@ r_tls_server_write_ext13_key_share (RTLSServer * server, ruint8 * p)
   return (ruint16) (8 + plen);
 }
 
-/* HelloRetryRequest key_share: the selected group only, no key_exchange. */
+/* HelloRetryRequest key_share: the selected group only, no key_exchange. It is there only
+ * if the client has no share for that yet (RFC 8446 4.2.8). */
 static ruint16
 r_tls_server_write_ext13_key_share_hrr (RTLSServer * server, ruint8 * p)
 {
+  if (server->ks_group == 0)
+    return 0;
   r_store_be16 (p, R_TLS_EXT_TYPE_KEY_SHARE);
   r_store_be16 (p + 2, sizeof (ruint16));
   r_store_be16 (p + 4, (ruint16) server->ks_group);
@@ -2545,7 +2609,7 @@ r_tls_server_write_hrr (RTLSServer * server, const RTLSParser * parser)
   RBuffer * buf;
   RTLSError ret;
 
-  server->cookielen = (ruint8) sizeof (server->cookie);
+  server->cookielen = 32;
   if (!r_prng_fill (server->prng, server->cookie, server->cookielen) ||
       !r_tls_server_hash_hello13 (server, server->cs13_hash, parser, hash))
     return R_TLS_ERROR_HANDSHAKE_FAILURE;
@@ -2561,6 +2625,188 @@ r_tls_server_write_hrr (RTLSServer * server, const RTLSParser * parser)
   }
   r_buffer_unref (buf);
   return ret;
+}
+
+/* HelloVerifyRequest. Its version says nothing of the one that will be negotiated
+ * (RFC 6347 4.2.1). */
+static RBuffer *
+r_tls_server_build_hello_verify (RTLSServer * server)
+{
+  RBuffer * buf;
+  RTLSError ret = R_TLS_ERROR_OOM;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+  ruint16 len = (ruint16) (sizeof (ruint16) + 1 + server->cookielen);
+  rsize hdrsize;
+
+  if ((buf = r_buffer_new_alloc (NULL, R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE + (rsize) len, NULL)) == NULL)
+    return NULL;
+  if (r_buffer_map (buf, &info, R_MEM_MAP_WRITE)) {
+    if ((ret = r_dtls_write_handshake (info.data, info.size, &hdrsize, R_TLS_VERSION_DTLS_1_0,
+            R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST, len, server->server.epoch,
+            server->server.seqno, server->server.msgseq, 0, len)) == R_TLS_ERROR_OK) {
+      ruint8 * ptr = info.data + hdrsize;
+      r_store_be16 (ptr, R_TLS_VERSION_DTLS_1_0);
+      ptr[2] = server->cookielen;
+      r_memcpy (ptr + 3, server->cookie, server->cookielen);
+    }
+    r_buffer_unmap (buf, &info);
+  }
+
+  if (ret != R_TLS_ERROR_OK) {
+    r_buffer_unref (buf);
+    return NULL;
+  }
+  return buf;
+}
+
+/* What a cookie is for: the address of the client, and what stays the same in the
+ * ClientHello that it brings the cookie in (RFC 6347 4.2.1). */
+static rboolean
+r_tls_server_cookie_ctx (const RTLSServer * server, ruint8 * out)
+{
+  const RTLSHelloMsg * hello = &server->hello;
+  RMsgDigest * md;
+  ruint8 hdr[4 * sizeof (ruint16) + sizeof (ruint64)];
+  rboolean ret;
+
+  if ((md = r_msg_digest_new_sha256 ()) == NULL)
+    return FALSE;
+  r_store_be16 (&hdr[0], (ruint16) server->version);
+  r_store_be16 (&hdr[2], (ruint16) hello->version);
+  r_store_be16 (&hdr[4], hello->cslen);
+  hdr[6] = hello->sidlen;
+  hdr[7] = hello->complen;
+  r_store_be64 (&hdr[8], server->cookie_addrsize);
+  ret = r_msg_digest_update (md, hdr, sizeof (hdr)) &&
+      r_msg_digest_update (md, server->cookie_addr, server->cookie_addrsize) &&
+      r_msg_digest_update (md, hello->random, R_TLS_HELLO_RANDOM_BYTES) &&
+      (hello->sidlen == 0 || r_msg_digest_update (md, hello->sid, hello->sidlen)) &&
+      (hello->cslen == 0 || r_msg_digest_update (md, hello->cs, hello->cslen)) &&
+      (hello->complen == 0 || r_msg_digest_update (md, hello->compression, hello->complen)) &&
+      r_msg_digest_get_data (md, out, R_TLS_SERVER_COOKIE_CTX_SIZE, NULL);
+  r_msg_digest_free (md);
+  return ret;
+}
+
+/* Answer the ClientHello in @parser with one that asks for a cookie. All that we need to go
+ * on from there is in the cookie. */
+static RTLSError
+r_tls_server_ask_cookie (RTLSServer * server, const RTLSParser * parser, const ruint8 * ctx)
+{
+  rsize size = R_TLS_SERVER_COOKIE_TIME_SIZE;
+  rboolean dtls13 = server->version == R_TLS_VERSION_DTLS_1_3;
+  RBuffer * buf;
+  RTLSError ret;
+
+  r_store_be64 (server->cookie, (ruint64) r_tls_server_now (server));
+  if (dtls13) {
+    const RTLSCipherSuiteInfo * info;
+
+    server->cs13_suite = r_tls_server_choose_cipher_suite13 (server);
+    if ((info = r_tls_cipher_suite_get_info (server->cs13_suite)) == NULL || info->cipher == NULL)
+      return R_TLS_ERROR_HANDSHAKE_FAILURE;
+    if ((ret = r_tls_server_choose_group13 (server)) != R_TLS_ERROR_OK)
+      return ret;
+    if (server->ks_peer_pub != NULL) {
+      r_crypto_key_unref (server->ks_peer_pub);
+      server->ks_peer_pub = NULL;
+      server->ks_group = 0;
+    }
+    r_store_be16 (&server->cookie[size], (ruint16) server->cs13_suite);
+    r_store_be16 (&server->cookie[size + sizeof (ruint16)], (ruint16) server->ks_group);
+    size = R_TLS_SERVER_COOKIE_HRR_SIZE;
+    if (!r_tls_server_hash_hello13 (server, info->prf, parser, &server->cookie[size]))
+      return R_TLS_ERROR_HANDSHAKE_FAILURE;
+    size += r_msg_digest_type_size (info->prf);
+  }
+
+  if (!r_tls_session_ticket_keys_sign (server->cookie_keys, ctx, R_TLS_SERVER_COOKIE_CTX_SIZE,
+        server->cookie, size, &server->cookie[size], R_TLS_SERVER_COOKIE_MAC_SIZE))
+    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  server->cookielen = (ruint8) (size + R_TLS_SERVER_COOKIE_MAC_SIZE);
+
+  if ((buf = dtls13 ? r_tls_server_build_hrr (server) : r_tls_server_build_hello_verify (server)) == NULL)
+    return R_TLS_ERROR_OOM;
+  /* Not in fragments: the cookie is another each time, so the client can't put it together from
+   * those of two requests. The next that it sends also has the number after this record, and so
+   * does our answer to that. */
+  ret = r_tls_server_send_record_one (server, buf);
+  r_buffer_unref (buf);
+  return ret == R_TLS_ERROR_OK ? R_TLS_ERROR_NOT_NEEDED : ret;
+}
+
+/* Go on from a HelloRetryRequest that is known just by its cookie. */
+static RTLSError
+r_tls_server_adopt_hrr (RTLSServer * server, const ruint8 * cookie, rsize size)
+{
+  const RTLSCipherSuiteInfo * info;
+  RBuffer * buf;
+  rboolean ok;
+
+  if (size < R_TLS_SERVER_COOKIE_HRR_SIZE)
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  server->cs13_suite = (RTLSCipherSuite) r_load_be16 (&cookie[R_TLS_SERVER_COOKIE_TIME_SIZE]);
+  server->ks_group = (RTLSSupportedGroup) r_load_be16 (&cookie[R_TLS_SERVER_COOKIE_TIME_SIZE + sizeof (ruint16)]);
+  if ((info = r_tls_cipher_suite_get_info (server->cs13_suite)) == NULL ||
+      size != R_TLS_SERVER_COOKIE_HRR_SIZE + r_msg_digest_type_size (info->prf))
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  server->cs13_hash = info->prf;
+  server->cookielen = (ruint8) (size + R_TLS_SERVER_COOKIE_MAC_SIZE);
+  r_memcpy (server->cookie, cookie, server->cookielen);
+
+  if ((server->hshash = r_msg_digest_new (server->cs13_hash)) == NULL ||
+      (buf = r_tls_server_build_hrr (server)) == NULL)
+    return R_TLS_ERROR_OOM;
+  ok = r_tls_server_fold_hrr (server, &cookie[R_TLS_SERVER_COOKIE_HRR_SIZE], buf);
+  r_buffer_unref (buf);
+  server->hrr_sent = ok;
+  return ok ? R_TLS_ERROR_OK : R_TLS_ERROR_HANDSHAKE_FAILURE;
+}
+
+/* Whether the client is where it says, by the cookie in its ClientHello. NOT_NEEDED if it was
+ * asked for one, and there is no more to do with this ClientHello. */
+static RTLSError
+r_tls_server_check_cookie (RTLSServer * server, const RTLSParser * parser)
+{
+  ruint8 ctx[R_TLS_SERVER_COOKIE_CTX_SIZE];
+  const ruint8 * cookie = server->hello.cookie;
+  rsize cookiesize = server->hello.cookielen, size = 0;
+  rboolean dtls13 = server->version == R_TLS_VERSION_DTLS_1_3;
+  RTLSError r;
+
+  if (dtls13) {
+    RTLSHelloExt ext = R_TLS_HELLO_EXT_INIT;
+
+    if ((r = r_tls_server_check_hello13 (server)) != R_TLS_ERROR_OK)
+      return r;
+    if (r_tls_server_find_ext (server, R_TLS_EXT_TYPE_COOKIE, &ext)) {
+      ruint16 len;
+      cookie = r_tls_hello_ext_cookie (&ext, &len);
+      if ((cookiesize = len) == 0)
+        return R_TLS_ERROR_CORRUPT_RECORD;
+    }
+  }
+  if (!r_tls_server_cookie_ctx (server, ctx))
+    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+
+  if (cookiesize > R_TLS_SERVER_COOKIE_MAC_SIZE)
+    size = cookiesize - R_TLS_SERVER_COOKIE_MAC_SIZE;
+  if (size >= R_TLS_SERVER_COOKIE_TIME_SIZE &&
+      r_tls_session_ticket_keys_verify (server->cookie_keys, ctx, sizeof (ctx), cookie, size,
+        &cookie[size], R_TLS_SERVER_COOKIE_MAC_SIZE)) {
+    RClockTime now = r_tls_server_now (server), issued = (RClockTime) r_load_be64 (cookie);
+
+    if (now >= issued && now - issued <= R_TLS_SERVER_COOKIE_LIFETIME) {
+      server->cookie_verified = TRUE;
+      return dtls13 ? r_tls_server_adopt_hrr (server, cookie, size) : R_TLS_ERROR_OK;
+    }
+  }
+
+  /* In 1.2 it is as good as none, but there can only be one HelloRetryRequest
+   * (RFC 6347 4.2.1, RFC 9147 5.1). */
+  if (dtls13 && cookiesize > 0)
+    return R_TLS_ERROR_ILLEGAL_PARAMETER;
+  return r_tls_server_ask_cookie (server, parser, ctx);
 }
 
 /* Validate the second ClientHello after a HelloRetryRequest: it must echo our
@@ -3213,8 +3459,9 @@ r_tls_server_write_new_session_ticket13 (RTLSServer * server)
 /* ----------------------------------------------------------------------- */
 
 static RTLSError
-r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion verhi)
+r_tls_server_nego_hello (RTLSServer * server, const RTLSParser * parser)
 {
+  RTLSVersion verlo = parser->version, verhi = server->hello.version;
   RTLSHelloExt hsext = R_TLS_HELLO_EXT_INIT;
   RTLSError r;
   ruint16 count, i;
@@ -3278,13 +3525,17 @@ r_tls_server_nego_hello (RTLSServer * server, RTLSVersion verlo, RTLSVersion ver
     }
   }
 
-  /* Resolve SNI and let the application select the certificate / policy for the
+  r_tls_server_parse_sni (server);
+  if (server->cookie_keys != NULL &&
+      (r = r_tls_server_check_cookie (server, parser)) != R_TLS_ERROR_OK)
+    return r;
+
+  /* Let the application select the certificate / policy for the
    * requested host now -- before cipher negotiation below -- so the chosen cert
    * key and any per-host cipher preference (the preferred_cipher_suites callback,
    * which sees the SNI from here on) drive suite selection. state is still
    * R_TLS_SERVER_HELLO, so the callback may call r_tls_server_set_cert /
    * _set_client_cert_mode / _set_min_rsa_bits / _set_key_limits. A callback error aborts the handshake. */
-  r_tls_server_parse_sni (server);
   if (server->server_name_cb != NULL) {
     RTLSError snierr = server->server_name_cb (server->userdata, server->sni, server);
     if (snierr != R_TLS_ERROR_OK)
@@ -4005,6 +4256,28 @@ r_tls_server_write_flight_end (RTLSServer * server)
   return r_tls_server_write_next (server, err, r_tls_server_write_finished);
 }
 
+/* Be done with a ClientHello from a client that hasn't shown where it is, as if it never
+ * came: that can be anyone, so it doesn't end the handshake of the one that is there. */
+static RTLSError
+r_tls_server_forget_hello (RTLSServer * server, RTLSError err)
+{
+  RTLSError ret;
+
+  if (err != R_TLS_ERROR_NOT_NEEDED &&
+      (ret = r_tls_server_emit_alert (server, R_TLS_ALERT_LEVEL_FATAL, r_tls_alert_for_error (err))) != R_TLS_ERROR_OK)
+    R_LOG_WARNING ("Failed to emit alert for %d: %d", err, ret);
+
+  if (server->hellobuf != NULL) {
+    r_buffer_unref (server->hellobuf);
+    server->hellobuf = NULL;
+  }
+  r_memclear (&server->hello, sizeof (server->hello));
+  r_free (server->sni);
+  server->sni = NULL;
+  server->version = 0;
+  return R_TLS_ERROR_OK;
+}
+
 static RTLSError
 r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
 {
@@ -4041,7 +4314,7 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
 
     /* nego_hello resolves SNI and fires the server_name callback (cert / policy
      * / per-host cipher selection) before choosing the cipher suite. */
-    if ((err = r_tls_server_nego_hello (server, parser->version, server->hello.version)) == R_TLS_ERROR_OK) {
+    if ((err = r_tls_server_nego_hello (server, parser)) == R_TLS_ERROR_OK) {
       if (server->tls13) {
         /* The 1.3 flight is written below, after the ClientHello is folded into
          * the transcript; state advances there. A pre_shared_key offer is
@@ -4057,6 +4330,8 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
       }
     }
   }
+  if (err != R_TLS_ERROR_OK && server->cookie_keys != NULL && !server->cookie_verified)
+    return r_tls_server_forget_hello (server, err);
 
   switch (err) {
     case R_TLS_ERROR_OK:
@@ -5187,6 +5462,14 @@ r_tls_server_skip_early13 (RTLSServer * server, const RTLSParser * parser)
   return server->early13_skipped <= MAX (R_TLS13_EARLY_DATA_SKIP_MAX, server->max_early_data13);
 }
 
+/* Whether we have been told that we get datagrams. TLS has no use for a cookie, so without this
+ * a record of TLS would be the way around it. */
+static rboolean
+r_tls_server_is_for_dtls (const RTLSServer * server)
+{
+  return server->dtls_range || server->cookie_keys != NULL;
+}
+
 static rboolean
 r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
 {
@@ -5251,7 +5534,7 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
     if (r_dtls13_is_unified_hdr ((ruint8) parser.content) && server->rk_read.cipher == NULL &&
         (server->version == 0 || r_tls_version_is_dtls (server->version)))
       continue;
-    if (server->version == 0 && server->dtls_range && !r_tls_parser_is_dtls (&parser))
+    if (server->version == 0 && r_tls_server_is_for_dtls (server) && !r_tls_parser_is_dtls (&parser))
       continue;
 
     /* Remember the record-layer version so a fatal alert can be framed
@@ -5264,7 +5547,7 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
       continue;
 
     /* Without a ClientHello there is no session that it can be for. */
-    if (dtls && server->version == 0 && parser.content != R_TLS_CONTENT_TYPE_HANDSHAKE)
+    if (dtls && server->version == 0 && (parser.content != R_TLS_CONTENT_TYPE_HANDSHAKE || parser.epoch > 0))
       continue;
 
     if (server->tls13 && parser.fragment.size > R_TLS13_MAX_CIPHERTEXT) {
@@ -5513,7 +5796,7 @@ r_tls_server_recv (RTLSServer * server, RBuffer * buffer)
    * its datagram, as no record goes on in the next (RFC 6347 4.1.1, 4.1.2.7). */
   dtls = r_tls_version_is_dtls (server->version != 0 ? server->version :
       parser.version != 0 ? parser.version : server->recordver) ||
-      (server->version == 0 && server->dtls_range);
+      (server->version == 0 && r_tls_server_is_for_dtls (server));
   r_tls_parser_clear (&parser);
 
   if (err == R_TLS_ERROR_BUF_TOO_SMALL && !dtls) {

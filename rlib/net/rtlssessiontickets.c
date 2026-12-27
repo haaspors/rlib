@@ -21,6 +21,7 @@
 
 #include <rlib/crypto/raes.h>
 #include <rlib/crypto/rcipher.h>
+#include <rlib/crypto/rhmac.h>
 
 #include <rlib/concurrency/rthreads.h>
 #include <rlib/rmem.h>
@@ -42,6 +43,7 @@
 typedef struct {
   ruint8 key_name[R_TLS_STK_KEY_NAME_SIZE];
   ruint8 key[R_TLS_STK_KEY_SIZE];
+  ruint8 mac_key[R_TLS_SESSION_TICKET_MAC_SIZE];
 } RTLSSessionTicketKey;
 
 typedef struct {
@@ -67,8 +69,9 @@ static rboolean
 r_tls_session_ticket_key_generate (RTLSSessionTicketKey * key)
 {
   if (!r_rand_entropy_fill (key->key_name, sizeof (key->key_name)) ||
-      !r_rand_entropy_fill (key->key, sizeof (key->key))) {
-    r_memclear_secure (key->key, sizeof (key->key));
+      !r_rand_entropy_fill (key->key, sizeof (key->key)) ||
+      !r_rand_entropy_fill (key->mac_key, sizeof (key->mac_key))) {
+    r_memclear_secure (key, sizeof (*key));
     return FALSE;
   }
   return TRUE;
@@ -77,9 +80,7 @@ r_tls_session_ticket_key_generate (RTLSSessionTicketKey * key)
 static void
 r_tls_session_ticket_keys_free (RTLSSessionTicketKeys * keys)
 {
-  rsize i;
-  for (i = 0; i < R_TLS_STK_KEYS_MAX; i++)
-    r_memclear_secure (keys->keys[i].key, sizeof (keys->keys[i].key));
+  r_memclear_secure (keys->keys, sizeof (keys->keys));
   r_rwmutex_clear (&keys->lock);
   r_free (keys);
 }
@@ -116,8 +117,8 @@ r_tls_session_ticket_keys_rotate (RTLSSessionTicketKeys * keys)
   /* Age the oldest key out (scrubbed) and shift the rest down, then promote the
    * fresh key to active. */
   if (keys->count == R_TLS_STK_KEYS_MAX)
-    r_memclear_secure (keys->keys[R_TLS_STK_KEYS_MAX - 1].key,
-        sizeof (keys->keys[R_TLS_STK_KEYS_MAX - 1].key));
+    r_memclear_secure (&keys->keys[R_TLS_STK_KEYS_MAX - 1],
+        sizeof (keys->keys[R_TLS_STK_KEYS_MAX - 1]));
   else
     keys->count++;
   for (i = keys->count - 1; i > 0; i--)
@@ -125,7 +126,7 @@ r_tls_session_ticket_keys_rotate (RTLSSessionTicketKeys * keys)
   keys->keys[0] = fresh;
   r_rwmutex_wrunlock (&keys->lock);
 
-  r_memclear_secure (fresh.key, sizeof (fresh.key));
+  r_memclear_secure (&fresh, sizeof (fresh));
   return TRUE;
 }
 
@@ -220,6 +221,52 @@ r_tls_session_ticket_keys_open (RTLSSessionTicketKeys * keys,
 
   *plainlen_out = plainlen;
   return TRUE;
+}
+
+static rboolean
+r_tls_session_ticket_key_mac (const RTLSSessionTicketKey * key,
+    const ruint8 * ctx, rsize ctxsize, const ruint8 * data, rsize size, ruint8 * mac)
+{
+  RHmac * hmac;
+  rboolean ret;
+
+  if ((hmac = r_hmac_new (R_MSG_DIGEST_TYPE_SHA256, key->mac_key, sizeof (key->mac_key))) == NULL)
+    return FALSE;
+  ret = r_hmac_update (hmac, ctx, ctxsize) && r_hmac_update (hmac, data, size) &&
+      r_hmac_get_data (hmac, mac, R_TLS_SESSION_TICKET_MAC_SIZE, NULL);
+  r_hmac_free (hmac);
+  return ret;
+}
+
+rboolean
+r_tls_session_ticket_keys_sign (RTLSSessionTicketKeys * keys,
+    const ruint8 * ctx, rsize ctxsize, const ruint8 * data, rsize size, ruint8 * mac, rsize macsize)
+{
+  ruint8 full[R_TLS_SESSION_TICKET_MAC_SIZE];
+  rboolean ret;
+
+  r_rwmutex_rdlock (&keys->lock);
+  ret = r_tls_session_ticket_key_mac (&keys->keys[0], ctx, ctxsize, data, size, full);
+  r_rwmutex_rdunlock (&keys->lock);
+  if (ret)
+    r_memcpy (mac, full, MIN (macsize, sizeof (full)));
+  return ret;
+}
+
+rboolean
+r_tls_session_ticket_keys_verify (RTLSSessionTicketKeys * keys,
+    const ruint8 * ctx, rsize ctxsize, const ruint8 * data, rsize size, const ruint8 * mac, rsize macsize)
+{
+  ruint8 full[R_TLS_SESSION_TICKET_MAC_SIZE];
+  rboolean ret = FALSE;
+  rsize i;
+
+  r_rwmutex_rdlock (&keys->lock);
+  for (i = 0; i < keys->count && !ret; i++)
+    ret = r_tls_session_ticket_key_mac (&keys->keys[i], ctx, ctxsize, data, size, full) &&
+        r_memcmp_ct (full, mac, MIN (macsize, sizeof (full))) == 0;
+  r_rwmutex_rdunlock (&keys->lock);
+  return ret;
 }
 
 rboolean

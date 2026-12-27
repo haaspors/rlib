@@ -45,6 +45,9 @@
  * @ref r_tls_server_set_session_ticket_keys. A server with no key store
  * configured neither offers nor issues tickets.
  *
+ * A store can also be for the cookies that a DTLS server asks its clients for, see
+ * @ref r_tls_server_set_dtls_cookie. Those have keys of their own, which are rotated along.
+ *
  * @{
  */
 

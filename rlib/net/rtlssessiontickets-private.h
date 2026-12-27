@@ -47,6 +47,19 @@ R_API_HIDDEN rboolean r_tls_session_ticket_keys_open (RTLSSessionTicketKeys * ke
     const ruint8 * ticket, rsize len, ruint8 * plain_out, rsize cap,
     rsize * plainlen_out);
 
+#define R_TLS_SESSION_TICKET_MAC_SIZE         32
+
+/* Write the first @macsize bytes, at most R_TLS_SESSION_TICKET_MAC_SIZE, of a MAC
+ * under @keys, of @ctx followed by @data, into @mac. That is for what can be read by
+ * anyone but was made here, and the key for it has no other use. */
+R_API_HIDDEN rboolean r_tls_session_ticket_keys_sign (RTLSSessionTicketKeys * keys,
+    const ruint8 * ctx, rsize ctxsize, const ruint8 * data, rsize size, ruint8 * mac, rsize macsize);
+
+/* Whether @mac is one from r_tls_session_ticket_keys_sign, under any of the keys that are
+ * still there. */
+R_API_HIDDEN rboolean r_tls_session_ticket_keys_verify (RTLSSessionTicketKeys * keys,
+    const ruint8 * ctx, rsize ctxsize, const ruint8 * data, rsize size, const ruint8 * mac, rsize macsize);
+
 /* 0-RTT anti-replay strike register (RFC 8446 8.1): record @id (a value unique
  * to a ClientHello -- its PSK binder) as an accepted 0-RTT attempt valid until
  * @expiry. Returns TRUE if @id was not already recorded (accept the early data),
