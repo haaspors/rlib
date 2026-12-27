@@ -110,6 +110,7 @@ typedef struct _RSRTPEktKey RSRTPEktKey;
 struct _RSRTPEktKey {
   RSRTPEktKey * next;
   ruint16 spi;
+  ruint32 order;                          /* counts up with each that is added, from 1 */
   RCryptoCipher * kek;                    /* AES-ECB cipher for AES Key Wrap */
   const RSRTPCipherSuiteInfo * csinfo;    /* suite for keys carried under this SPI */
   ruint8 salt[R_SRTP_MAX_SALT_SIZE];
@@ -122,23 +123,10 @@ struct _RSRTPEktKey {
   ruint64 uses;                           /* Full fields wrapped under this key */
 };
 
-/* Receiver epoch state, kept outside the stream so it survives the stream
- * teardown a key reinstall performs. RFC 8870 4.3.2 anti-replay is per (SPI,
- * SSRC), so each SSRC holds the highest epoch seen for every SPI it has seen
- * -- tracking only the last SPI would let an attacker alternate SPIs to
- * reinstall a stale key. */
-typedef struct _RSRTPEktRx RSRTPEktRx;
-struct _RSRTPEktRx {
-  RSRTPEktRx * next;
-  ruint16 spi;
-  ruint16 epoch;
-  rboolean keyed;                         /* whether a key of epoch is installed */
-};
-
 typedef struct {
   RSRTPEktKey * keys;                     /* configured EKTKeys, by SPI */
   RSRTPEktKey * sendkey;                  /* EKTKey for outbound Full fields, or NULL */
-  RHashTable * rx;                        /* ssrc -> RSRTPEktRx, highest epoch seen */
+  ruint32 order;                          /* of the EKTKey added last */
   RClockTime full_interval;               /* periodic Full-field interval, 0 = burst only */
 } RSRTPEkt;
 
@@ -165,7 +153,12 @@ typedef struct {
   ruint8 hdrsalt[R_SRTP_MAX_SALT_SIZE];
   rsize hdrsaltsize;
 
-  /* EKT (RFC 8870) sender state; receiver epoch state lives in RSRTPEkt.rx. */
+  /* EKT (RFC 8870) receiver state: the newest field, and the EKTKey it came under. An older one
+   * is a replay, though maybe of a field that never reached us (4.1). */
+  ruint32 ekt_rx_order;             /* 0 if no field told of the key */
+  ruint16 ekt_rx_epoch;
+
+  /* EKT sender state. */
   const RSRTPMasterKey * ekt_tx_key; /* send key last announced, NULL until first */
   RClockTime ekt_tx_last_full;      /* monotonic time the last Full field was sent */
   ruint16 ekt_tx_epoch;             /* epoch, bumped when the send key rolls */
@@ -552,18 +545,6 @@ r_srtp_stream_new (ruint32 ssrc, const RSRTPCryptoCtx * cctx, RSRTPDirection dir
 }
 
 static void
-r_srtp_ekt_rx_free (rpointer data)
-{
-  RSRTPEktRx * rx = data;
-
-  while (rx != NULL) {
-    RSRTPEktRx * next = rx->next;
-    r_free (rx);
-    rx = next;
-  }
-}
-
-static void
 r_srtp_ekt_free (RSRTPEkt * ekt)
 {
   RSRTPEktKey * k = ekt->keys;
@@ -578,8 +559,6 @@ r_srtp_ekt_free (RSRTPEkt * ekt)
     k = next;
   }
 
-  if (ekt->rx != NULL)
-    r_hash_table_unref (ekt->rx);
   r_free (ekt);
 }
 
@@ -949,15 +928,10 @@ r_srtp_add_ekt_key (RSRTPCtx * ctx, ruint16 spi, RSRTPEktCipher cipher,
     return R_SRTP_ERROR_OOM;
 
   if (ctx->ekt == NULL) {
-    RSRTPEkt * ekt;
-
-    if (R_UNLIKELY ((ekt = r_mem_new0 (RSRTPEkt)) == NULL ||
-          (ekt->rx = r_hash_table_new_full (NULL, NULL, NULL, r_srtp_ekt_rx_free)) == NULL)) {
-      r_free (ekt);
+    if (R_UNLIKELY ((ctx->ekt = r_mem_new0 (RSRTPEkt)) == NULL)) {
       r_crypto_cipher_unref (kek);
       return R_SRTP_ERROR_OOM;
     }
-    ctx->ekt = ekt;
   }
   if (R_UNLIKELY (r_srtp_ekt_find_key (ctx->ekt, spi) != NULL)) {
     r_crypto_cipher_unref (kek);
@@ -969,6 +943,7 @@ r_srtp_add_ekt_key (RSRTPCtx * ctx, ruint16 spi, RSRTPEktCipher cipher,
   }
 
   k->spi = spi;
+  k->order = ++ctx->ekt->order;
   k->kek = kek;
   k->csinfo = info;
   k->saltsize = saltsize;
@@ -1333,12 +1308,10 @@ r_srtp_ekt_build_full (const RSRTPEktKey * k, const ruint8 * mk, rsize keysize,
 }
 
 /* Install a master key recovered from a FullEKTField for what we receive from
- * @p ssrc, replacing any prior stream, and seed the ROC (RFC 8870 4.3.2). The
- * per-SSRC receiver epoch state lives outside the stream, so it is unaffected
- * by this teardown. */
+ * @p ssrc, replacing any prior stream, and seed the ROC (RFC 8870 4.3.2). */
 static RSRTPError
 r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
-    const ruint8 * mk, rsize mklen, ruint32 roc)
+    const ruint8 * mk, rsize mklen, ruint16 epoch, ruint32 roc)
 {
   const RSRTPCipherSuiteInfo * info = k->csinfo;
   rsize keysize = info->cipher->keybits / 8;
@@ -1365,6 +1338,8 @@ r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
   old = r_hash_table_lookup (ctx->streams[R_SRTP_DIRECTION_INBOUND], RUINT_TO_POINTER (ssrc));
   stream->ekt_cctx = cctx;
   stream->app_keyed = old != NULL && (old->ekt_cctx == NULL || old->app_keyed);
+  stream->ekt_rx_order = k->order;
+  stream->ekt_rx_epoch = epoch;
   stream->rtp.index = ((ruint64) roc) << 16;
   stream->rtp.roconly = TRUE;
   if (R_UNLIKELY ((err = r_srtp_keep_stream (ctx, stream)) != R_SRTP_ERROR_OK)) {
@@ -1379,7 +1354,7 @@ r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
 /* Process the EKT field trailing an inbound @p size-octet packet for @p ssrc,
  * returning its length to strip in @p fieldlen. A ShortEKTField is a no-op, and
  * so is one of an unknown type (RFC 8870 4.1); a FullEKTField installs the
- * recovered key unless its epoch was already seen.
+ * recovered key unless it's no newer than the one that is there.
  * Returns an error (drop the packet) on a malformed field, unknown SPI, failed
  * unwrap or SSRC mismatch. */
 static RSRTPError
@@ -1388,14 +1363,13 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
 {
   const ruint8 * field;
   const RSRTPEktKey * k;
-  RSRTPEktRx * rxhead, * rxnode;
   RSRTPStream * stream;
   ruint8 pt[64];
   rsize flen, ctlen, ptlen, mklen;
   ruint16 spi, epoch;
   ruint32 inner_ssrc, roc;
-  rboolean keyed;
-  RSRTPError err;
+  rboolean repeated;
+  RSRTPError err = R_SRTP_ERROR_OK;
 
   if (R_UNLIKELY (size < 1))
     return R_SRTP_ERROR_BAD_RTP_HDR;
@@ -1431,26 +1405,20 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
 
   stream = r_hash_table_lookup (ctx->streams[R_SRTP_DIRECTION_INBOUND], RUINT_TO_POINTER (ssrc));
 
-  /* Already keyed at this epoch or newer for this SPI (the startup burst
-   * repeats an epoch; a replay repeats or lowers it): keep the packet but skip
-   * re-installing. Tracking is per (SPI, SSRC) so alternating SPIs cannot
-   * sidestep the check (RFC 8870 4.3.2). The 16-bit epoch is treated as
-   * strictly increasing; a wrap past 0xffff (2^16 rekeys of one SPI, not
-   * reachable in practice) would stall re-keying rather than accept a replay. */
-  rxhead = r_hash_table_lookup (ctx->ekt->rx, RUINT_TO_POINTER (ssrc));
-  for (rxnode = rxhead; rxnode != NULL; rxnode = rxnode->next) {
-    if (rxnode->spi == spi)
-      break;
-  }
-  keyed = rxnode != NULL && rxnode->keyed && epoch <= rxnode->epoch;
-  if (keyed && (epoch < rxnode->epoch || stream == NULL || !stream->rtp.roconly)) {
+  /* Go on with the key that is there if the field is no newer: the startup burst repeats an
+   * epoch, and a replay repeats or lowers it. Epochs count from 0 for each EKTKey, so a field
+   * under one from before the current is old whatever its epoch. The epoch is taken as strictly
+   * increasing; more than 2^16 rekeys under one EKTKey would stall rather than accept a replay. */
+  repeated = stream != NULL && stream->ekt_rx_order == k->order && stream->ekt_rx_epoch == epoch;
+  if (stream != NULL && (repeated ? !stream->rtp.roconly : stream->ekt_rx_order > k->order ||
+        (stream->ekt_rx_order == k->order && stream->ekt_rx_epoch > epoch))) {
     *fieldlen = flen;
     return R_SRTP_ERROR_OK;
   }
 
   /* All have the same EKTKey, so one of ours is good too if it's sent back to us. What we sent
    * would then be taken for what another sends. */
-  if (R_UNLIKELY (!keyed && r_hash_table_contains (ctx->streams[R_SRTP_DIRECTION_OUTBOUND],
+  if (R_UNLIKELY (!repeated && r_hash_table_contains (ctx->streams[R_SRTP_DIRECTION_OUTBOUND],
           RUINT_TO_POINTER (ssrc)) == R_HASH_TABLE_OK))
     return R_SRTP_ERROR_WRONG_DIRECTION;
 
@@ -1472,41 +1440,15 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
     return R_SRTP_ERROR_AUTH;
   }
 
-  if (keyed) {
+  if (!repeated) {
+    err = r_srtp_ekt_install (ctx, k, ssrc, pt + 1, mklen, epoch, roc);
+  } else if (roc > (ruint32)(stream->rtp.index >> 16)) {
     /* No packet came since the key did, so only the field can tell of a rollover. */
-    if (roc > (ruint32)(stream->rtp.index >> 16))
-      stream->rtp.index = ((ruint64) roc) << 16;
-    r_memclear (pt, sizeof (pt));
-    *fieldlen = flen;
-    return R_SRTP_ERROR_OK;
+    stream->rtp.index = ((ruint64) roc) << 16;
   }
-
-  /* Have a node to record the epoch in before installing, as an older key could be
-   * replayed if it couldn't be. A new node links in after the head so that the
-   * hash-table entry (the head pointer) stays valid without a re-insert. */
-  if (rxnode == NULL) {
-    if (R_UNLIKELY ((rxnode = r_mem_new0 (RSRTPEktRx)) == NULL)) {
-      r_memclear (pt, sizeof (pt));
-      return R_SRTP_ERROR_OOM;
-    }
-    rxnode->spi = spi;
-    if (rxhead != NULL) {
-      rxnode->next = rxhead->next;
-      rxhead->next = rxnode;
-    } else if (R_UNLIKELY (r_hash_table_insert (ctx->ekt->rx,
-            RUINT_TO_POINTER (ssrc), rxnode) != R_HASH_TABLE_OK)) {
-      r_free (rxnode);
-      r_memclear (pt, sizeof (pt));
-      return R_SRTP_ERROR_OOM;
-    }
-  }
-
-  err = r_srtp_ekt_install (ctx, k, ssrc, pt + 1, mklen, roc);
   r_memclear (pt, sizeof (pt));
   if (R_UNLIKELY (err != R_SRTP_ERROR_OK))
     return err;
-  rxnode->epoch = epoch;
-  rxnode->keyed = TRUE;
 
   *fieldlen = flen;
   return R_SRTP_ERROR_OK;
