@@ -1412,9 +1412,48 @@ RTEST (rrtcp, sdes_item_without_length, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST (rrtcp, sdes_continue_after_unknown_item, RTEST_FAST)
+RTEST (rrtcp, sdes_other_item_types, RTEST_FAST)
 {
-  /* Asking for another item after an unknown one must stay in the packet. */
+  /* A MID and an item of the highest type there can be, before a CNAME, and another chunk. */
+  static const ruint8 pkt_sdes[] = {
+    0x82, 0xca, 0x00, 0x07,
+    0xca, 0xfe, 0xf0, 0x0d,
+    0x0f, 0x03, 0x6d, 0x69, 0x64, 0xff, 0x01, 0x2a, 0x01, 0x02, 0x61, 0x62, 0x00, 0x00, 0x00, 0x00,
+    0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x00
+  };
+  static const struct { ruint8 type; const rchar * data; } items[] = {
+    { 0x0f, "mid" }, { 0xff, "*" }, { R_RTCP_SDES_CNAME, "ab" }
+  };
+  RBuffer * buf;
+  RRTCPBuffer rtcp = R_RTCP_BUFFER_INIT;
+  RRTCPPacket * packet;
+  RRTCPSDESChunk * chunk;
+  RRTCPSDESItem item = R_RTCP_SDES_ITEM_INIT;
+  ruint i;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_sdes, sizeof (pkt_sdes))), !=, NULL);
+  r_assert (r_rtcp_buffer_map (&rtcp, buf, R_MEM_MAP_READ));
+
+  r_assert_cmpptr ((packet = r_rtcp_buffer_get_first_packet (&rtcp)), !=, NULL);
+  r_assert_cmpptr ((chunk = r_rtcp_packet_sdes_get_first_chunk (packet)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (items); i++) {
+    r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_OK);
+    r_assert_cmphex (item.type, ==, items[i].type);
+    r_assert_cmpuint (item.len, ==, r_strlen (items[i].data));
+    r_assert_cmpmem (item.data, ==, items[i].data, item.len);
+  }
+  r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_ZERO);
+  r_assert_cmpptr ((chunk = r_rtcp_packet_sdes_get_next_chunk (packet, chunk)), !=, NULL);
+  r_assert_cmphex (r_rtcp_packet_sdes_chunk_get_ssrc (packet, chunk), ==, 0xcafebabe);
+
+  r_assert (r_rtcp_buffer_unmap (&rtcp, buf));
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
+RTEST (rrtcp, sdes_continue_after_bad_item, RTEST_FAST)
+{
+  /* Asking for another item after one that is too long must stay in the packet. */
   static const ruint8 pkt_sdes[] = {
     0x81, 0xca, 0x00, 0x02,
     0xca, 0xfe, 0xf0, 0x0d,
@@ -1433,8 +1472,7 @@ RTEST (rrtcp, sdes_continue_after_unknown_item, RTEST_FAST)
   r_assert_cmpptr ((packet = r_rtcp_buffer_get_first_packet (&rtcp)), !=, NULL);
   r_assert_cmpptr ((chunk = r_rtcp_packet_sdes_get_first_chunk (packet)), !=, NULL);
   for (i = 0; i < 4; i++)
-    r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_UNEXPECTED);
-  r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_OVERFLOW);
+    r_assert_cmpint (r_rtcp_packet_sdes_chunk_get_next_item (packet, chunk, &item), ==, R_RTCP_PARSE_OVERFLOW);
 
   r_assert (r_rtcp_buffer_unmap (&rtcp, buf));
   r_buffer_unref (buf);

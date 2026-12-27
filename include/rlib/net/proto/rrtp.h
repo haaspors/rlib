@@ -460,7 +460,19 @@ R_API RRTCPSDESChunk * r_rtcp_packet_sdes_get_next_chunk (RRTCPPacket * packet,
 /** @brief Return the SSRC/CSRC of an SDES @p chunk. */
 R_API ruint32 r_rtcp_packet_sdes_chunk_get_ssrc (const RRTCPPacket * packet,
     const RRTCPSDESChunk * chunk);
-/** @brief Decode the next SDES item of @p chunk into @p item. */
+/**
+ * @brief Decode the next SDES item of @p chunk into @p item.
+ *
+ * More item types are registered than those of @ref RRTCPSDESType, such as the
+ * MID of RFC 9143. They are returned like the others, with @c item->type as it
+ * is in the packet, for the caller to skip or to use.
+ *
+ * @param packet  An SDES packet.
+ * @param chunk   A chunk of @p packet.
+ * @param item    The item before, or @c R_RTCP_SDES_ITEM_INIT for the first.
+ * @return @ref R_RTCP_PARSE_OK, @ref R_RTCP_PARSE_ZERO after the last item, or
+ *   an error if the chunk is malformed.
+ */
 R_API RRTCPParseResult r_rtcp_packet_sdes_chunk_get_next_item (const RRTCPPacket * packet,
     RRTCPSDESChunk * chunk, RRTCPSDESItem * item);
 
