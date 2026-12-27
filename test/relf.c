@@ -1455,6 +1455,31 @@ RTEST (relf, load_malformed, RTEST_FAST)
 }
 RTEST_END;
 
+/* The addresses that are relocated don't have to be aligned. */
+RTEST_LOOP (relf, load_at_odd_address, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_encs))
+{
+  ruint8 buf[2048], * mem;
+  RElfParser * parser;
+  RElfImage * img;
+  RElf64SHdr * sec;
+  RElf64Rel * rel;
+  ruint64 val = 0;
+  rsize slot_off, sz = build_min_load_elf64 (buf, r_test_elf_encs[__i], &slot_off);
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  r_assert_cmpptr ((sec = r_elf_parser_find_shdr64_by_type (parser, R_ELF_STYPE_REL)), !=, NULL);
+  r_assert_cmpptr ((rel = r_elf_parser_reltbl64_get_rel (parser, sec, 0)), !=, NULL);
+  rel->offset = slot_off + 4 * 8 + 1;
+
+  r_assert_cmpptr ((img = r_elf_parser_load (parser)), !=, NULL);
+  r_assert_cmpptr ((mem = r_elf_image_get_mem (img)), !=, NULL);
+  r_memcpy (&val, mem + rel->offset, sizeof (val));
+  r_assert_cmpuint (val, ==, (ruint64) (ruintptr) mem);
+  r_elf_image_unref (img);
+  r_elf_parser_unref (parser);
+}
+RTEST_END;
+
 /* A crafted file where each of many headers, or names, stands for most of it. */
 static ruint8 *
 r_test_elf_crafted (ruint8 data, rsize sz, ruint phnum, ruint shnum)
