@@ -5502,6 +5502,25 @@ RTEST_LOOP (rrtcicetransport, tcp_dials_from_candidate, RTEST_FAST | RTEST_SYSTE
   test_ice_tcp_teardown (&ctx);
 }
 RTEST_END;
+
+/* That the peer can't be reached at all is known at once, and told. */
+RTEST (rrtcicetransport, tcp_peer_unreachable, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+  TestIceStates told = { 0 };
+  RSocketAddress * addr;
+
+  test_ice_tcp_setup (&ctx, "active", "127.0.0.1", TRUE);
+  r_assert_cmpint (r_rtc_ice_transport_set_on_state_change (ctx.ice, test_ice_state_changed, &told), ==, R_RTC_OK);
+  r_assert_cmpptr ((addr = r_socket_address_ipv4_new_from_string ("255.255.255.255", 9)), !=, NULL);
+  test_ice_tcp_add_remote (&ctx, test_ice_tcp_candidate ("2", addr, "passive"));
+  r_socket_address_unref (addr);
+  test_ice_tcp_run_until (&ctx, told.count > 0);
+  r_assert_cmpint (told.states[0], ==, R_RTC_ICE_STATE_FAILED);
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 0);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
 #endif
 
 /* The transport loses a connection it made before the pair is selected, and
