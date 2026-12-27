@@ -1144,7 +1144,7 @@ r_srtp_crypt_hdrext (const RSRTPCtx * ctx, RSRTPStream * stream,
       hdrlen = 2;
     } else {
       eid = data[i] >> 4;
-      if (eid == 15) break;                   /* RFC 8285: stop parsing */
+      if (eid == 0 || eid == 15) break;       /* RFC 8285 4.1.2, 4.2: stop */
       bodylen = (data[i] & 0x0f) + 1;
       hdrlen = 1;
     }
