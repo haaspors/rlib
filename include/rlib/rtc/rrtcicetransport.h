@@ -294,12 +294,14 @@ R_API RRtcError r_rtc_ice_transport_gather_relay_candidates (RRtcIceTransport * 
 /**
  * @brief Add a remote @p candidate learned from the peer's SDP.
  *
- * Each remote candidate is paired with every local socket; once the
- * transport is started (and credentials / role are set) a STUN Binding
- * connectivity check is issued for the new pairs. For TCP, an active local
- * candidate dials the passive remote ones of its address family, and a pair is
+ * Each remote candidate is paired with every local one of its protocol and
+ * address family, and a link-local IPv6 address only with another one
+ * (RFC 8445 6.1.2.2). Once the transport is started (and credentials / role
+ * are set) a STUN Binding connectivity check is issued for the new pairs. For
+ * TCP, an active local candidate dials the passive remote ones, and a pair is
  * made when it is connected. A candidate that fits none of the local ones is kept
- * for those that are still to come, and changes nothing about the state.
+ * for those that are still to come, and changes nothing about the state: when
+ * there is no other, the transport doesn't fail but waits for one.
  *
  * @return @c R_RTC_OK, or @c R_RTC_OOM if there was no memory for some of the
  *   pairs; adding the candidate again adds those.
