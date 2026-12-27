@@ -145,6 +145,8 @@ typedef struct {
 typedef struct {
   ruint32 ssrc;
   const RSRTPCryptoCtx * cctx;
+  RSRTPCryptoCtx * ekt_cctx;        /* cctx if the key came with EKT, as no one else has it */
+  rboolean app_keyed;               /* there was one from RSRTPCtx before that */
   RSRTPDirection dir;
   rboolean kept;                    /* in RSRTPCtx.streams */
 
@@ -323,6 +325,24 @@ r_srtp_state_clear (RSRTPState * state)
 }
 
 static void
+r_srtp_crypto_ctx_free (RSRTPCryptoCtx * cctx)
+{
+  rsize blob = (cctx->csinfo->cipher->keybits + cctx->csinfo->saltbits) / 8;
+  RSRTPMasterKey * mk = cctx->keys;
+
+  while (mk != NULL) {
+    RSRTPMasterKey * next = mk->next;
+    /* Master keys are the most sensitive material here; don't leave them
+     * behind in freed heap. */
+    r_memclear (mk, sizeof (RSRTPMasterKey) + cctx->mkisize + 2 * blob);
+    r_free (mk);
+    mk = next;
+  }
+
+  r_free (cctx);
+}
+
+static void
 r_srtp_stream_free (RSRTPStream * stream)
 {
   if (stream->hdrcipher != NULL)
@@ -330,6 +350,8 @@ r_srtp_stream_free (RSRTPStream * stream)
   r_memclear (stream->hdrsalt, sizeof (stream->hdrsalt));
   r_srtp_state_clear (&stream->rtcp);
   r_srtp_state_clear (&stream->rtp);
+  if (stream->ekt_cctx != NULL)
+    r_srtp_crypto_ctx_free (stream->ekt_cctx);
   r_free (stream);
 }
 
@@ -425,26 +447,52 @@ r_srtp_stream_key (RSRTPStream * stream, const RSRTPMasterKey * mk)
   return res;
 }
 
+static const RSRTPCryptoCtx *
+r_srtp_lookup_crypto_ctx (RSRTPCtx * ctx, ruint32 ssrc)
+{
+  const RSRTPCryptoCtx * ret;
+  RList * it;
+
+  if ((ret = r_hash_table_lookup (ctx->crypto_ssrc, RUINT_TO_POINTER (ssrc))) != NULL)
+    return ret;
+
+  for (it = ctx->crypto_filter; it != NULL; it = it->next) {
+    RSRTPCryptoCtx * cctx = it->data;
+    if ((cctx->filter & ssrc) == ssrc) {
+      ret = cctx;
+      break;
+    }
+  }
+
+  return ret;
+}
+
 /* TRUE if @p mk is a key that the other direction of the same SSRC has, or may have had. Both
  * would have the same keystream then, and what we send could be sent back to us. */
 static rboolean
-r_srtp_stream_key_is_taken (const RSRTPCtx * ctx, const RSRTPStream * stream, const RSRTPMasterKey * mk)
+r_srtp_stream_key_is_taken (RSRTPCtx * ctx, const RSRTPStream * stream, const RSRTPMasterKey * mk)
 {
   const RSRTPDirection dir = stream->dir == R_SRTP_DIRECTION_INBOUND ?
       R_SRTP_DIRECTION_OUTBOUND : R_SRTP_DIRECTION_INBOUND;
   const RSRTPStream * other;
+  const RSRTPCryptoCtx * cctx[2];
   const RSRTPMasterKey * it;
   rsize blob = (stream->cctx->csinfo->cipher->keybits + stream->cctx->csinfo->saltbits) / 8;
+  ruint i;
 
-  if ((other = r_hash_table_lookup (ctx->streams[dir], RUINT_TO_POINTER (stream->ssrc))) == NULL ||
-      other->mkey == NULL ||
-      blob != (other->cctx->csinfo->cipher->keybits + other->cctx->csinfo->saltbits) / 8)
+  if ((other = r_hash_table_lookup (ctx->streams[dir], RUINT_TO_POINTER (stream->ssrc))) == NULL)
     return FALSE;
 
-  for (it = other->cctx->keys; it != NULL; it = it->next) {
-    if (r_memcmp (r_srtp_master_key_blob (other->cctx, it, dir),
-          r_srtp_master_key_blob (stream->cctx, mk, stream->dir), blob) == 0)
-      return TRUE;
+  cctx[0] = other->mkey != NULL ? other->cctx : NULL;
+  cctx[1] = other->app_keyed ? r_srtp_lookup_crypto_ctx (ctx, stream->ssrc) : NULL;
+  for (i = 0; i < R_N_ELEMENTS (cctx); i++) {
+    if (cctx[i] == NULL || blob != (cctx[i]->csinfo->cipher->keybits + cctx[i]->csinfo->saltbits) / 8)
+      continue;
+    for (it = cctx[i]->keys; it != NULL; it = it->next) {
+      if (r_memcmp (r_srtp_master_key_blob (cctx[i], it, dir),
+            r_srtp_master_key_blob (stream->cctx, mk, stream->dir), blob) == 0)
+        return TRUE;
+    }
   }
 
   return FALSE;
@@ -453,7 +501,7 @@ r_srtp_stream_key_is_taken (const RSRTPCtx * ctx, const RSRTPStream * stream, co
 /* Ensure @p stream's session state is derived from master key @p mk, keying it
  * on first use and re-keying only when the selected key actually changes. */
 static RSRTPError
-r_srtp_stream_ensure_key (const RSRTPCtx * ctx, RSRTPStream * stream, const RSRTPMasterKey * mk)
+r_srtp_stream_ensure_key (RSRTPCtx * ctx, RSRTPStream * stream, const RSRTPMasterKey * mk)
 {
   if (R_LIKELY (stream->mkey == mk))
     return R_SRTP_ERROR_OK;
@@ -501,24 +549,6 @@ r_srtp_stream_new (ruint32 ssrc, const RSRTPCryptoCtx * cctx, RSRTPDirection dir
   }
 
   return ret;
-}
-
-static void
-r_srtp_crypto_ctx_free (RSRTPCryptoCtx * cctx)
-{
-  rsize blob = (cctx->csinfo->cipher->keybits + cctx->csinfo->saltbits) / 8;
-  RSRTPMasterKey * mk = cctx->keys;
-
-  while (mk != NULL) {
-    RSRTPMasterKey * next = mk->next;
-    /* Master keys are the most sensitive material here; don't leave them
-     * behind in freed heap. */
-    r_memclear (mk, sizeof (RSRTPMasterKey) + cctx->mkisize + 2 * blob);
-    r_free (mk);
-    mk = next;
-  }
-
-  r_free (cctx);
 }
 
 static void
@@ -719,6 +749,10 @@ r_srtp_update_crypto_context_for_ssrc (RSRTPCtx * ctx,
   for (i = 0; i < R_N_ELEMENTS (ctx->streams); i++) {
     if ((stream = r_hash_table_lookup (ctx->streams[i], RUINT_TO_POINTER (ssrc))) == NULL)
       continue;
+    if (stream->ekt_cctx != NULL) {
+      stream->app_keyed = FALSE;            /* not with this one */
+      continue;
+    }
     stream->cctx = cctx;
     stream->mkey = NULL;                    /* re-derive from the new key */
     /* If EKT was already announcing this stream, this is a rollover: bump the
@@ -1005,26 +1039,6 @@ r_srtp_set_encrypted_header_extension (RSRTPCtx * ctx, ruint8 id,
   r_bitset_set_bit (ctx->hdrext_ids, id, encrypted);
   R_LOG_TRACE ("ctx: %p hdr-ext id: %u encrypted: %d", ctx, id, encrypted);
   return R_SRTP_ERROR_OK;
-}
-
-static const RSRTPCryptoCtx *
-r_srtp_lookup_crypto_ctx (RSRTPCtx * ctx, ruint32 ssrc)
-{
-  const RSRTPCryptoCtx * ret;
-  RList * it;
-
-  if ((ret = r_hash_table_lookup (ctx->crypto_ssrc, RUINT_TO_POINTER (ssrc))) != NULL)
-    return ret;
-
-  for (it = ctx->crypto_filter; it != NULL; it = it->next) {
-    RSRTPCryptoCtx * cctx = it->data;
-    if ((cctx->filter & ssrc) == ssrc) {
-      ret = cctx;
-      break;
-    }
-  }
-
-  return ret;
 }
 
 /* Replaces the stream of the same SSRC and direction, if any. */
@@ -1318,10 +1332,10 @@ r_srtp_ekt_build_full (const RSRTPEktKey * k, const ruint8 * mk, rsize keysize,
   return TRUE;
 }
 
-/* Install a master key recovered from a FullEKTField as the crypto context for
- * @p ssrc, replacing any prior context/stream, and seed the ROC (RFC 8870
- * 4.3.2). The per-SSRC receiver epoch state lives outside the stream, so it is
- * unaffected by this teardown. */
+/* Install a master key recovered from a FullEKTField for what we receive from
+ * @p ssrc, replacing any prior stream, and seed the ROC (RFC 8870 4.3.2). The
+ * per-SSRC receiver epoch state lives outside the stream, so it is unaffected
+ * by this teardown. */
 static RSRTPError
 r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
     const ruint8 * mk, rsize mklen, ruint32 roc)
@@ -1331,6 +1345,7 @@ r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
   ruint8 blob[R_SRTP_EKT_MAX_MASTERKEY + R_SRTP_MAX_SALT_SIZE];
   RSRTPCryptoCtx * cctx;
   RSRTPStream * stream;
+  const RSRTPStream * old;
   RSRTPError err;
 
   if (R_UNLIKELY (mklen != keysize))
@@ -1340,19 +1355,22 @@ r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
   r_memcpy (blob + keysize, k->salt, k->saltsize);
   cctx = r_srtp_crypto_ctx_new (info, ssrc, 0, 0, blob, blob, NULL);
   r_memclear (blob, sizeof (blob));
-  if (R_UNLIKELY ((err = r_srtp_take_crypto_ctx (ctx, cctx)) != R_SRTP_ERROR_OK))
-    return err;
-
-  /* The old stream points at the old context, which is gone. */
+  if (R_UNLIKELY (cctx == NULL))
+    return R_SRTP_ERROR_OOM;
   if (R_UNLIKELY ((stream = r_srtp_stream_new (ssrc, cctx, R_SRTP_DIRECTION_INBOUND,
-            ctx->hdrext_ids != NULL)) == NULL ||
-        r_srtp_keep_stream (ctx, stream) != R_SRTP_ERROR_OK)) {
-    r_srtp_release_stream (stream);
-    r_hash_table_remove (ctx->streams[R_SRTP_DIRECTION_INBOUND], RUINT_TO_POINTER (ssrc));
+            ctx->hdrext_ids != NULL)) == NULL)) {
+    r_srtp_crypto_ctx_free (cctx);
     return R_SRTP_ERROR_OOM;
   }
+  old = r_hash_table_lookup (ctx->streams[R_SRTP_DIRECTION_INBOUND], RUINT_TO_POINTER (ssrc));
+  stream->ekt_cctx = cctx;
+  stream->app_keyed = old != NULL && (old->ekt_cctx == NULL || old->app_keyed);
   stream->rtp.index = ((ruint64) roc) << 16;
   stream->rtp.roconly = TRUE;
+  if (R_UNLIKELY ((err = r_srtp_keep_stream (ctx, stream)) != R_SRTP_ERROR_OK)) {
+    r_srtp_release_stream (stream);
+    return err;
+  }
 
   R_LOG_TRACE ("ctx: %p ekt installed key for ssrc 0x%.8x roc %u", ctx, ssrc, roc);
   return R_SRTP_ERROR_OK;
@@ -1411,11 +1429,6 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
   if (R_UNLIKELY ((k = r_srtp_ekt_find_key (ctx->ekt, spi)) == NULL))
     return R_SRTP_ERROR_NO_CRYPTO_CTX;
 
-  /* All have the same EKTKey, so one of ours is good too if it's sent back to us. The key in it
-   * would replace the stream that we send with. */
-  if (R_UNLIKELY (r_hash_table_contains (ctx->streams[R_SRTP_DIRECTION_OUTBOUND],
-          RUINT_TO_POINTER (ssrc)) == R_HASH_TABLE_OK))
-    return R_SRTP_ERROR_WRONG_DIRECTION;
   stream = r_hash_table_lookup (ctx->streams[R_SRTP_DIRECTION_INBOUND], RUINT_TO_POINTER (ssrc));
 
   /* Already keyed at this epoch or newer for this SPI (the startup burst
@@ -1434,6 +1447,12 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
     *fieldlen = flen;
     return R_SRTP_ERROR_OK;
   }
+
+  /* All have the same EKTKey, so one of ours is good too if it's sent back to us. What we sent
+   * would then be taken for what another sends. */
+  if (R_UNLIKELY (!keyed && r_hash_table_contains (ctx->streams[R_SRTP_DIRECTION_OUTBOUND],
+          RUINT_TO_POINTER (ssrc)) == R_HASH_TABLE_OK))
+    return R_SRTP_ERROR_WRONG_DIRECTION;
 
   if (R_UNLIKELY (!r_cipher_aes_key_unwrap_pad (k->kek, pt, &ptlen, field, ctlen)))
     return R_SRTP_ERROR_AUTH;
