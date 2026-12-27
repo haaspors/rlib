@@ -5596,6 +5596,24 @@ RTEST_LOOP (rrtcicetransport, tcp_peer_doesnt_answer, RTEST_FAST | RTEST_SYSTEM,
 RTEST_END;
 #endif
 
+#ifndef R_OS_WIN32    /* only when the loop has run */
+/* The port that a transport has listened on can be used again at once. */
+RTEST (rrtcicetransport, tcp_port_is_free_after_close, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+  REvTCP * tcp;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  r_assert_cmpint (r_rtc_ice_transport_close (ctx.ice), ==, R_RTC_OK);
+  r_assert_cmpptr ((tcp = r_ev_tcp_new_bind (ctx.addr, ctx.loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_listen (tcp, 8, test_ice_tcp_accepted, &ctx, NULL), ==, R_SOCKET_OK);
+  r_ev_tcp_abort (tcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (tcp);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+#endif
+
 /* The transport loses a connection it made before the pair is selected, and
  * makes another one when it gets a new candidate. */
 RTEST (rrtcicetransport, tcp_dials_peer_again, RTEST_FAST | RTEST_SYSTEM)
