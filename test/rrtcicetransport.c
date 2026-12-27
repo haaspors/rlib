@@ -27,6 +27,19 @@ test_ice_host_candidate (const rchar * foundation, RSocketAddress * addr)
       R_RTC_ICE_COMPONENT_RTP, R_RTC_ICE_PROTO_UDP, addr, R_RTC_ICE_CANDIDATE_HOST);
 }
 
+static RRtcIceCandidate *
+test_ice_tcp_candidate (const rchar * foundation, RSocketAddress * addr,
+    const rchar * tcptype)
+{
+  RRtcIceCandidate * c = r_rtc_ice_candidate_new_full (foundation, -1,
+      TEST_ICE_HOST_PRI, R_RTC_ICE_COMPONENT_RTP, R_RTC_ICE_PROTO_TCP, addr,
+      R_RTC_ICE_CANDIDATE_HOST);
+  if (c != NULL)
+    r_rtc_ice_candidate_add_ext (c, R_STR_WITH_SIZE_ARGS ("tcptype"),
+        tcptype, -1);
+  return c;
+}
+
 RTEST (rrtcicetransport, connectivity_check, RTEST_FAST | RTEST_SYSTEM)
 {
   /* Two ICE transports over a real 127.0.0.1 UDP loopback run STUN
@@ -632,19 +645,6 @@ RTEST_END;
  * loopback socket readiness promptly; the Windows rpoll readiness backend
  * does not, so gate this off there as revtcp does. */
 #if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))
-static RRtcIceCandidate *
-test_ice_tcp_candidate (const rchar * foundation, RSocketAddress * addr,
-    const rchar * tcptype)
-{
-  RRtcIceCandidate * c = r_rtc_ice_candidate_new_full (foundation, -1,
-      TEST_ICE_HOST_PRI, R_RTC_ICE_COMPONENT_RTP, R_RTC_ICE_PROTO_TCP, addr,
-      R_RTC_ICE_CANDIDATE_HOST);
-  if (c != NULL)
-    r_rtc_ice_candidate_add_ext (c, R_STR_WITH_SIZE_ARGS ("tcptype"),
-        tcptype, -1);
-  return c;
-}
-
 RTEST (rrtcicetransport, connectivity_check_tcp, RTEST_FAST | RTEST_SYSTEM)
 {
   /* An active ICE-TCP agent dials a passive one over loopback; STUN
@@ -3533,6 +3533,127 @@ test_ice_relay_connect (TestTurnIdState * st)
   r_assert_cmpint (r_rtc_ice_transport_get_state (ctx->ice), ==, R_RTC_ICE_STATE_CONNECTED);
   r_assert_cmpuint (st->chan.channel_binds, ==, st->unbound || st->badkey ? 0 : 1);
 }
+
+/* The link-local ones are mapped, as not every machine has such an address. */
+static const struct {
+  const rchar * local, * bind, * remote;
+  rboolean paired;
+} test_ice_families[] = {
+  { "127.0.0.1",  "127.0.0.1",  "127.0.0.1",    TRUE },
+  { "127.0.0.1",  "127.0.0.1",  "::1",          FALSE },
+  { "::1",        "::1",        "127.0.0.1",    FALSE },
+  { "::1",        "::1",        "::1",          TRUE },
+  { "::1",        "::1",        "fe80::1",      FALSE },
+  { "fe80::2",    "::1",        "fe80::1",      TRUE },
+  { "fe80::2",    "::1",        "::1",          FALSE },
+  { "febf::2",    "::1",        "fe80::1",      TRUE },
+  { "fec0::2",    "::1",        "fe80::1",      FALSE },
+};
+
+static RSocketAddress *
+test_ice_address (const rchar * ip, ruint16 port)
+{
+  RSocketAddress * ret = r_strchr (ip, ':') != NULL ?
+      r_socket_address_ipv6_new_from_string (ip, port) : r_socket_address_ipv4_new_from_string (ip, port);
+
+  r_assert_cmpptr (ret, !=, NULL);
+  return ret;
+}
+
+/* Checks are only sent to addresses that can be reached from the local one, and only these are
+ * dialed, whichever of the two candidates comes first. */
+RTEST_LOOP (rrtcicetransport, pairs_of_a_family, RTEST_FAST | RTEST_SYSTEM, 0, 4 * R_N_ELEMENTS (test_ice_families))
+{
+  const rsize idx = __i / 4;
+  const rboolean remote_first = __i % 2, tcp = __i / 2 % 2;
+  RPrng * prng;
+  RClock * clock;
+  REvLoop * loop;
+  RRtcSession * s;
+  RRtcIceTransport * ice;
+  RRtcIceCandidate * cand;
+  RSocketAddress * local, * bind, * remote;
+  RSocket * sock;
+  RSocketStatus res;
+
+  local = test_ice_address (test_ice_families[idx].local, 0);
+  bind = test_ice_address (test_ice_families[idx].bind, 0);
+  remote = test_ice_address (test_ice_families[idx].remote, 9);
+  /* Not every machine has IPv6. */
+  if ((sock = r_socket_new (r_socket_address_get_family (bind), R_SOCKET_TYPE_DATAGRAM,
+          R_SOCKET_PROTOCOL_UDP)) != NULL) {
+    res = r_socket_bind (sock, bind, TRUE);
+    r_socket_unref (sock);
+  } else {
+    res = R_SOCKET_NOT_SUPPORTED;
+  }
+
+  if (res == R_SOCKET_OK) {
+    r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+    r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+    r_assert_cmpptr ((loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
+    r_assert_cmpptr ((s = r_rtc_session_new (prng)), !=, NULL);
+    r_assert_cmpptr ((ice = r_rtc_session_create_ice_transport (s,
+            R_STR_WITH_SIZE_ARGS ("uf"), R_STR_WITH_SIZE_ARGS ("password01234567"))), !=, NULL);
+    r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (ice,
+            R_STR_WITH_SIZE_ARGS ("peer"), R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD)), ==, R_RTC_OK);
+    cand = tcp ? test_ice_tcp_candidate ("1", local, "active") : test_ice_host_candidate ("1", local);
+    r_assert_cmpptr (cand, !=, NULL);
+    r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate_mapped (ice, cand, bind), ==, R_RTC_OK);
+    r_rtc_ice_candidate_unref (cand);
+
+    if (!remote_first)
+      r_assert_cmpint (r_rtc_ice_transport_start (ice, loop), ==, R_RTC_OK);
+    cand = tcp ? test_ice_tcp_candidate ("2", remote, "passive") : test_ice_host_candidate ("2", remote);
+    r_assert_cmpptr (cand, !=, NULL);
+    r_assert_cmpint (r_rtc_ice_transport_add_remote_candidate (ice, cand), ==, R_RTC_OK);
+    r_rtc_ice_candidate_unref (cand);
+    if (remote_first)
+      r_assert_cmpint (r_rtc_ice_transport_start (ice, loop), ==, R_RTC_OK);
+
+    /* Only a pair has something to wait for. A peer can refuse to be dialed at once. */
+    if (tcp)
+      r_assert_cmpint (r_rtc_ice_transport_get_state (ice) != R_RTC_ICE_STATE_NEW, ==, test_ice_families[idx].paired);
+    else
+      r_assert_cmpuint (r_clock_timeout_count (clock), ==, test_ice_families[idx].paired ? 1 : 0);
+
+    r_rtc_ice_transport_close (ice);
+    test_ice_run_hops (loop, 4);
+    r_rtc_ice_transport_unref (ice);
+    r_rtc_session_unref (s);
+    r_ev_loop_unref (loop);
+    r_clock_unref (clock);
+    r_prng_unref (prng);
+  }
+
+  r_socket_address_unref (local);
+  r_socket_address_unref (bind);
+  r_socket_address_unref (remote);
+}
+RTEST_END;
+
+/* A relay refuses to send to a peer of another address family than that of what it gave us
+ * (RFC 8656 10.2). */
+RTEST (rrtcicetransport, relay_of_another_family, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestTurnIdState st = { .stale = 0 };
+  TestIceIdCtx * ctx = &st.ctx;
+  RSocketAddress * peer;
+
+  test_turn_id_setup (&st);
+  r_assert_cmpint (r_rtc_ice_transport_gather_relay_candidates (ctx->ice,
+        ctx->udpaddr, "user", "pass"), ==, R_RTC_OK);
+  test_ice_id_run (ctx);
+  r_assert_cmpuint (ctx->obs.count, ==, 1);
+  peer = test_ice_address ("2001:db8::7", 3478);
+  test_ice_id_add_remote (ctx, peer);
+  r_socket_address_unref (peer);
+  test_turn_id_step (&st);
+  r_assert_cmpuint (st.permissions, ==, 0);
+
+  test_turn_id_teardown (&st);
+}
+RTEST_END;
 
 static const rboolean test_ice_relay_unbound[] = { FALSE, TRUE };
 

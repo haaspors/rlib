@@ -741,6 +741,22 @@ r_rtc_ice_addr_is_equal (const RSocketAddress * a, const RSocketAddress * b)
       r_socket_address_ipv6_get_port (a) == r_socket_address_ipv6_get_port (b);
 }
 
+static rboolean
+r_rtc_ice_addr_is_link_local (const RSocketAddress * addr)
+{
+  ruint8 ip[16];
+
+  return r_socket_address_ipv6_get_ip_bytes (addr, ip) && ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80;
+}
+
+/* Only of the same address family, and link-local ones only with each other (RFC 8445 6.1.2.2). */
+static rboolean
+r_rtc_ice_can_pair (const RRtcIceCandidate * local, const RRtcIceCandidate * remote)
+{
+  return r_socket_address_get_family (local->addr) == r_socket_address_get_family (remote->addr) &&
+      r_rtc_ice_addr_is_link_local (local->addr) == r_rtc_ice_addr_is_link_local (remote->addr);
+}
+
 static RRtcIceCheckPair *
 r_rtc_ice_find_pair (RRtcIceTransport * ice, RRtcIceCandidate * local,
     RSocketAddress * remote_addr)
@@ -1955,7 +1971,7 @@ r_rtc_ice_alloc_add_pair (RRtcIceTurnAlloc * alloc, RRtcIceCandidate * remote)
   RRtcIceTransport * ice = alloc->ice;
   RRtcIceCheckPair * pair;
 
-  if (remote->proto != R_RTC_ICE_PROTO_UDP)
+  if (remote->proto != R_RTC_ICE_PROTO_UDP || !r_rtc_ice_can_pair (alloc->cand, remote))
     return TRUE;
   if (r_rtc_ice_find_pair (ice, alloc->cand, remote->addr) != NULL)
     return TRUE;
@@ -2845,7 +2861,7 @@ r_rtc_ice_pair_local_with_remotes (RRtcIceTransport * ice,
     RRtcIceCandidate * remote = r_ptr_array_get (ice->remote, i);
     RRtcIceCheckPair * pair;
 
-    if (remote->proto != R_RTC_ICE_PROTO_UDP)
+    if (remote->proto != R_RTC_ICE_PROTO_UDP || !r_rtc_ice_can_pair (local, remote))
       continue;
     if (r_rtc_ice_find_pair (ice, local, remote->addr) != NULL)
       continue;
@@ -3172,13 +3188,12 @@ r_rtc_ice_schedule_redial (RRtcIceTransport * ice)
   ice->redials++;
 }
 
-/* An active local TCP candidate dials each passive remote TCP candidate of its
- * address family (RFC 8445 6.1.2.2); a passive local candidate waits to be
- * dialed (see on_accept). */
+/* An active local TCP candidate dials each passive remote TCP candidate that it
+ * can be paired with; a passive local candidate waits to be dialed (see
+ * on_accept). */
 static rboolean
 r_rtc_ice_tcp_start_candidate (RRtcIceTransport * ice, RRtcIceCandidate * local)
 {
-  const RSocketFamily family = r_socket_address_get_family (local->addr);
   rboolean ret = TRUE;
   rsize i, c;
 
@@ -3191,7 +3206,7 @@ r_rtc_ice_tcp_start_candidate (RRtcIceTransport * ice, RRtcIceCandidate * local)
     RRtcIceCandidate * remote = r_ptr_array_get (ice->remote, i);
     if (remote->proto == R_RTC_ICE_PROTO_TCP &&
         r_rtc_ice_candidate_tcptype (remote) == R_RTC_ICE_TCP_PASSIVE &&
-        r_socket_address_get_family (remote->addr) == family &&
+        r_rtc_ice_can_pair (local, remote) &&
         !r_rtc_ice_tcp_conn_exists (ice, local, remote->addr))
       ret &= r_rtc_ice_tcp_connect (ice, local, remote);
   }
@@ -3677,7 +3692,8 @@ r_rtc_ice_pair_new_remote_cb (rpointer key, rpointer value, rpointer user)
       ctx->ret = R_RTC_OOM;
     return;
   }
-  if (udp == NULL || ctx->remote->proto != R_RTC_ICE_PROTO_UDP)
+  if (udp == NULL || ctx->remote->proto != R_RTC_ICE_PROTO_UDP ||
+      !r_rtc_ice_can_pair (local, ctx->remote))
     return;
   if (r_rtc_ice_find_pair (ctx->ice, local, ctx->remote->addr) != NULL)
     return;
