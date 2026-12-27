@@ -88,6 +88,7 @@ rlibtest_sources = [
   'rrtcsessiondescription.c',
   'rrtp.c',
   'rsdp.c',
+  'rsignal.c',
   'rslist.c',
   'rsocketaddress.c',
   'rsrtp.c',

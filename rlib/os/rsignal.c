@@ -69,166 +69,91 @@ _r_sig_alrm_win32_cb (PVOID data, BOOLEAN timeout)
   /* This is actually threadsafe! See r_sig_alrm_timer_delete */
   ((RSigAlrmTimer *)data)->ofunc (SIGALRM);
 }
-
 #endif
+
+/* Without an @interval it fires once. */
+static RSigAlrmTimer *
+r_sig_alrm_timer_new (RClockTime timeout, RClockTime interval, RSignalFunc func)
+{
+  RSigAlrmTimer * ret;
+
+  if (g__r_sig_alrm_in_use)
+    return NULL;
+#if !defined (R_OS_WIN32) && !defined (HAVE_TIMER_CREATE) && !defined (HAVE_SETITIMER)
+  if (interval > 0)   /* alarm can't do that */
+    return NULL;
+#endif
+  if (R_UNLIKELY ((ret = r_mem_new0 (RSigAlrmTimer)) == NULL))
+    return NULL;
+
+#if defined (R_OS_WIN32)
+  ret->ofunc = func;
+  if (CreateTimerQueueTimer (&ret->timer, NULL, _r_sig_alrm_win32_cb, ret,
+        (DWORD)R_TIME_AS_MSECONDS (timeout), (DWORD)R_TIME_AS_MSECONDS (interval),
+        WT_EXECUTEINTIMERTHREAD | (interval > 0 ? 0 : WT_EXECUTEONLYONCE)))
+    return ret;
+#elif defined (HAVE_TIMER_CREATE)
+  ret->sigev.sigev_notify = SIGEV_SIGNAL;
+  ret->sigev.sigev_signo = SIGALRM;
+  ret->sigev.sigev_value.sival_ptr = &ret->timer;
+  ret->ofunc = signal (SIGALRM, func);
+  if (timer_create (CLOCK_MONOTONIC, &ret->sigev, &ret->timer) == 0) {
+    R_TIME_TO_TIMESPEC (timeout, ret->its.it_value);
+    R_TIME_TO_TIMESPEC (interval, ret->its.it_interval);
+    if (timer_settime (ret->timer, 0, &ret->its, NULL) == 0)
+      return ret;
+    timer_delete (ret->timer);
+  }
+#elif defined (HAVE_SETITIMER)
+  ret->ofunc = signal (SIGALRM, func);
+  R_TIME_TO_TIMEVAL (timeout, ret->itv.it_value);
+  R_TIME_TO_TIMEVAL (interval, ret->itv.it_interval);
+  setitimer (ITIMER_REAL, &ret->itv, NULL);
+  g__r_sig_alrm_in_use = TRUE;
+  return ret;
+#elif defined (HAVE_ALARM)
+  ret->ofunc = signal (SIGALRM, func);
+  ret->secs = R_TIME_AS_SECONDS (timeout) + ((timeout % R_SECOND) > 0 ? 1 : 0);
+  alarm (ret->secs);
+  g__r_sig_alrm_in_use = TRUE;
+  return ret;
+#else
+  (void) timeout;
+  (void) func;
+#endif
+
+  r_free (ret);
+  return NULL;
+}
 
 RSigAlrmTimer *
 r_sig_alrm_timer_new_oneshot (RClockTime timeout, RSignalFunc func)
 {
-  RSigAlrmTimer * ret;
-
   if (timeout == 0 || timeout == R_CLOCK_TIME_NONE)
     return NULL;
-  if (g__r_sig_alrm_in_use)
-    return NULL;
 
-#if defined (R_OS_WIN32)
-  ret = r_mem_new0 (RSigAlrmTimer);
-  ret->ofunc = func;
-  if (!CreateTimerQueueTimer (&ret->timer, NULL, _r_sig_alrm_win32_cb, ret,
-        (DWORD)R_TIME_AS_MSECONDS (timeout), 0,
-        WT_EXECUTEONLYONCE | WT_EXECUTEINTIMERTHREAD)) {
-    r_free (ret);
-    ret = NULL;
-  }
-#elif defined (HAVE_TIMER_CREATE)
-  ret = r_mem_new0 (RSigAlrmTimer);
-  ret->ofunc = signal (SIGALRM, func);
-  ret->sigev.sigev_notify = SIGEV_SIGNAL;
-  ret->sigev.sigev_signo = SIGALRM;
-  ret->sigev.sigev_value.sival_ptr = &ret->timer;
-  if (timer_create (CLOCK_MONOTONIC, &ret->sigev, &ret->timer) == 0) {
-    R_TIME_TO_TIMESPEC (timeout, ret->its.it_value);
-    if (timer_settime (ret->timer, 0, &ret->its, NULL) != 0) {
-      timer_delete (ret->timer);
-      r_free (ret);
-      ret = NULL;
-    }
-  } else {
-    r_free (ret);
-    ret = NULL;
-  }
-#elif defined (HAVE_SETITIMER)
-  ret = r_mem_new0 (RSigAlrmTimer);
-  ret->ofunc = signal (SIGALRM, func);
-  g__r_sig_alrm_in_use = TRUE;
-  R_TIME_TO_TIMEVAL (timeout, ret->itv.it_value);
-  setitimer (ITIMER_REAL, &ret->itv, NULL);
-#elif defined (HAVE_ALARM)
-  ret = r_mem_new0 (RSigAlrmTimer);
-  ret->ofunc = signal (SIGALRM, func);
-  g__r_sig_alrm_in_use = TRUE;
-  ret->secs = R_TIME_AS_SECONDS (timeout) + ((timeout % R_SECOND) > 0 ? 1 : 0);
-  alarm (ret->secs);
-#else
-  (void) func;
-  ret = NULL;
-#endif
-
-  return ret;
+  return r_sig_alrm_timer_new (timeout, 0, func);
 }
 
 RSigAlrmTimer *
 r_sig_alrm_timer_new_interval (RClockTime interval, RSignalFunc func)
 {
-  RSigAlrmTimer * ret;
-
   if (interval == 0 || interval == R_CLOCK_TIME_NONE)
     return NULL;
-  if (g__r_sig_alrm_in_use)
-    return NULL;
 
-#if defined (R_OS_WIN32)
-  ret = r_mem_new0 (RSigAlrmTimer);
-  ret->ofunc = func;
-  if (!CreateTimerQueueTimer (&ret->timer, NULL, _r_sig_alrm_win32_cb, ret,
-        (DWORD)R_TIME_AS_MSECONDS (interval), (DWORD)R_TIME_AS_MSECONDS (interval),
-        WT_EXECUTEINTIMERTHREAD)) {
-    r_free (ret);
-    ret = NULL;
-  }
-#elif defined (HAVE_TIMER_CREATE)
-  ret = r_mem_new0 (RSigAlrmTimer);
-  ret->ofunc = signal (SIGALRM, func);
-  ret->sigev.sigev_notify = SIGEV_SIGNAL;
-  ret->sigev.sigev_signo = SIGALRM;
-  ret->sigev.sigev_value.sival_ptr = &ret->timer;
-  if (timer_create (CLOCK_MONOTONIC, &ret->sigev, &ret->timer) == 0) {
-    R_TIME_TO_TIMESPEC (interval, ret->its.it_value);
-    R_TIME_TO_TIMESPEC (interval, ret->its.it_interval);
-    if (timer_settime (ret->timer, 0, &ret->its, NULL) != 0) {
-      timer_delete (ret->timer);
-      r_free (ret);
-      ret = NULL;
-    }
-  } else {
-    r_free (ret);
-    ret = NULL;
-  }
-#elif defined (HAVE_SETITIMER)
-  ret = r_mem_new0 (RSigAlrmTimer);
-  ret->ofunc = signal (SIGALRM, func);
-  g__r_sig_alrm_in_use = TRUE;
-  R_TIME_TO_TIMEVAL (interval, ret->itv.it_value);
-  R_TIME_TO_TIMEVAL (interval, ret->itv.it_interval);
-  setitimer (ITIMER_REAL, &ret->itv, NULL);
-#else
-  (void) func;
-  ret = NULL;
-#endif
-
-  return ret;
+  return r_sig_alrm_timer_new (interval, interval, func);
 }
 
 RSigAlrmTimer *
 r_sig_alrm_timer_new_interval_delayed (RClockTime timeout,
     RClockTime interval, RSignalFunc func)
 {
-  RSigAlrmTimer * ret;
-
   if (timeout == 0 || timeout == R_CLOCK_TIME_NONE)
     return r_sig_alrm_timer_new_interval (interval, func);
   if (interval == 0 || interval == R_CLOCK_TIME_NONE)
     return r_sig_alrm_timer_new_oneshot (timeout, func);
-  if (g__r_sig_alrm_in_use)
-    return NULL;
 
-#if defined (R_OS_WIN32)
-  ret = r_mem_new0 (RSigAlrmTimer);
-  ret->ofunc = func;
-  if (!CreateTimerQueueTimer (&ret->timer, NULL, _r_sig_alrm_win32_cb, ret,
-        (DWORD)R_TIME_AS_MSECONDS (timeout), (DWORD)R_TIME_AS_MSECONDS (interval),
-        WT_EXECUTEINTIMERTHREAD)) {
-    r_free (ret);
-    ret = NULL;
-  }
-#elif defined (HAVE_TIMER_CREATE)
-  ret = r_mem_new0 (RSigAlrmTimer);
-  ret->ofunc = signal (SIGALRM, func);
-  if (timer_create (CLOCK_MONOTONIC, NULL, &ret->timer) == 0) {
-    R_TIME_TO_TIMESPEC (timeout, ret->its.it_value);
-    R_TIME_TO_TIMESPEC (interval, ret->its.it_interval);
-    if (timer_settime (ret->timer, 0, &ret->its, NULL) != 0) {
-      timer_delete (ret->timer);
-      r_free (ret);
-      ret = NULL;
-    }
-  } else {
-    r_free (ret);
-    ret = NULL;
-  }
-#elif defined (HAVE_SETITIMER)
-  ret = r_mem_new0 (RSigAlrmTimer);
-  ret->ofunc = signal (SIGALRM, func);
-  g__r_sig_alrm_in_use = TRUE;
-  R_TIME_TO_TIMEVAL (timeout, ret->itv.it_value);
-  R_TIME_TO_TIMEVAL (interval, ret->itv.it_interval);
-  setitimer (ITIMER_REAL, &ret->itv, NULL);
-#else
-  ret = NULL;
-#endif
-
-  return ret;
+  return r_sig_alrm_timer_new (timeout, interval, func);
 }
 
 void
