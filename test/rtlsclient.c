@@ -6715,6 +6715,8 @@ r_test_dtls_deliver_forged (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolea
 }
 
 static const ruint16 r_test_dtls_forged_frags[] = { 0, R_TEST_DTLS_FRAG };
+static const RTLSHandshakeType r_test_dtls_forged_types[] = { R_TLS_HANDSHAKE_TYPE_HELLO_REQUEST,
+  R_TLS_HANDSHAKE_TYPE_FINISHED, R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO };
 
 /* What anyone can send ahead of a message doesn't keep that from being taken. In between the
  * fragments of one, it costs what has come of it, but not what is sent again. */
@@ -6742,6 +6744,58 @@ RTEST_LOOP_F (rtlsclient, dtls_forged_fragment, RTEST_FAST, 0, R_N_ELEMENTS (r_t
   }
   r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
   r_test_dtls_pump_lossy (fixture, 0, &count);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* A whole message that anyone sends ahead of one in the clear is dropped if it can't come next,
+ * so it doesn't end the handshake. */
+RTEST_LOOP_F (rtlsclient, dtls_forged_message, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_handshakes) * R_N_ELEMENTS (r_test_dtls_forged_types))
+{
+  rsize left = __i, count;
+  rboolean server = TRUE;
+  RTLSHandshakeType type;
+  RBuffer * buf;
+
+  r_test_dtls_start_handshake (fixture, r_test_pick_index (&left, R_N_ELEMENTS (r_test_dtls_handshakes)));
+  type = r_test_dtls_forged_types[left];
+  do {
+    count = r_queue_size (&fixture->cli_out) + r_queue_size (&fixture->srv_out);
+    while ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)) != NULL) {
+      ruint8 rec[R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE], * hs = rec + R_DTLS_RECORD_HDR_SIZE;
+      if (r_buffer_extract (buf, 0, rec, sizeof (rec)) == sizeof (rec) &&
+          rec[0] == R_TLS_CONTENT_TYPE_HANDSHAKE && r_load_be16 (rec + 3) == 0 && hs[0] != type) {
+        r_store_be16 (rec + R_DTLS_RECORD_HDR_SIZE - 2, R_DTLS_HS_HDR_SIZE);
+        hs[0] = (ruint8) type;
+        r_memclear (hs + 1, 3);                                             /* no body */
+        r_memclear (hs + 6, 6);
+        r_assert (r_test_tls_deliver (fixture, server, rec, sizeof (rec)));
+      }
+      r_test_tls_deliver_buffer (fixture, server, buf);
+      r_buffer_unref (buf);
+    }
+    server = !server;
+  } while (count > 0);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* A server that no client has said a word to yet keeps nothing for later but what is of a ClientHello. */
+RTEST_LOOP_F (rtlsclient, dtls_forged_before_hello, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_handshakes))
+{
+  static const RTLSHandshakeType types[] = { R_TLS_HANDSHAKE_TYPE_CERTIFICATE, R_TLS_HANDSHAKE_TYPE_CLIENT_KEY_EXCHANGE };
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE];
+  rsize i, hdrlen;
+
+  r_test_dtls_start_handshake (fixture, __i);
+  for (i = 0; i < 2 * R_N_ELEMENTS (types); i++) {
+    r_assert_cmpint (r_dtls_write_handshake (rec, sizeof (rec), &hdrlen, R_TLS_VERSION_DTLS_1_2,
+          types[i % 2], 0, 0, i, (ruint16) (1 + i / 2), 0, 0), ==, R_TLS_ERROR_OK);
+    r_assert (r_test_tls_deliver (fixture, TRUE, rec, hdrlen));
+  }
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
   r_test_dtls_assert_settles (fixture);
 }
 RTEST_END;
@@ -9769,7 +9823,8 @@ RTEST_LOOP_F (rtlsclient, tls12_bad_certificate_verify, RTEST_FAST, 0, R_N_ELEME
 }
 RTEST_END;
 
-/* Nor does it take one that it hasn't asked for (RFC 5246 7.4.6). */
+/* Nor does it take one that it hasn't asked for (RFC 5246 7.4.6). In DTLS that can be from anyone,
+ * and the handshake goes on. */
 RTEST_LOOP_F (rtlsclient, tls12_unsolicited_certificate, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls12_versions))
 {
   static const ruint8 none[] = { 0, 0, 0 };
@@ -9791,6 +9846,12 @@ RTEST_LOOP_F (rtlsclient, tls12_unsolicited_certificate, RTEST_FAST, 0, R_N_ELEM
   }
   r_memcpy (msg + size, none, sizeof (none));
   r_test_tls_deliver (fixture, TRUE, msg, size + sizeof (none));
+  if (r_tls_version_is_dtls (version)) {
+    r_test_tls_loopback_pump (fixture);
+    r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+    r_test_tls_assert_works (fixture);
+    return;
+  }
   r_assert (fixture->srv_error);
   r_assert_cmpint (fixture->srv_alert, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
 }

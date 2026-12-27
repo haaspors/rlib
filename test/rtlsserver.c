@@ -1034,11 +1034,10 @@ RTEST_END;
 
 RTEST_F (rtlsserver, dtls_handshake_error_alert, RTEST_FAST)
 {
-  /* A DTLS handshake record whose type is neither ClientHello nor
-   * ServerHello (0x0b = Certificate) is unexpected in the hello state. */
+  /* A ClientHello without a body. */
   static const ruint8 pkt_bad_hs[] = {
     0x16, 0xfe, 0xfd, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c,
-    0x0b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
   };
   RBuffer * buf;
   RTLSParser parser = R_TLS_PARSER_INIT;
@@ -1052,7 +1051,7 @@ RTEST_F (rtlsserver, dtls_handshake_error_alert, RTEST_FAST)
 
   /* The error callback fired with the alert that was sent. */
   r_assert (fixture->got_error);
-  r_assert_cmpuint (fixture->last_alert, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+  r_assert_cmpuint (fixture->last_alert, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
   r_assert (!fixture->hs_done);
 
   /* A fatal alert record was emitted to the peer. */
@@ -1061,7 +1060,7 @@ RTEST_F (rtlsserver, dtls_handshake_error_alert, RTEST_FAST)
   r_assert_cmpuint (parser.content, ==, R_TLS_CONTENT_TYPE_ALERT);
   r_assert_cmpint (r_tls_parser_parse_alert (&parser, &alevel, &atype), ==, R_TLS_ERROR_OK);
   r_assert_cmpuint (alevel, ==, R_TLS_ALERT_LEVEL_FATAL);
-  r_assert_cmpuint (atype, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);
+  r_assert_cmpuint (atype, ==, R_TLS_ALERT_TYPE_DECODE_ERROR);
 
   r_tls_parser_clear (&parser);
   r_buffer_unref (buf);

@@ -189,6 +189,10 @@ R_API_HIDDEN rboolean r_dtls_reassembler_is_empty (const RDtlsReassembler * r);
  * @version. BUF_TOO_SMALL if it isn't. r_tls_parser_clear releases it. */
 R_API_HIDDEN RTLSError r_dtls_reassembler_next (RDtlsReassembler * r,
     RTLSVersion version, RTLSParser * msg);
+/* Whether all of the next message is there, which is of @type then. */
+R_API_HIDDEN rboolean r_dtls_reassembler_peek (const RDtlsReassembler * r, RTLSHandshakeType * type);
+/* Forget what is there of the next message, which is still to come after that. */
+R_API_HIDDEN void r_dtls_reassembler_drop (RDtlsReassembler * r);
 /* Forget what is there of messages that are still to come. It arrived before the keys
  * that they have to come under. */
 R_API_HIDDEN void r_dtls_reassembler_reset (RDtlsReassembler * r);
