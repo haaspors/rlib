@@ -116,6 +116,54 @@ RTEST (rsrtp, decrypt_aes_128_cm, RTEST_FAST)
 }
 RTEST_END;
 
+/* Padding is encrypted as the payload is, and what comes last in the protected packet says
+ * nothing of it (RFC 3711 3.1). */
+RTEST_LOOP (rsrtp, padding, RTEST_FAST, 0, 256)
+{
+  RSRTPCtx * enc, * dec, * plain;
+  RBuffer * buf, * res, * whole, * out;
+  RSRTPError err;
+  ruint8 raw[64], one[64 + 10], other[64 + 10];
+
+  r_memset (raw, 0x5a, sizeof (raw));
+  r_memcpy (raw, pkt_rtp_opus, 12);
+  raw[0] = 0xa0;                            /* padding, and no extension */
+  raw[3] = (ruint8) __i;
+  raw[sizeof (raw) - 1] = 8;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((plain = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (enc, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (dec, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (plain, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+  r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+  r_buffer_unref (out);
+  r_buffer_unref (buf);
+
+  raw[0] = 0x80;
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+  r_assert_cmpptr ((whole = r_srtp_encrypt_rtp (plain, buf, &err)), !=, NULL);
+  r_assert_cmpuint (r_buffer_extract (res, 0, one, sizeof (one)), ==, sizeof (one));
+  r_assert_cmpuint (r_buffer_extract (whole, 0, other, sizeof (other)), ==, sizeof (other));
+  r_assert_cmpmem (one + 12, ==, other + 12, sizeof (raw) - 12);
+  r_buffer_unref (whole);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+  r_srtp_ctx_unref (plain);
+}
+RTEST_END;
+
 RTEST (rsrtp, encrypt_aes_128_cm, RTEST_FAST)
 {
   RSRTPCtx * ctx;
