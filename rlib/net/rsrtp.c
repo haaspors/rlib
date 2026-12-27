@@ -1788,10 +1788,11 @@ static RSRTPError
 r_srtp_stream_open_rtp (RSRTPCtx * ctx, RSRTPStream * stream, RRTPBuffer * rtp,
     const RSRTPEktField * field, ruint64 * idx, rsize * paysize)
 {
+  const rboolean first = stream->rtp.roconly;
   ruint16 seq = r_rtp_buffer_get_seq (rtp);
   RSRTPError err;
 
-  *idx = stream->rtp.roconly ? stream->rtp.index | seq :
+  *idx = first ? stream->rtp.index | seq :
       r_rtp_buffer_estimate_seq_idx (rtp, stream->rtp.index);
   err = r_srtp_stream_verify_rtp (ctx, stream, rtp, *idx, paysize);
 
@@ -1799,6 +1800,13 @@ r_srtp_stream_open_rtp (RSRTPCtx * ctx, RSRTPStream * stream, RRTPBuffer * rtp,
    * often they have wrapped around. */
   if (err != R_SRTP_ERROR_OK && field->hasroc && field->roc != (ruint32)(*idx >> 16)) {
     *idx = ((ruint64) field->roc << 16) | seq;
+    if (r_srtp_stream_verify_rtp (ctx, stream, rtp, *idx, paysize) == R_SRTP_ERROR_OK)
+      err = R_SRTP_ERROR_OK;
+  }
+
+  /* They may also have done so between the field with the key and the first packet under it. */
+  if (err != R_SRTP_ERROR_OK && first) {
+    *idx = (stream->rtp.index + (1 << 16)) | seq;
     if (r_srtp_stream_verify_rtp (ctx, stream, rtp, *idx, paysize) == R_SRTP_ERROR_OK)
       err = R_SRTP_ERROR_OK;
   }
