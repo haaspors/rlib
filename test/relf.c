@@ -795,6 +795,58 @@ RTEST (relf, rel, RTEST_FAST)
 }
 RTEST_END;
 
+/* A section can refer to another one with more bits than there can be sections. */
+RTEST (relf, section_index_too_large, RTEST_FAST)
+{
+  ruint8 buf[1024];
+  RElfParser * parser;
+  RElf32SHdr * symtab32, * reltab32;
+  RElf32Sym * sym32;
+  RElf32Rel * rel32;
+  RElf64SHdr * symtab64, * reltab64;
+  RElf64Sym * sym64;
+  RElf64Rel * rel64;
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, build_min_elf32 (buf, R_ELF_DATA2LSB))), !=, NULL);
+  r_assert_cmpptr (r_elf_parser_get_shdr32 (parser, 1), !=, NULL);
+  r_assert_cmpptr (r_elf_parser_get_shdr32 (parser, 0x10001), ==, NULL);
+  r_assert_cmpptr ((symtab32 = r_elf_parser_find_shdr32_by_type (parser, R_ELF_STYPE_SYMTAB)), !=, NULL);
+  r_assert_cmpptr ((sym32 = r_elf_parser_symtbl32_get_sym (parser, symtab32, 1)), !=, NULL);
+  r_assert_cmpptr ((reltab32 = r_elf_parser_find_shdr32_by_type (parser, R_ELF_STYPE_REL)), !=, NULL);
+  r_assert_cmpptr ((rel32 = r_elf_parser_reltbl32_get_rel (parser, reltab32, 0)), !=, NULL);
+  rel32->offset = 0;
+  r_assert_cmpptr (r_elf_parser_symtbl32_sym32_get_name (parser, symtab32, sym32), !=, NULL);
+  r_assert_cmpptr (r_elf_parser_rel32_get_sym (parser, reltab32, rel32, NULL), !=, NULL);
+  r_assert_cmpptr (r_elf_parser_rel32_get_dst (parser, reltab32, rel32), !=, NULL);
+  symtab32->link += 0x10000;
+  reltab32->link += 0x10000;
+  reltab32->info += 0x10000;
+  r_assert_cmpptr (r_elf_parser_symtbl32_sym32_get_name (parser, symtab32, sym32), ==, NULL);
+  r_assert_cmpptr (r_elf_parser_rel32_get_sym (parser, reltab32, rel32, NULL), ==, NULL);
+  r_assert_cmpptr (r_elf_parser_rel32_get_dst (parser, reltab32, rel32), ==, NULL);
+  r_elf_parser_unref (parser);
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, build_min_elf64 (buf, R_ELF_DATA2LSB))), !=, NULL);
+  r_assert_cmpptr (r_elf_parser_get_shdr64 (parser, 1), !=, NULL);
+  r_assert_cmpptr (r_elf_parser_get_shdr64 (parser, 0x10001), ==, NULL);
+  r_assert_cmpptr ((symtab64 = r_elf_parser_find_shdr64_by_type (parser, R_ELF_STYPE_SYMTAB)), !=, NULL);
+  r_assert_cmpptr ((sym64 = r_elf_parser_symtbl64_get_sym (parser, symtab64, 1)), !=, NULL);
+  r_assert_cmpptr ((reltab64 = r_elf_parser_find_shdr64_by_type (parser, R_ELF_STYPE_REL)), !=, NULL);
+  r_assert_cmpptr ((rel64 = r_elf_parser_reltbl64_get_rel (parser, reltab64, 0)), !=, NULL);
+  rel64->offset = 0;
+  r_assert_cmpptr (r_elf_parser_symtbl64_sym64_get_name (parser, symtab64, sym64), !=, NULL);
+  r_assert_cmpptr (r_elf_parser_rel64_get_sym (parser, reltab64, rel64, NULL), !=, NULL);
+  r_assert_cmpptr (r_elf_parser_rel64_get_dst (parser, reltab64, rel64), !=, NULL);
+  symtab64->link += 0x10000;
+  reltab64->link += 0x10000;
+  reltab64->info += 0x10000;
+  r_assert_cmpptr (r_elf_parser_symtbl64_sym64_get_name (parser, symtab64, sym64), ==, NULL);
+  r_assert_cmpptr (r_elf_parser_rel64_get_sym (parser, reltab64, rel64, NULL), ==, NULL);
+  r_assert_cmpptr (r_elf_parser_rel64_get_dst (parser, reltab64, rel64), ==, NULL);
+  r_elf_parser_unref (parser);
+}
+RTEST_END;
+
 RTEST (relf, note, RTEST_FAST)
 {
   ruint8 buf[1024];

@@ -166,9 +166,9 @@ R_API ruint16 r_elf_parser_section_header_count (RElfParser * parser);
 /** @brief Pointer to the start of the section-header table. */
 R_API rpointer r_elf_parser_get_section_header_table (RElfParser * parser);
 /** @brief Pointer to the @p idx -th ELF32 section header. */
-R_API RElf32SHdr * r_elf_parser_get_shdr32 (RElfParser * parser, ruint16 idx);
+R_API RElf32SHdr * r_elf_parser_get_shdr32 (RElfParser * parser, ruint32 idx);
 /** @brief Pointer to the @p idx -th ELF64 section header. */
-R_API RElf64SHdr * r_elf_parser_get_shdr64 (RElfParser * parser, ruint16 idx);
+R_API RElf64SHdr * r_elf_parser_get_shdr64 (RElfParser * parser, ruint32 idx);
 /** @brief First ELF32 section header whose name matches @p name, or @c NULL. */
 R_API RElf32SHdr * r_elf_parser_find_shdr32 (RElfParser * parser, const rchar * name, rssize size);
 /** @brief First ELF64 section header whose name matches @p name, or @c NULL. */

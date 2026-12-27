@@ -900,7 +900,7 @@ r_elf_parser_get_section_header_table (RElfParser * parser)
 }
 
 RElf32SHdr *
-r_elf_parser_get_shdr32 (RElfParser * parser, ruint16 idx)
+r_elf_parser_get_shdr32 (RElfParser * parser, ruint32 idx)
 {
   RElf32EHdr * ehdr = r_elf_parser_get_ehdr32 (parser);
   ruint8 * ptr;
@@ -914,7 +914,7 @@ r_elf_parser_get_shdr32 (RElfParser * parser, ruint16 idx)
 }
 
 RElf64SHdr *
-r_elf_parser_get_shdr64 (RElfParser * parser, ruint16 idx)
+r_elf_parser_get_shdr64 (RElfParser * parser, ruint32 idx)
 {
   RElf64EHdr * ehdr = r_elf_parser_get_ehdr64 (parser);
   ruint8 * ptr;
