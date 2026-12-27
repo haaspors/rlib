@@ -424,7 +424,9 @@ R_API RTLSError r_tls_server_set_connection_id (RTLSServer * server,
  * large flight (e.g. the Certificate) fits the path MTU; the peer reassembles
  * them. Each goes out in a datagram of its own, along with the headers of the
  * record and of the fragment, and what the encryption adds. With @p size 0 (the
- * default) only what is too large for a record is split. TLS ignores it.
+ * default) only what is too large for a record is split, until the flight has gone
+ * unanswered a few times: then it can be the size, and the rest of the handshake
+ * goes out in fragments that fit the smallest IPv6 MTU. TLS ignores it.
  *
  * @param server The server.
  * @param size   Maximum handshake fragment body in bytes, or 0 to disable.

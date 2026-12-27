@@ -861,6 +861,7 @@ r_tls_client_retransmit (RTLSClient * client)
   if (client->hello_requests > 0 && client->hello_rounds++ < R_DTLS_RTX_TRIES)
     client->hello_requests = 0;
 
+  r_dtls_rtx_back_off (&client->rtx, client->dtls13, &client->dtls_hs_frag);
   r_tls_client_resend_lost (client);
   /* The server has stopped halfway, so say what has come of its flight. */
   if (r_ptr_array_size (&client->rtx.flight) == 0 && client->rk_write.epoch > 1)
@@ -4254,6 +4255,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
   }
 
   if (r_dtls_rtx_repeat (&client->rtx, client->loop, client->reasm, parser)) {
+    r_dtls_rtx_back_off (&client->rtx, client->dtls13, &client->dtls_hs_frag);
     r_tls_client_resend_lost (client);
     return R_TLS_ERROR_OK;
   }

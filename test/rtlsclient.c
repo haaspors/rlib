@@ -7011,6 +7011,130 @@ RTEST_LOOP_F (rtlsclient, dtls_partial_flight_times_out, RTEST_FAST, 0, R_N_ELEM
 }
 RTEST_END;
 
+/* If nothing is said of the size that the path takes, what is too large for it goes out in
+ * parts after a few tries (RFC 6347 4.1.1.1, RFC 9147 4.4). */
+RTEST_LOOP_F (rtlsclient, dtls_backs_off_to_fragments, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions))
+{
+  rchar names[8][200];
+  const rchar * protocols[R_N_ELEMENTS (names)];
+  ruint8 staple[3000];
+  rsize i, whole[2] = { 0, 0 }, size;
+  rboolean server;
+  RBuffer * buf;
+
+  for (i = 0; i < R_N_ELEMENTS (names); i++) {
+    r_memset (names[i], 'a' + (int) i, sizeof (names[i]) - 1);
+    names[i][sizeof (names[i]) - 1] = 0;
+    protocols[i] = names[i];
+  }
+  r_memset (staple, 0x5a, sizeof (staple));
+  r_assert_cmpint (r_tls_client_set_alpn_protocols (fixture->client, protocols, R_N_ELEMENTS (protocols)), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_request_ocsp (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_ocsp_response (fixture->server, staple, sizeof (staple)), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_dtls_versions[__i]), ==, R_TLS_ERROR_OK);
+
+  for (i = 0; i < 8 && !(fixture->cli_hs_done && fixture->srv_hs_done); i++) {
+    while ((server = !r_queue_is_empty (&fixture->cli_out)) || !r_queue_is_empty (&fixture->srv_out)) {
+      buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out);
+      if ((size = r_buffer_get_size (buf)) <= 1173)
+        r_test_tls_deliver_buffer (fixture, server, buf);
+      else
+        whole[server]++;
+      r_buffer_unref (buf);
+    }
+    r_test_tls_wait (fixture, 70 * R_SECOND);
+  }
+  r_assert_cmpuint (whole[TRUE], ==, 3);
+  r_assert_cmpuint (whole[FALSE], >=, 3);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_assert_cmpptr (r_tls_client_get_ocsp_response (fixture->client, &size), !=, NULL);
+  r_assert_cmpuint (size, ==, sizeof (staple));
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* What was sent whole can still arrive after that, and its ACK is for all of the fragments. */
+RTEST_F (rtlsclient, dtls13_ack_after_back_off, RTEST_FAST)
+{
+  RQueue first = R_QUEUE_INIT;
+  ruint8 staple[3000];
+  RBuffer * buf;
+  rsize i, size;
+
+  r_memset (staple, 0x5a, sizeof (staple));
+  r_assert_cmpint (r_tls_client_request_ocsp (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_ocsp_response (fixture->server, staple, sizeof (staple)), ==, R_TLS_ERROR_OK);
+  r_test_dtls_start_handshake (fixture, 0);
+  r_test_tls_relay (fixture, TRUE);
+  while ((buf = r_queue_pop (&fixture->srv_out)) != NULL)
+    r_assert_cmpptr (r_queue_push (&first, buf), !=, NULL);
+  for (i = 0; i < 4; i++) {
+    r_queue_clear (&fixture->srv_out, r_buffer_unref);
+    r_test_tls_wait (fixture, 10 * R_SECOND);
+  }
+  for (size = 0; (buf = r_queue_pop (&fixture->srv_out)) != NULL; r_buffer_unref (buf)) {
+    r_assert_cmpuint (r_buffer_get_size (buf), <=, 1173);
+    size += r_buffer_get_size (buf);
+  }
+  r_assert_cmpuint (size, >, sizeof (staple));
+
+  /* All but the Finished. */
+  while (r_queue_size (&first) > 1) {
+    buf = r_queue_pop (&first);
+    r_test_tls_deliver_buffer (fixture, FALSE, buf);
+    r_buffer_unref (buf);
+  }
+  r_queue_clear (&first, r_buffer_unref);
+  r_test_tls_wait (fixture, 70 * R_SECOND);
+  r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  r_test_tls_relay (fixture, TRUE);
+  r_queue_clear (&fixture->srv_out, r_buffer_unref);
+  r_test_tls_wait (fixture, 70 * R_SECOND);
+  for (i = size = 0; i < r_queue_size (&fixture->srv_out); i++) {
+    buf = r_queue_pop (&fixture->srv_out);
+    size += r_buffer_get_size (buf);
+    r_assert_cmpptr (r_queue_push (&fixture->srv_out, buf), !=, NULL);
+  }
+  r_assert_cmpuint (size, >, 0);
+  r_assert_cmpuint (size, <, 200);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
+/* It counts too when the client asks for the flight, which it can do each time before the
+ * server's timer fires. */
+RTEST_F (rtlsclient, dtls12_backs_off_for_repeats, RTEST_FAST)
+{
+  ruint8 staple[3000];
+  RBuffer * hello, * buf;
+  rsize i, large;
+
+  r_memset (staple, 0x5a, sizeof (staple));
+  r_assert_cmpint (r_tls_client_request_ocsp (fixture->client, TRUE), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_ocsp_response (fixture->server, staple, sizeof (staple)), ==, R_TLS_ERROR_OK);
+  r_test_dtls_start_handshake (fixture, 3);
+  r_assert_cmpptr ((hello = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  for (i = 0; i < 4; i++) {
+    r_test_tls_deliver_buffer (fixture, TRUE, hello);
+    for (large = 0; (buf = r_queue_pop (&fixture->srv_out)) != NULL; r_buffer_unref (buf)) {
+      if (r_buffer_get_size (buf) > 1173)
+        large++;
+      else if (i == 3)
+        r_test_tls_deliver_buffer (fixture, FALSE, buf);
+    }
+    r_assert_cmpuint (large, ==, i < 3 ? 1 : 0);
+  }
+  r_buffer_unref (hello);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
 /* Each time that a flight is sent again the wait for an answer is twice as long, up to a
  * minute, and after eight times that is that (RFC 6347 4.2.4.1, RFC 9147 5.8.2). */
 RTEST_LOOP_F (rtlsclient, dtls_retransmit_backoff, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions) * R_N_ELEMENTS (r_test_tls_ends))

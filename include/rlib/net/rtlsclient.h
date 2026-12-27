@@ -205,8 +205,10 @@ R_API RTLSError r_tls_client_set_connection_id (RTLSClient * client,
  * large flight (e.g. the Certificate) fits the path MTU; the peer reassembles
  * them. Each goes out in a datagram of its own, along with the headers of the
  * record and of the fragment, and what the encryption adds. With @p size 0 (the
- * default) only what is too large for a record is split. TLS ignores it. Must be called
- * before @ref r_tls_client_start.
+ * default) only what is too large for a record is split, until the flight has gone
+ * unanswered a few times: then it can be the size, and the rest of the handshake
+ * goes out in fragments that fit the smallest IPv6 MTU. TLS ignores it. Must be
+ * called before @ref r_tls_client_start.
  *
  * That goes for the ClientHello as well. A server that keeps no state until it
  * gets its cookie back can't put one together, so leave room for all of it.
