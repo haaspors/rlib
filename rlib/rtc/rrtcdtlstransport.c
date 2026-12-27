@@ -28,6 +28,11 @@
 /* A ClientHello can take more than one datagram, and be sent again. */
 #define R_RTC_DTLS_MAX_EARLY    8
 
+/* What is left of the smallest IPv6 MTU for a datagram that is relayed is 1280 - 40 (IPv6) - 8 (UDP)
+ * - 59 (TURN, with an IPv6 address, padding and FINGERPRINT) = 1173 bytes, and the headers and the
+ * encryption of a handshake message take up to 34 of them. */
+#define R_RTC_DTLS_FRAGMENT     1100
+
 /* Let go of the session, along with the timer for what it would send again. The peer is told if
  * there is a session, so ICE has to be there still. */
 static void
@@ -518,6 +523,7 @@ r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
     ret->role = role;
     if (role == R_RTC_CRYPTO_ROLE_CLIENT) {
       ok = (ret->dtls.cli = r_tls_client_new (&cli_cbs, ret, NULL)) != NULL &&
+        r_tls_client_set_dtls_handshake_fragment (ret->dtls.cli, R_RTC_DTLS_FRAGMENT) == R_TLS_ERROR_OK &&
         r_tls_client_set_cert (ret->dtls.cli, cert, privkey) != R_TLS_ERROR_OOM;
     } else {
       /* The versions tell it that it has datagrams, also before the first ClientHello. */
@@ -525,6 +531,7 @@ r_rtc_crypto_transport_new_dtls (RRtcIceTransport * ice, RPrng * prng,
         r_tls_server_set_version_range (ret->dtls.srv,
             R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3) == R_TLS_ERROR_OK &&
         r_tls_server_set_client_cert_mode (ret->dtls.srv, R_TLS_CLIENT_CERT_MODE_REQUIRE) == R_TLS_ERROR_OK &&
+        r_tls_server_set_dtls_handshake_fragment (ret->dtls.srv, R_RTC_DTLS_FRAGMENT) == R_TLS_ERROR_OK &&
         r_tls_server_set_cert (ret->dtls.srv, cert, privkey) != R_TLS_ERROR_OOM;
     }
     ret->prng = r_prng_ref (prng);
