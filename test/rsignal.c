@@ -1,15 +1,58 @@
 #include <rlib/ros.h>
 
-/* rtest has a timer of its own, and not every system can have another one. */
-#if (defined (R_OS_LINUX) || defined (R_OS_WIN32)) && defined (RLIB_HAVE_SIGNALS)
-#include "oomhook.h"
+#if (defined (R_OS_UNIX) || defined (R_OS_WIN32)) && defined (RLIB_HAVE_SIGNALS)
 #include <signal.h>
+#if defined (R_OS_LINUX) || defined (R_OS_WIN32)
+#include "oomhook.h"
+#endif
 #ifdef R_OS_LINUX
 #include <sys/resource.h>
 #include <sys/time.h>
+#endif
+#ifdef R_OS_UNIX
+#include <errno.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
+static volatile sig_atomic_t r_test_signal_alrms;
+
+static void
+r_test_signal_alrm (int sig)
+{
+  (void) sig;
+  r_test_signal_alrms++;
+}
+
+#ifdef R_OS_UNIX
+/* What the parent has is not in the way of that, such as the one that rtest has for this test. */
+RTEST (rsignal, alrm_timer_in_child, RTEST_FAST)
+{
+  RSigAlrmTimer * timer;
+  pid_t pid;
+  int status = 0;
+  ruint i;
+
+  r_assert_cmpint ((pid = fork ()), >=, 0);
+  if (pid == 0) {
+    r_test_signal_alrms = 0;
+    if ((timer = r_sig_alrm_timer_new_oneshot (R_MSECOND, r_test_signal_alrm)) == NULL)
+      _exit (1);
+    for (i = 0; i < 2000 && r_test_signal_alrms == 0; i++)
+      usleep (1000);
+    _exit (r_test_signal_alrms == 1 ? 0 : 2);
+  }
+
+  while (waitpid (pid, &status, 0) < 0)
+    r_assert_cmpint (errno, ==, EINTR);
+  r_assert (WIFEXITED (status));
+  r_assert_cmpint (WEXITSTATUS (status), ==, 0);
+}
+RTEST_END;
+#endif
+
+/* rtest has a timer of its own, and not every system can have another one. */
+#if defined (R_OS_LINUX) || defined (R_OS_WIN32)
 static const struct {
   RClockTime timeout;
   RClockTime interval;
@@ -22,15 +65,6 @@ static const struct {
   { 0, R_USECOND },
 #endif
 };
-
-static volatile sig_atomic_t r_test_signal_alrms;
-
-static void
-r_test_signal_alrm (int sig)
-{
-  (void) sig;
-  r_test_signal_alrms++;
-}
 
 /* There is none on Windows. */
 static RSignalFunc
@@ -195,6 +229,43 @@ RTEST (rsignal, alrm_timer_cancel_first_one, RTEST_FAST)
 }
 RTEST_END;
 
+/* A child can let go of what it has from its parent. */
+RTEST (rsignal, alrm_timer_of_parent_in_child, RTEST_FAST)
+{
+  RSignalFunc old = r_test_signal_alrm_handler ();
+  RSigAlrmTimer * timer, * first, * own;
+  pid_t pid;
+  int status = 0;
+  ruint i;
+
+  signal (SIGALRM, SIG_DFL);
+  r_assert_cmpptr ((timer = r_sig_alrm_timer_new_oneshot (60 * R_SECOND, r_test_signal_alrm)), !=, NULL);
+  r_assert_cmpint ((pid = fork ()), >=, 0);
+  if (pid == 0) {
+    /* These get the same numbers as those of the parent, where rtest has the first one. */
+    if ((first = r_sig_alrm_timer_new_oneshot (60 * R_SECOND, r_test_signal_alrm)) == NULL ||
+        (own = r_sig_alrm_timer_new_interval (R_MSECOND, r_test_signal_alrm)) == NULL)
+      _exit (1);
+    r_sig_alrm_timer_delete (timer);
+    r_test_signal_alrms = 0;
+    for (i = 0; i < 2000 && r_test_signal_alrms < 3; i++)
+      usleep (1000);
+    if (r_test_signal_alrms < 3)
+      _exit (2);
+    r_sig_alrm_timer_delete (own);
+    r_sig_alrm_timer_delete (first);
+    _exit (r_test_signal_alrm_handler () == SIG_DFL ? 0 : 3);
+  }
+
+  while (waitpid (pid, &status, 0) < 0)
+    r_assert_cmpint (errno, ==, EINTR);
+  r_sig_alrm_timer_delete (timer);
+  signal (SIGALRM, old);
+  r_assert (WIFEXITED (status));
+  r_assert_cmpint (WEXITSTATUS (status), ==, 0);
+}
+RTEST_END;
+
 static void
 r_test_signal_alrm_info (int sig, siginfo_t * info, void * ctx)
 {
@@ -243,5 +314,6 @@ RTEST_LOOP (rsignal, alrm_timer_fails, RTEST_FAST, 0, R_N_ELEMENTS (r_test_signa
   r_assert (r_test_signal_alrm_handler () == old);
 }
 RTEST_END;
+#endif
 #endif
 #endif

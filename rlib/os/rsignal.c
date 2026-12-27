@@ -42,6 +42,10 @@
 #endif
 
 
+#if !defined (R_OS_WIN32) && !defined (HAVE_TIMER_CREATE)
+#define R_SIG_ALRM_ONLY_ONE   /* timer in a process */
+#endif
+
 struct RSigAlrmTimer {
 #ifndef R_OS_WIN32
   RSigAlrmTimer * below;    /* which had the handler before */
@@ -50,6 +54,9 @@ struct RSigAlrmTimer {
   struct sigaction osa;
 #else
   RSignalFunc ofunc;
+#endif
+#ifndef R_OS_WIN32
+  pid_t pid;    /* a child after fork doesn't have it */
 #endif
 #if defined (R_OS_WIN32)
   HANDLE timer;
@@ -66,7 +73,9 @@ struct RSigAlrmTimer {
 #endif
 };
 
-static rboolean g__r_sig_alrm_in_use = FALSE;
+#ifdef R_SIG_ALRM_ONLY_ONE
+static pid_t g__r_sig_alrm_pid = 0;     /* of who has it */
+#endif
 
 #ifdef R_OS_WIN32
 static VOID CALLBACK
@@ -143,14 +152,19 @@ r_sig_alrm_timer_new (RClockTime timeout, RClockTime interval, RSignalFunc func)
 {
   RSigAlrmTimer * ret;
 
-  if (g__r_sig_alrm_in_use)
+#ifdef R_SIG_ALRM_ONLY_ONE
+  if (g__r_sig_alrm_pid == getpid ())
     return NULL;
-#if !defined (R_OS_WIN32) && !defined (HAVE_TIMER_CREATE) && !defined (HAVE_SETITIMER)
+#ifndef HAVE_SETITIMER
   if (interval > 0)   /* alarm can't do that */
     return NULL;
 #endif
+#endif
   if (R_UNLIKELY ((ret = r_mem_new0 (RSigAlrmTimer)) == NULL))
     return NULL;
+#ifndef R_OS_WIN32
+  ret->pid = getpid ();
+#endif
 
 #if defined (R_OS_WIN32)
   ret->ofunc = func;
@@ -179,7 +193,7 @@ r_sig_alrm_timer_new (RClockTime timeout, RClockTime interval, RSignalFunc func)
   R_TIME_TO_TIMEVAL (R_SIG_ALRM_ROUND_UP (timeout, R_USECOND) * R_USECOND, ret->itv.it_value);
   R_TIME_TO_TIMEVAL (R_SIG_ALRM_ROUND_UP (interval, R_USECOND) * R_USECOND, ret->itv.it_interval);
   if (setitimer (ITIMER_REAL, &ret->itv, NULL) == 0) {
-    g__r_sig_alrm_in_use = TRUE;
+    g__r_sig_alrm_pid = ret->pid;
     return ret;
   }
   r_sig_alrm_give_handler_back (ret);
@@ -187,7 +201,7 @@ r_sig_alrm_timer_new (RClockTime timeout, RClockTime interval, RSignalFunc func)
   r_sig_alrm_take_handler (ret, func);
   ret->secs = R_SIG_ALRM_ROUND_UP (timeout, R_SECOND);
   alarm (ret->secs);
-  g__r_sig_alrm_in_use = TRUE;
+  g__r_sig_alrm_pid = ret->pid;
   return ret;
 #else
   (void) timeout;
@@ -246,17 +260,22 @@ r_sig_alrm_timer_delete (RSigAlrmTimer * timer)
 #else
   /* It has to stop before the old handler is back, as that may be the default one,
    * which ends the process. */
+  if (timer->pid == getpid ()) {
 #if defined (HAVE_TIMER_CREATE)
-  timer_delete (timer->timer);
+    timer_delete (timer->timer);
 #elif defined (HAVE_SETITIMER)
-  r_memset (&timer->itv, 0, sizeof (timer->itv));
-  setitimer (ITIMER_REAL, &timer->itv, NULL);
+    r_memset (&timer->itv, 0, sizeof (timer->itv));
+    setitimer (ITIMER_REAL, &timer->itv, NULL);
 #elif defined (HAVE_ALARM)
-  alarm (0);
+    alarm (0);
 #endif
+  }
   r_sig_alrm_give_handler_back (timer);
 #endif
-  g__r_sig_alrm_in_use = FALSE;
+#ifdef R_SIG_ALRM_ONLY_ONE
+  if (g__r_sig_alrm_pid == timer->pid)
+    g__r_sig_alrm_pid = 0;
+#endif
   r_free (timer);
 }
 
