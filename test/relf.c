@@ -1,6 +1,14 @@
 #include <rlib/rbinfmt.h>
 #include "elfobj.inc"
 
+#if R_BYTE_ORDER == R_BIG_ENDIAN
+#define R_TEST_ELF_NATIVE     R_ELF_DATA2MSB
+#define R_TEST_ELF_FOREIGN    R_ELF_DATA2LSB
+#else
+#define R_TEST_ELF_NATIVE     R_ELF_DATA2LSB
+#define R_TEST_ELF_FOREIGN    R_ELF_DATA2MSB
+#endif
+
 /* Endianness-independent field writers, selecting big- or little-endian
  * stores so the same builder can emit either byte order. */
 static void w16 (ruint8 * p, rboolean be, rsize v)
@@ -987,6 +995,8 @@ RTEST (relf, load, RTEST_FAST)
   for (i = 0; i < 2; i++) {
     ruint8 enc = (i == 0) ? R_ELF_DATA2LSB : R_ELF_DATA2MSB;
     RElfParser * parser;
+    RElf64SHdr * symtab;
+    RElf64Sym * sym;
     RElfImage * img;
     ruint8 * base;
     ruint64 * slot, bias;
@@ -1016,6 +1026,13 @@ RTEST (relf, load, RTEST_FAST)
     r_assert_cmpptr (r_elf_image_resolve (img, "datasym"), ==, base + slot_off);
     r_assert_cmpptr (r_elf_image_resolve (img, "undefsym"), ==, NULL);
     r_assert_cmpptr (r_elf_image_resolve (img, "nope"), ==, NULL);
+    r_assert_cmpptr ((symtab = r_elf_parser_find_shdr64_by_type (parser, R_ELF_STYPE_DYNSYM)), !=, NULL);
+    r_assert_cmpptr ((sym = r_elf_parser_symtbl64_find_sym_by_name (parser, symtab, "datasym", -1)), !=, NULL);
+    sym->info = R_ELF_SYMINFO_CREATE (R_ELF_SYMBIND_GLOBAL, R_ELF_SYMTYPE_TLS);
+    r_assert_cmpptr (r_elf_image_resolve (img, "datasym"), ==, NULL);
+    sym->info = R_ELF_SYMINFO_CREATE (R_ELF_SYMBIND_GLOBAL, R_ELF_SYMTYPE_OBJECT);
+    sym->shndx = R_ELF_SHN_ABS;
+    r_assert_cmpptr (r_elf_image_resolve (img, "datasym"), ==, NULL);
 
     r_assert_cmpptr (r_elf_image_ref (img), ==, img);
     r_elf_image_unref (img);                /* drops the extra ref */
@@ -1254,6 +1271,90 @@ RTEST_LOOP (relf, damaged, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_files) * R_N_
 }
 RTEST_END;
 
+/* A symbol or a relocation has an address, which the section may start at or not. */
+#define R_TEST_ELF_ADDRESS(bits)                                                                    \
+RTEST (relf, address_in_section##bits, RTEST_FAST)                                                  \
+{                                                                                                   \
+  ruint8 buf[1024], * text;                                                                         \
+  RElfParser * parser;                                                                              \
+  RElf##bits##SHdr * sec, * symtab, * reltab;                                                       \
+  RElf##bits##Sym * sym;                                                                            \
+  RElf##bits##Rel * rel;                                                                            \
+  RElf##bits##EHdr * ehdr;                                                                          \
+  RElf##bits##PHdr * phdr;                                                                          \
+  rsize size, sz = build_min_elf##bits (buf, R_TEST_ELF_NATIVE);                                    \
+                                                                                                    \
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);                       \
+  r_assert_cmpptr ((ehdr = r_elf_parser_get_ehdr##bits (parser)), !=, NULL);                        \
+  r_assert_cmpptr ((phdr = r_elf_parser_get_phdr##bits (parser, r_elf_parser_prg_header_count (parser) - 1)), !=, NULL); \
+  r_assert_cmpptr ((sec = r_elf_parser_find_shdr##bits (parser, ".text", -1)), !=, NULL);           \
+  r_assert_cmpptr ((text = r_elf_parser_shdr##bits##_get_data (parser, sec, &size)), !=, NULL);     \
+  r_assert_cmpuint (size, ==, 16);                                                                  \
+  r_assert_cmpptr ((symtab = r_elf_parser_find_shdr##bits##_by_type (parser, R_ELF_STYPE_SYMTAB)), !=, NULL); \
+  r_assert_cmpptr ((sym = r_elf_parser_symtbl##bits##_get_sym (parser, symtab, 1)), !=, NULL);      \
+  r_assert_cmpptr ((reltab = r_elf_parser_find_shdr##bits##_by_type (parser, R_ELF_STYPE_REL)), !=, NULL); \
+  r_assert_cmpptr ((rel = r_elf_parser_reltbl##bits##_get_rel (parser, reltab, 0)), !=, NULL);      \
+                                                                                                    \
+  sym->value = 4;                                                                                   \
+  sym->size = 12;                                                                                   \
+  r_assert_cmpptr (r_elf_parser_symtbl##bits##_sym##bits##_get_data (parser, symtab, sym, &size), ==, text + 4); \
+  r_assert_cmpuint (size, ==, 12);                                                                  \
+  sym->size = 13;                                                                                   \
+  r_assert_cmpptr (r_elf_parser_symtbl##bits##_sym##bits##_get_data (parser, symtab, sym, &size), ==, NULL); \
+  r_assert_cmpuint (size, ==, 0);                                                                   \
+  /* Not even an address of the section matters in a relocatable file ... */                        \
+  sec->addr = 0x401000;                                                                             \
+  sym->size = 12;                                                                                   \
+  r_assert_cmpptr (r_elf_parser_symtbl##bits##_sym##bits##_get_data (parser, symtab, sym, &size), ==, text + 4); \
+  r_assert_cmpptr (r_elf_parser_rel##bits##_get_dst (parser, reltab, rel), ==, text + 8);           \
+  /* ... unlike in a linked one. */                                                                 \
+  ehdr->type = R_ELF_ETYPE_DYN;                                                                     \
+  sym->value = 0x401004;                                                                            \
+  sym->size = 12;                                                                                   \
+  rel->offset = 0x40100f;                                                                           \
+  r_assert_cmpptr (r_elf_parser_symtbl##bits##_sym##bits##_get_data (parser, symtab, sym, &size), ==, text + 4); \
+  r_assert_cmpptr (r_elf_parser_rel##bits##_get_dst (parser, reltab, rel), ==, text + 15);          \
+  rel->offset = 0x401010;                                                                           \
+  r_assert_cmpptr (r_elf_parser_rel##bits##_get_dst (parser, reltab, rel), ==, NULL);               \
+  sym->value = rel->offset = 0x400fff;                                                              \
+  r_assert_cmpptr (r_elf_parser_symtbl##bits##_sym##bits##_get_data (parser, symtab, sym, &size), ==, NULL); \
+  r_assert_cmpptr (r_elf_parser_rel##bits##_get_dst (parser, reltab, rel), ==, NULL);               \
+                                                                                                    \
+  sym->value = 2;                                                                                   \
+  sym->size = 10;                                                                                   \
+  sym->info = R_ELF_SYMINFO_CREATE (R_ELF_SYMBIND_GLOBAL, R_ELF_SYMTYPE_TLS);                       \
+  phdr->type = R_ELF_PTYPE_TLS;                                                                     \
+  phdr->vaddr = 0x401004;                                                                           \
+  r_elf_parser_unref (parser);    /* it has looked for that at the start */                         \
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);                       \
+  r_assert_cmpptr (r_elf_parser_symtbl##bits##_sym##bits##_get_data (parser, symtab, sym, &size), ==, text + 6); \
+                                                                                                    \
+  sym->value = 0x401001;                                                                            \
+  sym->size = 16;                                                                                   \
+  sym->info = R_ELF_SYMINFO_CREATE (R_ELF_SYMBIND_GLOBAL, R_ELF_SYMTYPE_FUNC);                      \
+  r_assert_cmpptr (r_elf_parser_symtbl##bits##_sym##bits##_get_data (parser, symtab, sym, &size), ==, NULL); \
+  ehdr->machine = R_ELF_MACHINE_ARM;                                                                \
+  r_assert_cmpptr (r_elf_parser_symtbl##bits##_sym##bits##_get_data (parser, symtab, sym, &size), ==, text); \
+  sym->info = R_ELF_SYMINFO_CREATE (R_ELF_SYMBIND_GLOBAL, R_ELF_SYMTYPE_GNU_IFUNC);                 \
+  r_assert_cmpptr (r_elf_parser_symtbl##bits##_sym##bits##_get_data (parser, symtab, sym, &size), ==, text); \
+  /* It takes no space in the file. */                                                              \
+  sec->type = R_ELF_STYPE_NOBITS;                                                                   \
+  r_assert_cmpptr (r_elf_parser_shdr##bits##_get_data (parser, sec, &size), ==, NULL);              \
+  r_assert_cmpuint (size, ==, 0);                                                                   \
+  /* Headers without a table for them. */                                                           \
+  r_assert_cmpuint (r_elf_parser_prg_header_count (parser), >, 0);                                  \
+  r_assert_cmpuint (r_elf_parser_section_header_count (parser), >, 0);                              \
+  ehdr->phoff = ehdr->shoff = 0;                                                                    \
+  r_assert_cmpuint (r_elf_parser_prg_header_count (parser), ==, 0);                                 \
+  r_assert_cmpuint (r_elf_parser_section_header_count (parser), ==, 0);                             \
+                                                                                                    \
+  r_elf_parser_unref (parser);                                                                      \
+}                                                                                                   \
+RTEST_END;
+
+R_TEST_ELF_ADDRESS (32)
+R_TEST_ELF_ADDRESS (64)
+
 /* A string that goes on after its table, or after the name of a note, isn't one. */
 RTEST_LOOP (relf, string_without_end, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_encs))
 {
@@ -1309,6 +1410,68 @@ RTEST (relf, load_malformed, RTEST_FAST)
   if (img != NULL)
     r_elf_image_unref (img);
   r_elf_parser_unref (parser);
+}
+RTEST_END;
+
+/* A crafted file where each of many headers, or names, stands for most of it. */
+static ruint8 *
+r_test_elf_crafted (ruint8 data, rsize sz, ruint phnum, ruint shnum)
+{
+  const rboolean be = data == R_ELF_DATA2MSB;
+  ruint8 * buf;
+
+  r_assert_cmpptr ((buf = r_malloc0 (sz)), !=, NULL);
+  buf[R_ELF_IDX_MAG0] = R_ELF_MAG0; buf[R_ELF_IDX_MAG1] = R_ELF_MAG1;
+  buf[R_ELF_IDX_MAG2] = R_ELF_MAG2; buf[R_ELF_IDX_MAG3] = R_ELF_MAG3;
+  buf[R_ELF_IDX_CLASS] = R_ELF_CLASS64;
+  buf[R_ELF_IDX_DATA] = data;
+  w16 (buf + 16, be, R_ELF_ETYPE_DYN);
+  w16 (buf + 18, be, R_ELF_MACHINE_X86_64);
+  w64 (buf + 32, be, phnum > 0 ? sizeof (RElf64EHdr) : 0);
+  w64 (buf + 40, be, shnum > 0 ? sizeof (RElf64EHdr) : 0);
+  w16 (buf + 54, be, sizeof (RElf64PHdr));
+  w16 (buf + 56, be, phnum);
+  w16 (buf + 58, be, sizeof (RElf64SHdr));
+  w16 (buf + 60, be, shnum);
+  return buf;
+}
+
+/* None of the program headers is for the thread-local storage that all of the symbols are in. */
+RTEST (relf, many_symbols_are_thread_local, RTEST_FAST)
+{
+  const ruint8 data = R_TEST_ELF_NATIVE;
+  const rsize sz = 16 << 20, syms = 8 << 20;
+  RElfParser * parser;
+  RElf64SHdr * symtab, * sec;
+  RElf64Sym * sym;
+  ruint8 * buf = r_test_elf_crafted (data, sz, 60000, 3);
+  rsize size;
+  ruint64 i;
+
+  /* The sections are behind the program headers. */
+  if (data == R_ELF_DATA2MSB)
+    r_store_be64 (buf + 40, 4 << 20);
+  else
+    r_store_le64 (buf + 40, 4 << 20);
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  r_assert_cmpptr ((symtab = r_elf_parser_get_shdr64 (parser, 1)), !=, NULL);
+  r_assert_cmpptr ((sec = r_elf_parser_get_shdr64 (parser, 2)), !=, NULL);
+  symtab->type = R_ELF_STYPE_SYMTAB;
+  symtab->offset = syms;
+  symtab->size = sz - syms;
+  symtab->entsize = sizeof (RElf64Sym);
+  sec->type = R_ELF_STYPE_PROGBITS;
+  sec->offset = 64;
+  sec->size = 64;
+  for (i = 0; (sym = r_elf_parser_symtbl64_get_sym (parser, symtab, i)) != NULL; i++) {
+    sym->info = R_ELF_SYMINFO_CREATE (R_ELF_SYMBIND_GLOBAL, R_ELF_SYMTYPE_TLS);
+    sym->shndx = 2;
+    sym->size = 8;
+    r_assert_cmpptr (r_elf_parser_symtbl64_sym64_get_data (parser, symtab, sym, &size), ==, buf + 64);
+  }
+  r_assert_cmpuint (i, >, 300000);
+  r_elf_parser_unref (parser);
+  r_free (buf);
 }
 RTEST_END;
 

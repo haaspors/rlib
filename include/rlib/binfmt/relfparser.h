@@ -465,7 +465,9 @@ R_API rsize r_elf_image_get_size (RElfImage * img);
 R_API rpointer r_elf_image_get_entry (RElfImage * img);
 /**
  * @brief Address within the loaded image of the defined dynamic symbol named
- * @p name, or @c NULL if absent or undefined.
+ * @p name, or @c NULL if absent, undefined or not in the image, as an absolute or
+ * a thread-local one is.
+ * For an indirect function (@c R_ELF_SYMTYPE_GNU_IFUNC) it is that of its resolver.
  */
 R_API rpointer r_elf_image_resolve (RElfImage * img, const rchar * name);
 

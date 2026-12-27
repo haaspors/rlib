@@ -793,6 +793,8 @@ typedef struct {
 #define R_ELF_SYMTYPE_FUNC                2
 #define R_ELF_SYMTYPE_SECTION             3
 #define R_ELF_SYMTYPE_FILE                4
+#define R_ELF_SYMTYPE_TLS                 6
+#define R_ELF_SYMTYPE_GNU_IFUNC           10
 #define R_ELF_SYMTYPE_LOPROC              13
 #define R_ELF_SYMTYPE_HIPROC              15
 
