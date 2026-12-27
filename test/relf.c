@@ -1090,6 +1090,8 @@ static const RTestElfTable r_test_elf_tables[] = {
   { R_ELF_CLASS64, sizeof (RElf64EHdr) + sizeof (RElf64SHdr), sizeof (RElf64SHdr), sizeof (RElf64EHdr), R_ELF_STYPE_SYMTAB, 1, TRUE },
   { R_ELF_CLASS64, sizeof (RElf64EHdr) + sizeof (RElf64SHdr), sizeof (RElf64SHdr), sizeof (RElf64EHdr), R_ELF_STYPE_REL, 1, TRUE },
   { R_ELF_CLASS64, sizeof (RElf64EHdr) + sizeof (RElf64SHdr), sizeof (RElf64SHdr), sizeof (RElf64EHdr), R_ELF_STYPE_RELA, 1, TRUE },
+  { R_ELF_CLASS32, sizeof (RElf32EHdr) + sizeof (RElf32SHdr), sizeof (RElf32SHdr), sizeof (RElf32EHdr), R_ELF_STYPE_RELR, 1, TRUE },
+  { R_ELF_CLASS64, sizeof (RElf64EHdr) + sizeof (RElf64SHdr), sizeof (RElf64SHdr), sizeof (RElf64EHdr), R_ELF_STYPE_RELR, 1, TRUE },
   { R_ELF_CLASS64, sizeof (RElf64EHdr) + sizeof (RElf64SHdr), sizeof (RElf64SHdr), sizeof (RElf64EHdr), R_ELF_STYPE_DYNAMIC, 1, TRUE },
 };
 
@@ -1294,11 +1296,13 @@ r_test_elf_move (RElfParser * parser, ruint64 by)
 
       if (shdr->type == R_ELF_STYPE_REL || shdr->type == R_ELF_STYPE_RELA)
         ((RElf64Rel *) data)->offset += by;
+      else if (shdr->type == R_ELF_STYPE_RELR && (((RElf64Rel *) data)->offset & 1) == 0)
+        ((RElf64Rel *) data)->offset += by;
       else if (shdr->type == R_ELF_STYPE_DYNSYM && ((RElf64Sym *) data)->shndx != R_ELF_SHN_UNDEF)
         ((RElf64Sym *) data)->value += by;
       else if (shdr->type == R_ELF_STYPE_DYNAMIC && (dyn->tag == R_ELF_DTYPE_SYMTAB ||
             dyn->tag == R_ELF_DTYPE_RELA || dyn->tag == R_ELF_DTYPE_REL ||
-            dyn->tag == R_ELF_DTYPE_JMPREL))
+            dyn->tag == R_ELF_DTYPE_JMPREL || dyn->tag == R_ELF_DTYPE_RELR))
         dyn->un.ptr += by;
     }
   }
@@ -1622,6 +1626,120 @@ r_test_elf_set_dyn (RElfParser * parser, rint64 tag, ruint64 val)
   dyn->un.val = (rint64) val;
 }
 
+/* The table is where the one of DT_RELA was. */
+RTEST_LOOP (relf, load_relative_table, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_encs))
+{
+  static const struct { rint64 from, to; } tags[] = {
+    { R_ELF_DTYPE_RELA, R_ELF_DTYPE_RELR },
+    { R_ELF_DTYPE_RELASZ, R_ELF_DTYPE_RELRSZ },
+    { R_ELF_DTYPE_RELAENT, R_ELF_DTYPE_RELRENT },
+    { R_ELF_DTYPE_REL, R_ELF_DTYPE_DEBUG },
+    { R_ELF_DTYPE_JMPREL, R_ELF_DTYPE_DEBUG },
+  };
+  const ruint8 enc = r_test_elf_encs[__i];
+  const rboolean be = enc == R_ELF_DATA2MSB;
+  ruint8 buf[2048], expected[2048 + 16], * sec, * dyn;
+  RElfParser * parser;
+  RElfImage * img;
+  rsize i, j, n, slot_off, sz = build_min_load_elf64 (buf, enc, &slot_off);
+  const ruint64 last = sz + 16 - 8;
+  /* What there is no room for is left out, also of a bitmap. */
+  const ruint64 table[] = {
+    slot_off, 1 | (1 << 2) | (1 << 5) | ((ruint64) 1 << 63), 1 | (1 << 1) | (1 << 3),
+    slot_off + 4, last - 8, 1 | (1 << 1) | (1 << 2), last + 2, RUINT64_MAX - 1,
+  };
+  const ruint64 addrs[] = {
+    slot_off, slot_off + 2 * 8, slot_off + 5 * 8, slot_off + 63 * 8, slot_off + 64 * 8,
+    slot_off + 66 * 8, slot_off + 4, last - 8, last,
+  };
+
+  /* .rela.dyn is the 4th section, .dynamic the 7th. */
+  sec = buf + (be ? r_load_be64 (buf + 40) : r_load_le64 (buf + 40));
+  dyn = sec + 7 * sizeof (RElf64SHdr) + 24;
+  dyn = buf + (be ? r_load_be64 (dyn) : r_load_le64 (dyn));
+  sec += 4 * sizeof (RElf64SHdr);
+  w32 (sec + 4, be, R_ELF_STYPE_RELR);
+  w64 (sec + 32, be, sizeof (table));
+  w64 (sec + 56, be, sizeof (ruint64));
+  sec = buf + (be ? r_load_be64 (sec + 24) : r_load_le64 (sec + 24));
+  for (i = 0; i < R_N_ELEMENTS (table); i++)
+    w64 (sec + i * 8, be, table[i]);
+  for (i = n = 0; i < 14; i++, dyn += sizeof (RElf64Dyn)) {
+    const rint64 tag = (rint64) (be ? r_load_be64 (dyn) : r_load_le64 (dyn));
+    for (j = 0; j < R_N_ELEMENTS (tags); j++) {
+      if (tag == tags[j].from) {
+        w64 (dyn, be, (ruint64) tags[j].to);
+        n++;
+      }
+    }
+    if (tag == R_ELF_DTYPE_RELASZ)
+      w64 (dyn + 8, be, sizeof (table));
+    else if (tag == R_ELF_DTYPE_RELAENT)
+      w64 (dyn + 8, be, sizeof (ruint64));
+  }
+  r_assert_cmpuint (n, ==, R_N_ELEMENTS (tags));
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (r_test_elf_bases); i++) {
+    r_test_elf_move (parser, r_test_elf_bases[i]);
+    r_assert_cmpptr ((img = r_elf_parser_load (parser)), !=, NULL);
+    r_assert_cmpuint (r_elf_image_get_size (img), ==, sz + 16);
+    r_memset (expected, 0, sizeof (expected));
+    r_memcpy (expected, r_elf_parser_get_ehdr64 (parser), sz);
+    for (j = 0; j < R_N_ELEMENTS (addrs); j++) {
+      ruint64 val = 0;
+      r_memcpy (&val, expected + addrs[j], sizeof (val));
+      val += (ruint64) (ruintptr) r_elf_image_get_mem (img) - r_test_elf_bases[i];
+      r_memcpy (expected + addrs[j], &val, sizeof (val));
+    }
+    r_assert_cmpmem (r_elf_image_get_mem (img), ==, expected, sz + 16);
+    r_elf_image_unref (img);
+  }
+
+  /* The bitmaps are of another size, so the table isn't one that is known. */
+  r_test_elf_set_dyn (parser, R_ELF_DTYPE_RELRENT, 4);
+  r_assert_cmpptr ((img = r_elf_parser_load (parser)), !=, NULL);
+  r_assert_cmpmem (r_elf_image_get_mem (img), ==, r_elf_parser_get_ehdr64 (parser), sz);
+  r_elf_image_unref (img);
+
+  r_elf_parser_unref (parser);
+}
+RTEST_END;
+
+RTEST_LOOP (relf, relative_table32, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_encs))
+{
+  static const ruint32 table[] = { 0x1000, 0x80000003 };
+  const ruint8 enc = r_test_elf_encs[__i];
+  const rboolean be = enc == R_ELF_DATA2MSB;
+  ruint8 buf[sizeof (RElf32EHdr) + sizeof (RElf32SHdr) + sizeof (table)] = { 0 };
+  const ruint shoff = sizeof (RElf32EHdr), off = shoff + sizeof (RElf32SHdr);
+  RElfParser * parser;
+  RElf32SHdr * shdr;
+  rpointer data;
+  rsize size;
+
+  buf[R_ELF_IDX_MAG0] = R_ELF_MAG0; buf[R_ELF_IDX_MAG1] = R_ELF_MAG1;
+  buf[R_ELF_IDX_MAG2] = R_ELF_MAG2; buf[R_ELF_IDX_MAG3] = R_ELF_MAG3;
+  buf[R_ELF_IDX_CLASS] = R_ELF_CLASS32;
+  buf[R_ELF_IDX_DATA] = enc;
+  w32 (buf + 32, be, shoff);
+  w16 (buf + 46, be, sizeof (RElf32SHdr));
+  w16 (buf + 48, be, 1);
+  w32 (buf + shoff + 4, be, R_ELF_STYPE_RELR);
+  w32 (buf + shoff + 16, be, off);
+  w32 (buf + shoff + 20, be, sizeof (table));
+  w32 (buf + shoff + 36, be, sizeof (ruint32));
+  w32 (buf + off, be, table[0]);
+  w32 (buf + off + 4, be, table[1]);
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sizeof (buf))), !=, NULL);
+  r_assert_cmpptr ((shdr = r_elf_parser_find_shdr32_by_type (parser, R_ELF_STYPE_RELR)), !=, NULL);
+  r_assert_cmpptr ((data = r_elf_parser_shdr32_get_data (parser, shdr, &size)), !=, NULL);
+  r_assert_cmpmemsize (data, size, ==, table, sizeof (table));
+  r_elf_parser_unref (parser);
+}
+RTEST_END;
+
 /* So can a table be in the image, and still be more than a file of this size can fill. */
 RTEST_LOOP (relf, load_table_larger_than_file, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_encs))
 {
@@ -1713,7 +1831,8 @@ r_test_elf_crafted (ruint8 data, rsize sz, ruint phnum, ruint shnum)
 }
 
 static const ruint32 r_test_elf_swapped[] = {
-  R_ELF_STYPE_REL, R_ELF_STYPE_RELA, R_ELF_STYPE_SYMTAB, R_ELF_STYPE_DYNAMIC, R_ELF_STYPE_NOTE,
+  R_ELF_STYPE_REL, R_ELF_STYPE_RELA, R_ELF_STYPE_RELR, R_ELF_STYPE_SYMTAB, R_ELF_STYPE_DYNAMIC,
+  R_ELF_STYPE_NOTE,
 };
 
 RTEST_LOOP (relf, many_sections_overlap, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_swapped))
