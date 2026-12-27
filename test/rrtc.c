@@ -1690,6 +1690,75 @@ RTEST_LOOP (rrtc, dtls_rtcp_apart, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_apart)
 }
 RTEST_END;
 
+static void
+test_rtc_count_packet (rpointer data, RBuffer * buf, rpointer ctx)
+{
+  (void) buf;
+  (void) ctx;
+  (*(ruint *) data)++;
+}
+
+/* Without rtcp-mux each packet has to go to the transport for its kind. */
+RTEST (rrtc, send_rtp_and_rtcp_apart, RTEST_FAST)
+{
+  static const RRtcRtpSenderCallbacks sendcbs = { test_dtls_peer_noop, test_dtls_peer_noop, NULL };
+  static const struct { ruint8 data[16]; rboolean rtcp; } pkts[] = {
+    { { 0x80, 0x60, 0x00, 0x01, 0, 0, 0, 0, 0x11, 0x22, 0x33, 0x44, 0xaa, 0xbb, 0xcc, 0xdd }, FALSE },
+    /* The marker bit, and a sequence number that is a length which fits. */
+    { { 0x80, 0xe0, 0x00, 0x02, 0, 0, 0, 0, 0x11, 0x22, 0x33, 0x44, 0xaa, 0xbb, 0xcc, 0xdd }, FALSE },
+    { { 0x80, 0xc9, 0x00, 0x01, 0x11, 0x22, 0x33, 0x44, 0x80, 0xc9, 0x00, 0x01, 0x11, 0x22, 0x33, 0x44 }, TRUE },
+  };
+  RRtcIceTransport * a[2], * b[2];
+  RRtcCryptoTransport * ours[2], * peers[2];
+  RRtcRtpSender * send;
+  RRtcRtpParameters * params;
+  RRtcSession * session;
+  RPrng * prng;
+  REvLoop * loop;
+  RBuffer * buf;
+  ruint count[2] = { 0, 0 }, want[2] = { 0, 0 };
+  rsize i;
+
+  r_assert_cmpptr ((prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((session = r_rtc_session_new (prng)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (ours); i++) {
+    r_assert_cmpint (r_rtc_ice_transport_create_fake_pair (&a[i], &b[i]), ==, R_RTC_OK);
+    r_assert_cmpptr ((ours[i] = r_rtc_session_create_raw_transport (session, a[i])), !=, NULL);
+    r_assert_cmpptr ((peers[i] = r_rtc_session_create_raw_transport (session, b[i])), !=, NULL);
+    r_assert_cmpint (r_rtc_crypto_transport_set_on_packet (peers[i], test_rtc_count_packet, &count[i], NULL), ==, R_RTC_OK);
+    r_assert_cmpint (r_rtc_crypto_transport_start (peers[i], loop), ==, R_RTC_OK);
+  }
+
+  r_assert_cmpptr ((params = r_rtc_rtp_parameters_new ("audio", -1)), !=, NULL);
+  r_assert_cmpptr ((send = r_rtc_session_create_rtp_sender (session, "audio", -1,
+          &sendcbs, NULL, NULL, ours[0], ours[1])), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_sender_start (send, params, loop), ==, R_RTC_OK);
+  r_rtc_rtp_parameters_unref (params);
+
+  for (i = 0; i < R_N_ELEMENTS (pkts); i++) {
+    r_assert_cmpptr ((buf = r_buffer_new_dup (pkts[i].data, sizeof (pkts[i].data))), !=, NULL);
+    r_assert_cmpint (r_rtc_rtp_sender_send (send, buf), ==, R_RTC_OK);
+    r_buffer_unref (buf);
+    want[pkts[i].rtcp ? 1 : 0]++;
+    r_assert_cmpuint (count[0], ==, want[0]);
+    r_assert_cmpuint (count[1], ==, want[1]);
+  }
+
+  r_assert_cmpint (r_rtc_rtp_sender_stop (send), ==, R_RTC_OK);
+  r_rtc_rtp_sender_unref (send);
+  for (i = 0; i < R_N_ELEMENTS (ours); i++) {
+    r_rtc_crypto_transport_unref (ours[i]);
+    r_rtc_crypto_transport_unref (peers[i]);
+    r_rtc_ice_transport_unref (a[i]);
+    r_rtc_ice_transport_unref (b[i]);
+  }
+  r_rtc_session_unref (session);
+  r_ev_loop_unref (loop);
+  r_prng_unref (prng);
+}
+RTEST_END;
+
 RTEST (rrtc, drop_all_receivers_when_closed, RTEST_FAST)
 {
   static const RRtcRtpReceiverCallbacks cbs = {
