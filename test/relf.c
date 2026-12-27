@@ -1136,7 +1136,11 @@ r_test_elf_in_file (RElfParser * parser, rsize filesize, rconstpointer data, rsi
 static void
 r_test_elf_str_in_file (RElfParser * parser, rsize filesize, const rchar * str)
 {
+  const rchar * end = (const rchar *) r_elf_parser_get_elf_header (parser) + filesize;
+
   r_test_elf_in_file (parser, filesize, str, 1);
+  if (str != NULL)
+    r_assert_cmpptr (r_mem_scan_byte (str, (rsize) (end - str), 0), !=, NULL);
 }
 
 /* Ask for everything there is. */
@@ -1247,6 +1251,44 @@ RTEST_LOOP (relf, damaged, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_files) * R_N_
     }
   }
   r_free (buf);
+}
+RTEST_END;
+
+/* A string that goes on after its table, or after the name of a note, isn't one. */
+RTEST_LOOP (relf, string_without_end, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_encs))
+{
+  ruint8 buf[1024];
+  RElfParser * parser;
+  RElf64SHdr * sec, * symtab;
+  RElf64Sym * sym;
+  RElf64NHdr * note;
+  rchar * data;
+  rsize size, sz = build_min_elf64 (buf, r_test_elf_encs[__i]);
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  r_assert_cmpptr ((symtab = r_elf_parser_find_shdr64_by_type (parser, R_ELF_STYPE_SYMTAB)), !=, NULL);
+  r_assert_cmpptr ((sym = r_elf_parser_symtbl64_get_sym (parser, symtab, 1)), !=, NULL);
+  r_assert_cmpstr (r_elf_parser_symtbl64_sym64_get_name (parser, symtab, sym), ==, "rfunc");
+  r_assert_cmpptr ((sec = r_elf_parser_find_shdr64 (parser, ".strtab", -1)), !=, NULL);
+  r_assert_cmpptr ((data = r_elf_parser_shdr64_get_data (parser, sec, &size)), !=, NULL);
+  data[size - 1] = 'x';
+  r_assert_cmpptr (r_elf_parser_symtbl64_sym64_get_name (parser, symtab, sym), ==, NULL);
+  r_assert_cmpptr (r_elf_parser_strtbl64_get_str (parser, sec, 0), ==, NULL);
+  r_assert_cmpstr (r_elf_parser_shdr64_get_name (parser, sec), ==, ".strtab");
+  /* It ends within the section again. */
+  sec->size = 1;
+  r_assert_cmpstr (r_elf_parser_strtbl64_get_str (parser, sec, 0), ==, "");
+  sec->size = 0;
+  r_assert_cmpptr (r_elf_parser_strtbl64_get_str (parser, sec, 0), ==, NULL);
+
+  r_assert_cmpptr ((sec = r_elf_parser_find_shdr64_by_type (parser, R_ELF_STYPE_NOTE)), !=, NULL);
+  r_assert_cmpptr ((note = r_elf_parser_notetbl64_get_note (parser, sec, 0)), !=, NULL);
+  r_assert_cmpstr (r_elf_nhdr64_get_name (note), ==, "GNU");
+  ((rchar *) (note + 1))[note->namesz - 1] = 'x';
+  r_assert_cmpptr (r_elf_nhdr64_get_name (note), ==, NULL);
+  r_assert_cmpptr (r_elf_nhdr64_get_desc (note, &size), !=, NULL);
+
+  r_elf_parser_unref (parser);
 }
 RTEST_END;
 
