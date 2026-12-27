@@ -840,13 +840,13 @@ typedef struct {
 } RTestConn;
 
 static void
-r_test_conn_init (RTestConn * c)
+r_test_conn_init_full (RTestConn * c, RClock * clock)
 {
   RSocketAddress * addr;
   REvTCP * server;
 
   c->conn = NULL;
-  r_assert_cmpptr ((c->loop = r_ev_loop_new ()), !=, NULL);
+  r_assert_cmpptr ((c->loop = r_ev_loop_new_full (clock, NULL)), !=, NULL);
   r_assert_cmpptr ((addr = r_socket_address_ipv4_new_uint8 (127, 0, 0, 1, 0)), !=, NULL);
   r_assert_cmpptr ((server = r_ev_tcp_new_bind (addr, c->loop)), !=, NULL);
   r_socket_address_unref (addr);
@@ -859,6 +859,12 @@ r_test_conn_init (RTestConn * c)
   r_ev_tcp_abort (server, NULL, NULL, NULL);
   r_ev_tcp_unref (server);
   r_ev_loop_run (c->loop, R_EV_LOOP_RUN_NOWAIT);
+}
+
+static void
+r_test_conn_init (RTestConn * c)
+{
+  r_test_conn_init_full (c, NULL);
 }
 
 static void
@@ -1134,6 +1140,8 @@ RTEST (revtcp, close_again_until_closed, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+#define RTEST_UNREAD_SEND_SIZE      (1024 * 1024)
+
 RTEST (revtcp, new_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 {
   REvLoop * loop;
@@ -1160,13 +1168,14 @@ RTEST_END;
 typedef struct {
   rboolean (*close) (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotify datanotify);
   rboolean blocked;   /* by a send */
+  rboolean abort;
 } RTestTcpClose;
 
 static const RTestTcpClose r_test_tcp_closes[] = {
-  { r_ev_tcp_abort, FALSE },
-  { r_ev_tcp_abort, TRUE },
-  { r_ev_tcp_close, FALSE },
-  { r_ev_tcp_close, TRUE },
+  { r_ev_tcp_abort, FALSE, TRUE },
+  { r_ev_tcp_abort, TRUE, TRUE },
+  { r_ev_tcp_close, FALSE, FALSE },
+  { r_ev_tcp_close, TRUE, FALSE },
 };
 
 /* A connection that is closed when there is no memory left is closed nevertheless. */
@@ -2845,6 +2854,109 @@ RTEST_LOOP (revtcp, close_after_loop_stopped, RTEST_FAST | RTEST_SYSTEM, 0, R_N_
   r_ev_loop_unref (t.c.loop);
 }
 RTEST_END;
+
+typedef struct {
+  REvTCP * evtcp;
+  rboolean (*close) (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotify datanotify);
+  RTestCloseAgain closes;
+  rboolean ret;
+} RTestCloseNested;
+
+static void
+close_nested (rpointer data)
+{
+  RTestCloseNested * n = data;
+
+  if (n->close != NULL)
+    n->ret = n->close (n->evtcp, closed_once, &n->closes, close_notified);
+  r_ev_tcp_unref (n->evtcp);
+}
+
+/* To close stops receiving, and that lets go of data which closes as well, or drops the last
+ * reference. Only one of the two closes it. */
+RTEST_LOOP (revtcp, close_in_recv_datanotify, RTEST_FAST | RTEST_SYSTEM, 0,
+    3 * R_N_ELEMENTS (r_test_tcp_closes))
+{
+  const RTestTcpClose * outer = &r_test_tcp_closes[__i / 3];
+  RTestCloseNested nested = { NULL, NULL, { NULL, 0, 0 }, FALSE };
+  RTestCloseAgain closes = { NULL, 0, 0 };
+  RTestConn c;
+  RClock * clock;
+  static ruint8 in[RTEST_UNREAD_SEND_SIZE];
+  RSocketStatus res;
+  rboolean ret;
+  ruint sent = 0;
+  rsize n;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_test_conn_init_full (&c, clock);
+  nested.evtcp = c.conn;    /* and its reference */
+  nested.close = __i % 3 == 0 ? NULL : __i % 3 == 1 ? r_ev_tcp_abort : r_ev_tcp_close;
+  if (outer->blocked) {
+    r_test_conn_block_send (&c);
+  } else {
+    /* The end of the stream makes it unknown at first whether the peer has it all. */
+    r_assert (r_ev_tcp_send_dup (c.conn, "x", 1, NULL, &sent, count_released));
+    while (sent == 0)
+      r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, recv_never, &nested, close_nested));
+
+  ret = outer->close (c.conn, closed_once, &closes, close_notified);
+  r_assert_cmpint (ret, ==, nested.close == NULL || outer->abort);
+  r_assert_cmpint (nested.ret, ==, !ret);
+
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+  while ((res = r_socket_receive (c.peer, in, sizeof (in), &n)) == R_SOCKET_WOULD_BLOCK ||
+      (res == R_SOCKET_OK && n > 0))
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  r_socket_unref (c.peer);
+  r_assert_cmpuint (r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (closes.notified, ==, 1);
+  r_assert_cmpuint (closes.closed, ==, ret ? 1 : 0);
+  r_assert_cmpuint (nested.closes.notified, ==, nested.close != NULL ? 1 : 0);
+  r_assert_cmpuint (nested.closes.closed, ==, ret ? 0 : 1);
+  r_assert_cmpuint (r_clock_timeout_count (clock), ==, 0);
+
+  r_assert_cmpuint (r_ref_refcount (c.loop), ==, 1);
+  r_ev_loop_unref (c.loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
+/* A Windows rpoll build may not see the abortive close, as above. */
+#if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))
+/* So can what is left in the queue when a send fails. */
+RTEST (revtcp, abort_in_datanotify_of_failed_send, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestCloseAgain closes = { NULL, 0, 0 };
+  RTestCloseNested nested = { NULL, r_ev_tcp_abort, { NULL, 0, 0 }, FALSE };
+  ruint i, released = 0;
+
+  r_test_conn_init (&c);
+  for (i = 0; i < 8; i++)
+    r_assert (r_ev_tcp_send_take (c.conn, r_malloc0 (RTEST_BLOCKING_SEND_SIZE),
+          RTEST_BLOCKING_SEND_SIZE, NULL, &released, count_released));
+  nested.evtcp = r_ev_tcp_ref (c.conn);
+  r_assert (r_ev_tcp_send_dup (c.conn, "x", 1, NULL, &nested, close_nested));
+  r_test_conn_run (&c, 4);
+  r_assert_cmpuint (released, <, 8);
+
+  r_assert (r_ev_tcp_close (c.conn, closed_once, &closes, close_notified));
+  r_socket_close (c.peer);
+  r_assert_cmpuint (r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (released, ==, 8);
+  r_assert (nested.ret);
+  r_assert_cmpuint (nested.closes.closed, ==, 1);
+  r_assert_cmpuint (nested.closes.notified, ==, 1);
+  r_assert_cmpuint (closes.closed, ==, 0);
+  r_assert_cmpuint (closes.notified, ==, 1);
+
+  r_test_conn_clear (&c);
+}
+RTEST_END;
+#endif
 
 /* Connect, exchange, and tear down repeatedly on one loop. Each round releases
  * the client and accepted fds, which the OS recycles into the next round --
