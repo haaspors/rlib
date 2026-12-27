@@ -82,6 +82,21 @@ r_socket_address_copy (const RSocketAddress * addr)
   return ret;
 }
 
+void
+r_socket_address_clear_port (RSocketAddress * addr)
+{
+  switch (r_socket_address_get_family (addr)) {
+    case R_SOCKET_FAMILY_IPV4:
+      R_SOCKET_ADDRESS_IPV4_PORT (addr) = 0;
+      break;
+    case R_SOCKET_FAMILY_IPV6:
+      R_SOCKET_ADDRESS_IPV6_PORT (addr) = 0;
+      break;
+    default:
+      break;
+  }
+}
+
 RSocketAddress *
 r_socket_address_ipv4_new_uint32 (ruint32 addr, ruint16 port)
 {

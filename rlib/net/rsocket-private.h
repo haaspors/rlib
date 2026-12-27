@@ -141,6 +141,9 @@ struct RSocketAddress {
   socklen_t addrlen;
 };
 
+/* So that binding it takes any. For an address of its own, as others can be shared. */
+R_API_HIDDEN void r_socket_address_clear_port (RSocketAddress * addr);
+
 R_END_DECLS
 
 #endif /* __R_SOCKET_PRIV_H__ */
