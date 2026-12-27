@@ -46,7 +46,9 @@
  * it. Not every system can have more than one at a time, one that recurs, or one of
  * more than 49 days.
  *
- * Delete the last one first: each puts back the handler that it has found.
+ * Timers can be deleted in any order, but not in a callback, nor by several threads
+ * at a time. Except on Windows, the callback of the last one is called for the alarms
+ * of all of them, and can still run in another thread as its timer is deleted.
  *
  * @{
  */

@@ -43,6 +43,9 @@
 
 
 struct RSigAlrmTimer {
+#ifndef R_OS_WIN32
+  RSigAlrmTimer * below;    /* which had the handler before */
+#endif
 #if !defined (R_OS_WIN32) && defined (HAVE_SIGACTION)
   struct sigaction osa;
 #else
@@ -74,6 +77,8 @@ _r_sig_alrm_win32_cb (PVOID data, BOOLEAN timeout)
   ((RSigAlrmTimer *)data)->ofunc (SIGALRM);
 }
 #else
+static RSigAlrmTimer * g__r_sig_alrm_top = NULL;    /* has the handler */
+
 /* The old handler can have flags and a mask, which signal knows nothing about. */
 static R_ATTR_UNUSED void
 r_sig_alrm_take_handler (RSigAlrmTimer * timer, RSignalFunc func)
@@ -89,22 +94,43 @@ r_sig_alrm_take_handler (RSigAlrmTimer * timer, RSignalFunc func)
 #else
   timer->ofunc = signal (SIGALRM, func);
 #endif
+  timer->below = g__r_sig_alrm_top;
+  g__r_sig_alrm_top = timer;
 }
 
 static void
 r_sig_alrm_give_handler_back (RSigAlrmTimer * timer)
 {
+  RSigAlrmTimer * above;
+
+  if (timer == g__r_sig_alrm_top) {
+    g__r_sig_alrm_top = timer->below;
 #ifdef HAVE_SIGACTION
-  /* An alarm that another thread has yet to take would end the process now. It is
-   * dropped when it is ignored, which can also stop what others have set. */
-  if (timer->osa.sa_handler == SIG_DFL)
-    signal (SIGALRM, SIG_IGN);
-  sigaction (SIGALRM, &timer->osa, NULL);
+    /* An alarm that another thread has yet to take would end the process now. It is
+     * dropped when it is ignored, which can also stop what others have set. */
+    if (timer->osa.sa_handler == SIG_DFL)
+      signal (SIGALRM, SIG_IGN);
+    sigaction (SIGALRM, &timer->osa, NULL);
 #else
-  if (timer->ofunc == SIG_DFL)
-    signal (SIGALRM, SIG_IGN);
-  signal (SIGALRM, timer->ofunc);
+    if (timer->ofunc == SIG_DFL)
+      signal (SIGALRM, SIG_IGN);
+    signal (SIGALRM, timer->ofunc);
 #endif
+    return;
+  }
+
+  /* The next one has the handler, and gives back what was there before this one. */
+  for (above = g__r_sig_alrm_top; above != NULL; above = above->below) {
+    if (above->below == timer) {
+      above->below = timer->below;
+#ifdef HAVE_SIGACTION
+      above->osa = timer->osa;
+#else
+      above->ofunc = timer->ofunc;
+#endif
+      return;
+    }
+  }
 }
 #endif
 
