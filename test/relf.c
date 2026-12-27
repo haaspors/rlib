@@ -1,4 +1,5 @@
 #include <rlib/rbinfmt.h>
+#include "oomhook.h"
 #include "elfobj.inc"
 
 #if R_BYTE_ORDER == R_BIG_ENDIAN
@@ -1039,6 +1040,31 @@ RTEST (relf, load, RTEST_FAST)
     r_elf_image_unref (img);
     r_elf_parser_unref (parser);
   }
+}
+RTEST_END;
+
+RTEST (relf, load_out_of_memory, RTEST_FAST)
+{
+  ruint8 buf[2048];
+  RElfParser * parser;
+  RElfImage * img;
+  rsize slot_off, sz = build_min_load_elf64 (buf, R_ELF_DATA2LSB, &slot_off);
+  ruint n = 0, failed;
+
+  r_test_oom_install ();
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  do {
+    r_test_oom_arm (n++);
+    img = r_elf_parser_load (parser);
+    failed = r_test_oom_disarm ();
+
+    r_assert_cmpint (img == NULL, ==, failed > 0);
+    if (img != NULL)
+      r_elf_image_unref (img);
+  } while (failed > 0);
+  r_assert_cmpuint (n, ==, 3);
+  r_elf_parser_unref (parser);
+  r_test_oom_uninstall ();
 }
 RTEST_END;
 

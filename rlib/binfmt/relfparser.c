@@ -2113,8 +2113,8 @@ r_elf_load64 (RElfParser * parser)
   if (!have || end <= base)
     return NULL;
 
-  size = end - base;
-  if ((image = r_malloc0 (size)) == NULL)
+  size = (rsize) (end - base);
+  if (size != end - base || (image = r_malloc0 (size)) == NULL)
     return NULL;
 
   for (i = 0; i < ph; i++) {
@@ -2129,7 +2129,10 @@ r_elf_load64 (RElfParser * parser)
         (ruint8 *)parser->mem + p->offset, p->filesz);
   }
 
-  img = r_mem_new (RElfImage);
+  if (R_UNLIKELY ((img = r_mem_new (RElfImage)) == NULL)) {
+    r_free (image);
+    return NULL;
+  }
   r_atomic_uint_store (&img->refcount, 1);
   img->parser = r_elf_parser_ref (parser);
   img->image = image;
