@@ -212,7 +212,8 @@ R_API RRtcError r_rtc_ice_transport_add_local_host_candidate (RRtcIceTransport *
  * @p candidate's own address — the pattern for a server behind static 1:1
  * NAT that binds a private address yet must offer its public one.
  * Connectivity checks from the peer arrive at @p bind_addr through the NAT
- * and are answered from it. @p bind_addr is copied.
+ * and are answered from it. An active TCP candidate dials from @p bind_addr, with
+ * any port. @p bind_addr is copied.
  */
 R_API RRtcError r_rtc_ice_transport_add_local_host_candidate_mapped (
     RRtcIceTransport * ice, RRtcIceCandidate * candidate, RSocketAddress * bind_addr);
@@ -295,7 +296,10 @@ R_API RRtcError r_rtc_ice_transport_gather_relay_candidates (RRtcIceTransport * 
  *
  * Each remote candidate is paired with every local socket; once the
  * transport is started (and credentials / role are set) a STUN Binding
- * connectivity check is issued for the new pairs.
+ * connectivity check is issued for the new pairs. For TCP, an active local
+ * candidate dials the passive remote ones of its address family, and a pair is
+ * made when it is connected. A candidate that fits none of the local ones is kept
+ * for those that are still to come, and changes nothing about the state.
  *
  * @return @c R_RTC_OK, or @c R_RTC_OOM if there was no memory for some of the
  *   pairs; adding the candidate again adds those.

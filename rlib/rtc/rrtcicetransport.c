@@ -3006,6 +3006,31 @@ r_rtc_ice_tcp_connected (rpointer data, REvTCP * evtcp, int status)
     r_rtc_ice_schedule_checks (ice);
 }
 
+/* The address that @local sends from, which its own one can be a mapping of. */
+static RSocketAddress *
+r_rtc_ice_base_addr (RRtcIceTransport * ice, RRtcIceCandidate * local)
+{
+  RSocketAddress * addr = r_hash_table_lookup (ice->bindAddrs, local);
+
+  return addr != NULL ? addr : local->addr;
+}
+
+/* A connection has to be opened from the interface of the candidate (RFC 6544 7.1). An address
+ * that isn't of this host has none, and then it is up to the system. */
+static rboolean
+r_rtc_ice_tcp_bind_active (RRtcIceTransport * ice, RRtcIceCandidate * local, REvTCP * tcp)
+{
+  RSocketAddress * addr;
+
+  if (R_UNLIKELY ((addr = r_socket_address_copy (r_rtc_ice_base_addr (ice, local))) == NULL))
+    return FALSE;
+  r_socket_address_clear_port (addr);
+  if (r_ev_tcp_bind (tcp, addr, FALSE) != R_SOCKET_OK)
+    R_LOG_INFO ("RtcIceTransport %p can't dial from the address of a candidate", ice);
+  r_socket_address_unref (addr);
+  return TRUE;
+}
+
 /* Dial a passive remote from an active local candidate. FALSE when there is no
  * memory or socket for that; whether the peer answers shows later. */
 static rboolean
@@ -3022,6 +3047,10 @@ r_rtc_ice_tcp_connect (RRtcIceTransport * ice, RRtcIceCandidate * local,
   if ((conn = r_rtc_ice_tcp_conn_new (ice, tcp, local, remote,
           r_socket_address_ref (remote->addr))) == NULL)
     return FALSE;
+  if (R_UNLIKELY (!r_rtc_ice_tcp_bind_active (ice, local, tcp))) {
+    r_ptr_array_remove_first (ice->tcpconns, conn);
+    return FALSE;
+  }
   /* An async connect reports WOULD_BLOCK; the result arrives via the cb. */
   st = r_ev_tcp_connect (tcp, remote->addr, r_rtc_ice_tcp_connected, conn, NULL);
   if (st != R_SOCKET_OK && st != R_SOCKET_WOULD_BLOCK) {
@@ -3085,11 +3114,13 @@ r_rtc_ice_schedule_redial (RRtcIceTransport * ice)
   ice->redials++;
 }
 
-/* An active local TCP candidate dials each passive remote TCP candidate;
- * a passive local candidate waits to be dialed (see on_accept). */
+/* An active local TCP candidate dials each passive remote TCP candidate of its
+ * address family (RFC 8445 6.1.2.2); a passive local candidate waits to be
+ * dialed (see on_accept). */
 static rboolean
 r_rtc_ice_tcp_start_candidate (RRtcIceTransport * ice, RRtcIceCandidate * local)
 {
+  const RSocketFamily family = r_socket_address_get_family (local->addr);
   rboolean ret = TRUE;
   rsize i, c;
 
@@ -3102,6 +3133,7 @@ r_rtc_ice_tcp_start_candidate (RRtcIceTransport * ice, RRtcIceCandidate * local)
     RRtcIceCandidate * remote = r_ptr_array_get (ice->remote, i);
     if (remote->proto == R_RTC_ICE_PROTO_TCP &&
         r_rtc_ice_candidate_tcptype (remote) == R_RTC_ICE_TCP_PASSIVE &&
+        r_socket_address_get_family (remote->addr) == family &&
         !r_rtc_ice_tcp_conn_exists (ice, local, remote->addr))
       ret &= r_rtc_ice_tcp_connect (ice, local, remote);
   }

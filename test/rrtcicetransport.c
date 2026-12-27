@@ -5467,6 +5467,43 @@ RTEST (rrtcicetransport, tcp_passive_mapped, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+#ifdef R_OS_LINUX
+/* The addresses of an active candidate, and the one that the peer is dialed from. */
+static const struct {
+  const rchar * ip, * bind, * from;
+} test_ice_tcp_froms[] = {
+  { "127.0.0.2", NULL, "127.0.0.2" },
+  { "203.0.113.1", "127.0.0.3", "127.0.0.3" },
+  { "203.0.113.1", NULL, "127.0.0.1" },     /* not of this host, so any is as good */
+};
+
+RTEST_LOOP (rrtcicetransport, tcp_dials_from_candidate, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_froms))
+{
+  TestIceTcpCtx ctx;
+  RSocketAddress * addr;
+  rchar * str;
+
+  test_ice_tcp_setup_full (&ctx, "active", test_ice_tcp_froms[__i].ip, test_ice_tcp_froms[__i].bind, TRUE, TRUE);
+  /* Not one of another family. */
+  r_assert_cmpptr ((addr = r_socket_address_ipv6_new_from_string ("::1",
+          r_socket_address_ipv4_get_port (ctx.addr))), !=, NULL);
+  test_ice_tcp_add_remote (&ctx, test_ice_tcp_candidate ("3", addr, "passive"));
+  r_socket_address_unref (addr);
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 0);
+  r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_NEW));
+
+  test_ice_tcp_add_remote (&ctx, test_ice_tcp_candidate ("2", ctx.addr, "passive"));
+  test_ice_tcp_be_dialed (&ctx, TRUE);
+  r_assert_cmpptr ((addr = r_ev_tcp_get_remote_address (ctx.tcp)), !=, NULL);
+  r_assert_cmpptr ((str = r_socket_address_ipv4_to_str (addr, FALSE)), !=, NULL);
+  r_assert_cmpstr (str, ==, test_ice_tcp_froms[__i].from);
+  r_free (str);
+  r_socket_address_unref (addr);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+#endif
+
 /* The transport loses a connection it made before the pair is selected, and
  * makes another one when it gets a new candidate. */
 RTEST (rrtcicetransport, tcp_dials_peer_again, RTEST_FAST | RTEST_SYSTEM)
