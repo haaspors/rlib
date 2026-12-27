@@ -159,15 +159,6 @@ r_sig_alrm_timer_new_interval_delayed (RClockTime timeout,
 void
 r_sig_alrm_timer_cancel (RSigAlrmTimer * timer)
 {
-  if (timer == NULL)
-    return;
-
-#if defined (HAVE_SETITIMER)
-  struct itimerval itv = { { 0, 0 }, { 0, 0 } };
-  setitimer (ITIMER_REAL, &itv, NULL);
-#elif defined (HAVE_ALARM)
-  alarm (0);
-#endif
   r_sig_alrm_timer_delete (timer);
 }
 
@@ -177,21 +168,27 @@ r_sig_alrm_timer_delete (RSigAlrmTimer * timer)
   if (timer == NULL)
     return;
 
-  g__r_sig_alrm_in_use = FALSE;
 #if defined (R_OS_WIN32)
-  {
-    /* Use an completeion event to make sure we can free the RSigAlrmTimer */
-    HANDLE ev = CreateEvent (NULL, TRUE, FALSE, NULL);
-    DeleteTimerQueueTimer (NULL, timer->timer, ev);
-    WaitForSingleObject (ev, INFINITE);
-    CloseHandle (ev);
-  }
+  /* This waits for a callback that runs, so that we can free the RSigAlrmTimer. */
+  DeleteTimerQueueTimer (NULL, timer->timer, INVALID_HANDLE_VALUE);
 #else
-  signal (SIGALRM, timer->ofunc);
+  /* It has to stop before the old handler is back, as that may be the default one,
+   * which ends the process. */
 #if defined (HAVE_TIMER_CREATE)
   timer_delete (timer->timer);
+#elif defined (HAVE_SETITIMER)
+  r_memset (&timer->itv, 0, sizeof (timer->itv));
+  setitimer (ITIMER_REAL, &timer->itv, NULL);
+#elif defined (HAVE_ALARM)
+  alarm (0);
 #endif
+  /* An alarm that another thread has yet to take would do that as well. It is dropped
+   * when it is ignored, which can also stop what others have set. */
+  if (timer->ofunc == SIG_DFL)
+    signal (SIGALRM, SIG_IGN);
+  signal (SIGALRM, timer->ofunc);
 #endif
+  g__r_sig_alrm_in_use = FALSE;
   r_free (timer);
 }
 

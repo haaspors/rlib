@@ -41,6 +41,10 @@
  * @ref RSignalFunc from signal context, so the callback must be
  * async-signal-safe.
  *
+ * Not every system can have more than one timer at a time, and then there is
+ * @c NULL instead of another one. Where it can, delete the last one first: each
+ * puts back the handler that it has found.
+ *
  * @{
  */
 
@@ -66,9 +70,9 @@ R_API RSigAlrmTimer * r_sig_alrm_timer_new_interval (RClockTime interval,
 R_API RSigAlrmTimer * r_sig_alrm_timer_new_interval_delayed (RClockTime timeout,
     RClockTime interval, RSignalFunc func);
 
-/** @brief Disarm and free @p timer (frees via @ref r_sig_alrm_timer_delete). */
+/** @brief The same as @ref r_sig_alrm_timer_delete. */
 R_API void r_sig_alrm_timer_cancel (RSigAlrmTimer * timer);
-/** @brief Free @p timer, restoring the previous @c SIGALRM handler. */
+/** @brief Stop and free @p timer, restoring the previous @c SIGALRM handler. */
 R_API void r_sig_alrm_timer_delete (RSigAlrmTimer * timer);
 
 R_END_DECLS
