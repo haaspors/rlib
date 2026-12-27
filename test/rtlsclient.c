@@ -6691,6 +6691,61 @@ RTEST_LOOP_F (rtlsclient, dtls_lost_fragment, RTEST_FAST, 0, R_N_ELEMENTS (r_tes
 }
 RTEST_END;
 
+/* Deliver the start of a message that isn't the one in @buf, but has its number, if that one is
+ * in the clear. */
+static void
+r_test_dtls_deliver_forged (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolean server,
+    RBuffer * buf, rboolean type)
+{
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE + 1], hdr[R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE];
+  const ruint8 * hs = hdr + R_DTLS_RECORD_HDR_SIZE;
+  rsize hdrlen;
+  ruint16 len;
+
+  if (r_buffer_extract (buf, 0, hdr, sizeof (hdr)) < sizeof (hdr) ||
+      hdr[0] != R_TLS_CONTENT_TYPE_HANDSHAKE || r_load_be16 (hdr + 3) != 0)
+    return;
+  len = r_load_be16 (hs + 2);
+  r_assert_cmpint (r_dtls_write_handshake (rec, sizeof (rec), &hdrlen, R_TLS_VERSION_DTLS_1_2,
+        type ? R_TLS_HANDSHAKE_TYPE_KEY_UPDATE : (RTLSHandshakeType) hs[0],
+        (ruint16) (type && len > 1 ? len : len + 2), 0, 1000, r_load_be16 (hs + 4), 0, 1), ==, R_TLS_ERROR_OK);
+  r_store_be16 (rec + R_DTLS_RECORD_HDR_SIZE - 2, R_DTLS_HS_HDR_SIZE + 1);
+  rec[hdrlen] = 0xa5;
+  r_assert (r_test_tls_deliver (fixture, server, rec, sizeof (rec)));
+}
+
+static const ruint16 r_test_dtls_forged_frags[] = { 0, R_TEST_DTLS_FRAG };
+
+/* What anyone can send ahead of a message doesn't keep that from being taken. In between the
+ * fragments of one, it costs what has come of it, but not what is sent again. */
+RTEST_LOOP_F (rtlsclient, dtls_forged_fragment, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_handshakes) * R_N_ELEMENTS (r_test_on_off) * R_N_ELEMENTS (r_test_dtls_forged_frags))
+{
+  rsize left = __i, which = r_test_pick_index (&left, R_N_ELEMENTS (r_test_dtls_handshakes)), i, count = 0;
+  rboolean type = R_TEST_PICK (&left, r_test_on_off), server = TRUE;
+  ruint16 frag = r_test_dtls_forged_frags[left];
+  RBuffer * buf;
+
+  r_assert_cmpint (r_tls_client_set_dtls_handshake_fragment (fixture->client, frag), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_server_set_dtls_handshake_fragment (fixture->server, frag), ==, R_TLS_ERROR_OK);
+  r_test_dtls_start_handshake (fixture, which);
+  for (i = 0; i < 8 && !(fixture->cli_hs_done && fixture->srv_hs_done); i++) {
+    while ((buf = r_queue_pop (server ? &fixture->cli_out : &fixture->srv_out)) != NULL) {
+      r_test_dtls_deliver_forged (fixture, server, buf, type);
+      r_test_tls_deliver_buffer (fixture, server, buf);
+      r_buffer_unref (buf);
+    }
+    if (frag > 0) {
+      r_test_tls_wait (fixture, 70 * R_SECOND);
+      r_test_tls_relay (fixture, server);
+    }
+    server = !server;
+  }
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_pump_lossy (fixture, 0, &count);
+  r_test_dtls_assert_settles (fixture);
+}
+RTEST_END;
+
 /* The same with a quarter of all records, those that are sent again included. */
 RTEST_LOOP_F (rtlsclient, dtls_lost_records, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_handshakes) * R_TEST_DTLS_LOSSY_RUNS)
 {

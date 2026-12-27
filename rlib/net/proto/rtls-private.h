@@ -177,7 +177,8 @@ R_API_HIDDEN void r_dtls_reassembler_free (RDtlsReassembler * r);
 /* Add the messages in the handshake record of @parser, or the fragments that it has of
  * them. Duplicates, already-delivered messages, and fragments whose epoch disagrees with
  * the message in progress are ignored: a message is sent again in the epoch that it was
- * sent in first (RFC 9147 4.2.1). */
+ * sent in first (RFC 9147 4.2.1). In the clear, one whose type or length disagrees with
+ * it takes its place. */
 R_API_HIDDEN RTLSError r_dtls_reassembler_add (RDtlsReassembler * r,
     const RTLSParser * parser);
 /* How much of the next message there is before the first gap in it. */
