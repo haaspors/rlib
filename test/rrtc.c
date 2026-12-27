@@ -2683,6 +2683,15 @@ RTEST_F (rrtc, listener_mid_demux_learns_ssrc, RTEST_FAST)
     'o',  0x00, 0x00,        /* MID "video" -- no receiver has this mid */
     0x00
   };
+  static const ruint8 rtp_id_zero[] = {
+    0x90, 0x00, 0x00, 0x02,
+    0x00, 0x00, 0x00, 0x00,
+    0x22, 0x22, 0x22, 0x22,
+    0xbe, 0xde, 0x00, 0x02,
+    0x01, 0x14, 'a', 'u',    /* id=0 with a length ends the extension */
+    'd', 'i', 'o', 0x00,
+    0x00
+  };
   static const ruint8 rtp_no_ext[] = {
     0x80, 0x00,              /* no extension bit */
     0x00, 0x03,
@@ -2715,6 +2724,11 @@ RTEST_F (rrtc, listener_mid_demux_learns_ssrc, RTEST_FAST)
    * transport discards the handler's return, so the queue size is what
    * proves non-delivery). */
   r_assert_cmpptr ((buf = r_buffer_new_dup (rtp_mid_video, sizeof (rtp_mid_video))), !=, NULL);
+  r_assert_cmpint (r_rtc_rtp_sender_send (fixture->alice.send, buf), ==, R_RTC_OK);
+  r_assert_cmpuint (r_queue_size (&fixture->bob.rtp), ==, 1);
+  r_buffer_unref (buf);
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (rtp_id_zero, sizeof (rtp_id_zero))), !=, NULL);
   r_assert_cmpint (r_rtc_rtp_sender_send (fixture->alice.send, buf), ==, R_RTC_OK);
   r_assert_cmpuint (r_queue_size (&fixture->bob.rtp), ==, 1);
   r_buffer_unref (buf);

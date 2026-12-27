@@ -91,8 +91,11 @@ r_rtc_rtp_ext_element (const RRTPBuffer * rtp, ruint16 id,
       ruint8 eid = data[p] >> 4;
       ruint8 elen = (data[p] & 0x0F) + 1;
       p++;
-      if (eid == 0)             /* padding */
+      if (eid == 0) {           /* padding, which has no length */
+        if (elen > 1)
+          break;
         continue;
+      }
       if (eid == 15)            /* reserved: stop parsing (RFC 8285 4.2) */
         break;
       if (p + elen > size)
