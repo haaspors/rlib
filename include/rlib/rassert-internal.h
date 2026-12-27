@@ -27,7 +27,6 @@
 #if defined(__GNUC__)
 #define __R_GCC_DISABLE_WARN_ADDRESS_BEGIN                                    \
   _Pragma ("GCC diagnostic push")                                             \
-  _Pragma ("GCC diagnostic ignored \"-Wformat-overflow\"")                    \
   _Pragma ("GCC diagnostic ignored \"-Waddress\"")
 #define __R_GCC_DISABLE_WARN_ADDRESS_END  _Pragma ("GCC diagnostic pop")
 #else
@@ -108,17 +107,20 @@
   _R_ASSERT_STMT (__a1 cmp __a2, "%s %s %s", FMT" %s "FMT,                    \
       r1, #cmp, r2, __a1, #cmp, __a2);                                        \
 } R_STMT_END
+#define _R_ASSERT_STR(str) ((str) != NULL ? (str) : "(null)")
 #define _R_ASSERT_CMPSTR(s1, cmp, s2, r1, r2)   R_STMT_START {                \
   const rchar * __s1 = (s1), * __s2 = (s2);                                   \
   _R_ASSERT_STMT (r_strcmp (__s1, __s2) cmp 0,                                \
-      "%s %s %s", "\"%s\" %s \"%s\"", r1, #cmp, r2, __s1, #cmp, __s2);        \
+      "%s %s %s", "\"%s\" %s \"%s\"", r1, #cmp, r2,                           \
+      _R_ASSERT_STR (__s1), #cmp, _R_ASSERT_STR (__s2));                      \
 } R_STMT_END
 #define _R_ASSERT_CMPSTRN(s1, cmp, s2, s, r1, r2)   R_STMT_START {            \
   const rchar * __s1 = (s1), * __s2 = (s2);                                   \
   rsize __s = s;                                                              \
   _R_ASSERT_STMT (r_strncmp (__s1, __s2, __s) cmp 0,                          \
       "%s %s %s (%s)", "\"%.*s\" %s \"%.*s\"",                                \
-      r1, #cmp, r2, #s, (int)__s, __s1, #cmp, (int)__s, __s2);                \
+      r1, #cmp, r2, #s, (int)__s, _R_ASSERT_STR (__s1), #cmp,                 \
+      (int)__s, _R_ASSERT_STR (__s2));                                        \
 } R_STMT_END
 #define _R_ASSERT_CMPSTRSIZE(s1, l1, cmp, s2, l2, r1, r2)   R_STMT_START {    \
   const rchar * __s1 = (s1), * __s2 = (s2);                                   \
@@ -128,11 +130,13 @@
   if (__l1 == __l2) {                                                         \
     _R_ASSERT_STMT (r_strncmp (__s1, __s2, __l1) cmp 0,                       \
         "%s (%s) %s %s (%s)", "\"%.*s\" %s \"%.*s\"",                         \
-        r1, #l1, #cmp, r2, #l2, (int)__l1, __s1, #cmp, (int)__l2, __s2);      \
+        r1, #l1, #cmp, r2, #l2, (int)__l1, _R_ASSERT_STR (__s1), #cmp,        \
+        (int)__l2, _R_ASSERT_STR (__s2));                                     \
   } else {                                                                    \
     _R_ASSERT_STMT (__l1 cmp __l2,                                            \
         "%s (%s) %s %s (%s)", "\"%.*s\" %s \"%.*s\"",                         \
-        r1, #l1, #cmp, r2, #l2, (int)__l1, __s1, #cmp, (int)__l2, __s2);      \
+        r1, #l1, #cmp, r2, #l2, (int)__l1, _R_ASSERT_STR (__s1), #cmp,        \
+        (int)__l2, _R_ASSERT_STR (__s2));                                     \
   }                                                                           \
 } R_STMT_END
 #define _R_ASSERT_CMPMEM(m1, cmp, m2, s, r1, r2)   R_STMT_START {             \
