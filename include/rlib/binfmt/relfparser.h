@@ -441,14 +441,14 @@ typedef struct RElfImage RElfImage;
  *
  * Maps the object's @c PT_LOAD segments into a newly allocated buffer, zeroes
  * the @c .bss tail, and applies the object's own relocations: @c RELATIVE,
- * plus absolute / @c GLOB_DAT / @c JMP_SLOT against symbols defined in the
- * object. It does @e not recursively load
+ * also those of @c DT_RELR, plus absolute / @c GLOB_DAT / @c JMP_SLOT against
+ * symbols defined in the object. It does @e not recursively load
  * @c DT_NEEDED dependencies or bind symbols across objects; undefined external
  * symbols count as zero.  Intended for native-endianness objects: a
  * non-native image's code and data keep the file's byte order, so only
  * RELA-style relocations (whose addends come from the normalized relocation
- * entries) are meaningful across byte orders, and none are applied if it has
- * no section headers.
+ * entries) are meaningful across byte orders; the others, also of @c DT_RELR,
+ * leave a value that is of no use. None are applied if it has no section headers.
  *
  * A segment that isn't in the file is left out. So is a table of relocations that
  * isn't in the image as a whole, or is larger than the file, and a relocation

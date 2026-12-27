@@ -310,6 +310,18 @@ r_elf_swap_rela64 (RElf64Rela * r)
 }
 
 static void
+r_elf_swap_word32 (ruint8 * w)
+{
+  r_store_le32 (w, r_load_be32 (w));
+}
+
+static void
+r_elf_swap_word64 (ruint8 * w)
+{
+  r_store_le64 (w, r_load_be64 (w));
+}
+
+static void
 r_elf_swap_dyn32 (RElf32Dyn * d)
 {
   d->tag    = (rint32) RUINT32_BSWAP ((ruint32) d->tag);
@@ -372,6 +384,7 @@ r_elf_normalize_section32 (ruint8 * base, rsize size, RElf32SHdr * sh, rsize * l
     case R_ELF_STYPE_DYNSYM:
     case R_ELF_STYPE_REL:
     case R_ELF_STYPE_RELA:
+    case R_ELF_STYPE_RELR:
     case R_ELF_STYPE_DYNAMIC:
       if (sz > *left)
         return FALSE;
@@ -404,6 +417,10 @@ r_elf_normalize_section32 (ruint8 * base, rsize size, RElf32SHdr * sh, rsize * l
       for (i = 0; i < n && es >= sizeof (RElf32Rela); i++)
         r_elf_swap_rela32 ((RElf32Rela *)(base + off + i * es));
       break;
+    case R_ELF_STYPE_RELR:
+      for (i = 0; i < n && es >= sizeof (ruint32); i++)
+        r_elf_swap_word32 (base + off + i * es);
+      break;
     case R_ELF_STYPE_DYNAMIC:
       for (i = 0; i < n && es >= sizeof (RElf32Dyn); i++)
         r_elf_swap_dyn32 ((RElf32Dyn *)(base + off + i * es));
@@ -429,6 +446,7 @@ r_elf_normalize_section64 (ruint8 * base, rsize size, RElf64SHdr * sh, rsize * l
     case R_ELF_STYPE_DYNSYM:
     case R_ELF_STYPE_REL:
     case R_ELF_STYPE_RELA:
+    case R_ELF_STYPE_RELR:
     case R_ELF_STYPE_DYNAMIC:
       if (sz > *left)
         return FALSE;
@@ -460,6 +478,10 @@ r_elf_normalize_section64 (ruint8 * base, rsize size, RElf64SHdr * sh, rsize * l
     case R_ELF_STYPE_RELA:
       for (i = 0; i < n && es >= sizeof (RElf64Rela); i++)
         r_elf_swap_rela64 ((RElf64Rela *)(base + off + i * es));
+      break;
+    case R_ELF_STYPE_RELR:
+      for (i = 0; i < n && es >= sizeof (ruint64); i++)
+        r_elf_swap_word64 (base + off + i * es);
       break;
     case R_ELF_STYPE_DYNAMIC:
       for (i = 0; i < n && es >= sizeof (RElf64Dyn); i++)
@@ -2093,8 +2115,14 @@ r_elf_image_apply64 (RElfImage * img, ruint64 offset, ruint64 info,
   r_memcpy (slot, &val, sizeof (val));
 }
 
-/* Apply a table of relocations. All of it has to be in the image, which can be larger than
+/* A table of relocations. All of it has to be in the image, which can be larger than
  * what the file has to fill it with. */
+static rpointer
+r_elf_image_get_table (RElfImage * img, ruint64 vaddr, ruint64 size)
+{
+  return vaddr != 0 && size <= img->parser->size ? r_elf_image_vaddr (img, vaddr, size) : NULL;
+}
+
 static void
 r_elf_image_apply_table64 (RElfImage * img, ruint64 vaddr, ruint64 size, ruint64 ent,
     RElf64Sym * symtab, ruint64 symcount, rboolean rela)
@@ -2102,15 +2130,40 @@ r_elf_image_apply_table64 (RElfImage * img, ruint64 vaddr, ruint64 size, ruint64
   ruint8 * table;
   ruint64 i, n;
 
-  if (vaddr == 0 || size > img->parser->size ||
-      ent < (rela ? sizeof (RElf64Rela) : sizeof (RElf64Rel)) ||
-      (table = r_elf_image_vaddr (img, vaddr, size)) == NULL)
+  if (ent < (rela ? sizeof (RElf64Rela) : sizeof (RElf64Rel)) ||
+      (table = r_elf_image_get_table (img, vaddr, size)) == NULL)
     return;
 
   for (i = 0, n = size / ent; i < n; i++, table += ent) {
     RElf64Rel * r = (RElf64Rel *) table;    /* a RELA begins with the same */
     r_elf_image_apply64 (img, r->offset, r->info,
         rela ? ((RElf64Rela *) table)->addend : 0, symtab, symcount, rela);
+  }
+}
+
+/* Relative relocations: the address of one, or a bitmap of the 63 words that follow what the
+ * entry before is for, above a bit that tells them apart. */
+static void
+r_elf_image_apply_relr64 (RElfImage * img, ruint64 vaddr, ruint64 size, ruint64 ent)
+{
+  const ruint8 * table;
+  ruint64 i, n, entry, addr, next = 0;
+
+  if (ent != sizeof (ruint64) || (table = r_elf_image_get_table (img, vaddr, size)) == NULL)
+    return;
+
+  for (i = 0, n = size / ent; i < n; i++, table += ent) {
+    r_memcpy (&entry, table, sizeof (entry));
+    if ((entry & 1) == 0) {
+      r_elf_image_apply64 (img, entry, R_ELF_RELTYPE_X86_64_RELATIVE, 0, NULL, 0, FALSE);
+      next = entry + sizeof (ruint64);
+    } else {
+      for (addr = next; (entry >>= 1) != 0; addr += sizeof (ruint64)) {
+        if ((entry & 1) != 0)
+          r_elf_image_apply64 (img, addr, R_ELF_RELTYPE_X86_64_RELATIVE, 0, NULL, 0, FALSE);
+      }
+      next += 63 * sizeof (ruint64);
+    }
   }
 }
 
@@ -2123,6 +2176,7 @@ r_elf_image_reloc64 (RElfImage * img)
   ruint64 symcount = 0;
   ruint64 rela_va = 0, rela_sz = 0, rela_ent = sizeof (RElf64Rela);
   ruint64 rel_va = 0, rel_sz = 0, rel_ent = sizeof (RElf64Rel);
+  ruint64 relr_va = 0, relr_sz = 0, relr_ent = sizeof (ruint64);
   ruint64 jmp_va = 0, jmp_sz = 0, pltrel = 0;
   ruint64 symtab_va = 0;
   rsize size, i;
@@ -2138,6 +2192,9 @@ r_elf_image_reloc64 (RElfImage * img)
       case R_ELF_DTYPE_REL:      rel_va = d->un.ptr; break;
       case R_ELF_DTYPE_RELSZ:    rel_sz = d->un.ptr; break;
       case R_ELF_DTYPE_RELENT:   rel_ent = d->un.ptr; break;
+      case R_ELF_DTYPE_RELR:     relr_va = d->un.ptr; break;
+      case R_ELF_DTYPE_RELRSZ:   relr_sz = d->un.ptr; break;
+      case R_ELF_DTYPE_RELRENT:  relr_ent = d->un.ptr; break;
       case R_ELF_DTYPE_JMPREL:   jmp_va = d->un.ptr; break;
       case R_ELF_DTYPE_PLTRELSZ: jmp_sz = d->un.ptr; break;
       case R_ELF_DTYPE_PLTREL:   pltrel = d->un.ptr; break;
@@ -2150,6 +2207,7 @@ r_elf_image_reloc64 (RElfImage * img)
   if (symtab_va != 0 && (symtab = r_elf_image_vaddr (img, symtab_va, 0)) != NULL)
     symcount = (img->size - (symtab_va - img->base)) / sizeof (RElf64Sym);
 
+  r_elf_image_apply_relr64 (img, relr_va, relr_sz, relr_ent);
   r_elf_image_apply_table64 (img, rela_va, rela_sz, rela_ent, symtab, symcount, TRUE);
   r_elf_image_apply_table64 (img, rel_va, rel_sz, rel_ent, symtab, symcount, FALSE);
   if (pltrel == R_ELF_DTYPE_RELA)

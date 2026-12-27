@@ -375,6 +375,7 @@ typedef struct {
 #define R_ELF_STYPE_PREINIT_ARRAY     16
 #define R_ELF_STYPE_GROUP             17
 #define R_ELF_STYPE_SYMTAB_SHNDX      18
+#define R_ELF_STYPE_RELR              19
 #define R_ELF_STYPE_LOOS              0x60000000
 #define R_ELF_STYPE_LOSUNW            0x6ffffff1
 #define R_ELF_STYPE_SUNW_symsort      0x6ffffff1
@@ -488,7 +489,11 @@ typedef struct {
 #define R_ELF_DTYPE_FLAGS             30
 #define R_ELF_DTYPE_PREINIT_ARRAY     32
 #define R_ELF_DTYPE_PREINIT_ARRAYSZ   33
-#define R_ELF_DTYPE_NUM               34
+#define R_ELF_DTYPE_SYMTAB_SHNDX      34
+#define R_ELF_DTYPE_RELRSZ            35
+#define R_ELF_DTYPE_RELR              36
+#define R_ELF_DTYPE_RELRENT           37
+#define R_ELF_DTYPE_NUM               38
 #define R_ELF_DTYPE_LOOS              0x6000000d
 #define R_ELF_DTYPE_HIOS              0x6ffff000
 #define R_ELF_DTYPE_LOPROC            0x70000000
