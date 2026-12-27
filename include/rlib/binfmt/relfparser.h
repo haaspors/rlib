@@ -441,14 +441,15 @@ typedef struct RElfImage RElfImage;
  * Maps the object's @c PT_LOAD segments into a newly allocated buffer, zeroes
  * the @c .bss tail, and applies the object's own relocations: @c RELATIVE,
  * plus absolute / @c GLOB_DAT / @c JMP_SLOT against symbols defined in the
- * object (x86-64 and i386 relocation types). It does @e not recursively load
+ * object. It does @e not recursively load
  * @c DT_NEEDED dependencies or bind symbols across objects; undefined external
- * symbols are left zero.  Intended for native-endianness objects: a
+ * symbols count as zero.  Intended for native-endianness objects: a
  * non-native image's code and data keep the file's byte order, so only
  * RELA-style relocations (whose addends come from the normalized relocation
  * entries) are meaningful across byte orders.
  *
- * @return A refcounted @ref RElfImage, or @c NULL. Loading is 64-bit only by
+ * @return A refcounted @ref RElfImage, or @c NULL, also for any machine but
+ *   x86-64, as the relocations of others aren't known. Loading is 64-bit only by
  *   design: a 32-bit object parses fully, but its relocation slots cannot
  *   hold a 64-bit host address, so it cannot be loaded in-process here.
  */

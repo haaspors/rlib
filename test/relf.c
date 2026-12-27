@@ -1271,6 +1271,22 @@ static rsize (* const r_test_elf_files[]) (ruint8 * buf, ruint8 data) = {
 
 static const ruint8 r_test_elf_encs[] = { R_ELF_DATA2LSB, R_ELF_DATA2MSB };
 
+RTEST (relf, load_other_machine, RTEST_FAST)
+{
+  static const ruint16 machines[] = { R_ELF_MACHINE_NONE, R_ELF_MACHINE_386, R_ELF_MACHINE_AARCH64 };
+  ruint8 buf[2048];
+  RElfParser * parser;
+  rsize i, slot_off, sz = build_min_load_elf64 (buf, R_ELF_DATA2LSB, &slot_off);
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (machines); i++) {
+    r_elf_parser_get_ehdr64 (parser)->machine = machines[i];
+    r_assert_cmpptr (r_elf_parser_load (parser), ==, NULL);
+  }
+  r_elf_parser_unref (parser);
+}
+RTEST_END;
+
 /* With any word of it damaged, all that is found still lies in the file. */
 RTEST_LOOP (relf, damaged, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_files) * R_N_ELEMENTS (r_test_elf_encs))
 {
