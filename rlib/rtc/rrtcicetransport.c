@@ -2941,13 +2941,17 @@ r_rtc_ice_tcp_on_accept (rpointer data, REvTCP * newtcp, REvTCP * listening)
     R_LOG_TRACE ("RtcIceTransport %p accepted TCP connection", ice);
 }
 
+/* Bind @bind_addr as for UDP. */
 static RRtcError
 r_rtc_ice_transport_setup_tcp_passive (RRtcIceTransport * ice,
-    RRtcIceCandidate * candidate)
+    RRtcIceCandidate * candidate, RSocketAddress * bind_addr)
 {
   REvTCP * tcp;
 
-  if ((tcp = r_ev_tcp_new_bind (candidate->addr, ice->loop)) == NULL)
+  if (bind_addr == NULL)
+    bind_addr = candidate->addr;
+
+  if ((tcp = r_ev_tcp_new_bind (bind_addr, ice->loop)) == NULL)
     return R_RTC_WRONG_STATE;
 
   if (r_ev_tcp_listen (tcp, 8, r_rtc_ice_tcp_on_accept, ice, NULL) != R_SOCKET_OK) {
@@ -3109,14 +3113,15 @@ r_rtc_ice_tcp_start_candidate (RRtcIceTransport * ice, RRtcIceCandidate * local)
 static RRtcError
 r_rtc_ice_start_candidate (RRtcIceTransport * ice, RRtcIceCandidate * candidate)
 {
+  RSocketAddress * bind_addr = r_hash_table_lookup (ice->bindAddrs, candidate);
+
   if (candidate->proto == R_RTC_ICE_PROTO_UDP)
-    return r_rtc_ice_transport_setup_udp (ice, candidate,
-        r_hash_table_lookup (ice->bindAddrs, candidate));
+    return r_rtc_ice_transport_setup_udp (ice, candidate, bind_addr);
 
   /* A passive candidate listens; an active one only dials out, so it has
    * no socket of its own until it pairs with a passive remote. */
   if (r_rtc_ice_candidate_tcptype (candidate) == R_RTC_ICE_TCP_PASSIVE)
-    return r_rtc_ice_transport_setup_tcp_passive (ice, candidate);
+    return r_rtc_ice_transport_setup_tcp_passive (ice, candidate, bind_addr);
   return r_rtc_ice_tcp_start_candidate (ice, candidate) ? R_RTC_OK : R_RTC_OOM;
 }
 
