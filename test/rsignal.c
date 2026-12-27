@@ -4,6 +4,10 @@
 #if (defined (R_OS_LINUX) || defined (R_OS_WIN32)) && defined (RLIB_HAVE_SIGNALS)
 #include "oomhook.h"
 #include <signal.h>
+#ifdef R_OS_LINUX
+#include <sys/time.h>
+#include <unistd.h>
+#endif
 
 static const struct {
   RClockTime timeout;
@@ -75,4 +79,79 @@ RTEST_LOOP (rsignal, alrm_timer_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_te
   r_assert (r_test_signal_alrm_handler () == old);
 }
 RTEST_END;
+
+#ifdef R_OS_LINUX
+/* The alarm must not come when the old handler, which may be the default one, is back. */
+RTEST (rsignal, alrm_timer_cancel_as_it_fires, RTEST_FAST)
+{
+  RSignalFunc old = r_test_signal_alrm_handler ();
+  RClockTime i, ts;
+
+  signal (SIGALRM, SIG_DFL);
+  for (i = 0; i < 1000; i++) {
+    RSigAlrmTimer * timer;
+
+    r_test_signal_alrms = 0;
+    r_assert_cmpptr ((timer = r_sig_alrm_timer_new_interval (100 * R_USECOND,
+            r_test_signal_alrm)), !=, NULL);
+    /* To ask for the time lets thread sanitizer deliver the signal. */
+    do {
+      ts = r_time_get_ts_monotonic ();
+    } while (r_test_signal_alrms == 0);
+    while (r_time_get_ts_monotonic () < ts + i * 100)
+      ;
+    r_sig_alrm_timer_cancel (timer);
+    r_assert (r_test_signal_alrm_handler () == SIG_DFL);
+  }
+  signal (SIGALRM, old);
+}
+RTEST_END;
+
+/* What the application has set by itself goes on. */
+RTEST (rsignal, alrm_timer_cancel_leaves_itimer, RTEST_FAST)
+{
+  const struct itimerval off = { { 0, 0 }, { 0, 0 } };
+  struct itimerval itv = { { 0, 0 }, { 60, 0 } };
+  RSigAlrmTimer * timer;
+
+  r_assert_cmpint (setitimer (ITIMER_REAL, &itv, NULL), ==, 0);
+  r_assert_cmpptr ((timer = r_sig_alrm_timer_new_oneshot (60 * R_SECOND,
+          r_test_signal_alrm)), !=, NULL);
+  r_sig_alrm_timer_cancel (timer);
+  r_assert_cmpint (setitimer (ITIMER_REAL, &off, &itv), ==, 0);
+  r_assert_cmpint (itv.it_value.tv_sec, >, 0);
+}
+RTEST_END;
+
+/* Nor is an alarm of that lost, as then the system wouldn't send another one. */
+RTEST (rsignal, alrm_timer_cancel_leaves_pending_itimer, RTEST_FAST)
+{
+  struct itimerval itv = { { 0, 1000 }, { 0, 1000 } }, off = { { 0, 0 }, { 0, 0 } };
+  RSignalFunc old = r_test_signal_alrm_handler ();
+  RSigAlrmTimer * timer;
+  sigset_t alrm, set;
+  ruint i;
+
+  sigemptyset (&alrm);
+  sigaddset (&alrm, SIGALRM);
+  signal (SIGALRM, r_test_signal_alrm);
+  r_assert_cmpptr ((timer = r_sig_alrm_timer_new_oneshot (60 * R_SECOND,
+          r_test_signal_alrm)), !=, NULL);
+  r_assert_cmpint (sigprocmask (SIG_BLOCK, &alrm, NULL), ==, 0);
+  r_assert_cmpint (setitimer (ITIMER_REAL, &itv, NULL), ==, 0);
+  do {
+    r_assert_cmpint (sigpending (&set), ==, 0);
+  } while (sigismember (&set, SIGALRM) == 0);
+  r_sig_alrm_timer_cancel (timer);
+
+  r_test_signal_alrms = 0;
+  r_assert_cmpint (sigprocmask (SIG_UNBLOCK, &alrm, NULL), ==, 0);
+  for (i = 0; i < 2000 && r_test_signal_alrms < 3; i++)
+    usleep (1000);
+  r_assert_cmpint (setitimer (ITIMER_REAL, &off, NULL), ==, 0);
+  signal (SIGALRM, old);
+  r_assert_cmpint (r_test_signal_alrms, >=, 3);
+}
+RTEST_END;
+#endif
 #endif
