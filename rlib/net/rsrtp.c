@@ -1867,10 +1867,7 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           }
           ptr += rtcp.info.size - R_SRTCP_HDR_SIZE;
 
-          if (stream->rtcp.cipher->info->type > R_CRYPTO_CIPHER_ALGO_NULL)
-            r_store_be32 (ptr, (ruint32)idx | R_SRTCP_E_BIT);
-          else
-            r_store_be32 (ptr, (ruint32)idx);
+          r_store_be32 (ptr, idx | R_SRTCP_E_BIT);
           ptr += sizeof (ruint32);
 
           /* MKI (RFC 3711 3.4): after the SRTCP index, before the auth tag,
@@ -2048,16 +2045,8 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           goto beach_map;
         }
 
-        /* The SRTCP E-bit must agree with the negotiated cipher; checked here
-         * as it needs the now-derived session state. */
-        if (ebit) {
-          if (stream->rtcp.cipher->info->type <= R_CRYPTO_CIPHER_ALGO_NULL) {
-            R_LOG_INFO ("ssrc (0x%.8x) idx (0x%.8x) SRTCP e-bit mismatch",
-                stream->ssrc, idx);
-            err = R_SRTP_ERROR_E_BIT_MISMATCH;
-            goto beach_map;
-          }
-        } else if (stream->rtcp.cipher->info->type > R_CRYPTO_CIPHER_ALGO_NULL) {
+        /* All of the suites encrypt SRTCP. */
+        if (R_UNLIKELY (!ebit)) {
           R_LOG_INFO ("ssrc (0x%.8x) idx (0x%.8x) SRTCP e-bit mismatch",
               stream->ssrc, idx);
           err = R_SRTP_ERROR_E_BIT_MISMATCH;
