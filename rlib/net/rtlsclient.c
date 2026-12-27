@@ -4174,6 +4174,40 @@ r_tls_client_recv_dtls12_change_cipher (RTLSClient * client, const RTLSParser * 
   return err;
 }
 
+/* Whether a message of @type in the clear can come next. */
+static rboolean
+r_tls_client_takes_message (const RTLSClient * client, RTLSHandshakeType type)
+{
+  switch (client->state) {
+    case R_TLS_CLIENT_SERVER_HELLO:
+      return type == R_TLS_HANDSHAKE_TYPE_SERVER_HELLO || type == R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST;
+    case R_TLS_CLIENT_CERTIFICATE:
+      return type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE;
+    case R_TLS_CLIENT_SERVER_HELLO_DONE:
+      if (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_STATUS)
+        return client->ocsp_expected;
+      if (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_REQUEST)
+        return !client->cert_requested;
+      if (client->ecdhe && client->ecdhe_key == NULL)
+        return type == R_TLS_HANDSHAKE_TYPE_SERVER_KEY_EXCHANGE;
+      return type == R_TLS_HANDSHAKE_TYPE_SERVER_HELLO_DONE;
+    default:
+      return TRUE;
+  }
+}
+
+/* Anyone can send a message in the clear. One that can't come next isn't the server's, so
+ * it leaves its place to the one that is instead of ending the handshake. */
+static void
+r_tls_client_drop_forged (RTLSClient * client, const RTLSParser * parser)
+{
+  RTLSHandshakeType type;
+
+  if (parser->epoch == 0 && r_dtls_reassembler_peek (client->reasm, &type) &&
+      !r_tls_client_takes_message (client, type))
+    r_dtls_reassembler_drop (client->reasm);
+}
+
 /* Hand the messages of a DTLS handshake record to the state that takes them, in
  * message_seq order and once all of each is there. */
 static RTLSError
@@ -4222,6 +4256,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
   prefix = r_dtls_reassembler_prefix (client->reasm);
   if ((err = r_dtls_reassembler_add (client->reasm, parser)) != R_TLS_ERROR_OK)
     return err;
+  r_tls_client_drop_forged (client, parser);
   progressed = r_dtls_reassembler_prefix (client->reasm) > prefix;
   if (progressed && client->dtls13 && !done && r_ptr_array_size (&client->rtx.flight) == 0)
     r_dtls_rtx_progress (&client->rtx, client->loop);
@@ -4253,6 +4288,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
       return err;
     if (plain && client->rk_read.cipher != NULL)
       r_dtls_reassembler_reset (client->reasm);
+    r_tls_client_drop_forged (client, parser);
   }
   if (err != R_TLS_ERROR_OK && err != R_TLS_ERROR_BUF_TOO_SMALL)
     return err;

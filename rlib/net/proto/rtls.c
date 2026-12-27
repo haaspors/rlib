@@ -1476,6 +1476,28 @@ r_dtls_reassembler_is_empty (const RDtlsReassembler * r)
   return TRUE;
 }
 
+rboolean
+r_dtls_reassembler_peek (const RDtlsReassembler * r, RTLSHandshakeType * type)
+{
+  const RDtlsReasmSlot * s = r_dtls_reasm_find ((RDtlsReassembler *) r, r->next);
+
+  if (s == NULL || !s->complete)
+    return FALSE;
+  *type = (RTLSHandshakeType) s->type;
+  return TRUE;
+}
+
+void
+r_dtls_reassembler_drop (RDtlsReassembler * r)
+{
+  RDtlsReasmSlot * s;
+
+  if ((s = r_dtls_reasm_find (r, r->next)) != NULL) {
+    r_free (s->msg);
+    r_dtls_reasm_slot_clear (s);
+  }
+}
+
 RTLSError
 r_dtls_reassembler_next (RDtlsReassembler * r, RTLSVersion version, RTLSParser * msg)
 {

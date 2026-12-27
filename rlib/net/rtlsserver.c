@@ -4965,6 +4965,37 @@ r_tls_server_recv_dtls12_change_cipher (RTLSServer * server, const RTLSParser * 
   return err;
 }
 
+/* Whether a message of @type in the clear can come next. */
+static rboolean
+r_tls_server_takes_message (const RTLSServer * server, RTLSHandshakeType type)
+{
+  switch (server->state) {
+    case R_TLS_SERVER_HELLO:
+      return type == R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO;
+    case R_TLS_SERVER_CERTIFICATE:
+      return type == R_TLS_HANDSHAKE_TYPE_CLIENT_KEY_EXCHANGE ||
+          (type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE && server->client_cert_mode != R_TLS_CLIENT_CERT_MODE_NONE);
+    case R_TLS_SERVER_KEY_EXCHANGE:
+      return type == R_TLS_HANDSHAKE_TYPE_CLIENT_KEY_EXCHANGE;
+    case R_TLS_SERVER_CERTIFICATE_VERIFY:
+      return type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE_VERIFY;
+    default:
+      return TRUE;
+  }
+}
+
+/* Anyone can send a message in the clear. One that can't come next isn't the client's, so
+ * it leaves its place to the one that is instead of ending the handshake. */
+static void
+r_tls_server_drop_forged (RTLSServer * server, const RTLSParser * parser)
+{
+  RTLSHandshakeType type;
+
+  if (parser->epoch == 0 && r_dtls_reassembler_peek (server->reasm, &type) &&
+      !r_tls_server_takes_message (server, type))
+    r_dtls_reassembler_drop (server->reasm);
+}
+
 /* Hand the messages of a DTLS handshake record to the state that takes them, in
  * message_seq order and once all of each is there. */
 static RTLSError
@@ -4991,18 +5022,22 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
   if (server->reasm == NULL && (server->reasm = r_dtls_reassembler_new ()) == NULL)
     return R_TLS_ERROR_OOM;
 
-  /* The first ClientHello that we see can be the second one that the client sent, for want
-   * of a cookie. */
-  if (server->state == R_TLS_SERVER_HELLO && !server->hrr_sent) {
+  if (server->state == R_TLS_SERVER_HELLO) {
     if ((err = r_tls_parser_parse_handshake_full (parser, &type, NULL, &msgseq, NULL, NULL)) != R_TLS_ERROR_OK)
       return err;
-    if (type == R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO)
+    /* Nothing else can come next, so don't keep a part of it either. */
+    if (type != R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO)
+      return R_TLS_ERROR_OK;
+    /* The first ClientHello that we see can be the second one that the client sent, for want
+     * of a cookie. */
+    if (!server->hrr_sent)
       r_dtls_reassembler_goto (server->reasm, msgseq);
   }
 
   prefix = r_dtls_reassembler_prefix (server->reasm);
   if ((err = r_dtls_reassembler_add (server->reasm, parser)) != R_TLS_ERROR_OK)
     return err;
+  r_tls_server_drop_forged (server, parser);
   progressed = r_dtls_reassembler_prefix (server->reasm) > prefix;
   epoch = r_dtls13_record_epoch (&server->rk_read, parser);
   /* It takes all of our flight to send any of what answers it (RFC 9147 7.2). */
@@ -5031,6 +5066,7 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
       return err;
     if (plain && server->rk_read.cipher != NULL)
       r_dtls_reassembler_reset (server->reasm);
+    r_tls_server_drop_forged (server, parser);
 
     if (server->ccs_held && server->state == R_TLS_SERVER_CHANGE_CIPHER) {
       RTLSParser ccs = R_TLS_PARSER_INIT;
