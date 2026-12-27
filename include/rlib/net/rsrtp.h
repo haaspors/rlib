@@ -357,6 +357,13 @@ R_API RSRTPError r_srtp_remove_ekt_key (RSRTPCtx * ctx, ruint16 spi);
  * @ref r_srtp_encrypt_rtp returns @ref R_SRTP_ERROR_INVAL for an SSRC that has
  * another suite or salt.
  *
+ * When this selects another EKTKey, the SSRCs are announced anew under it. RFC
+ * 8870 4.5 has each of them change its master key then too, as those who don't
+ * have the new EKTKey can go on decrypting otherwise: call
+ * @ref r_srtp_update_crypto_context_for_ssrc for them along with this.
+ * There is no way back to one that was selected before, as receivers take what
+ * comes under it for replays.
+ *
  * @param ctx  The SRTP context.
  * @param spi  SPI of a configured EKTKey (see @ref r_srtp_add_ekt_key).
  * @return @ref R_SRTP_ERROR_OK, @ref R_SRTP_ERROR_INVAL or
