@@ -747,6 +747,7 @@ typedef struct {
   RRtcRtpSender * send;                 /* nor is this */
   RTLSClient * client;          /* one of these */
   RTLSServer * server;
+  rboolean mutual;              /* the server wants a certificate */
   RQueue in;                    /* what has come for it */
   rboolean sync;                /* it doesn't wait to be pumped */
   ruint sent, last;             /* datagrams, and how many it took to be ready */
@@ -860,16 +861,16 @@ test_dtls13_peer_add_receiver (TestDtls13Peer * peer, const rchar * mid, const R
   return recv;
 }
 
-/* With what is to be done before it's started left out. */
+/* With what is to be done before it's started left out. This takes @cert. */
 static void
-test_dtls13_peer_init (TestDtls13Peer * peer, RRtcCryptoRole role)
+test_dtls13_peer_init_with_cert (TestDtls13Peer * peer, RRtcCryptoRole role, RCryptoCert * cert)
 {
   r_memset (peer, 0, sizeof (*peer));
   r_queue_init (&peer->in);
   r_assert_cmpptr ((peer->prng = r_prng_new_mt ()), !=, NULL);
   r_assert_cmpptr ((peer->clock = r_test_clock_new (FALSE)), !=, NULL);
   r_assert_cmpptr ((peer->loop = r_ev_loop_new_full (peer->clock, NULL)), !=, NULL);
-  r_assert_cmpptr ((peer->cert = r_pem_parse_cert_from_data (R_STR_WITH_SIZE_ARGS (pemcert))), !=, NULL);
+  r_assert_cmpptr ((peer->cert = cert), !=, NULL);
   r_assert_cmpptr ((peer->pk = r_pem_parse_key_from_data (R_STR_WITH_SIZE_ARGS (pempk), NULL, 0)), !=, NULL);
   r_assert_cmpint (r_rtc_ice_transport_create_fake_pair (&peer->a, &peer->b), ==, R_RTC_OK);
   r_assert_cmpptr ((peer->session = r_rtc_session_new (peer->prng)), !=, NULL);
@@ -882,11 +883,23 @@ test_dtls13_peer_init (TestDtls13Peer * peer, RRtcCryptoRole role)
 }
 
 static void
+test_dtls13_peer_init (TestDtls13Peer * peer, RRtcCryptoRole role)
+{
+  test_dtls13_peer_init_with_cert (peer, role, r_pem_parse_cert_from_data (R_STR_WITH_SIZE_ARGS (pemcert)));
+}
+
+static void
+test_dtls13_peer_add_audio (TestDtls13Peer * peer, const RRtcRtpReceiverCallbacks * cbs)
+{
+  test_dtls_add_fingerprint (peer->dtls, peer->cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
+  peer->recv = test_dtls13_peer_add_receiver (peer, "audio", cbs);
+}
+
+static void
 test_dtls13_peer_setup (TestDtls13Peer * peer, RRtcCryptoRole role, const RRtcRtpReceiverCallbacks * cbs)
 {
   test_dtls13_peer_init (peer, role);
-  test_dtls_add_fingerprint (peer->dtls, peer->cert, R_MSG_DIGEST_TYPE_SHA256, TRUE);
-  peer->recv = test_dtls13_peer_add_receiver (peer, "audio", cbs);
+  test_dtls13_peer_add_audio (peer, cbs);
 }
 
 static void
@@ -922,6 +935,8 @@ test_dtls13_peer_start_server (TestDtls13Peer * peer, RTLSVersion max)
 {
   r_assert_cmpptr ((peer->server = r_tls_server_new (&test_dtls13_session_cbs, peer, NULL)), !=, NULL);
   r_assert_cmpint (r_tls_server_set_version_range (peer->server, R_TLS_VERSION_DTLS_1_2, max), ==, R_TLS_ERROR_OK);
+  if (peer->mutual)
+    r_assert_cmpint (r_tls_server_set_client_cert_mode (peer->server, R_TLS_CLIENT_CERT_MODE_REQUIRE), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_set_cert (peer->server, peer->cert, peer->pk), ==, R_TLS_ERROR_OK);
   r_assert_cmpint (r_tls_server_start (peer->server, peer->loop, peer->prng), ==, R_TLS_ERROR_OK);
 }
@@ -1010,6 +1025,7 @@ RTEST (rrtc, dtls13_client, RTEST_FAST)
 }
 RTEST_END;
 
+static const RRtcCryptoRole test_dtls_roles[] = { R_RTC_CRYPTO_ROLE_SERVER, R_RTC_CRYPTO_ROLE_CLIENT };
 static const RTLSVersion test_dtls_versions[] = { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3 };
 
 /* The client gets the latest version that the server has. */
@@ -1026,6 +1042,72 @@ RTEST_LOOP (rrtc, dtls_server_version, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_ve
   r_assert_cmphex (r_tls_server_get_dtls_srtp_profile (peer.server), ==,
       R_SRTP_CS_AES_128_CM_HMAC_SHA1_80);
   r_assert_cmpuint (peer.ready, ==, 1);
+  test_dtls13_peer_teardown (&peer);
+}
+RTEST_END;
+
+/* The certificate of the other tests, with a signature of @size bytes. Nobody looks at that, as
+ * it's the fingerprint that counts. */
+static RCryptoCert *
+test_dtls_new_large_cert (rsize size)
+{
+  static const ruint8 alg[] = { 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05, 0x00 };
+  RCryptoCert * small, * ret;
+  ruint8 * der, * data;
+  rsize dersize, tbs, all;
+
+  r_assert_cmpptr ((small = r_pem_parse_cert_from_data (R_STR_WITH_SIZE_ARGS (pemcert))), !=, NULL);
+  r_assert_cmpptr ((der = r_crypto_cert_dup_data (small, &dersize)), !=, NULL);
+  r_crypto_cert_unref (small);
+  r_assert_cmphex (r_load_be16 (der), ==, 0x3082);
+  r_assert_cmphex (r_load_be16 (der + 4), ==, 0x3082);
+  tbs = 4 + r_load_be16 (der + 6);
+  r_assert_cmpuint (4 + tbs + sizeof (alg), <, dersize);
+  r_assert_cmpmem (der + 4 + tbs, ==, alg, sizeof (alg));
+
+  all = tbs + sizeof (alg) + 5 + size;
+  r_assert_cmpptr ((data = r_malloc0 (4 + all)), !=, NULL);
+  r_store_be16 (data, 0x3082);
+  r_store_be16 (data + 2, (ruint16) all);
+  r_memcpy (data + 4, der + 4, tbs + sizeof (alg));
+  r_store_be16 (data + 4 + tbs + sizeof (alg), 0x0382);
+  r_store_be16 (data + 4 + tbs + sizeof (alg) + 2, (ruint16) (1 + size));
+  r_memset (data + 4 + all - size, 0x5a, size);
+  r_assert_cmpptr ((ret = r_crypto_x509_cert_new (data, 4 + all)), !=, NULL);
+  r_free (data);
+  r_free (der);
+  return ret;
+}
+
+/* A certificate can be larger than the path takes, and in a single datagram it would be lost
+ * every time. */
+RTEST_LOOP (rrtc, dtls_large_certificate, RTEST_FAST,
+    0, R_N_ELEMENTS (test_dtls_roles) * R_N_ELEMENTS (test_dtls_versions))
+{
+  RRtcCryptoRole role = test_dtls_roles[__i % R_N_ELEMENTS (test_dtls_roles)];
+  RTLSVersion version = test_dtls_versions[__i / R_N_ELEMENTS (test_dtls_roles)];
+  TestDtls13Peer peer;
+  RBuffer * buf;
+  rsize size, all = 0;
+
+  test_dtls13_peer_init_with_cert (&peer, role, test_dtls_new_large_cert (2000));
+  test_dtls13_peer_add_audio (&peer, &test_dtls13_peer_cbs);
+  peer.mutual = TRUE;
+  test_dtls13_peer_start_session (&peer, role, version);
+  while ((buf = r_queue_pop (&peer.in)) != NULL) {
+    size = r_buffer_get_size (buf);
+    r_assert_cmpuint (size, <=, 1173);
+    all += size;
+    r_assert (peer.client != NULL ? r_tls_client_incoming_data (peer.client, buf) :
+        r_tls_server_incoming_data (peer.server, buf));
+    r_buffer_unref (buf);
+  }
+
+  r_assert_cmpuint (all, >, 2000);
+  r_assert (peer.done);
+  r_assert_cmpuint (peer.ready, ==, 1);
+  r_assert_cmphex (peer.client != NULL ? r_tls_client_get_version (peer.client) :
+      r_tls_server_get_version (peer.server), ==, version);
   test_dtls13_peer_teardown (&peer);
 }
 RTEST_END;
@@ -1055,8 +1137,6 @@ RTEST (rrtc, dtls13_record_before_client_hello, RTEST_FAST)
   test_dtls13_peer_teardown (&peer);
 }
 RTEST_END;
-
-static const RRtcCryptoRole test_dtls_roles[] = { R_RTC_CRYPTO_ROLE_SERVER, R_RTC_CRYPTO_ROLE_CLIENT };
 
 /* After the transport is closed nothing is left of a handshake that didn't get an answer. */
 RTEST_LOOP (rrtc, dtls_close_during_handshake, RTEST_FAST, 0, R_N_ELEMENTS (test_dtls_roles))
