@@ -34,6 +34,7 @@
 #define R_SRTP_MAX_SALT_SIZE      16
 #define R_SRTP_WINDOW_SIZE        1024
 #define R_SRTCP_E_BIT             0x80000000
+#define R_SRTCP_INDEX_SPACE       0x80000000  /* what the index in a packet counts up to */
 #define R_SRTCP_HDR_SIZE          (2 * sizeof (ruint32))  /* up to and including the sender SSRC */
 
 /* The padding is encrypted along with the payload, and what is last in a protected packet is no
@@ -105,6 +106,15 @@ typedef struct {
   rsize saltsize;
 } RSRTPState;
 
+/* The index of the first SRTCP packet of a stream under a master key. The one in the packets
+ * wraps, and mustn't get there again under the same key (RFC 3711 9.2). */
+typedef struct _RSRTPKeyStart RSRTPKeyStart;
+struct _RSRTPKeyStart {
+  RSRTPKeyStart * next;
+  const RSRTPMasterKey * mkey;
+  ruint64 index;
+};
+
 /* An EKTKey (RFC 8870 5.2.2): the AES Key Wrap cipher and key that wrap the
  * transported SRTP master key, plus the SRTP suite and master salt those keys
  * are used with. Identified by its SPI within an EKT field. */
@@ -153,7 +163,8 @@ struct _RSRTPStream {
   rboolean wanthdrext;              /* derive the RFC 6904 keystream when keying */
 
   RSRTPState rtp;
-  RSRTPState rtcp;
+  RSRTPState rtcp;                  /* its index counts on where the one in the packets wraps */
+  RSRTPKeyStart * starts;           /* one for each key that there was an SRTCP packet under */
 
   /* RFC 6904 header-extension keystream: derived only when the session
    * encrypts one or more header extensions, NULL otherwise. */
@@ -348,9 +359,25 @@ r_srtp_crypto_ctx_free (RSRTPCryptoCtx * cctx)
   r_free (cctx);
 }
 
+/* Lets go of all but @p keep, which may be NULL. */
+static void
+r_srtp_stream_clear_starts (RSRTPStream * stream, RSRTPKeyStart * keep)
+{
+  RSRTPKeyStart * it = stream->starts, * next;
+
+  for (; it != NULL; it = next) {
+    next = it->next;
+    if (it != keep)
+      r_free (it);
+  }
+  if ((stream->starts = keep) != NULL)
+    keep->next = NULL;
+}
+
 static void
 r_srtp_stream_free (RSRTPStream * stream)
 {
+  r_srtp_stream_clear_starts (stream, NULL);
   if (stream->hdrcipher != NULL)
     r_crypto_cipher_unref (stream->hdrcipher);
   r_memclear (stream->hdrsalt, sizeof (stream->hdrsalt));
@@ -397,6 +424,17 @@ r_srtp_master_key_blob (const RSRTPCryptoCtx * cctx, const RSRTPMasterKey * mk,
   rsize blob = (cctx->csinfo->cipher->keybits + cctx->csinfo->saltbits) / 8;
   const ruint8 * key = mk->data + cctx->mkisize;
   return dir == R_SRTP_DIRECTION_OUTBOUND ? key + blob : key;
+}
+
+/* TRUE if key @p a of @p actx for @p adir is the same as key @p b of @p bctx for @p bdir. */
+static rboolean
+r_srtp_master_key_equal (const RSRTPCryptoCtx * actx, const RSRTPMasterKey * a, RSRTPDirection adir,
+    const RSRTPCryptoCtx * bctx, const RSRTPMasterKey * b, RSRTPDirection bdir)
+{
+  rsize blob = (actx->csinfo->cipher->keybits + actx->csinfo->saltbits) / 8;
+
+  return blob == (bctx->csinfo->cipher->keybits + bctx->csinfo->saltbits) / 8 &&
+      r_memcmp (r_srtp_master_key_blob (actx, a, adir), r_srtp_master_key_blob (bctx, b, bdir), blob) == 0;
 }
 
 static RSRTPMasterKey *
@@ -504,7 +542,6 @@ r_srtp_stream_key_is_taken (RSRTPCtx * ctx, const RSRTPStream * stream, const RS
   const RSRTPStream * other;
   const RSRTPCryptoCtx * cctx[2];
   const RSRTPMasterKey * it;
-  rsize blob = (stream->cctx->csinfo->cipher->keybits + stream->cctx->csinfo->saltbits) / 8;
   ruint i;
 
   if ((other = r_hash_table_lookup (ctx->streams[dir], RUINT_TO_POINTER (stream->ssrc))) == NULL)
@@ -513,11 +550,10 @@ r_srtp_stream_key_is_taken (RSRTPCtx * ctx, const RSRTPStream * stream, const RS
   cctx[0] = other->mkey != NULL ? other->cctx : NULL;
   cctx[1] = other->app_keyed ? r_srtp_lookup_crypto_ctx (ctx, stream->ssrc) : NULL;
   for (i = 0; i < R_N_ELEMENTS (cctx); i++) {
-    if (cctx[i] == NULL || blob != (cctx[i]->csinfo->cipher->keybits + cctx[i]->csinfo->saltbits) / 8)
+    if (cctx[i] == NULL)
       continue;
     for (it = cctx[i]->keys; it != NULL; it = it->next) {
-      if (r_memcmp (r_srtp_master_key_blob (cctx[i], it, dir),
-            r_srtp_master_key_blob (stream->cctx, mk, stream->dir), blob) == 0)
+      if (r_srtp_master_key_equal (cctx[i], it, dir, stream->cctx, mk, stream->dir))
         return TRUE;
     }
   }
@@ -753,13 +789,25 @@ r_srtp_update_crypto_context_for_ssrc (RSRTPCtx * ctx,
   RSRTPCryptoCtx * cctx;
   RSRTPError ret;
   RSRTPStream * stream;
+  RSRTPKeyStart * starts[R_N_ELEMENTS (ctx->streams)] = { NULL };
   ruint i;
 
   if (R_UNLIKELY (ctx == NULL || key == NULL)) return R_SRTP_ERROR_INVAL;
   if (R_UNLIKELY ((info = r_srtp_cipher_suite_get_info (cs)) == NULL))
     return R_SRTP_ERROR_INVAL;
+  if (R_UNLIKELY ((cctx = r_srtp_crypto_ctx_new (info, ssrc, 0, 0, key, key, NULL)) == NULL))
+    return R_SRTP_ERROR_OOM;
+  /* If it's a key that a stream has already, its indexes are not free again. */
+  for (i = 0; i < R_N_ELEMENTS (ctx->streams); i++) {
+    if ((stream = r_hash_table_lookup (ctx->streams[i], RUINT_TO_POINTER (ssrc))) == NULL ||
+        stream->ekt_cctx != NULL)
+      continue;
+    for (starts[i] = stream->starts; starts[i] != NULL; starts[i] = starts[i]->next) {
+      if (r_srtp_master_key_equal (stream->cctx, starts[i]->mkey, stream->dir, cctx, cctx->keys, stream->dir))
+        break;
+    }
+  }
   /* This frees the old context, if any, which live streams still point at. */
-  cctx = r_srtp_crypto_ctx_new (info, ssrc, 0, 0, key, key, NULL);
   if (R_UNLIKELY ((ret = r_srtp_take_crypto_ctx (ctx, cctx)) != R_SRTP_ERROR_OK))
     return ret;
 
@@ -774,6 +822,9 @@ r_srtp_update_crypto_context_for_ssrc (RSRTPCtx * ctx,
       stream->app_keyed = FALSE;            /* not with this one */
       continue;
     }
+    if (starts[i] != NULL)
+      starts[i]->mkey = cctx->keys;
+    r_srtp_stream_clear_starts (stream, starts[i]);
     stream->cctx = cctx;
     stream->mkey = NULL;                    /* re-derive from the new key */
     stream->used = 0;
@@ -1465,6 +1516,8 @@ r_srtp_ekt_adopt (RSRTPStream * stream, const RSRTPEktKey * k, const ruint8 * mk
     return R_SRTP_ERROR_OOM;
   if (stream->mkey != NULL)
     stream->mkey = cctx->keys;
+  if (stream->starts != NULL)               /* there is no more than one without an MKI */
+    stream->starts->mkey = cctx->keys;
   stream->cctx = stream->ekt_cctx = cctx;
   stream->app_keyed = TRUE;
   return R_SRTP_ERROR_OK;
@@ -1992,6 +2045,56 @@ beach:
   return ret;
 }
 
+static RSRTPKeyStart *
+r_srtp_stream_find_start (const RSRTPStream * stream, const RSRTPMasterKey * mk)
+{
+  RSRTPKeyStart * ret;
+
+  for (ret = stream->starts; ret != NULL && ret->mkey != mk; ret = ret->next);
+  return ret;
+}
+
+/* Where the use of the key that @p stream has now began, if not with the packet at @p index. */
+static RSRTPKeyStart *
+r_srtp_stream_start_key (RSRTPStream * stream, ruint64 index)
+{
+  RSRTPKeyStart * ret;
+
+  if ((ret = r_srtp_stream_find_start (stream, stream->mkey)) != NULL) {
+    ret->index = MIN (ret->index, index);
+  } else if ((ret = r_mem_new (RSRTPKeyStart)) != NULL) {
+    ret->mkey = stream->mkey;
+    ret->index = index;
+    ret->next = stream->starts;
+    stream->starts = ret;
+  }
+
+  return ret;
+}
+
+/* The index that @p idx in a packet under @p mk stands for. */
+static ruint64
+r_srtp_stream_rtcp_index (const RSRTPStream * stream, const RSRTPMasterKey * mk, ruint32 idx)
+{
+  const RSRTPKeyStart * start;
+  ruint64 cur = stream->rtcp.index, ret;
+
+  if (cur == 0)     /* The first of all, with room for those before it that come late. */
+    return (ruint64) idx + R_SRTCP_INDEX_SPACE;
+
+  /* Under one key there are no more than the ones from its start up to where the space ends, or a
+   * replay from before a wrap could pass for a packet that was lost after it. Without that to go
+   * by, it's the closest. */
+  start = r_srtp_stream_find_start (stream, mk);
+  ret = cur - ((cur - idx) & (R_SRTCP_INDEX_SPACE - 1));
+  if (start != NULL && ret >= start->index + R_SRTCP_INDEX_SPACE)
+    ret -= R_SRTCP_INDEX_SPACE;
+  else if ((start == NULL || ret < start->index) && cur - ret > R_SRTCP_INDEX_SPACE / 2)
+    ret += R_SRTCP_INDEX_SPACE;
+
+  return ret;
+}
+
 RBuffer *
 r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 {
@@ -2016,6 +2119,7 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     if ((stream = r_srtp_get_stream (ctx, r_rtcp_packet_get_ssrc (rtcppacket),
             R_SRTP_DIRECTION_OUTBOUND, &err)) != NULL) {
       rsize tagsize, newsize;
+      const RSRTPKeyStart * start;
       ruint32 idx;
 
       /* Key (or roll to) the active send key before touching the ciphers. */
@@ -2023,11 +2127,16 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           (err = r_srtp_keep_stream (ctx, stream)) != R_SRTP_ERROR_OK)
         goto beach_map;
 
-      if ((idx = (ruint32)++stream->rtcp.index) >= R_SRTCP_E_BIT) {
-        R_LOG_INFO ("ssrc (0x%.8x) SRTCP index space exhausted", stream->ssrc);
-        err = R_SRTP_ERROR_INTERNAL;
+      if (R_UNLIKELY ((start = r_srtp_stream_start_key (stream, stream->rtcp.index + 1)) == NULL)) {
+        err = R_SRTP_ERROR_OOM;
         goto beach_map;
       }
+      if (R_UNLIKELY (stream->rtcp.index + 1 - start->index >= R_SRTCP_INDEX_SPACE)) {
+        R_LOG_INFO ("ssrc (0x%.8x) needs a new key to send more SRTCP", stream->ssrc);
+        err = R_SRTP_ERROR_KEY_EXPIRED;
+        goto beach_map;
+      }
+      idx = (ruint32) (++stream->rtcp.index & (R_SRTCP_INDEX_SPACE - 1));
 
       if (stream->cctx->csinfo->authprefixlen > 0) {
         /* FIXME: Handle keystream prefix */
@@ -2118,13 +2227,13 @@ beach:
  * to @p index, and the size of what comes before that to @p size. */
 static RSRTPError
 r_srtp_stream_verify_rtcp (RSRTPCtx * ctx, RSRTPStream * stream, const RMemMapInfo * pkt,
-    ruint32 * index, rsize * size)
+    ruint64 * index, rsize * size)
 {
   const RSRTPCryptoCtx * cctx = stream->cctx;
   const RSRTPMasterKey * mk = cctx->keys;
   rsize tagsize = cctx->csinfo->srtcp_tagbits / 8;
   const ruint8 * authtag, * srtpidx;
-  rboolean ebit;
+  ruint32 idx;
   RSRTPError err;
 
   if (R_UNLIKELY (pkt->size < R_SRTCP_HDR_SIZE + sizeof (ruint32) + cctx->mkisize + tagsize))
@@ -2132,15 +2241,7 @@ r_srtp_stream_verify_rtcp (RSRTPCtx * ctx, RSRTPStream * stream, const RMemMapIn
   authtag = pkt->data + pkt->size - tagsize;
   srtpidx = authtag - cctx->mkisize - sizeof (ruint32);
   *size = srtpidx - pkt->data;
-  *index = r_load_be32 (srtpidx);
-  ebit = (*index & R_SRTCP_E_BIT) != 0;
-  *index &= ~R_SRTCP_E_BIT;
-
-  /* Drop replays before deriving any keys: on an MKI context this keeps an
-   * attacker from forcing repeated key derivation by replaying packets that
-   * alternate between configured MKIs (the RTP path filters first too). */
-  if ((err = r_srtp_stream_replay_check (&stream->rtcp, *index, stream->ssrc)) != R_SRTP_ERROR_OK)
-    return err;
+  idx = r_load_be32 (srtpidx);
 
   /* Select the master key by the packet's MKI, which sits between the
    * SRTCP index and the auth tag (RFC 3711 3.4). A wrong pick just fails
@@ -2150,12 +2251,19 @@ r_srtp_stream_verify_rtcp (RSRTPCtx * ctx, RSRTPStream * stream, const RMemMapIn
     R_LOG_INFO ("stream: 0x%.8x - no master key matches packet MKI", stream->ssrc);
     return R_SRTP_ERROR_NO_CRYPTO_CTX;
   }
+
+  /* Drop replays before deriving any keys: on an MKI context this keeps an
+   * attacker from forcing repeated key derivation by replaying packets that
+   * alternate between configured MKIs (the RTP path filters first too). */
+  *index = r_srtp_stream_rtcp_index (stream, mk, idx & (R_SRTCP_INDEX_SPACE - 1));
+  if ((err = r_srtp_stream_replay_check (&stream->rtcp, *index, stream->ssrc)) != R_SRTP_ERROR_OK)
+    return err;
   if ((err = r_srtp_stream_ensure_key (ctx, stream, mk)) != R_SRTP_ERROR_OK)
     return err;
 
   /* All of the suites encrypt SRTCP. */
-  if (R_UNLIKELY (!ebit)) {
-    R_LOG_INFO ("ssrc (0x%.8x) idx (0x%.8x) SRTCP e-bit mismatch", stream->ssrc, *index);
+  if (R_UNLIKELY ((idx & R_SRTCP_E_BIT) == 0)) {
+    R_LOG_INFO ("ssrc (0x%.8x) idx (0x%.8x) SRTCP e-bit mismatch", stream->ssrc, idx);
     return R_SRTP_ERROR_E_BIT_MISMATCH;
   }
 
@@ -2173,12 +2281,12 @@ r_srtp_stream_verify_rtcp (RSRTPCtx * ctx, RSRTPStream * stream, const RMemMapIn
     }
     if (R_UNLIKELY (!r_hmac_verify (stream->rtcp.mac, authtag, tagsize))) {
       R_LOG_INFO ("stream: 0x%.8x - SRTP auth failed for idx 0x%"R_RTP_SEQIDX_FMT,
-          stream->ssrc, (ruint64)*index);
+          stream->ssrc, *index);
       return R_SRTP_ERROR_AUTH;
     }
   }
 
-  return R_SRTP_ERROR_OK;
+  return R_LIKELY (r_srtp_stream_start_key (stream, *index) != NULL) ? R_SRTP_ERROR_OK : R_SRTP_ERROR_OOM;
 }
 
 RBuffer *
@@ -2204,7 +2312,7 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 
     if ((stream = r_srtp_get_stream (ctx, r_rtcp_packet_get_ssrc (rtcppacket),
             R_SRTP_DIRECTION_INBOUND, &err)) != NULL) {
-      ruint32 idx = 0;
+      ruint64 idx = 0;
       rsize newsize = 0;
 
       if ((err = r_srtp_stream_verify_rtcp (ctx, stream, &rtcp.info, &idx, &newsize)) == R_SRTP_ERROR_OK) {
@@ -2226,7 +2334,7 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
             ruint8 * iv = r_alloca0 (ivsize);
 
             r_srtp_state_create_iv (iv, ivsize, stream->rtcp.salt,
-                stream->rtcp.saltsize, stream->ssrc, idx);
+                stream->rtcp.saltsize, stream->ssrc, idx & (R_SRTCP_INDEX_SPACE - 1));
 
             /* Copy header and ssrc */
             r_memcpy (info.data, rtcp.info.data, R_SRTCP_HDR_SIZE);
