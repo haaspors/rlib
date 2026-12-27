@@ -320,7 +320,7 @@ r_rtcp_packet_sdes_chunk_get_next_item (const RRTCPPacket * packet,
   const ruint8 * end = r_rtcp_packet_end (packet);
   ruint8 * ptr;
 
-  if (item->type == R_RTCP_SDES_UNKNOWN)
+  if (item->data == NULL)
     ptr = (ruint8 *)chunk + sizeof (ruint32);
   else
     ptr = item->data + item->len;
@@ -343,17 +343,15 @@ r_rtcp_packet_sdes_chunk_get_next_item (const RRTCPPacket * packet,
       item->len++;
     }
     return R_RTCP_PARSE_ZERO;
-  } else if (item->type < R_RTCP_SDES_MAX) {
-    if (R_UNLIKELY (ptr >= end))
-      return R_RTCP_PARSE_OVERFLOW;
-    item->len = *ptr++;
-    item->data = ptr;
-    if (R_UNLIKELY (item->data + item->len > end))
-      return R_RTCP_PARSE_OVERFLOW;
-    return R_RTCP_PARSE_OK;
   }
 
-  return R_RTCP_PARSE_UNEXPECTED;
+  if (R_UNLIKELY (ptr >= end))
+    return R_RTCP_PARSE_OVERFLOW;
+  item->len = *ptr++;
+  item->data = ptr;
+  if (R_UNLIKELY (item->data + item->len > end))
+    return R_RTCP_PARSE_OVERFLOW;
+  return R_RTCP_PARSE_OK;
 }
 
 ruint32
