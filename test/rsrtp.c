@@ -1444,7 +1444,7 @@ RTEST (rsrtcp, encrypt_without_ssrc, RTEST_FAST)
   for (size = 4; size <= sizeof (bye); size += 4) {
     r_assert_cmpptr ((buf = r_buffer_new_dup (bye, size)), !=, NULL);
     r_assert_cmpptr (r_srtp_encrypt_rtcp (ctx, buf, &err), ==, NULL);
-    r_assert_cmpint (err, ==, R_SRTP_ERROR_BAD_RTP_HDR);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_BAD_RTCP_HDR);
     r_buffer_unref (buf);
   }
 
@@ -1521,7 +1521,7 @@ RTEST_LOOP (rsrtcp, decrypt_without_ssrc, RTEST_FAST, 0, R_N_ELEMENTS (test_srtc
   /* One that says it has none. */
   buf = test_srtcp_seal (bye, sizeof (bye), mki4_one, mkisize);
   r_assert_cmpptr (r_srtp_decrypt_rtcp (ctx, buf, &err), ==, NULL);
-  r_assert_cmpint (err, ==, R_SRTP_ERROR_BAD_RTP_HDR);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_BAD_RTCP_HDR);
   r_buffer_unref (buf);
 
   /* The shortest there is. */

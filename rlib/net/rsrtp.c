@@ -1817,7 +1817,7 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 
     if (R_UNLIKELY ((rtcppacket = r_rtcp_buffer_get_first_packet (&rtcp)) == NULL ||
           r_rtcp_packet_get_length (rtcppacket) < R_SRTCP_HDR_SIZE)) {
-      err = R_SRTP_ERROR_BAD_RTP_HDR;
+      err = R_SRTP_ERROR_BAD_RTCP_HDR;
       goto beach_map;
     }
 
@@ -1923,7 +1923,7 @@ beach_map:
     }
     r_rtcp_buffer_unmap (&rtcp, packet);
   } else {
-    err = R_SRTP_ERROR_BAD_RTP_HDR;
+    err = R_SRTP_ERROR_BAD_RTCP_HDR;
   }
 
 beach:
@@ -1949,7 +1949,7 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 
     if (R_UNLIKELY ((rtcppacket = r_rtcp_buffer_get_first_packet (&rtcp)) == NULL ||
           r_rtcp_packet_get_length (rtcppacket) < R_SRTCP_HDR_SIZE)) {
-      err = R_SRTP_ERROR_BAD_RTP_HDR;
+      err = R_SRTP_ERROR_BAD_RTCP_HDR;
       goto beach_map;
     }
 
@@ -2081,7 +2081,7 @@ beach_map:
     }
     r_rtcp_buffer_unmap (&rtcp, packet);
   } else {
-    err = R_SRTP_ERROR_BAD_RTP_HDR;
+    err = R_SRTP_ERROR_BAD_RTCP_HDR;
   }
 
 beach:
