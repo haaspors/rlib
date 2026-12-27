@@ -5452,6 +5452,21 @@ RTEST (rrtcicetransport, tcp_credentials_come_last, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* A mapped candidate listens on the address that it is mapped to. */
+RTEST (rrtcicetransport, tcp_passive_mapped, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+  rchar * str;
+
+  test_ice_tcp_setup_full (&ctx, "passive", "203.0.113.1", "127.0.0.1", TRUE, TRUE);
+  r_assert_cmpptr ((str = r_socket_address_ipv4_to_str (ctx.addr, FALSE)), !=, NULL);
+  r_assert_cmpstr (str, ==, "127.0.0.1");
+  r_free (str);
+  test_ice_tcp_connect (&ctx);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
 /* The transport loses a connection it made before the pair is selected, and
  * makes another one when it gets a new candidate. */
 RTEST (rrtcicetransport, tcp_dials_peer_again, RTEST_FAST | RTEST_SYSTEM)
