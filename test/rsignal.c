@@ -174,6 +174,27 @@ RTEST (rsignal, alrm_timer_cancel_leaves_pending_itimer, RTEST_FAST)
 }
 RTEST_END;
 
+/* The one that is left goes on, and has the handler until it goes. */
+RTEST (rsignal, alrm_timer_cancel_first_one, RTEST_FAST)
+{
+  RSignalFunc old = r_test_signal_alrm_handler ();
+  RSigAlrmTimer * first, * second, * third;
+
+  signal (SIGALRM, SIG_DFL);
+  r_assert_cmpptr ((first = r_sig_alrm_timer_new_oneshot (60 * R_SECOND, r_test_signal_alrm)), !=, NULL);
+  r_assert_cmpptr ((second = r_sig_alrm_timer_new_oneshot (60 * R_SECOND, SIG_IGN)), !=, NULL);
+  r_assert_cmpptr ((third = r_sig_alrm_timer_new_interval (R_MSECOND, r_test_signal_alrm)), !=, NULL);
+  r_sig_alrm_timer_cancel (second);
+  r_sig_alrm_timer_cancel (first);
+  r_test_signal_alrms = 0;
+  while (r_test_signal_alrms < 3)
+    r_thread_usleep (100);
+  r_sig_alrm_timer_cancel (third);
+  r_assert (r_test_signal_alrm_handler () == SIG_DFL);
+  signal (SIGALRM, old);
+}
+RTEST_END;
+
 static void
 r_test_signal_alrm_info (int sig, siginfo_t * info, void * ctx)
 {
