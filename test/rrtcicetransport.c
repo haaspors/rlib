@@ -5824,6 +5824,41 @@ RTEST (rrtcicetransport, tcp_close_gives_up, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+/* Media that the peer doesn't take in time is dropped, unlike what has to arrive. */
+RTEST (rrtcicetransport, tcp_media_is_dropped, RTEST_FAST | RTEST_SYSTEM)
+{
+  static ruint8 data[60000];
+  TestIceTcpCtx ctx;
+  RBuffer * media, * dtls;
+  RRtcError err;
+  rsize sent;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  test_ice_tcp_connect (&ctx);
+  r_assert (r_ev_tcp_recv_stop (ctx.tcp));
+  data[0] = 0x80;
+  r_assert_cmpptr ((media = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+  data[0] = 0x16;
+  r_assert_cmpptr ((dtls = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+
+  /* It takes what the system buffers, and then not much more. */
+  for (sent = 0; (err = r_rtc_crypto_transport_send (ctx.raw, media)) == R_RTC_OK; sent += sizeof (data)) {
+    r_assert_cmpuint (sent, <, 64 * 1024 * 1024);
+    r_ev_loop_run (ctx.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_assert_cmpint (err, ==, R_RTC_IO_ERROR);
+  r_assert_cmpint (r_rtc_crypto_transport_send (ctx.raw, dtls), ==, R_RTC_OK);
+  r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_CONNECTED));
+
+  ctx.rxlen = 0;
+  r_assert (r_ev_tcp_recv_start (ctx.tcp, NULL, test_ice_tcp_count, &ctx, NULL));
+  test_ice_tcp_run_until (&ctx, r_rtc_crypto_transport_send (ctx.raw, media) == R_RTC_OK);
+  r_buffer_unref (media);
+  r_buffer_unref (dtls);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
 static const ruint test_ice_tcp_linger_ooms[] = { 0, 1 };
 
 /* Without memory for the second it takes, the connection is dropped at once. */

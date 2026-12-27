@@ -160,6 +160,9 @@ R_API RRtcCryptoState r_rtc_crypto_transport_get_state (const RRtcCryptoTranspor
  * plaintext datagram carried over ICE. Returns @c R_RTC_WRONG_STATE before a
  * candidate pair has been selected, while ICE is disconnected or after it has
  * failed, and when the transport is closed.
+ *
+ * Over a TCP connection it returns @c R_RTC_IO_ERROR, and drops @p buf, when that is
+ * RTP or RTCP and the peer is so slow that 1 MiB waits to be sent already.
  */
 R_API RRtcError r_rtc_crypto_transport_send (RRtcCryptoTransport * crypto, RBuffer * buf);
 
