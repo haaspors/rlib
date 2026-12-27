@@ -543,9 +543,10 @@ R_API RTestRunState r_test_run_nofork (const RTest * test, rsize __i,
  * @param count    Number of entries in @p tests.
  * @param flags    Run-time opt-in flags (@c R_TEST_RUN_FLAG_*).
  * @param f        Output FILE for live status lines.
- * @param filter   Per-test predicate; @c NULL runs every test.
+ * @param filter   Per-test predicate; required.
  * @param data     Opaque cookie forwarded to @p filter.
  * @return Heap-allocated report; free with @c r_test_report_free.
+ *         @c NULL, and no test is run, if @p filter is @c NULL.
  */
 R_API RTestReport * r_test_run_tests_full (const RTest * tests, rsize count,
     RTestRunFlag flags, FILE * f, RTestFilterFunc filter, rpointer data);
