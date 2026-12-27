@@ -1326,6 +1326,14 @@ r_dtls_reasm_find (RDtlsReassembler * r, ruint16 msgseq)
   return NULL;
 }
 
+static void
+r_dtls_reasm_slot_clear (RDtlsReasmSlot * s)
+{
+  s->msg = NULL;
+  s->active = FALSE;
+  s->complete = FALSE;
+}
+
 /* Insert [start,end) into the slot's merged, sorted-by-nothing range set,
  * absorbing any ranges it overlaps or touches. FALSE if the set overflows. */
 static rboolean
@@ -1374,7 +1382,21 @@ r_dtls_reassembler_push (RDtlsReassembler * r, ruint8 type, ruint16 msgseq,
   if (ahead >= R_DTLS_REASM_SLOTS)
     return R_TLS_ERROR_QUEUE_FULL;
 
-  if ((s = r_dtls_reasm_find (r, msgseq)) == NULL) {
+  if ((s = r_dtls_reasm_find (r, msgseq)) != NULL) {
+    if (s->epoch != epoch)
+      return R_TLS_ERROR_OK;                  /* fragment from another epoch: not ours */
+    if (R_UNLIKELY (s->type != type || s->len != len)) {
+      if (epoch > 0)
+        return R_TLS_ERROR_CORRUPT_RECORD;
+      /* Anyone can send a fragment in the clear, and nothing tells which of the two is the
+       * peer's. The peer sends its own again, so that gets through if the latest counts. */
+      r_free (s->msg);
+      r_dtls_reasm_slot_clear (s);
+      s = NULL;
+    }
+  }
+
+  if (s == NULL) {
     for (i = 0; i < R_DTLS_REASM_SLOTS; i++) {
       if (!r->slots[i].active) { s = &r->slots[i]; break; }
     }
@@ -1391,10 +1413,6 @@ r_dtls_reassembler_push (RDtlsReassembler * r, ruint8 type, ruint16 msgseq,
     s->nranges = 0;
     /* The reassembled (complete) message: a single unfragmented DTLS header. */
     r_dtls13_write_hs_hdr (s->msg, type, len, msgseq, 0, len);
-  } else if (R_UNLIKELY (s->epoch != epoch)) {
-    return R_TLS_ERROR_OK;                     /* fragment from another epoch: not ours */
-  } else if (R_UNLIKELY (s->type != type || s->len != len)) {
-    return R_TLS_ERROR_CORRUPT_RECORD;        /* inconsistent with prior fragment */
   }
 
   if (flen > 0)
@@ -1456,14 +1474,6 @@ r_dtls_reassembler_is_empty (const RDtlsReassembler * r)
       return FALSE;
   }
   return TRUE;
-}
-
-static void
-r_dtls_reasm_slot_clear (RDtlsReasmSlot * s)
-{
-  s->msg = NULL;
-  s->active = FALSE;
-  s->complete = FALSE;
 }
 
 RTLSError
