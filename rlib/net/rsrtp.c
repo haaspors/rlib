@@ -51,6 +51,8 @@
 /* Max wraps under one EKTKey: the AES Key Wrap cap T = 2^48 (RFC 8870 4.4.1). */
 #define R_SRTP_EKT_MAX_USES       RUINT64_CONSTANT (0x1000000000000)
 #define R_SRTP_EKT_MAX_MASTERKEY  32      /* bounds the EKTPlaintext scratch */
+/* How long packets may still come under the key before, once there are some under the new one. */
+#define R_SRTP_EKT_OLD_KEY_TIME   R_SECOND
 
 #define R_SRTP_ERRRET(errval, lbl)            \
   R_STMT_START {                              \
@@ -137,7 +139,8 @@ typedef struct {
   RClockTime full_interval;               /* periodic Full-field interval, 0 = burst only */
 } RSRTPEkt;
 
-typedef struct {
+typedef struct _RSRTPStream RSRTPStream;
+struct _RSRTPStream {
   ruint32 ssrc;
   const RSRTPCryptoCtx * cctx;
   RSRTPCryptoCtx * ekt_cctx;        /* cctx if the key came with EKT, as no one else has it */
@@ -164,13 +167,17 @@ typedef struct {
    * is a replay, though maybe of a field that never reached us (4.1). */
   ruint32 ekt_rx_order;             /* 0 if no field told of the key */
   ruint16 ekt_rx_epoch;
+  /* A sender goes on with its old key for a while after it has told of the new one, so that all
+   * have the new one in time (4.3.1). */
+  RSRTPStream * prev;               /* the stream with the old key */
+  RClockTime used;                  /* time of the first packet under the key, 0 if none came */
 
   /* EKT sender state. */
   const RSRTPMasterKey * ekt_tx_key; /* send key last announced, NULL until first */
   RClockTime ekt_tx_last_full;      /* monotonic time the last Full field was sent */
   ruint16 ekt_tx_epoch;             /* epoch, bumped when the send key rolls */
   ruint8 ekt_tx_burst;              /* Full fields left in the current burst */
-} RSRTPStream;
+};
 
 struct RSRTPCtx {
   RRef ref;
@@ -352,7 +359,28 @@ r_srtp_stream_free (RSRTPStream * stream)
   r_srtp_state_clear (&stream->rtp);
   if (stream->ekt_cctx != NULL)
     r_srtp_crypto_ctx_free (stream->ekt_cctx);
+  if (stream->prev != NULL)
+    r_srtp_stream_free (stream->prev);
   r_free (stream);
+}
+
+static void
+r_srtp_stream_set_prev (RSRTPStream * stream, RSRTPStream * prev)
+{
+  if (stream->prev != NULL)
+    r_srtp_stream_free (stream->prev);
+  stream->prev = prev;
+}
+
+/* The stream with the key before that of @p stream, if packets may still come under it. */
+static RSRTPStream *
+r_srtp_stream_get_prev (RSRTPStream * stream)
+{
+  if (stream->prev != NULL && stream->used > 0 &&
+      r_time_get_ts_monotonic () - stream->used >= R_SRTP_EKT_OLD_KEY_TIME)
+    r_srtp_stream_set_prev (stream, NULL);
+
+  return stream->prev;
 }
 
 /* The MKI tag of a master key. */
@@ -736,6 +764,8 @@ r_srtp_update_crypto_context_for_ssrc (RSRTPCtx * ctx,
     if ((stream = r_hash_table_lookup (ctx->streams[i], RUINT_TO_POINTER (ssrc))) == NULL)
       continue;
     if (stream->ekt_cctx != NULL) {
+      if (stream->prev != NULL && stream->prev->ekt_cctx == NULL)
+        r_srtp_stream_set_prev (stream, NULL);
       stream->app_keyed = FALSE;            /* not with this one */
       continue;
     }
@@ -1330,14 +1360,15 @@ r_srtp_ekt_crypto_ctx_new (const RSRTPEktKey * k, ruint32 ssrc, const ruint8 * m
 }
 
 /* Install a master key recovered from a FullEKTField for what we receive from
- * @p ssrc, replacing any prior stream, and seed the ROC (RFC 8870 4.3.2). */
+ * @p ssrc, and seed the ROC (RFC 8870 4.3.2). The stream so far is kept with
+ * its key for the packets that are still under way. */
 static RSRTPError
 r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
     const ruint8 * mk, rsize mklen, ruint16 epoch, ruint32 roc)
 {
   RSRTPCryptoCtx * cctx;
-  RSRTPStream * stream;
-  const RSRTPStream * old;
+  RSRTPStream * stream, * old;
+  RSRTPStream tmp;
   RSRTPError err;
 
   if (R_UNLIKELY (mklen != k->csinfo->cipher->keybits / 8))
@@ -1356,9 +1387,27 @@ r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
   stream->ekt_rx_epoch = epoch;
   stream->rtp.index = ((ruint64) roc) << 16;
   stream->rtp.roconly = TRUE;
-  if (R_UNLIKELY ((err = r_srtp_keep_stream (ctx, stream)) != R_SRTP_ERROR_OK)) {
-    r_srtp_release_stream (stream);
-    return err;
+  if (old == NULL) {
+    if (R_UNLIKELY ((err = r_srtp_keep_stream (ctx, stream)) != R_SRTP_ERROR_OK)) {
+      r_srtp_release_stream (stream);
+      return err;
+    }
+  } else {
+    /* The table has the new one where the old one was, so that there is nothing to fail. */
+    tmp = *old;
+    *old = *stream;
+    *stream = tmp;
+    r_memclear_secure (&tmp, sizeof (tmp));
+    old->kept = TRUE;
+    if (stream->used > 0) {
+      r_srtp_stream_set_prev (stream, NULL);
+      old->prev = stream;
+    } else {
+      /* Nothing came under that key, so it's the one before it that is in use. */
+      old->prev = stream->prev;
+      stream->prev = NULL;
+      r_srtp_stream_free (stream);
+    }
   }
 
   R_LOG_TRACE ("ctx: %p ekt installed key for ssrc 0x%.8x roc %u", ctx, ssrc, roc);
@@ -1668,6 +1717,16 @@ beach:
   return ret;
 }
 
+/* A packet has come under the key of @p stream. */
+static void
+r_srtp_stream_mark_used (RSRTPStream * stream)
+{
+  if (stream->used == 0)
+    stream->used = r_time_get_ts_monotonic ();
+  else
+    r_srtp_stream_get_prev (stream);
+}
+
 /* Check that @p rtp is authentic as the packet of index @p idx, which keys @p stream for it.
  * The size of what is encrypted goes to @p paysize. */
 static RSRTPError
@@ -1791,15 +1850,23 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
   if (r_rtp_buffer_map (&rtp, srtp, R_SRTP_RTP_MAP)) {
     RMemMapInfo info = R_MEM_MAP_INFO_INIT;
     RBuffer * payload = NULL;
-    RSRTPStream * stream;
+    RSRTPStream * stream, * prev;
 
     if ((stream = r_srtp_get_stream (ctx, r_rtp_buffer_get_ssrc (&rtp),
             R_SRTP_DIRECTION_INBOUND, &err)) != NULL) {
       ruint64 idx;
       rsize payloadsize = 0;
 
-      if ((err = r_srtp_stream_open_rtp (ctx, stream, &rtp, &ektfield, &idx, &payloadsize)) == R_SRTP_ERROR_OK &&
-          (err = r_srtp_keep_stream (ctx, stream)) == R_SRTP_ERROR_OK) {
+      if ((err = r_srtp_stream_open_rtp (ctx, stream, &rtp, &ektfield, &idx, &payloadsize)) == R_SRTP_ERROR_OK) {
+        r_srtp_stream_mark_used (stream);
+        err = r_srtp_keep_stream (ctx, stream);
+      } else if ((prev = r_srtp_stream_get_prev (stream)) != NULL &&
+          r_srtp_stream_open_rtp (ctx, prev, &rtp, &ektfield, &idx, &payloadsize) == R_SRTP_ERROR_OK) {
+        stream = prev;
+        err = R_SRTP_ERROR_OK;
+      }
+
+      if (err == R_SRTP_ERROR_OK) {
         ruint16 profile = 0;
         /* RFC 6904: an encrypted extension is decrypted into the front of the
          * output buffer (extlead bytes) only after the auth tag verifies. */
@@ -2070,7 +2137,7 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
   if (r_rtcp_buffer_map (&rtcp, packet, R_MEM_MAP_READ)) {
     RMemMapInfo info = R_MEM_MAP_INFO_INIT;
     RRTCPPacket * rtcppacket;
-    RSRTPStream * stream = NULL;
+    RSRTPStream * stream = NULL, * prev;
 
     if (R_UNLIKELY ((rtcppacket = r_rtcp_buffer_get_first_packet (&rtcp)) == NULL ||
           r_rtcp_packet_get_length (rtcppacket) < R_SRTCP_HDR_SIZE)) {
@@ -2083,8 +2150,16 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       ruint32 idx = 0;
       rsize newsize = 0;
 
-      if ((err = r_srtp_stream_verify_rtcp (ctx, stream, &rtcp.info, &idx, &newsize)) == R_SRTP_ERROR_OK &&
-          (err = r_srtp_keep_stream (ctx, stream)) == R_SRTP_ERROR_OK) {
+      if ((err = r_srtp_stream_verify_rtcp (ctx, stream, &rtcp.info, &idx, &newsize)) == R_SRTP_ERROR_OK) {
+        r_srtp_stream_mark_used (stream);
+        err = r_srtp_keep_stream (ctx, stream);
+      } else if ((prev = r_srtp_stream_get_prev (stream)) != NULL &&
+          r_srtp_stream_verify_rtcp (ctx, prev, &rtcp.info, &idx, &newsize) == R_SRTP_ERROR_OK) {
+        stream = prev;
+        err = R_SRTP_ERROR_OK;
+      }
+
+      if (err == R_SRTP_ERROR_OK) {
         if ((ret = r_buffer_new_alloc (NULL, newsize, NULL)) != NULL) {
           if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
             rsize ivsize = stream->rtcp.cipher->info->ivsize;
