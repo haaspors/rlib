@@ -2166,14 +2166,55 @@ r_tls_server_check_cv_scheme13 (const RTLSServer * server)
   return R_TLS_ERROR_OK;
 }
 
+/* key_share / group selection. A configured preferred group is required of
+ * the client: use the client's share for it, or leave ks_peer_pub NULL to
+ * signal a HelloRetryRequest if the client lists the group (supported_groups)
+ * without a share. With no preference, pick the first offered share for a
+ * group we support, or signal a HelloRetryRequest for the first such group
+ * that the client lists if there is no share for any (RFC 8446 4.1.1). */
+static RTLSError
+r_tls_server_choose_group13 (RTLSServer * server)
+{
+  RTLSHelloExt ks = R_TLS_HELLO_EXT_INIT;
+  RTLSKeyShareEntry entry = R_TLS_KEY_SHARE_ENTRY_INIT;
+  RTLSError r;
+
+  if (server->ks_pref_group != 0) {
+    if (!r_tls_ke_group_supported (server->ks_pref_group))
+      return R_TLS_ERROR_HANDSHAKE_FAILURE;
+    server->ks_group = server->ks_pref_group;
+    server->ks_peer_pub = r_tls_server_read_key_share (server, server->ks_group);
+    if (server->ks_peer_pub == NULL &&
+        !r_tls_server_client_offers_group (server, server->ks_group))
+      return R_TLS_ERROR_HANDSHAKE_FAILURE;   /* client cannot do the group */
+  } else {
+    if (!r_tls_server_find_ext (server, R_TLS_EXT_TYPE_KEY_SHARE, &ks))
+      return R_TLS_ERROR_HANDSHAKE_FAILURE;
+    server->ks_group = 0;
+    for (r = r_tls_hello_ext_key_share_first (&ks, &entry); r == R_TLS_ERROR_OK;
+        r = r_tls_hello_ext_key_share_next (&ks, &entry)) {
+      if (r_tls_ke_group_supported (entry.group)) {
+        server->ks_group = entry.group;
+        server->ks_peer_pub = r_tls_ke_pub_read (entry.group, entry.key, entry.len);
+        if (server->ks_peer_pub == NULL)
+          return R_TLS_ERROR_HANDSHAKE_FAILURE;
+        break;
+      }
+    }
+    if (server->ks_group == 0 &&
+        (server->ks_group = r_tls_server_first_common_group (server)) == 0)
+      return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  }
+  return R_TLS_ERROR_OK;
+}
+
 /* Detect and negotiate TLS 1.3 from the parsed ClientHello. Returns
  * R_TLS_ERROR_NOT_NEEDED when 1.3 is not selected, so the caller falls through
  * to the <=1.2 negotiation; otherwise it commits to 1.3 (or fails). */
 static RTLSError
 r_tls_server_nego_hello13 (RTLSServer * server)
 {
-  RTLSHelloExt sv = R_TLS_HELLO_EXT_INIT, ks = R_TLS_HELLO_EXT_INIT, sa = R_TLS_HELLO_EXT_INIT;
-  RTLSKeyShareEntry entry = R_TLS_KEY_SHARE_ENTRY_INIT;
+  RTLSHelloExt sv = R_TLS_HELLO_EXT_INIT, sa = R_TLS_HELLO_EXT_INIT;
   RTLSCipherSuite cs13;
   RTLSError r;
 
@@ -2201,38 +2242,8 @@ r_tls_server_nego_hello13 (RTLSServer * server)
   server->cs13_cipher = server->csinfo->cipher;
   server->cs13_hash = server->csinfo->prf;
 
-  /* key_share / group selection. A configured preferred group is required of
-   * the client: use the client's share for it, or leave ks_peer_pub NULL to
-   * signal a HelloRetryRequest if the client lists the group (supported_groups)
-   * without a share. With no preference, pick the first offered share for a
-   * group we support, or signal a HelloRetryRequest for the first such group
-   * that the client lists if there is no share for any (RFC 8446 4.1.1). */
-  if (server->ks_pref_group != 0) {
-    if (!r_tls_ke_group_supported (server->ks_pref_group))
-      return R_TLS_ERROR_HANDSHAKE_FAILURE;
-    server->ks_group = server->ks_pref_group;
-    server->ks_peer_pub = r_tls_server_read_key_share (server, server->ks_group);
-    if (server->ks_peer_pub == NULL &&
-        !r_tls_server_client_offers_group (server, server->ks_group))
-      return R_TLS_ERROR_HANDSHAKE_FAILURE;   /* client cannot do the group */
-  } else {
-    if (!r_tls_server_find_ext (server, R_TLS_EXT_TYPE_KEY_SHARE, &ks))
-      return R_TLS_ERROR_HANDSHAKE_FAILURE;
-    server->ks_group = 0;
-    for (r = r_tls_hello_ext_key_share_first (&ks, &entry); r == R_TLS_ERROR_OK;
-        r = r_tls_hello_ext_key_share_next (&ks, &entry)) {
-      if (r_tls_ke_group_supported (entry.group)) {
-        server->ks_group = entry.group;
-        server->ks_peer_pub = r_tls_ke_pub_read (entry.group, entry.key, entry.len);
-        if (server->ks_peer_pub == NULL)
-          return R_TLS_ERROR_HANDSHAKE_FAILURE;
-        break;
-      }
-    }
-    if (server->ks_group == 0 &&
-        (server->ks_group = r_tls_server_first_common_group (server)) == 0)
-      return R_TLS_ERROR_HANDSHAKE_FAILURE;
-  }
+  if ((r = r_tls_server_choose_group13 (server)) != R_TLS_ERROR_OK)
+    return r;
   if (!r_tls_ecdhe_group_to_curve (server->ks_group, &server->ecdhe_curve))
     server->ecdhe_curve = R_ECURVE_ID_NONE;   /* ffdhe: no curve */
 
@@ -2425,26 +2436,25 @@ r_tls_server_write_ext13_cookie (RTLSServer * server, ruint8 * p)
   return (ruint16) (6 + server->cookielen);
 }
 
-/* Write a HelloRetryRequest: a ServerHello with the HRR-sentinel random asking
+/* A HelloRetryRequest in its record: a ServerHello with the HRR-sentinel random asking
  * the client to retry with a key_share for server->ks_group, plus a cookie. */
-static RTLSError
-r_tls_server_write_hrr (RTLSServer * server)
+static RBuffer *
+r_tls_server_build_hrr (RTLSServer * server)
 {
   RBuffer * buf;
-  RTLSError ret;
+  RTLSError ret = R_TLS_ERROR_OOM;
   RMemMapInfo info;
 
   if ((buf = r_tls_server_alloc_buffer (server)) == NULL)
-    return R_TLS_ERROR_OOM;
+    return NULL;
 
   if (r_buffer_map (buf, &info, R_MEM_MAP_WRITE)) {
     ruint8 * ptr;
     rsize hssize, size = 0;
     ruint16 extsize = 0;
     ruint8 hrr_random[R_TLS_HELLO_RANDOM_BYTES];
-    rboolean dtls = server->dtls13;
+    rboolean dtls = r_tls_version_is_dtls (server->version);
     RTLSVersion wire = dtls ? R_TLS_VERSION_DTLS_1_2 : R_TLS_VERSION_TLS_1_2;
-    rsize hdrsize = dtls ? R_DTLS_RECORD_HDR_SIZE : R_TLS_RECORD_HDR_SIZE;
 
     r_tls13_hello_retry_random (hrr_random);
     if (dtls)
@@ -2477,20 +2487,78 @@ r_tls_server_write_hrr (RTLSServer * server)
         ret = r_tls_update_handshake_len (info.data, info.size,
             (ruint16) (size - hssize));
     }
-    if (ret == R_TLS_ERROR_OK) {
-      r_tls_server_hs_fold (server, info.data + hdrsize, size - hdrsize);
-      if (dtls)
-        server->server.msgseq++;
-    }
     r_buffer_unmap (buf, &info);
     r_buffer_set_size (buf, size);
-
-    if (ret == R_TLS_ERROR_OK)
-      ret = r_tls_server_send_record (server, buf);
-  } else {
-    ret = R_TLS_ERROR_OOM;
   }
 
+  if (ret != R_TLS_ERROR_OK) {
+    r_buffer_unref (buf);
+    return NULL;
+  }
+  return buf;
+}
+
+/* The hash of a ClientHello as the transcript has it: DTLS 1.3 drops the fields that only
+ * its handshake header has (RFC 9147 5.2). */
+static rboolean
+r_tls_server_hash_hello13 (const RTLSServer * server, RMsgDigestType type,
+    const RTLSParser * parser, ruint8 * out)
+{
+  RMsgDigest * md;
+  rboolean ret;
+
+  if ((md = r_msg_digest_new (type)) == NULL)
+    return FALSE;
+  r_dtls13_hs_fold (md, r_tls_version_is_dtls (server->version),
+      parser->fragment.data, parser->fragment.size);
+  ret = r_msg_digest_get_data (md, out, R_TLS13_SECRET_MAX, NULL);
+  r_msg_digest_free (md);
+  return ret;
+}
+
+/* Begin the transcript with a HelloRetryRequest, @hrr, and what stands for the ClientHello
+ * that it answers, of which @hash is the hash (RFC 8446 4.4.1). */
+static rboolean
+r_tls_server_fold_hrr (RTLSServer * server, const ruint8 * hash, RBuffer * hrr)
+{
+  ruint8 hdr[R_TLS_HS_HDR_SIZE] = { R_TLS_HANDSHAKE_TYPE_MESSAGE_HASH, 0, 0, 0 };
+  rboolean dtls = r_tls_version_is_dtls (server->version);
+  rsize hdrsize = dtls ? R_DTLS_RECORD_HDR_SIZE : R_TLS_RECORD_HDR_SIZE;
+  RMemMapInfo info = R_MEM_MAP_INFO_INIT;
+
+  hdr[3] = (ruint8) r_msg_digest_type_size (server->cs13_hash);
+  if (!r_msg_digest_update (server->hshash, hdr, sizeof (hdr)) ||
+      !r_msg_digest_update (server->hshash, hash, hdr[3]) ||
+      !r_buffer_map (hrr, &info, R_MEM_MAP_READ))
+    return FALSE;
+  r_dtls13_hs_fold (server->hshash, dtls, info.data + hdrsize, info.size - hdrsize);
+  r_buffer_unmap (hrr, &info);
+  return TRUE;
+}
+
+/* The client did not offer a key_share for the required group: answer the ClientHello in
+ * @parser with a HelloRetryRequest, and a cookie that the retry must echo. */
+static RTLSError
+r_tls_server_write_hrr (RTLSServer * server, const RTLSParser * parser)
+{
+  ruint8 hash[R_TLS13_SECRET_MAX];
+  RBuffer * buf;
+  RTLSError ret;
+
+  server->cookielen = (ruint8) sizeof (server->cookie);
+  if (!r_prng_fill (server->prng, server->cookie, server->cookielen) ||
+      !r_tls_server_hash_hello13 (server, server->cs13_hash, parser, hash))
+    return R_TLS_ERROR_HANDSHAKE_FAILURE;
+  if ((buf = r_tls_server_build_hrr (server)) == NULL)
+    return R_TLS_ERROR_OOM;
+  if (r_tls_server_fold_hrr (server, hash, buf)) {
+    if (server->dtls13)
+      server->server.msgseq++;
+    if ((ret = r_tls_server_send_record (server, buf)) == R_TLS_ERROR_OK)
+      server->hrr_sent = TRUE;
+  } else {
+    ret = R_TLS_ERROR_HANDSHAKE_FAILURE;
+  }
   r_buffer_unref (buf);
   return ret;
 }
@@ -3998,42 +4066,7 @@ r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
         r_dtls_rtx_begin (&server->rtx, server->loop, server->reasm);
 
       if (server->tls13 && server->ks_peer_pub == NULL) {
-        /* The client did not offer a key_share for the required group: answer
-         * with a HelloRetryRequest. Per RFC 8446 4.4.1 the transcript replaces
-         * the first ClientHello with message_hash(CH1); issue a cookie the
-         * retry must echo. */
-        ruint8 mh[4 + R_TLS13_SECRET_MAX];
-        rsize mhlen = 0;
-        /* message_hash(CH1) is over the transcript form; DTLS 1.3 drops the DTLS
-         * handshake header fields (RFC 9147 5.2). */
-        const ruint8 * ch1 = parser->fragment.data;
-        rsize ch1len = parser->fragment.size;
-        ruint8 * stripped = NULL;
-
-        if (server->dtls13 && ch1len >= R_DTLS_HS_HDR_SIZE) {
-          ch1len = R_TLS_HS_HDR_SIZE + (parser->fragment.size - R_DTLS_HS_HDR_SIZE);
-          if ((stripped = r_malloc (ch1len)) != NULL) {
-            r_memcpy (stripped, parser->fragment.data, R_TLS_HS_HDR_SIZE);
-            r_memcpy (stripped + R_TLS_HS_HDR_SIZE,
-                (const ruint8 *) parser->fragment.data + R_DTLS_HS_HDR_SIZE,
-                parser->fragment.size - R_DTLS_HS_HDR_SIZE);
-            ch1 = stripped;
-          }
-        }
-        server->cookielen = (ruint8) sizeof (server->cookie);
-        if (!r_prng_fill (server->prng, server->cookie, server->cookielen) ||
-            (server->dtls13 && stripped == NULL) ||
-            !r_tls13_message_hash (server->cs13_hash, ch1, ch1len,
-                mh, sizeof (mh), &mhlen)) {
-          err = R_TLS_ERROR_HANDSHAKE_FAILURE;
-        } else {
-          r_msg_digest_update (server->hshash, mh, mhlen);
-          err = r_tls_server_write_hrr (server);
-        }
-        r_free (stripped);
-        if (err == R_TLS_ERROR_OK)
-          server->hrr_sent = TRUE;
-        else
+        if ((err = r_tls_server_write_hrr (server, parser)) != R_TLS_ERROR_OK)
           r_tls_server_send_alert (server, r_tls_alert_for_error (err));
         break;
       }
