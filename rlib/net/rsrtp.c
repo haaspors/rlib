@@ -123,6 +123,13 @@ struct _RSRTPEktKey {
   ruint64 uses;                           /* Full fields wrapped under this key */
 };
 
+/* What the EKT field of a packet tells. */
+typedef struct {
+  rsize size;                             /* of the field itself */
+  rboolean hasroc;                        /* it's for the key that the stream has */
+  ruint32 roc;                            /* of the packet, as the sender counts */
+} RSRTPEktField;
+
 typedef struct {
   RSRTPEktKey * keys;                     /* configured EKTKeys, by SPI */
   RSRTPEktKey * sendkey;                  /* EKTKey for outbound Full fields, or NULL */
@@ -1084,7 +1091,7 @@ r_srtp_stream_rtp_replay_add (RSRTPState * s, ruint64 idx)
 {
   s->roconly = FALSE;
   if (idx > s->index) {
-    r_bitset_shl (s->window, (ruint)(idx - s->index));
+    r_bitset_shl (s->window, (ruint) MIN (idx - s->index, s->window->bits));
     r_bitset_set_bit (s->window, 0, TRUE);
     s->index = idx;
   } else {
@@ -1385,14 +1392,14 @@ r_srtp_ekt_adopt (RSRTPStream * stream, const RSRTPEktKey * k, const ruint8 * mk
 }
 
 /* Process the EKT field trailing an inbound @p size-octet packet for @p ssrc,
- * returning its length to strip in @p fieldlen. A ShortEKTField is a no-op, and
+ * returning what it tells in @p info. A ShortEKTField is a no-op, and
  * so is one of an unknown type (RFC 8870 4.1); a FullEKTField installs the
  * recovered key unless it's no newer than the one that is there.
  * Returns an error (drop the packet) on a malformed field, unknown SPI, failed
  * unwrap or SSRC mismatch. */
 static RSRTPError
 r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
-    rsize size, rsize * fieldlen)
+    rsize size, RSRTPEktField * info)
 {
   const ruint8 * field;
   const RSRTPEktKey * k;
@@ -1407,7 +1414,7 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
   if (R_UNLIKELY (size < 1))
     return R_SRTP_ERROR_BAD_RTP_HDR;
   if (data[size - 1] == R_SRTP_EKT_TYPE_SHORT) {
-    *fieldlen = 1;
+    info->size = 1;
     return R_SRTP_ERROR_OK;
   }
   if (R_UNLIKELY (data[size - 1] == R_SRTP_EKT_TYPE_RESERVED || size < R_SRTP_EKT_EXT_TRAILER))
@@ -1417,7 +1424,7 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
   if (data[size - 1] != R_SRTP_EKT_TYPE_FULL) {
     if (R_UNLIKELY (flen > size || flen <= R_SRTP_EKT_EXT_TRAILER))
       return R_SRTP_ERROR_INVAL;
-    *fieldlen = flen;
+    info->size = flen;
     return R_SRTP_ERROR_OK;
   }
   /* The ciphertext must be a whole number of 64-bit blocks, at least 16, and
@@ -1442,12 +1449,12 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
    * epoch, and a replay repeats or lowers it. Epochs count from 0 for each EKTKey, so a field
    * under one from before the current is old whatever its epoch. The epoch is taken as strictly
    * increasing; more than 2^16 rekeys under one EKTKey would stall rather than accept a replay. */
-  repeated = stream != NULL && stream->ekt_rx_order == k->order && stream->ekt_rx_epoch == epoch;
-  if (stream != NULL && (repeated ? !stream->rtp.roconly : stream->ekt_rx_order > k->order ||
+  if (stream != NULL && (stream->ekt_rx_order > k->order ||
         (stream->ekt_rx_order == k->order && stream->ekt_rx_epoch > epoch))) {
-    *fieldlen = flen;
+    info->size = flen;
     return R_SRTP_ERROR_OK;
   }
+  repeated = stream != NULL && stream->ekt_rx_order == k->order && stream->ekt_rx_epoch == epoch;
 
   /* All have the same EKTKey, so one of ours is good too if it's sent back to us. What we sent
    * would then be taken for what another sends. */
@@ -1481,9 +1488,6 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
   if (same && err == R_SRTP_ERROR_OK) {
     stream->ekt_rx_order = k->order;
     stream->ekt_rx_epoch = epoch;
-    /* If no packet came since the key did, only the field can tell of a rollover. */
-    if (stream->rtp.roconly && roc > (ruint32)(stream->rtp.index >> 16))
-      stream->rtp.index = ((ruint64) roc) << 16;
   } else if (!same && !repeated) {
     err = r_srtp_ekt_install (ctx, k, ssrc, pt + 1, mklen, epoch, roc);
   }
@@ -1491,7 +1495,9 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
   if (R_UNLIKELY (err != R_SRTP_ERROR_OK))
     return err;
 
-  *fieldlen = flen;
+  info->size = flen;
+  info->hasroc = same || !repeated;
+  info->roc = roc;
   return R_SRTP_ERROR_OK;
 }
 
@@ -1718,6 +1724,29 @@ r_srtp_stream_verify_rtp (RSRTPCtx * ctx, RSRTPStream * stream, const RRTPBuffer
   return R_SRTP_ERROR_OK;
 }
 
+/* Verify @p rtp under the key of @p stream, with the index @p idx found for it. */
+static RSRTPError
+r_srtp_stream_open_rtp (RSRTPCtx * ctx, RSRTPStream * stream, RRTPBuffer * rtp,
+    const RSRTPEktField * field, ruint64 * idx, rsize * paysize)
+{
+  ruint16 seq = r_rtp_buffer_get_seq (rtp);
+  RSRTPError err;
+
+  *idx = stream->rtp.roconly ? stream->rtp.index | seq :
+      r_rtp_buffer_estimate_seq_idx (rtp, stream->rtp.index);
+  err = r_srtp_stream_verify_rtp (ctx, stream, rtp, *idx, paysize);
+
+  /* After more than half of the sequence numbers went by unseen, only the field can tell how
+   * often they have wrapped around. */
+  if (err != R_SRTP_ERROR_OK && field->hasroc && field->roc != (ruint32)(*idx >> 16)) {
+    *idx = ((ruint64) field->roc << 16) | seq;
+    if (r_srtp_stream_verify_rtp (ctx, stream, rtp, *idx, paysize) == R_SRTP_ERROR_OK)
+      err = R_SRTP_ERROR_OK;
+  }
+
+  return err;
+}
+
 RBuffer *
 r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 {
@@ -1725,6 +1754,7 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
   RBuffer * ret = NULL;
   RBuffer * srtp;
   RBuffer * ektview = NULL;
+  RSRTPEktField ektfield = { 0, FALSE, 0 };
   RRTPBuffer rtp = R_RTP_BUFFER_INIT;
 
   if (R_UNLIKELY (ctx == NULL)) R_SRTP_ERRRET (R_SRTP_ERROR_INVAL, beach);
@@ -1736,7 +1766,6 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
    * it) and decode the SRTP packet from a view with the field stripped. */
   if (ctx->ekt != NULL) {
     RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-    rsize fieldlen = 0;
     ruint32 ssrc;
 
     if (R_UNLIKELY (!r_buffer_map (packet, &info, R_MEM_MAP_READ)))
@@ -1747,14 +1776,14 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
     }
     ssrc = ((ruint32) info.data[8] << 24) | ((ruint32) info.data[9] << 16) |
         ((ruint32) info.data[10] << 8) | (ruint32) info.data[11];
-    err = r_srtp_ekt_ingest (ctx, ssrc, info.data, info.size, &fieldlen);
+    err = r_srtp_ekt_ingest (ctx, ssrc, info.data, info.size, &ektfield);
     r_buffer_unmap (packet, &info);
     if (R_UNLIKELY (err != R_SRTP_ERROR_OK))
       goto beach;
-    if (R_UNLIKELY (fieldlen >= r_buffer_get_size (packet)))
+    if (R_UNLIKELY (ektfield.size >= r_buffer_get_size (packet)))
       R_SRTP_ERRRET (R_SRTP_ERROR_INVAL, beach);
     if (R_UNLIKELY ((ektview = r_buffer_view (packet, 0,
-            r_buffer_get_size (packet) - fieldlen)) == NULL))
+            r_buffer_get_size (packet) - ektfield.size)) == NULL))
       R_SRTP_ERRRET (R_SRTP_ERROR_OOM, beach);
     srtp = ektview;
   }
@@ -1769,9 +1798,7 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       ruint64 idx;
       rsize payloadsize = 0;
 
-      idx = stream->rtp.roconly ? stream->rtp.index | r_rtp_buffer_get_seq (&rtp) :
-          r_rtp_buffer_estimate_seq_idx (&rtp, stream->rtp.index);
-      if ((err = r_srtp_stream_verify_rtp (ctx, stream, &rtp, idx, &payloadsize)) == R_SRTP_ERROR_OK &&
+      if ((err = r_srtp_stream_open_rtp (ctx, stream, &rtp, &ektfield, &idx, &payloadsize)) == R_SRTP_ERROR_OK &&
           (err = r_srtp_keep_stream (ctx, stream)) == R_SRTP_ERROR_OK) {
         ruint16 profile = 0;
         /* RFC 6904: an encrypted extension is decrypted into the front of the

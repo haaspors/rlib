@@ -1225,6 +1225,52 @@ RTEST (rsrtp, ekt_rollover_before_first_packet, RTEST_FAST)
 }
 RTEST_END;
 
+/* The packets of a receiver may stop while those of the sender go on, as for one that a
+ * conference doesn't show. If the sequence numbers wrap around meanwhile, only a field can tell. */
+RTEST (rsrtp, ekt_rollover_unseen, RTEST_FAST)
+{
+  static const struct { ruint16 seq; rboolean lost; } pkts[] = {
+    { 0xfff0, FALSE }, { 0x5000, TRUE }, { 0xa000, TRUE }, { 0xf000, TRUE }, { 0x4000, TRUE },
+    { 0x4001, FALSE }, { 0x4002, FALSE }
+  };
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * first = NULL, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)];
+  rsize i;
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  r_assert_cmpint (r_srtp_set_ekt_full_interval (enc, 1), ==, R_SRTP_ERROR_OK);
+  for (i = 0; i < R_N_ELEMENTS (pkts); i++) {
+    r_store_be16 (raw + 2, pkts[i].seq);
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    if (i + 1 == R_N_ELEMENTS (pkts))       /* a Short field again */
+      r_assert_cmpint (r_srtp_set_ekt_full_interval (enc, 0), ==, R_SRTP_ERROR_OK);
+    r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    if (!pkts[i].lost) {
+      r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+      r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+      r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+      r_buffer_unref (out);
+      r_assert_cmpptr (r_srtp_decrypt_rtp (dec, res, &err), ==, NULL);
+      r_assert_cmpint (err, ==, R_SRTP_ERROR_REPLAYED);
+    }
+    if (i == 0)
+      first = r_buffer_ref (res);
+    r_buffer_unref (res);
+    r_buffer_unref (buf);
+  }
+
+  r_assert_cmpptr (r_srtp_decrypt_rtp (dec, first, &err), ==, NULL);
+  r_buffer_unref (first);
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
 /* All have the same EKTKey, so our own field is good if someone sends it back to us. */
 RTEST (rsrtp, ekt_own_field_comes_back, RTEST_FAST)
 {
