@@ -315,6 +315,103 @@ RTEST (rsrtp, bidirectional_keys, RTEST_FAST)
 }
 RTEST_END;
 
+static const struct {
+  RBuffer * (*encrypt) (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err);
+  RBuffer * (*decrypt) (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err);
+  const ruint8 * plain;
+  rsize size;
+} r_test_srtp_protos[] = {
+  { r_srtp_encrypt_rtp,  r_srtp_decrypt_rtp,  pkt_rtp_opus, sizeof (pkt_rtp_opus) },
+  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes) },
+};
+
+/* The two ends each choose an SSRC, and for one that only sends receiver reports it's often 1. */
+RTEST_LOOP (rsrtp, same_ssrc_in_both_directions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srtp_protos))
+{
+  RSRTPCtx * ctx[2];
+  RBuffer * buf, * enc[2], * dec;
+  RSRTPError err;
+  ruint i;
+
+  for (i = 0; i < R_N_ELEMENTS (ctx); i++) {
+    r_assert_cmpptr ((ctx[i] = r_srtp_ctx_new ()), !=, NULL);
+    r_assert_cmpint (r_srtp_add_crypto_context_with_filter_dual (ctx[i], R_SRTP_FILTER_ANY,
+          R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, i == 0 ? masterkey2 : masterkey,
+          i == 0 ? masterkey : masterkey2), ==, R_SRTP_ERROR_OK);
+  }
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (r_test_srtp_protos[__i].plain, r_test_srtp_protos[__i].size)), !=, NULL);
+  for (i = 0; i < R_N_ELEMENTS (ctx); i++) {
+    r_assert_cmpptr ((enc[i] = r_test_srtp_protos[__i].encrypt (ctx[i], buf, &err)), !=, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+  }
+  for (i = 0; i < R_N_ELEMENTS (ctx); i++) {
+    /* What we sent ourselves is authentic only at the other end. */
+    r_assert_cmpptr (r_test_srtp_protos[__i].decrypt (ctx[i], enc[i], &err), ==, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_AUTH);
+    r_assert_cmpptr ((dec = r_test_srtp_protos[__i].decrypt (ctx[i], enc[1 - i], &err)), !=, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+    r_assert_cmpbufmem (dec, 0, -1, ==, r_test_srtp_protos[__i].plain, r_test_srtp_protos[__i].size);
+    r_buffer_unref (dec);
+  }
+
+  r_buffer_unref (enc[0]);
+  r_buffer_unref (enc[1]);
+  r_buffer_unref (buf);
+  r_srtp_ctx_unref (ctx[0]);
+  r_srtp_ctx_unref (ctx[1]);
+}
+RTEST_END;
+
+/* With one key for both directions, only the one that comes first can use the SSRC. The other
+ * would have the same keystream, and take the packets of the first if they're sent back. */
+RTEST_LOOP (rsrtp, same_key_in_both_directions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srtp_protos))
+{
+  static const ruint8 mki[] = { 0xaa }, mki2[] = { 0xbb };
+  RSRTPCtx * a, * b;
+  RBuffer * buf, * enc, * dec;
+  RSRTPError err;
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (r_test_srtp_protos[__i].plain, r_test_srtp_protos[__i].size)), !=, NULL);
+  r_assert_cmpptr ((a = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((b = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_with_filter (a, R_SRTP_FILTER_ANY,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_crypto_context_with_filter (b, R_SRTP_FILTER_ANY,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+
+  r_assert_cmpptr ((enc = r_test_srtp_protos[__i].encrypt (a, buf, &err)), !=, NULL);
+  r_assert_cmpptr (r_test_srtp_protos[__i].decrypt (a, enc, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_WRONG_DIRECTION);
+  r_assert_cmpptr ((dec = r_test_srtp_protos[__i].decrypt (b, enc, &err)), !=, NULL);
+  r_buffer_unref (dec);
+  r_assert_cmpptr (r_test_srtp_protos[__i].encrypt (b, buf, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_WRONG_DIRECTION);
+  r_buffer_unref (enc);
+  r_srtp_ctx_unref (a);
+  r_srtp_ctx_unref (b);
+
+  /* That goes for a key that the first direction no longer uses too. */
+  r_assert_cmpptr ((a = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((b = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc_with_mki (a, ssrc, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80,
+        sizeof (mki), masterkey, masterkey, mki), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_master_key (a, ssrc, masterkey2, masterkey2, mki2), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc_with_mki (b, ssrc, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80,
+        sizeof (mki), masterkey, masterkey, mki), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpptr ((enc = r_test_srtp_protos[__i].encrypt (b, buf, &err)), !=, NULL);
+  r_assert_cmpint (r_srtp_set_send_master_key (a, ssrc, mki2), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpptr ((dec = r_test_srtp_protos[__i].encrypt (a, buf, &err)), !=, NULL);
+  r_buffer_unref (dec);
+  r_assert_cmpptr (r_test_srtp_protos[__i].decrypt (a, enc, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_WRONG_DIRECTION);
+  r_buffer_unref (enc);
+  r_srtp_ctx_unref (a);
+  r_srtp_ctx_unref (b);
+  r_buffer_unref (buf);
+}
+RTEST_END;
+
 /* RFC 6904 Appendix A: AES-CM header-extension encryption. The key is the
  * RFC 3711 Appendix B.3 master key (16 bytes) followed by the master salt
  * (14 bytes), matching how a crypto context is keyed. */

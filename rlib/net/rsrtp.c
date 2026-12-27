@@ -70,9 +70,9 @@ typedef enum {
 } RSRTPKeyDerivationPRFLabel;
 
 typedef enum {
-  R_SRTP_DIRECTION_UNKNOWN      = 0,
-  R_SRTP_DIRECTION_INBOUND,
+  R_SRTP_DIRECTION_INBOUND      = 0,
   R_SRTP_DIRECTION_OUTBOUND,
+  R_SRTP_DIRECTIONS
 } RSRTPDirection;
 
 /* A master key within a crypto context: an MKI tag (RFC 3711 3.1) followed by
@@ -176,7 +176,8 @@ struct RSRTPCtx {
   RList * crypto_filter;
   RHashTable * crypto_ssrc;
 
-  RHashTable * streams;
+  /* By SSRC. Each direction has its own, as both sides can use the same SSRC (RFC 3711 3.2.3). */
+  RHashTable * streams[R_SRTP_DIRECTIONS];
 
   /* RFC 6904: bit set per RTP header-extension ID that is encrypted, indexed
    * by the ID (1..255). NULL until the first ID is registered. */
@@ -383,7 +384,7 @@ r_srtp_find_master_key (const RSRTPCryptoCtx * cctx, const ruint8 * mki)
 }
 
 /* (Re-)derive the RTP/RTCP (and, when wanted, RFC 6904) session state of
- * @p stream from master key @p mk for its current direction. r_srtp_state_init
+ * @p stream from master key @p mk for its direction. r_srtp_state_init
  * keeps the replay window and packet index, so a rollover to a new master key
  * continues the same crypto context (RFC 3711 8.1) rather than resetting it. */
 static RCryptoCipherResult
@@ -424,13 +425,42 @@ r_srtp_stream_key (RSRTPStream * stream, const RSRTPMasterKey * mk)
   return res;
 }
 
+/* TRUE if @p mk is a key that the other direction of the same SSRC has, or may have had. Both
+ * would have the same keystream then, and what we send could be sent back to us. */
+static rboolean
+r_srtp_stream_key_is_taken (const RSRTPCtx * ctx, const RSRTPStream * stream, const RSRTPMasterKey * mk)
+{
+  const RSRTPDirection dir = stream->dir == R_SRTP_DIRECTION_INBOUND ?
+      R_SRTP_DIRECTION_OUTBOUND : R_SRTP_DIRECTION_INBOUND;
+  const RSRTPStream * other;
+  const RSRTPMasterKey * it;
+  rsize blob = (stream->cctx->csinfo->cipher->keybits + stream->cctx->csinfo->saltbits) / 8;
+
+  if ((other = r_hash_table_lookup (ctx->streams[dir], RUINT_TO_POINTER (stream->ssrc))) == NULL ||
+      other->mkey == NULL ||
+      blob != (other->cctx->csinfo->cipher->keybits + other->cctx->csinfo->saltbits) / 8)
+    return FALSE;
+
+  for (it = other->cctx->keys; it != NULL; it = it->next) {
+    if (r_memcmp (r_srtp_master_key_blob (other->cctx, it, dir),
+          r_srtp_master_key_blob (stream->cctx, mk, stream->dir), blob) == 0)
+      return TRUE;
+  }
+
+  return FALSE;
+}
+
 /* Ensure @p stream's session state is derived from master key @p mk, keying it
  * on first use and re-keying only when the selected key actually changes. */
 static RSRTPError
-r_srtp_stream_ensure_key (RSRTPStream * stream, const RSRTPMasterKey * mk)
+r_srtp_stream_ensure_key (const RSRTPCtx * ctx, RSRTPStream * stream, const RSRTPMasterKey * mk)
 {
   if (R_LIKELY (stream->mkey == mk))
     return R_SRTP_ERROR_OK;
+  if (R_UNLIKELY (r_srtp_stream_key_is_taken (ctx, stream, mk))) {
+    R_LOG_INFO ("ssrc (0x%.8x) has the same key in both directions", stream->ssrc);
+    return R_SRTP_ERROR_WRONG_DIRECTION;
+  }
 
   switch (r_srtp_stream_key (stream, mk)) {
     case R_CRYPTO_CIPHER_OK:
@@ -444,8 +474,8 @@ r_srtp_stream_ensure_key (RSRTPStream * stream, const RSRTPMasterKey * mk)
 }
 
 /* The session keys are derived lazily (r_srtp_stream_ensure_key), once the
- * settled direction and — on an MKI context — the selected master key are
- * known, so all this needs is the replay windows. */
+ * selected master key of an MKI context is known, so all this needs is the
+ * replay windows. */
 static RSRTPStream *
 r_srtp_stream_new (ruint32 ssrc, const RSRTPCryptoCtx * cctx, RSRTPDirection dir,
     rboolean hdrext)
@@ -526,11 +556,15 @@ r_srtp_ekt_free (RSRTPEkt * ekt)
 static void
 r_srtp_ctx_free (RSRTPCtx * ctx)
 {
+  ruint i;
+
   r_list_destroy_full (ctx->crypto_filter, (RDestroyNotify) r_srtp_crypto_ctx_free);
   if (ctx->crypto_ssrc != NULL)
     r_hash_table_unref (ctx->crypto_ssrc);
-  if (ctx->streams != NULL)
-    r_hash_table_unref (ctx->streams);
+  for (i = 0; i < R_N_ELEMENTS (ctx->streams); i++) {
+    if (ctx->streams[i] != NULL)
+      r_hash_table_unref (ctx->streams[i]);
+  }
   r_free (ctx->hdrext_ids);
   if (ctx->ekt != NULL)
     r_srtp_ekt_free (ctx->ekt);
@@ -541,6 +575,8 @@ RSRTPCtx *
 r_srtp_ctx_new (void)
 {
   RSRTPCtx * ret;
+  rboolean ok;
+  ruint i;
 
   if ((ret = r_mem_new (RSRTPCtx)) != NULL) {
     r_ref_init (ret, r_srtp_ctx_free);
@@ -548,12 +584,16 @@ r_srtp_ctx_new (void)
     ret->crypto_filter = NULL;
     ret->crypto_ssrc = r_hash_table_new_full (NULL, NULL, NULL,
         (RDestroyNotify) r_srtp_crypto_ctx_free);
-    ret->streams = r_hash_table_new_full (NULL, NULL,
-        NULL, (RDestroyNotify) r_srtp_stream_free);
+    ok = ret->crypto_ssrc != NULL;
+    for (i = 0; i < R_N_ELEMENTS (ret->streams); i++) {
+      ret->streams[i] = r_hash_table_new_full (NULL, NULL,
+          NULL, (RDestroyNotify) r_srtp_stream_free);
+      ok = ok && ret->streams[i] != NULL;
+    }
     ret->hdrext_ids = NULL;
     ret->ekt = NULL;
     ret->has_mki = FALSE;
-    if (R_UNLIKELY (ret->crypto_ssrc == NULL || ret->streams == NULL)) {
+    if (R_UNLIKELY (!ok)) {
       r_srtp_ctx_free (ret);
       return NULL;
     }
@@ -664,19 +704,21 @@ r_srtp_update_crypto_context_for_ssrc (RSRTPCtx * ctx,
   RSRTPCryptoCtx * cctx;
   RSRTPError ret;
   RSRTPStream * stream;
+  ruint i;
 
   if (R_UNLIKELY (ctx == NULL || key == NULL)) return R_SRTP_ERROR_INVAL;
   if (R_UNLIKELY ((info = r_srtp_cipher_suite_get_info (cs)) == NULL))
     return R_SRTP_ERROR_INVAL;
-  /* This frees the old context, if any, which a live stream still points at. */
+  /* This frees the old context, if any, which live streams still point at. */
   cctx = r_srtp_crypto_ctx_new (info, ssrc, 0, 0, key, key, NULL);
   if (R_UNLIKELY ((ret = r_srtp_take_crypto_ctx (ctx, cctx)) != R_SRTP_ERROR_OK))
     return ret;
 
-  /* Re-point that stream at the new context in place, as dropping it would
+  /* Re-point those streams at the new context in place, as dropping them would
    * lose the SRTP index and the EKT sender epoch. */
-  stream = r_hash_table_lookup (ctx->streams, RUINT_TO_POINTER (ssrc));
-  if (stream != NULL) {
+  for (i = 0; i < R_N_ELEMENTS (ctx->streams); i++) {
+    if ((stream = r_hash_table_lookup (ctx->streams[i], RUINT_TO_POINTER (ssrc))) == NULL)
+      continue;
     stream->cctx = cctx;
     stream->mkey = NULL;                    /* re-derive from the new key */
     /* If EKT was already announcing this stream, this is a rollover: bump the
@@ -985,13 +1027,13 @@ r_srtp_lookup_crypto_ctx (RSRTPCtx * ctx, ruint32 ssrc)
   return ret;
 }
 
-/* Replaces the stream of the same SSRC, if any. */
+/* Replaces the stream of the same SSRC and direction, if any. */
 static RSRTPError
 r_srtp_keep_stream (RSRTPCtx * ctx, RSRTPStream * stream)
 {
   if (!stream->kept) {
-    if (R_UNLIKELY (r_hash_table_insert (ctx->streams, RUINT_TO_POINTER (stream->ssrc),
-            stream) != R_HASH_TABLE_OK))
+    if (R_UNLIKELY (r_hash_table_insert (ctx->streams[stream->dir],
+            RUINT_TO_POINTER (stream->ssrc), stream) != R_HASH_TABLE_OK))
       return R_SRTP_ERROR_OOM;
     stream->kept = TRUE;
   }
@@ -1008,7 +1050,7 @@ r_srtp_get_stream (RSRTPCtx * ctx, ruint32 ssrc, RSRTPDirection dir, RSRTPError 
   RSRTPStream * ret;
   const RSRTPCryptoCtx * cctx;
 
-  if ((ret = r_hash_table_lookup (ctx->streams, RUINT_TO_POINTER (ssrc))) != NULL)
+  if ((ret = r_hash_table_lookup (ctx->streams[dir], RUINT_TO_POINTER (ssrc))) != NULL)
     return ret;
 
   if ((cctx = r_srtp_lookup_crypto_ctx (ctx, ssrc)) == NULL)
@@ -1306,7 +1348,7 @@ r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
             ctx->hdrext_ids != NULL)) == NULL ||
         r_srtp_keep_stream (ctx, stream) != R_SRTP_ERROR_OK)) {
     r_srtp_release_stream (stream);
-    r_hash_table_remove (ctx->streams, RUINT_TO_POINTER (ssrc));
+    r_hash_table_remove (ctx->streams[R_SRTP_DIRECTION_INBOUND], RUINT_TO_POINTER (ssrc));
     return R_SRTP_ERROR_OOM;
   }
   stream->rtp.index = ((ruint64) roc) << 16;
@@ -1371,9 +1413,10 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
 
   /* All have the same EKTKey, so one of ours is good too if it's sent back to us. The key in it
    * would replace the stream that we send with. */
-  stream = r_hash_table_lookup (ctx->streams, RUINT_TO_POINTER (ssrc));
-  if (R_UNLIKELY (stream != NULL && stream->dir == R_SRTP_DIRECTION_OUTBOUND))
+  if (R_UNLIKELY (r_hash_table_contains (ctx->streams[R_SRTP_DIRECTION_OUTBOUND],
+          RUINT_TO_POINTER (ssrc)) == R_HASH_TABLE_OK))
     return R_SRTP_ERROR_WRONG_DIRECTION;
+  stream = r_hash_table_lookup (ctx->streams[R_SRTP_DIRECTION_INBOUND], RUINT_TO_POINTER (ssrc));
 
   /* Already keyed at this epoch or newer for this SPI (the startup burst
    * repeats an epoch; a replay repeats or lowers it): keep the packet but skip
@@ -1469,18 +1512,8 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
             R_SRTP_DIRECTION_OUTBOUND, &err)) != NULL) {
       ruint64 idx;
 
-      if (R_UNLIKELY (stream->dir != R_SRTP_DIRECTION_OUTBOUND)) {
-        if (stream->dir == R_SRTP_DIRECTION_UNKNOWN) {
-          stream->dir = R_SRTP_DIRECTION_OUTBOUND;
-        } else {
-          R_LOG_INFO ("ssrc (0x%.8x) collision?", stream->ssrc);
-          err = R_SRTP_ERROR_WRONG_DIRECTION;
-          goto beach_map;
-        }
-      }
-
       /* Key (or roll to) the active send key before touching the ciphers. */
-      if ((err = r_srtp_stream_ensure_key (stream, stream->cctx->sendkey)) != R_SRTP_ERROR_OK ||
+      if ((err = r_srtp_stream_ensure_key (ctx, stream, stream->cctx->sendkey)) != R_SRTP_ERROR_OK ||
           (err = r_srtp_keep_stream (ctx, stream)) != R_SRTP_ERROR_OK)
         goto beach_map;
 
@@ -1677,16 +1710,6 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
             R_SRTP_DIRECTION_INBOUND, &err)) != NULL) {
       ruint64 idx;
 
-      if (R_UNLIKELY (stream->dir != R_SRTP_DIRECTION_INBOUND)) {
-        if (stream->dir == R_SRTP_DIRECTION_UNKNOWN) {
-          stream->dir = R_SRTP_DIRECTION_INBOUND;
-        } else {
-          R_LOG_INFO ("ssrc (0x%.8x) collision?", stream->ssrc);
-          err = R_SRTP_ERROR_WRONG_DIRECTION;
-          goto beach_map;
-        }
-      }
-
       idx = stream->rtp.roconly ? stream->rtp.index | r_rtp_buffer_get_seq (&rtp) :
           r_rtp_buffer_estimate_seq_idx (&rtp, stream->rtp.index);
       if ((err = r_srtp_stream_replay_check (&stream->rtp, idx, stream->ssrc)) == R_SRTP_ERROR_OK) {
@@ -1714,9 +1737,9 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
             err = R_SRTP_ERROR_NO_CRYPTO_CTX;
             goto beach_map;
           }
-          if ((err = r_srtp_stream_ensure_key (stream, mk)) != R_SRTP_ERROR_OK)
+          if ((err = r_srtp_stream_ensure_key (ctx, stream, mk)) != R_SRTP_ERROR_OK)
             goto beach_map;
-        } else if ((err = r_srtp_stream_ensure_key (stream,
+        } else if ((err = r_srtp_stream_ensure_key (ctx, stream,
                 stream->cctx->keys)) != R_SRTP_ERROR_OK) {
           goto beach_map;
         }
@@ -1847,18 +1870,8 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       rsize tagsize, newsize;
       ruint32 idx;
 
-      if (R_UNLIKELY (stream->dir != R_SRTP_DIRECTION_OUTBOUND)) {
-        if (stream->dir == R_SRTP_DIRECTION_UNKNOWN) {
-          stream->dir = R_SRTP_DIRECTION_OUTBOUND;
-        } else {
-          R_LOG_INFO ("ssrc (0x%.8x) collision?", stream->ssrc);
-          err = R_SRTP_ERROR_WRONG_DIRECTION;
-          goto beach_map;
-        }
-      }
-
       /* Key (or roll to) the active send key before touching the ciphers. */
-      if ((err = r_srtp_stream_ensure_key (stream, stream->cctx->sendkey)) != R_SRTP_ERROR_OK ||
+      if ((err = r_srtp_stream_ensure_key (ctx, stream, stream->cctx->sendkey)) != R_SRTP_ERROR_OK ||
           (err = r_srtp_keep_stream (ctx, stream)) != R_SRTP_ERROR_OK)
         goto beach_map;
 
@@ -1990,16 +2003,6 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       authtag = rtcp.info.data + rtcp.info.size - tagsize;
       srtpidx = authtag - stream->cctx->mkisize - sizeof (ruint32);
 
-      if (R_UNLIKELY (stream->dir != R_SRTP_DIRECTION_INBOUND)) {
-        if (stream->dir == R_SRTP_DIRECTION_UNKNOWN) {
-          stream->dir = R_SRTP_DIRECTION_INBOUND;
-        } else {
-          R_LOG_INFO ("ssrc (0x%.8x) collision?", stream->ssrc);
-          err = R_SRTP_ERROR_WRONG_DIRECTION;
-          goto beach_map;
-        }
-      }
-
       idx = r_load_be32 (srtpidx);
       ebit = (idx & R_SRTCP_E_BIT) != 0;
       idx &= ~R_SRTCP_E_BIT;
@@ -2022,9 +2025,9 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
             err = R_SRTP_ERROR_NO_CRYPTO_CTX;
             goto beach_map;
           }
-          if ((err = r_srtp_stream_ensure_key (stream, mk)) != R_SRTP_ERROR_OK)
+          if ((err = r_srtp_stream_ensure_key (ctx, stream, mk)) != R_SRTP_ERROR_OK)
             goto beach_map;
-        } else if ((err = r_srtp_stream_ensure_key (stream,
+        } else if ((err = r_srtp_stream_ensure_key (ctx, stream,
                 stream->cctx->keys)) != R_SRTP_ERROR_OK) {
           goto beach_map;
         }
