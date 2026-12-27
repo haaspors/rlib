@@ -2357,12 +2357,13 @@ RTEST (rsrtcp, encrypt_without_ssrc, RTEST_FAST)
 }
 RTEST_END;
 
-/* What a peer that has the keys can send: @data, which isn't encrypted, with
+/* What a peer that has @key can send: @data, which isn't encrypted, with
  * whatever comes after it in an SRTCP packet, and a valid tag. */
 static RBuffer *
-test_srtcp_seal (const ruint8 * data, rsize size, const ruint8 * mki, rsize mkisize)
+test_srtcp_seal (const ruint8 * key, ruint32 index, const ruint8 * data, rsize size,
+    const ruint8 * mki, rsize mkisize)
 {
-  static const ruint8 idx[] = { 0x80, 0x00, 0x00, 0x01 };
+  ruint8 idx[4];
   RCryptoCipher * kdf;
   RHmac * hmac;
   RBuffer * ret;
@@ -2370,14 +2371,15 @@ test_srtcp_seal (const ruint8 * data, rsize size, const ruint8 * mki, rsize mkis
   rsize tagsize;
 
   /* The SRTCP authentication key has label 4 (RFC 3711 4.3.2). */
-  r_memcpy (iv, masterkey + 16, 14);
+  r_memcpy (iv, key + 16, 14);
   iv[7] ^= 0x04;
-  r_assert_cmpptr ((kdf = r_cipher_aes_128_ctr_new (masterkey)), !=, NULL);
+  r_assert_cmpptr ((kdf = r_cipher_aes_128_ctr_new (key)), !=, NULL);
   r_assert_cmpint (r_crypto_cipher_encrypt (kdf, authkey, sizeof (authkey), authkey,
         iv, sizeof (iv)), ==, R_CRYPTO_CIPHER_OK);
   r_crypto_cipher_unref (kdf);
 
   r_assert_cmpuint (size + sizeof (idx) + mkisize + 10, <=, sizeof (pkt));
+  r_store_be32 (idx, index | 0x80000000);
   r_memcpy (pkt, data, size);
   r_memcpy (pkt + size, idx, sizeof (idx));
   size += sizeof (idx);
@@ -2417,20 +2419,20 @@ RTEST_LOOP (rsrtcp, decrypt_without_ssrc, RTEST_FAST, 0, R_N_ELEMENTS (test_srtc
 
   /* A header that says it has an SSRC, but is cut off before the end of it. */
   for (size = 0; size < sizeof (rr); size++) {
-    buf = test_srtcp_seal (rr, size, mki4_one, mkisize);
+    buf = test_srtcp_seal (masterkey, 1, rr, size, mki4_one, mkisize);
     r_assert_cmpptr (r_srtp_decrypt_rtcp (ctx, buf, &err), ==, NULL);
     r_assert_cmpint (err, !=, R_SRTP_ERROR_OK);
     r_buffer_unref (buf);
   }
 
   /* One that says it has none. */
-  buf = test_srtcp_seal (bye, sizeof (bye), mki4_one, mkisize);
+  buf = test_srtcp_seal (masterkey, 1, bye, sizeof (bye), mki4_one, mkisize);
   r_assert_cmpptr (r_srtp_decrypt_rtcp (ctx, buf, &err), ==, NULL);
   r_assert_cmpint (err, ==, R_SRTP_ERROR_BAD_RTCP_HDR);
   r_buffer_unref (buf);
 
   /* The shortest there is. */
-  buf = test_srtcp_seal (rr, sizeof (rr), mki4_one, mkisize);
+  buf = test_srtcp_seal (masterkey, 1, rr, sizeof (rr), mki4_one, mkisize);
   r_assert_cmpptr ((res = r_srtp_decrypt_rtcp (ctx, buf, &err)), !=, NULL);
   r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
   r_assert_cmpbufmem (res, 0, -1, ==, rr, sizeof (rr));
@@ -2438,6 +2440,149 @@ RTEST_LOOP (rsrtcp, decrypt_without_ssrc, RTEST_FAST, 0, R_N_ELEMENTS (test_srtc
   r_buffer_unref (buf);
 
   r_srtp_ctx_unref (ctx);
+}
+RTEST_END;
+
+static RSRTPError
+r_test_srtcp_receive (RSRTPCtx * ctx, const ruint8 * key, ruint32 index, const ruint8 * mki, rsize mkisize)
+{
+  static const ruint8 rr[] = { 0x80, 0xc9, 0x00, 0x01, 0xb4, 0x76, 0x82, 0x3a };
+  RBuffer * buf = test_srtcp_seal (key, index, rr, sizeof (rr), mki, mkisize);
+  RBuffer * res;
+  RSRTPError ret;
+
+  if ((res = r_srtp_decrypt_rtcp (ctx, buf, &ret)) != NULL) {
+    r_assert_cmpint (ret, ==, R_SRTP_ERROR_OK);
+    r_buffer_unref (res);
+  } else {
+    r_assert_cmpint (ret, !=, R_SRTP_ERROR_OK);
+  }
+  r_buffer_unref (buf);
+
+  return ret;
+}
+
+/* The index goes on from 0 under a new key, and under the old one until it's where that began. */
+RTEST (rsrtcp, index_wraps, RTEST_FAST)
+{
+  static const struct {
+    ruint key;
+    ruint32 index;
+    RSRTPError err;
+  } steps[] = {
+    { 0, 1,          R_SRTP_ERROR_OK },
+    { 0, 0x40000000, R_SRTP_ERROR_OK },
+    { 0, 0x7ffffffd, R_SRTP_ERROR_OK },
+    { 0, 1,          R_SRTP_ERROR_REPLAY_TOO_OLD },
+    { 0, 0x7fffffff, R_SRTP_ERROR_OK },
+    { 0, 0,          R_SRTP_ERROR_OK },
+    { 0, 1,          R_SRTP_ERROR_REPLAY_TOO_OLD },
+    { 0, 2,          R_SRTP_ERROR_REPLAY_TOO_OLD },
+    { 1, 3,          R_SRTP_ERROR_OK },
+    { 0, 1,          R_SRTP_ERROR_REPLAY_TOO_OLD },
+    { 1, 1,          R_SRTP_ERROR_OK },
+    { 1, 1,          R_SRTP_ERROR_REPLAYED },
+    { 0, 0x7ffffffe, R_SRTP_ERROR_OK },
+    { 0, 0x7ffffffe, R_SRTP_ERROR_REPLAYED },
+    { 0, 2,          R_SRTP_ERROR_REPLAY_TOO_OLD },
+    { 0, 0x40000000, R_SRTP_ERROR_REPLAY_TOO_OLD },
+    { 1, 0x40000000, R_SRTP_ERROR_OK },
+    { 1, 0x7fffffff, R_SRTP_ERROR_OK },
+    { 1, 1,          R_SRTP_ERROR_REPLAY_TOO_OLD },
+    { 1, 0,          R_SRTP_ERROR_OK },
+    { 1, 1,          R_SRTP_ERROR_REPLAY_TOO_OLD },
+  };
+  const ruint8 * keys[] = { masterkey, masterkey2 }, * mkis[] = { mkiA, mkiB };
+  RSRTPCtx * ctx;
+  rsize i;
+
+  r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc_with_mki (ctx, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, sizeof (mkiA), masterkey, masterkey, mkiA), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_master_key (ctx, ssrc, masterkey2, masterkey2, mkiB), ==, R_SRTP_ERROR_OK);
+
+  for (i = 0; i < R_N_ELEMENTS (steps); i++) {
+    r_assert_cmpint (r_test_srtcp_receive (ctx, keys[steps[i].key], steps[i].index,
+          mkis[steps[i].key], sizeof (mkiA)), ==, steps[i].err);
+  }
+
+  r_srtp_ctx_unref (ctx);
+}
+RTEST_END;
+
+/* A stream may begin anywhere, and what is sent just before its first packet may come after it. */
+RTEST (rsrtcp, index_wraps_at_once, RTEST_FAST)
+{
+  RSRTPCtx * ctx;
+
+  r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_test_srtp_add_ssrc (ctx), ==, R_SRTP_ERROR_OK);
+
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 0, NULL, 0), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 0x7fffffff, NULL, 0), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 0x7fffffff, NULL, 0), ==, R_SRTP_ERROR_REPLAYED);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 0, NULL, 0), ==, R_SRTP_ERROR_REPLAYED);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 0x3ffffff0, NULL, 0), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 0x7ffffffe, NULL, 0), ==, R_SRTP_ERROR_REPLAY_TOO_OLD);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 0x40000000, NULL, 0), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 0x7fffffff, NULL, 0), ==, R_SRTP_ERROR_REPLAY_TOO_OLD);
+
+  r_srtp_ctx_unref (ctx);
+}
+RTEST_END;
+
+/* If the app sets the key that is there already, the packets of before are still replays. */
+RTEST (rsrtcp, index_wraps_after_update, RTEST_FAST)
+{
+  RSRTPCtx * ctx;
+
+  r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_test_srtp_add_ssrc (ctx), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 5, NULL, 0), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 0x40000000, NULL, 0), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 0x7fffffff, NULL, 0), ==, R_SRTP_ERROR_OK);
+
+  r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (ctx, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 5, NULL, 0), ==, R_SRTP_ERROR_REPLAY_TOO_OLD);
+
+  r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (ctx, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey, 5, NULL, 0), ==, R_SRTP_ERROR_AUTH);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey2, 5, NULL, 0), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (ctx, masterkey2, 5, NULL, 0), ==, R_SRTP_ERROR_REPLAYED);
+
+  r_srtp_ctx_unref (ctx);
+}
+RTEST_END;
+
+/* The same if it comes with EKT. */
+RTEST (rsrtcp, index_wraps_after_ekt, RTEST_FAST)
+{
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  r_assert_cmpint (r_test_srtp_add_ssrc (dec), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (dec, masterkey, 5, NULL, 0), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (dec, masterkey, 0x40000000, NULL, 0), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtcp_receive (dec, masterkey, 0x7fffffff, NULL, 0), ==, R_SRTP_ERROR_OK);
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_rtp_opus, sizeof (pkt_rtp_opus))), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+  r_buffer_unref (out);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+
+  r_assert_cmpint (r_test_srtcp_receive (dec, masterkey, 5, NULL, 0), ==, R_SRTP_ERROR_REPLAY_TOO_OLD);
+  r_assert_cmpint (r_test_srtcp_receive (dec, masterkey, 0, NULL, 0), ==, R_SRTP_ERROR_OK);
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
 }
 RTEST_END;
 

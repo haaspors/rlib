@@ -87,6 +87,8 @@ typedef enum {
   R_SRTP_ERROR_REPLAY_TOO_OLD,    /**< Packet older than the replay window. */
   R_SRTP_ERROR_AUTH,              /**< Authentication-tag check failed. */
   R_SRTP_ERROR_E_BIT_MISMATCH,    /**< SRTCP E-bit / encryption-flag mismatch. */
+  R_SRTP_ERROR_KEY_EXPIRED,       /**< The SSRC has sent all that it may under the key, and needs a
+                                   * new one to send more. */
 } RSRTPError;
 
 /** @brief Opaque, refcounted SRTP session context (a set of per-SSRC keys). */
@@ -116,6 +118,9 @@ R_API RSRTPError r_srtp_add_crypto_context_for_ssrc (RSRTPCtx * ctx,
  *
  * A key that EKT has brought for what is received from @p ssrc stays, as it's
  * for its sender to replace.
+ *
+ * Don't come back to an earlier key, as packets could then get the keystream
+ * of those that it had before (RFC 3711 9.2).
  *
  * @param ctx   The SRTP context.
  * @param ssrc  The synchronization source to rekey.
@@ -414,7 +419,13 @@ R_API RSRTPError r_srtp_set_ekt_key_ttl (RSRTPCtx * ctx, ruint16 spi,
 R_API RBuffer * r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err) R_ATTR_WARN_UNUSED_RESULT;
 /** @brief Decrypt and verify an SRTP packet into a new RTP buffer. */
 R_API RBuffer * r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err) R_ATTR_WARN_UNUSED_RESULT;
-/** @brief Encrypt an RTCP packet into a new SRTCP buffer. */
+/**
+ * @brief Encrypt an RTCP packet into a new SRTCP buffer.
+ *
+ * An SSRC can send 2^31 of them under a master key (RFC 3711 9.2). After that
+ * they fail with @ref R_SRTP_ERROR_KEY_EXPIRED until there is a new key, see
+ * @ref r_srtp_update_crypto_context_for_ssrc and @ref r_srtp_set_send_master_key.
+ */
 R_API RBuffer * r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err) R_ATTR_WARN_UNUSED_RESULT;
 /** @brief Decrypt and verify an SRTCP packet into a new RTCP buffer. */
 R_API RBuffer * r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err) R_ATTR_WARN_UNUSED_RESULT;
