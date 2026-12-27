@@ -1312,12 +1312,12 @@ r_rsa_pkcs1v1_5_verify_msg (const RCryptoKey * key,
             (r_asn1_bin_tlv_parse_oid_to_msg_digest_type (&tlv, &mdtype) == R_ASN1_DECODER_OK) &&
             (r_asn1_bin_decoder_out (dec, &tlv) == R_ASN1_DECODER_OK)) {
         RMsgDigest * md;
+        ruint8 hash[64];
         rsize hashsize;
 
         if ((md = r_msg_digest_new (mdtype)) == NULL) {
           ret = R_CRYPTO_NOT_AVAILABLE;
-        } else if ((hashsize = r_msg_digest_size (md)) == tlv.len) {
-          ruint8 * hash = r_alloca (hashsize);
+        } else if ((hashsize = r_msg_digest_size (md)) == tlv.len && hashsize <= sizeof (hash)) {
           ret = r_msg_digest_update (md, msg, msgsize) &&
             r_msg_digest_get_data (md, hash, hashsize, NULL) ?
             r_rsa_pkcs1v1_5_check_digest_info (buffer, tsize, mdtype, hash, hashsize) :

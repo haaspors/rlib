@@ -371,45 +371,31 @@ r_rsa_builtin_pkcs1_decrypt (rconstpointer state, const ruint8 * in,
     rsize size, ruint8 * out, rsize * outsize)
 {
   RCryptoResult ret;
-  ruint8 * buffer;
-  rboolean scratch;
+  ruint8 * em = r_alloca (size), * ptr;
 
-  /* A too small out gets the padded plaintext in a scratch buffer, which
-   * holds a full RSA plaintext and so is wiped before returning. */
-  scratch = (*outsize < size);
-  buffer = scratch ? r_alloca (size) : out;
+  if ((ret = r_rsa_builtin_private_op (state, NULL, in, em, size)) != R_CRYPTO_OK)
+    goto done;
 
-  if ((ret = r_rsa_builtin_private_op (state, NULL, in, buffer, size)) == R_CRYPTO_OK) {
-    ruint8 * ptr;
+  ret = R_CRYPTO_INVALID_PADDING;
+  if (size < 11 || em[0] != 0x00 || em[1] != R_RSA_EME_PKCS1)
+    goto done;
 
-    if (size < 11 || buffer[0] != 0x00 || buffer[1] != R_RSA_EME_PKCS1) {
-      ret = R_CRYPTO_INVALID_PADDING;
-      goto out_wipe;
-    }
+  ptr = em + 2;
+  while (ptr < em + size && *ptr != 0) ptr++;
+  if (ptr - em < 10 || ptr >= em + size)
+    goto done;
+  ptr++;
 
-    ptr = buffer + 2;
-    while (ptr < buffer + size && *ptr != 0) ptr++;
-
-    if (ptr - buffer < 10 || ptr >= buffer + size) {
-      ret = R_CRYPTO_INVALID_PADDING;
-      goto out_wipe;
-    }
-    ptr++;
-
-    if (*outsize < size - (ptr - buffer)) {
-      ret = R_CRYPTO_BUFFER_TOO_SMALL;
-      goto out_wipe;
-    }
-
-    *outsize = size - (ptr - buffer);
-    r_memmove (out, ptr, *outsize);
-    if (!scratch)
-      r_memclear_secure (out + *outsize, size - *outsize);
+  if (*outsize < size - (ptr - em)) {
+    ret = R_CRYPTO_BUFFER_TOO_SMALL;
+  } else {
+    *outsize = size - (ptr - em);
+    r_memcpy (out, ptr, *outsize);
+    ret = R_CRYPTO_OK;
   }
 
-out_wipe:
-  if (scratch || ret != R_CRYPTO_OK)
-    r_memclear_secure (buffer, size);
+done:
+  r_memclear_secure (em, size);
   return ret;
 }
 
