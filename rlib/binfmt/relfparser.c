@@ -2117,24 +2117,20 @@ r_elf_image_apply_table64 (RElfImage * img, ruint64 vaddr, ruint64 size, ruint64
 static void
 r_elf_image_reloc64 (RElfImage * img)
 {
-  RElfParser * p = img->parser;
-  RElf64SHdr * dynsh = r_elf_parser_find_shdr64_by_type (p, R_ELF_STYPE_DYNAMIC);
-  RElf64SHdr * dynsym;
+  RElf64PHdr * ph = r_elf_parser_find_phdr64_by_type (img->parser, R_ELF_PTYPE_DYNAMIC);
+  RElf64Dyn * d;
   RElf64Sym * symtab = NULL;
   ruint64 symcount = 0;
   ruint64 rela_va = 0, rela_sz = 0, rela_ent = sizeof (RElf64Rela);
   ruint64 rel_va = 0, rel_sz = 0, rel_ent = sizeof (RElf64Rel);
   ruint64 jmp_va = 0, jmp_sz = 0, pltrel = 0;
   ruint64 symtab_va = 0;
-  ruint64 i, n;
+  rsize size, i;
 
-  if (dynsh == NULL)
+  if (ph == NULL || (d = r_elf_parser_phdr64_get_data (img->parser, ph, &size)) == NULL)
     return;
 
-  n = r_elf_parser_dyntbl64_dyn_count (p, dynsh);
-  for (i = 0; i < n; i++) {
-    RElf64Dyn * d = r_elf_parser_dyntbl64_get_dyn (p, dynsh, i);
-    if (d == NULL || d->tag == R_ELF_DTYPE_NULL) break;
+  for (i = 0; i < size / sizeof (RElf64Dyn) && d->tag != R_ELF_DTYPE_NULL; i++, d++) {
     switch (d->tag) {
       case R_ELF_DTYPE_RELA:     rela_va = d->un.ptr; break;
       case R_ELF_DTYPE_RELASZ:   rela_sz = d->un.ptr; break;
@@ -2150,10 +2146,9 @@ r_elf_image_reloc64 (RElfImage * img)
     }
   }
 
-  if ((dynsym = r_elf_parser_find_shdr64_by_type (p, R_ELF_STYPE_DYNSYM)) != NULL)
-    symcount = r_elf_parser_symtbl64_sym_count (p, dynsym);
-  if (symtab_va != 0)
-    symtab = r_elf_image_vaddr (img, symtab_va, symcount * sizeof (RElf64Sym));
+  /* Only a hash table tells how many symbols there are. */
+  if (symtab_va != 0 && (symtab = r_elf_image_vaddr (img, symtab_va, 0)) != NULL)
+    symcount = (img->size - (symtab_va - img->base)) / sizeof (RElf64Sym);
 
   r_elf_image_apply_table64 (img, rela_va, rela_sz, rela_ent, symtab, symcount, TRUE);
   r_elf_image_apply_table64 (img, rel_va, rel_sz, rel_ent, symtab, symcount, FALSE);

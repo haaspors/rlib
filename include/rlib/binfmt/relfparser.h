@@ -85,7 +85,8 @@ R_BEGIN_DECLS
  *
  * Computed as the larger of the program-header and section-header
  * table extents; useful for slicing a blob known to contain one ELF
- * before passing it to @ref r_elf_parser_new_from_mem.
+ * before passing it to @ref r_elf_parser_new_from_mem. A file without section
+ * headers goes on after that.
  */
 R_API rsize r_elf_calc_size (rpointer mem);
 
@@ -446,7 +447,8 @@ typedef struct RElfImage RElfImage;
  * symbols count as zero.  Intended for native-endianness objects: a
  * non-native image's code and data keep the file's byte order, so only
  * RELA-style relocations (whose addends come from the normalized relocation
- * entries) are meaningful across byte orders.
+ * entries) are meaningful across byte orders, and none are applied if it has
+ * no section headers.
  *
  * A segment that isn't in the file is left out. So is a table of relocations that
  * isn't in the image as a whole, or is larger than the file, and a relocation
@@ -473,7 +475,7 @@ R_API rpointer r_elf_image_get_entry (RElfImage * img);
 /**
  * @brief Address within the loaded image of the defined dynamic symbol named
  * @p name, or @c NULL if absent, undefined or not in the image, as an absolute or
- * a thread-local one is.
+ * a thread-local one is. Without section headers there are none to be found.
  * For an indirect function (@c R_ELF_SYMTYPE_GNU_IFUNC) it is that of its resolver.
  */
 R_API rpointer r_elf_image_resolve (RElfImage * img, const rchar * name);

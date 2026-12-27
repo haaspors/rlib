@@ -1351,6 +1351,33 @@ RTEST (relf, load_other_machine, RTEST_FAST)
 }
 RTEST_END;
 
+/* Nothing but the program headers is needed to run a file. One of the other byte order is
+ * only swapped as far as there are section headers. */
+RTEST_LOOP (relf, load_without_section_headers, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_encs))
+{
+  static const ruint64 untouched[6] = { 0 };
+  const ruint8 enc = r_test_elf_encs[__i];
+  ruint8 buf[2048];
+  RElfParser * parser;
+  RElfImage * img;
+  rsize slot_off, sz = build_min_load_elf64 (buf, enc, &slot_off);
+
+  r_memset (buf + 40, 0, sizeof (ruint64));       /* e_shoff */
+  r_memset (buf + 60, 0, 2 * sizeof (ruint16));   /* e_shnum, e_shstrndx */
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  r_assert_cmpuint (r_elf_parser_section_header_count (parser), ==, 0);
+  r_assert_cmpptr ((img = r_elf_parser_load (parser)), !=, NULL);
+  if (enc == R_TEST_ELF_NATIVE)
+    r_test_elf_assert_relocated (img, slot_off, 0);
+  else
+    r_assert_cmpmem ((ruint8 *) r_elf_image_get_mem (img) + slot_off, ==, untouched, sizeof (untouched));
+  r_assert_cmpptr (r_elf_image_resolve (img, "datasym"), ==, NULL);
+
+  r_elf_image_unref (img);
+  r_elf_parser_unref (parser);
+}
+RTEST_END;
+
 /* With any word of it damaged, all that is found still lies in the file. */
 RTEST_LOOP (relf, damaged, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_files) * R_N_ELEMENTS (r_test_elf_encs))
 {
