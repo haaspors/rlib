@@ -113,9 +113,9 @@ R_API RRtcError r_rtc_ice_transport_close (RRtcIceTransport * ice);
  *
  * A transport connected over TCP is disconnected when it loses the connection,
  * and nothing can be sent. With an active candidate it dials the peer again,
- * and fails if several attempts don't work; with a passive one it waits for the
- * peer to dial, and fails after 30 seconds. It is connected again once a check
- * over the new connection has succeeded.
+ * with a passive one it waits for the peer to dial. It is connected again once a
+ * check over the new connection has succeeded, and fails if none has within 30
+ * seconds, or several attempts to dial didn't work.
  *
  * When the peer doesn't consent to be sent to any longer, which is when it has not
  * responded for 30 seconds or says so, a transport connected over UDP fails for

@@ -43,6 +43,9 @@
  * so a large check list is paced instead of blasted at once. */
 #define R_RTC_ICE_TA              (50 * R_MSECOND)
 
+/* How long a TCP connection has to come up, in which a system tries about four times. */
+#define R_RTC_ICE_TCP_CONNECT     (10 * R_SECOND)
+
 /* What is queued on the selected TCP connection has this long to get out after the close. */
 #define R_RTC_ICE_TCP_LINGER      R_SECOND
 
@@ -163,6 +166,7 @@ struct RRtcIceTcpConn {
   RSocketAddress * remote;    /* owned: peer address */
   rboolean up;                /* connected / accepted and receiving */
   rboolean late;              /* made after a pair was selected */
+  RRtcIceTimer timer;         /* until it is up, when we dial */
 
   ruint8 * rx;                /* reassembly accumulator */
   rsize rxlen;
@@ -229,6 +233,7 @@ r_rtc_ice_tcp_conn_free (rpointer data)
 {
   RRtcIceTcpConn * conn = data;
 
+  r_rtc_ice_timer_clear (&conn->timer, conn->ice->loop);
   if (conn->tcp != NULL) {
     r_ev_tcp_set_error_handler (conn->tcp, NULL, NULL, NULL);
     r_ev_tcp_recv_stop (conn->tcp);
@@ -321,9 +326,8 @@ r_rtc_ice_drop_conn (RRtcIceTransport * ice, RRtcIceTcpConn * conn)
     r_rtc_ice_consent_stop (ice);
     if (ice->state == R_RTC_ICE_STATE_CONNECTED) {
       r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_DISCONNECTED);
-      /* A peer that is gone doesn't dial again. */
-      if (r_rtc_ice_candidate_tcptype (ice->selected.local) != R_RTC_ICE_TCP_ACTIVE)
-        r_rtc_ice_timer_arm (&ice->expiry_timer, ice->loop, R_RTC_ICE_CONSENT_EXPIRY);
+      /* A peer that is gone doesn't dial again, nor does it answer when we do. */
+      r_rtc_ice_timer_arm (&ice->expiry_timer, ice->loop, R_RTC_ICE_CONSENT_EXPIRY);
     }
   }
   for (i = r_ptr_array_size (ice->checks); i > 0; i--) {
@@ -2101,6 +2105,7 @@ r_rtc_ice_consent_lost (RRtcIceTransport * ice)
     r_rtc_ice_drop_conn (ice, ice->selected_conn);
   } else {
     r_rtc_ice_consent_stop (ice);
+    r_rtc_ice_timer_cancel (&ice->redial_timer, ice->loop);
     ice->send = NULL;
     r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_FAILED);
   }
@@ -2965,6 +2970,28 @@ r_rtc_ice_transport_setup_tcp_passive (RRtcIceTransport * ice,
   return R_RTC_OK;
 }
 
+/* The connection that we dialed won't come up. */
+static void
+r_rtc_ice_tcp_connect_failed (RRtcIceTcpConn * conn)
+{
+  RRtcIceTransport * ice = conn->ice;
+
+  r_ptr_array_remove_first (ice->tcpconns, conn);
+  r_rtc_ice_schedule_redial (ice);
+  r_rtc_ice_maybe_failed (ice);
+}
+
+static void
+r_rtc_ice_tcp_connect_timeout (rpointer data, REvLoop * loop)
+{
+  RRtcIceTcpConn * conn = data;
+  (void) loop;
+
+  conn->timer.armed = FALSE;
+  R_LOG_INFO ("RtcIceTransport %p TCP connect timed out", conn->ice);
+  r_rtc_ice_tcp_connect_failed (conn);
+}
+
 /* Active side: the TCP connection to a passive remote completed. */
 static void
 r_rtc_ice_tcp_connected (rpointer data, REvTCP * evtcp, int status)
@@ -2974,11 +3001,10 @@ r_rtc_ice_tcp_connected (rpointer data, REvTCP * evtcp, int status)
   RRtcIceCheckPair * pair;
   (void) evtcp;
 
+  r_rtc_ice_timer_cancel (&conn->timer, ice->loop);
   if (status != 0) {
     R_LOG_INFO ("RtcIceTransport %p TCP connect failed (%d)", ice, status);
-    r_ptr_array_remove_first (ice->tcpconns, conn);
-    r_rtc_ice_schedule_redial (ice);
-    r_rtc_ice_maybe_failed (ice);
+    r_rtc_ice_tcp_connect_failed (conn);
     return;
   }
 
@@ -3047,7 +3073,8 @@ r_rtc_ice_tcp_connect (RRtcIceTransport * ice, RRtcIceCandidate * local,
   if ((conn = r_rtc_ice_tcp_conn_new (ice, tcp, local, remote,
           r_socket_address_ref (remote->addr))) == NULL)
     return FALSE;
-  if (R_UNLIKELY (!r_rtc_ice_tcp_bind_active (ice, local, tcp))) {
+  if (R_UNLIKELY (!r_rtc_ice_timer_init (&conn->timer, r_rtc_ice_tcp_connect_timeout, conn) ||
+        !r_rtc_ice_tcp_bind_active (ice, local, tcp))) {
     r_ptr_array_remove_first (ice->tcpconns, conn);
     return FALSE;
   }
@@ -3060,6 +3087,7 @@ r_rtc_ice_tcp_connect (RRtcIceTransport * ice, RRtcIceCandidate * local,
     r_rtc_ice_maybe_failed (ice);
     return TRUE;
   }
+  r_rtc_ice_timer_arm (&conn->timer, ice->loop, R_RTC_ICE_TCP_CONNECT);
   /* Dialing has begun: an active-only agent must leave NEW even though no
    * connection has completed yet. */
   r_rtc_ice_checking (ice);
@@ -3107,6 +3135,7 @@ r_rtc_ice_schedule_redial (RRtcIceTransport * ice)
 
   if (ice->redials == R_RTC_ICE_CHECK_MAX_SENDS) {
     R_LOG_INFO ("RtcIceTransport %p can't get its TCP connection back", ice);
+    r_rtc_ice_timer_cancel (&ice->expiry_timer, ice->loop);
     r_rtc_ice_set_state (ice, R_RTC_ICE_STATE_FAILED);
     return;
   }
