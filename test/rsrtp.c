@@ -543,6 +543,35 @@ RTEST (rsrtp, hdr_ext_twobyte_roundtrip, RTEST_FAST)
 }
 RTEST_END;
 
+/* ID 0 is for padding, which has no length. With one it ends the extension (RFC 8285 4.1.2). */
+RTEST (rsrtp, hdr_ext_id_zero_ends_it, RTEST_FAST)
+{
+  static const ruint8 raw[] = {
+    0x90, 0x00, 0x11, 0x11, 0x00, 0x00, 0x00, 0x00, 0xca, 0xfe, 0xba, 0xbe,
+    0xbe, 0xde, 0x00, 0x03,
+    0x11, 0xde, 0xad, 0x00, 0x02, 0xaa, 0xbb, 0xcc, 0x12, 0xbe, 0xef, 0xff,
+    0xaa, 0xbb, 0xcc, 0xdd
+  };
+  RSRTPCtx * ctx;
+  RBuffer * buf, * res;
+  RSRTPError err;
+  ruint8 out[sizeof (raw)];
+
+  r_assert_cmpptr ((ctx = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (ctx, 0xcafebabe,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, rfc6904_key), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_set_encrypted_header_extension (ctx, 1, TRUE), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtp (ctx, buf, &err)), !=, NULL);
+  r_assert_cmpuint (r_buffer_extract (res, 0, out, sizeof (out)), ==, sizeof (out));
+  r_assert_cmpmem (out + 17, !=, raw + 17, 2);
+  r_assert_cmpmem (out + 19, ==, raw + 19, 9);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
+  r_srtp_ctx_unref (ctx);
+}
+RTEST_END;
+
 /* MKI (RFC 3711 3.1) tags each master key so a context can roll keys. */
 static const ruint8 mki4_one[] = { 0x00, 0x00, 0x00, 0x01 };
 static const ruint8 mkiA[] = { 0xaa, 0xaa };
