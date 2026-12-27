@@ -166,7 +166,7 @@ struct RTLSClient {
   ruint8 cid_txlen;
   rboolean cid_negotiated;              /* the peer agreed; CIDs are in use */
 
-  ruint16 dtls13_hs_frag;               /* max handshake fragment body per record; 0 = whole */
+  ruint16 dtls_hs_frag;                 /* max handshake fragment body per record; 0 = whole */
 
   /* DTLS flight retransmission (RFC 6347 4.2.4, RFC 9147 5.8) + ACKs (RFC 9147 7). */
   RDtlsRtx rtx;                         /* flight retransmission state */
@@ -594,9 +594,7 @@ r_tls_client_set_dtls_handshake_fragment (RTLSClient * client, ruint16 size)
   if (R_UNLIKELY (client == NULL)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (client->state != R_TLS_CLIENT_INITIAL)) return R_TLS_ERROR_WRONG_STATE;
 
-  /* Cap the body of each DTLS 1.3 handshake fragment so a large message (e.g. the
-   * Certificate) is split to fit the path MTU (RFC 9147 5.5). 0 disables. */
-  client->dtls13_hs_frag = size;
+  client->dtls_hs_frag = size;
   return R_TLS_ERROR_OK;
 }
 
@@ -753,7 +751,7 @@ r_tls_client_record_max (const RTLSClient * client)
 
 /* Send a complete plaintext record. In 1.2 one over the server's record_size_limit is
  * split: that isn't for unprotected records, but there are servers that hold them to
- * it. */
+ * it. A DTLS handshake message is split for the path too. */
 static RTLSError
 r_tls_client_send_record (RTLSClient * client, RBuffer * buf)
 {
@@ -763,8 +761,8 @@ r_tls_client_send_record (RTLSClient * client, RBuffer * buf)
   RBuffer * rec;
   rsize off = 0;
 
-  while ((ret = r_tls_record_split (buf, dtls, cap, client->client.seqno, &off, &rec)) == R_TLS_ERROR_OK &&
-      rec != NULL) {
+  while ((ret = r_tls_record_split (buf, dtls, cap, client->dtls_hs_frag,
+          client->client.seqno, &off, &rec)) == R_TLS_ERROR_OK && rec != NULL) {
     ret = r_tls_client_send_record_one (client, rec);
     r_buffer_unref (rec);
     if (ret != R_TLS_ERROR_OK)
@@ -2103,8 +2101,8 @@ r_tls_client_send_hs13 (RTLSClient * client, RTLSHandshakeType type,
   /* Transcript folds the whole message once, regardless of fragmentation. */
   r_tls_client_hs_fold (client, msg, msglen);
 
-  if (client->dtls13_hs_frag > 0)
-    cap = MIN (cap, client->dtls13_hs_frag);
+  if (client->dtls_hs_frag > 0)
+    cap = MIN (cap, client->dtls_hs_frag);
   if (client->dtls13 && bodylen > cap) {
     /* Split into fragments of at most cap body bytes, each a DTLS
      * handshake fragment (same message_seq, own fragment_offset / length). */
@@ -4119,7 +4117,7 @@ r_tls_client_send_ack13 (RTLSClient * client)
 {
   ruint8 body[sizeof (ruint16) + R_DTLS13_ACK_MAX * 16];
   RDtls13AckList * acks = &client->rx_acks;
-  rsize bodylen = 0, i, n, max = r_dtls13_ack_list_fit (acks, r_tls_client_record_max (client), client->dtls13_hs_frag);
+  rsize bodylen = 0, i, n, max = r_dtls13_ack_list_fit (acks, r_tls_client_record_max (client), client->dtls_hs_frag);
 
   for (i = 0; i < acks->count; i += n) {
     n = MIN (acks->count - i, max);
@@ -4229,8 +4227,10 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
     r_dtls_rtx_progress (&client->rtx, client->loop);
   /* Remember the record number for the ACK we may send once processing settles.
    * The epoch is the one it actually decrypted under -- the current read epoch,
-   * or the superseded one if it arrived under the previous-epoch key. */
-  if (client->rk_read.cipher != NULL)
+   * or the superseded one if it arrived under the previous-epoch key. A ServerHello
+   * is in the clear, and can be in more than one record. Anyone can send those, and
+   * would fill the list with what is not acknowledged unless it is used (RFC 9147 7). */
+  if (client->rk_read.cipher != NULL || progressed)
     r_dtls13_ack_list_add (&client->rx_acks,
         r_dtls13_record_epoch (&client->rk_read, parser), parser->seqno);
 
@@ -4251,10 +4251,8 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
     r_tls_parser_clear (&msg);
     if (err < R_TLS_ERROR_OK)
       return err;
-    if (plain && client->rk_read.cipher != NULL) {
+    if (plain && client->rk_read.cipher != NULL)
       r_dtls_reassembler_reset (client->reasm);
-      r_dtls13_ack_list_add (&client->rx_acks, 0, parser->seqno);
-    }
   }
   if (err != R_TLS_ERROR_OK && err != R_TLS_ERROR_BUF_TOO_SMALL)
     return err;

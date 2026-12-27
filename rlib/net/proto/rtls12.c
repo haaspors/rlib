@@ -69,7 +69,7 @@ r_tls_write_u48 (ruint8 * ptr, ruint64 u48)
 }
 
 RTLSError
-r_tls_record_split (RBuffer * buf, rboolean dtls, rsize cap, ruint64 seqno,
+r_tls_record_split (RBuffer * buf, rboolean dtls, rsize cap, rsize frag, ruint64 seqno,
     rsize * off, RBuffer ** rec)
 {
   RMemMapInfo in = R_MEM_MAP_INFO_INIT, out = R_MEM_MAP_INFO_INIT;
@@ -77,18 +77,23 @@ r_tls_record_split (RBuffer * buf, rboolean dtls, rsize cap, ruint64 seqno,
   RTLSError ret = R_TLS_ERROR_OOM;
 
   *rec = NULL;
-  if (*off == 0 && r_buffer_get_size (buf) <= rechdr + cap) {
-    *off = RSIZE_MAX;
-    *rec = r_buffer_ref (buf);
-    return R_TLS_ERROR_OK;
-  }
   if (*off == RSIZE_MAX)
     return R_TLS_ERROR_OK;
   if (!r_buffer_map (buf, &in, R_MEM_MAP_READ))
     return R_TLS_ERROR_OOM;
 
-  if (dtls && in.data[0] == R_TLS_CONTENT_TYPE_HANDSHAKE)
+  if (dtls && in.data[0] == R_TLS_CONTENT_TYPE_HANDSHAKE) {
     hdr += R_DTLS_HS_HDR_SIZE;
+    if (frag > 0)
+      cap = MIN (cap, R_DTLS_HS_HDR_SIZE + frag);
+  }
+  if (*off == 0 && in.size <= rechdr + cap) {
+    r_buffer_unmap (buf, &in);
+    *off = RSIZE_MAX;
+    *rec = r_buffer_ref (buf);
+    return R_TLS_ERROR_OK;
+  }
+
   size = MIN (rechdr + cap - hdr, in.size - hdr - *off);
   if ((*rec = r_buffer_new_alloc (NULL, hdr + size, NULL)) != NULL &&
       r_buffer_map (*rec, &out, R_MEM_MAP_WRITE)) {

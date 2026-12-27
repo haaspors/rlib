@@ -162,7 +162,7 @@ struct RTLSServer {
   ruint8 cid_txlen;
   rboolean cid_negotiated;              /* CIDs are in use for this connection */
 
-  ruint16 dtls13_hs_frag;               /* max handshake fragment body per record; 0 = whole */
+  ruint16 dtls_hs_frag;                 /* max handshake fragment body per record; 0 = whole */
 
   /* DTLS flight retransmission (RFC 6347 4.2.4, RFC 9147 5.8) + ACKs (RFC 9147 7). */
   RDtlsRtx rtx;                         /* flight retransmission state */
@@ -566,9 +566,7 @@ r_tls_server_set_dtls_handshake_fragment (RTLSServer * server, ruint16 size)
   if (R_UNLIKELY (server == NULL)) return R_TLS_ERROR_INVAL;
   if (R_UNLIKELY (server->state > R_TLS_SERVER_HELLO)) return R_TLS_ERROR_WRONG_STATE;
 
-  /* Cap the body of each DTLS 1.3 handshake fragment so a large message (e.g. the
-   * Certificate) is split to fit the path MTU (RFC 9147 5.5). 0 disables. */
-  server->dtls13_hs_frag = size;
+  server->dtls_hs_frag = size;
   return R_TLS_ERROR_OK;
 }
 
@@ -767,7 +765,7 @@ r_tls_server_record_max (const RTLSServer * server)
  * than a negotiated max_fragment_length (RFC 6066), is split into several records
  * before encryption, each with its own write sequence number. In 1.2 so is one over
  * the client's record_size_limit: that isn't for unprotected records, but there are
- * clients that hold them to it. */
+ * clients that hold them to it. A DTLS handshake message is split for the path too. */
 static RTLSError
 r_tls_server_send_record (RTLSServer * server, RBuffer * buf)
 {
@@ -778,8 +776,8 @@ r_tls_server_send_record (RTLSServer * server, RBuffer * buf)
   RBuffer * rec;
   rsize off = 0;
 
-  while ((ret = r_tls_record_split (buf, dtls, cap, server->server.seqno, &off, &rec)) == R_TLS_ERROR_OK &&
-      rec != NULL) {
+  while ((ret = r_tls_record_split (buf, dtls, cap, server->dtls_hs_frag,
+          server->server.seqno, &off, &rec)) == R_TLS_ERROR_OK && rec != NULL) {
     ret = r_tls_server_send_record_one (server, rec);
     r_buffer_unref (rec);
     if (ret != R_TLS_ERROR_OK)
@@ -2748,8 +2746,8 @@ r_tls_server_send_hs13_full (RTLSServer * server, RTLSHandshakeType type,
   if (fold)
     r_tls_server_hs_fold (server, msg, msglen);
 
-  if (server->dtls13_hs_frag > 0)
-    cap = MIN (cap, server->dtls13_hs_frag);
+  if (server->dtls_hs_frag > 0)
+    cap = MIN (cap, server->dtls_hs_frag);
   if (server->dtls13 && bodylen > cap) {
     /* Split into fragments of at most cap body bytes, each a DTLS
      * handshake fragment (same message_seq, own fragment_offset / length). */
@@ -4895,7 +4893,7 @@ r_tls_server_send_ack13 (RTLSServer * server)
 {
   ruint8 body[sizeof (ruint16) + R_DTLS13_ACK_MAX * 16];
   RDtls13AckList * acks = &server->rx_acks;
-  rsize bodylen = 0, i, n, max = r_dtls13_ack_list_fit (acks, r_tls_server_record_max (server), server->dtls13_hs_frag);
+  rsize bodylen = 0, i, n, max = r_dtls13_ack_list_fit (acks, r_tls_server_record_max (server), server->dtls_hs_frag);
 
   for (i = 0; i < acks->count; i += n) {
     n = MIN (acks->count - i, max);
