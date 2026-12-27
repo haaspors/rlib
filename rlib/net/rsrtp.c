@@ -172,6 +172,7 @@ struct _RSRTPStream {
 
   /* EKT sender state. */
   const RSRTPMasterKey * ekt_tx_key; /* send key last announced, NULL until first */
+  ruint32 ekt_tx_order;             /* of the EKTKey that it was announced under */
   RClockTime ekt_tx_last_full;      /* monotonic time the last Full field was sent */
   ruint16 ekt_tx_epoch;             /* epoch, bumped when the send key rolls */
   ruint8 ekt_tx_burst;              /* Full fields left in the current burst */
@@ -1298,7 +1299,8 @@ r_srtp_ekt_key_usable (const RSRTPEktKey * k)
 
 /* Decide whether an outbound packet carries a Full EKT field, and advance the
  * sender policy state (RFC 8870 4.6): a burst of Full fields when the send key
- * first appears or rolls (bumping the epoch), then periodically thereafter.
+ * first appears or rolls (bumping the epoch) and when it's to go under another
+ * EKTKey (for which epochs start over, 4.1), then periodically thereafter.
  * An expired/over-used EKTKey stops emitting Full fields (degrades to Short) so
  * it never wraps a key beyond its limits; the app is expected to have rolled to
  * a fresh EKTKey by then. This only decides -- the wrap is counted when the
@@ -1309,9 +1311,12 @@ r_srtp_ekt_tx_prepare (const RSRTPEkt * ekt, RSRTPStream * stream)
 {
   rboolean full;
 
-  if (stream->ekt_tx_key != stream->cctx->sendkey) {
-    if (stream->ekt_tx_key != NULL)
+  if (stream->ekt_tx_key != stream->cctx->sendkey || stream->ekt_tx_order != ekt->sendkey->order) {
+    if (stream->ekt_tx_order != ekt->sendkey->order)
+      stream->ekt_tx_epoch = 0;
+    else
       stream->ekt_tx_epoch++;               /* the app rolled the send key */
+    stream->ekt_tx_order = ekt->sendkey->order;
     stream->ekt_tx_key = stream->cctx->sendkey;
     stream->ekt_tx_burst = R_SRTP_EKT_FULL_BURST;
   }

@@ -2046,6 +2046,67 @@ RTEST (rsrtp, ekt_ttl_expires_for_receiving, RTEST_FAST)
 }
 RTEST_END;
 
+/* The SSRC is announced again under a new EKTKey, with epochs that start over, whether its key
+ * changes too or not. */
+RTEST_LOOP (rsrtp, ekt_new_send_key, RTEST_FAST, 0, 2)
+{
+  static const ruint8 tails[] = { 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x00 };
+  static const ruint8 epochs[] = { 0, 1, 1, 1, 0, 0, 0, 0 };
+  RSRTPCtx * enc, * dec, * late;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)], key[sizeof (masterkey)], field[7];
+  ruint i;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((late = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  r_assert_cmpint (r_srtp_add_ekt_key (enc, EKT_SPI2, R_SRTP_EKT_CIPHER_AESKW_128,
+        ektkek128b, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey + 16, 14), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_ekt_key (dec, EKT_SPI2, R_SRTP_EKT_CIPHER_AESKW_128,
+        ektkek128b, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey + 16, 14), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_ekt_key (late, EKT_SPI2, R_SRTP_EKT_CIPHER_AESKW_128,
+        ektkek128b, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey + 16, 14), ==, R_SRTP_ERROR_OK);
+
+  r_memcpy (key, masterkey2, 16);
+  r_memcpy (key + 16, masterkey + 16, 14);
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  for (i = 0; i < R_N_ELEMENTS (tails); i++) {
+    raw[3]++;
+    if (i == 4)
+      r_assert_cmpint (r_srtp_set_ekt_send_key (enc, EKT_SPI2), ==, R_SRTP_ERROR_OK);
+    if (i == 1 || (i == 4 && __i == 1)) {
+      key[0]++;
+      r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (enc, ssrc,
+            R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, key), ==, R_SRTP_ERROR_OK);
+    }
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    r_buffer_unref (buf);
+    r_assert_cmpuint (r_buffer_extract (res, r_buffer_get_size (res) - 7, field, 7), ==, 7);
+    r_assert_cmphex (field[6], ==, tails[i]);
+    if (tails[i] == 0x02) {
+      r_assert_cmphex (r_load_be16 (field), ==, i < 4 ? EKT_SPI : EKT_SPI2);
+      r_assert_cmpuint (r_load_be16 (field + 2), ==, epochs[i]);
+    }
+
+    r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+    r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+    r_buffer_unref (out);
+    if (i >= 4) {
+      r_assert_cmpptr ((out = r_srtp_decrypt_rtp (late, res, &err)), !=, NULL);
+      r_buffer_unref (out);
+    }
+    r_buffer_unref (res);
+  }
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+  r_srtp_ctx_unref (late);
+}
+RTEST_END;
+
 RTEST (rsrtp, ekt_remove_key, RTEST_FAST)
 {
   RSRTPCtx * enc, * enc2, * dec;
