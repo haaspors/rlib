@@ -4845,6 +4845,7 @@ r_tls_server_retransmit (RTLSServer * server)
     return;
   }
 
+  r_dtls_rtx_back_off (&server->rtx, server->dtls13, &server->dtls_hs_frag);
   r_tls_server_resend_lost (server);
   /* The client has stopped halfway, so say what has come of its flight. */
   if (r_ptr_array_size (&server->rtx.flight) == 0 && server->rk_write.epoch > 1)
@@ -5017,6 +5018,7 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
 
   if (!server->dtls13 && server->reasm != NULL &&
       r_dtls_rtx_repeat (&server->rtx, server->loop, server->reasm, parser)) {
+    r_dtls_rtx_back_off (&server->rtx, server->dtls13, &server->dtls_hs_frag);
     r_tls_server_resend_lost (server);
     return R_TLS_ERROR_OK;
   }

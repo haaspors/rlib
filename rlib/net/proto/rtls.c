@@ -2076,6 +2076,81 @@ r_dtls_rtx_retry (RDtlsRtx * rtx)
   return TRUE;
 }
 
+/* The @size bytes from @off of the fragment in @rec, as one of its own. */
+static RBuffer *
+r_dtls_flight_rec_part (RBuffer * rec, rsize rechdr, rsize off, rsize size)
+{
+  RMemMapInfo in = R_MEM_MAP_INFO_INIT, out = R_MEM_MAP_INFO_INIT;
+  rsize hdr = rechdr + R_DTLS_HS_HDR_SIZE;
+  RBuffer * ret;
+
+  if (!r_buffer_map (rec, &in, R_MEM_MAP_READ))
+    return NULL;
+  if ((ret = r_buffer_new_alloc (NULL, hdr + size, NULL)) != NULL &&
+      r_buffer_map (ret, &out, R_MEM_MAP_WRITE)) {
+    const ruint8 * hs = in.data + rechdr;
+    r_memcpy (out.data, in.data, rechdr);
+    if (rechdr > 0)
+      r_store_be16 (out.data + rechdr - sizeof (ruint16), (ruint16) (R_DTLS_HS_HDR_SIZE + size));
+    r_dtls13_write_hs_hdr (out.data + rechdr, hs[0], ((ruint32) hs[1] << 16) | r_load_be16 (hs + 2),
+        r_load_be16 (hs + 4), (((ruint32) hs[6] << 16) | r_load_be16 (hs + 7)) + (ruint32) off, (ruint32) size);
+    r_memcpy (out.data + hdr, in.data + hdr + off, size);
+    r_buffer_unmap (ret, &out);
+  } else if (ret != NULL) {
+    r_buffer_unref (ret);
+    ret = NULL;
+  }
+  r_buffer_unmap (rec, &in);
+  return ret;
+}
+
+/* Have no more than @frag bytes of a message in each record of the flight. */
+static void
+r_dtls_rtx_split (RDtlsRtx * rtx, rboolean dtls13, rsize frag)
+{
+  rsize i;
+
+  for (i = 0; i < r_ptr_array_size (&rtx->flight); i++) {
+    RDtlsFlightRec * fr = r_ptr_array_get (&rtx->flight, i), * rest;
+    rsize rechdr = dtls13 && fr->epoch > 0 ? 0 : R_DTLS_RECORD_HDR_SIZE;
+    rsize size = r_buffer_get_size (fr->rec);
+    RBuffer * rec;
+
+    /* Of what belongs to a flight only a handshake message is that large. */
+    if (size <= rechdr + R_DTLS_HS_HDR_SIZE + frag)
+      continue;
+    size -= rechdr + R_DTLS_HS_HDR_SIZE + frag;
+    if ((rec = r_dtls_flight_rec_part (fr->rec, rechdr, 0, frag)) == NULL)
+      return;
+    /* An ACK of the whole of it, which can still come, is for each part. */
+    if ((rest = r_memdup (fr, sizeof (RDtlsFlightRec))) == NULL) {
+      r_buffer_unref (rec);
+      return;
+    }
+    if ((rest->rec = r_dtls_flight_rec_part (fr->rec, rechdr, frag, size)) == NULL) {
+      r_free (rest);
+      r_buffer_unref (rec);
+      return;
+    }
+    if (r_ptr_array_insert (&rtx->flight, i + 1, rest, r_dtls_flight_rec_free) == R_PTR_ARRAY_INVALID_IDX) {
+      r_dtls_flight_rec_free (rest);
+      r_buffer_unref (rec);
+      return;
+    }
+    r_buffer_unref (fr->rec);
+    fr->rec = rec;
+  }
+}
+
+void
+r_dtls_rtx_back_off (RDtlsRtx * rtx, rboolean dtls13, ruint16 * frag)
+{
+  if (*frag > 0 || rtx->tries + rtx->repeats < R_DTLS_RTX_WHOLE)
+    return;
+  *frag = R_DTLS_RTX_FRAGMENT;
+  r_dtls_rtx_split (rtx, dtls13, R_DTLS_RTX_FRAGMENT);
+}
+
 rboolean
 r_dtls_rtx_revive (RDtlsRtx * rtx)
 {

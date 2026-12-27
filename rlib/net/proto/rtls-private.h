@@ -46,6 +46,8 @@ R_BEGIN_DECLS
 #define R_DTLS_RTX_INITIAL      (R_SECOND)        /* initial retransmit timeout, and the least */
 #define R_DTLS_RTX_MAX          (60 * R_SECOND)   /* backoff ceiling */
 #define R_DTLS_RTX_TRIES        8                 /* give up after this many */
+#define R_DTLS_RTX_WHOLE        3                 /* back off to smaller records after this many */
+#define R_DTLS_RTX_FRAGMENT     1100              /* of a message then, which fits the smallest IPv6 MTU */
 #define R_DTLS13_ACK_MAX          64                /* record numbers tracked for ACKs */
 
 /* One captured flight record. It goes out in the same epoch each time, but as a record
@@ -122,6 +124,10 @@ R_API_HIDDEN void r_dtls_rtx_answered (RDtlsRtx * rtx, REvLoop * loop, RTLSHands
  * if that has been tried often enough, which leaves the flight to a late ACK or
  * r_dtls_rtx_revive. */
 R_API_HIDDEN rboolean r_dtls_rtx_retry (RDtlsRtx * rtx);
+/* What is too large for the path is lost every time, and that isn't known unless the size is
+ * set (RFC 6347 4.1.1.1, RFC 9147 4.4). So if @frag is 0, go over to fragments once the flight
+ * has gone out often enough, whether that was for the timer or for the peer. */
+R_API_HIDDEN void r_dtls_rtx_back_off (RDtlsRtx * rtx, rboolean dtls13, ruint16 * frag);
 /* There is reason to try once more. TRUE if the flight had been given up on, and is to be sent
  * again now. */
 R_API_HIDDEN rboolean r_dtls_rtx_revive (RDtlsRtx * rtx);
