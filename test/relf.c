@@ -1685,6 +1685,48 @@ r_test_elf_crafted (ruint8 data, rsize sz, ruint phnum, ruint shnum)
   return buf;
 }
 
+static const ruint32 r_test_elf_swapped[] = {
+  R_ELF_STYPE_REL, R_ELF_STYPE_RELA, R_ELF_STYPE_SYMTAB, R_ELF_STYPE_DYNAMIC, R_ELF_STYPE_NOTE,
+};
+
+RTEST_LOOP (relf, many_sections_overlap, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_swapped))
+{
+  const ruint8 data = R_TEST_ELF_FOREIGN;
+  const rsize sz = 8 << 20, tbl = sizeof (RElf64EHdr) + 60000 * sizeof (RElf64SHdr);
+  RElfParser * parser;
+  ruint8 * buf = r_test_elf_crafted (data, sz, 0, 60000);
+  ruint i;
+
+  for (i = 0; i < 60000; i++)
+    wr_shdr64 (buf + sizeof (RElf64EHdr) + i * sizeof (RElf64SHdr), data == R_ELF_DATA2MSB,
+        0, r_test_elf_swapped[__i], 0, 0, tbl, sz - tbl, 0, 0, 8, 24);
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), ==, NULL);
+  r_free (buf);
+}
+RTEST_END;
+
+RTEST (relf, many_segments_overlap, RTEST_FAST)
+{
+  const ruint8 data = R_TEST_ELF_NATIVE;
+  const rsize sz = 16 << 20;
+  RElfParser * parser;
+  RElfImage * img;
+  RElf64PHdr * ph;
+  ruint8 * buf = r_test_elf_crafted (data, sz, 60000, 0);
+  ruint16 i;
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  for (i = 0; (ph = r_elf_parser_get_phdr64 (parser, i)) != NULL; i++) {
+    ph->type = R_ELF_PTYPE_LOAD;
+    ph->filesz = ph->memsz = sz;
+  }
+  r_assert_cmpuint (i, ==, 60000);
+  r_assert_cmpptr ((img = r_elf_parser_load (parser)), ==, NULL);
+  r_elf_parser_unref (parser);
+  r_free (buf);
+}
+RTEST_END;
+
 /* None of the program headers is for the thread-local storage that all of the symbols are in. */
 RTEST (relf, many_symbols_are_thread_local, RTEST_FAST)
 {
@@ -1719,6 +1761,67 @@ RTEST (relf, many_symbols_are_thread_local, RTEST_FAST)
     r_assert_cmpptr (r_elf_parser_symtbl64_sym64_get_data (parser, symtab, sym, &size), ==, buf + 64);
   }
   r_assert_cmpuint (i, >, 300000);
+  r_elf_parser_unref (parser);
+  r_free (buf);
+}
+RTEST_END;
+
+/* Next to each other in the image, which a small file can make as large as it likes. */
+RTEST (relf, many_segments_share_data, RTEST_FAST)
+{
+  const ruint8 data = R_TEST_ELF_NATIVE;
+  const rsize sz = 1 << 20;
+  RElfParser * parser;
+  RElfImage * img;
+  RElf64PHdr * ph;
+  ruint8 * buf = r_test_elf_crafted (data, sz, 64, 0);
+  ruint16 i;
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  for (i = 0; (ph = r_elf_parser_get_phdr64 (parser, i)) != NULL; i++) {
+    ph->type = R_ELF_PTYPE_LOAD;
+    ph->vaddr = i * (ruint64) sz;
+    ph->filesz = ph->memsz = sz;
+  }
+  r_assert_cmpptr ((img = r_elf_parser_load (parser)), ==, NULL);
+  r_elf_parser_unref (parser);
+  r_free (buf);
+}
+RTEST_END;
+
+RTEST (relf, many_symbols_have_long_name, RTEST_FAST)
+{
+  const ruint8 data = R_TEST_ELF_NATIVE;
+  const rsize sz = 16 << 20, syms = 4096, strs = 8 << 20;
+  RElfParser * parser;
+  RElf64SHdr * symtab, * strtab;
+  RElf64Sym * sym;
+  ruint8 * buf = r_test_elf_crafted (data, sz, 0, 3);
+  ruint64 i;
+
+  r_assert_cmpptr ((parser = r_elf_parser_new_from_mem (buf, sz)), !=, NULL);
+  r_assert_cmpptr ((symtab = r_elf_parser_get_shdr64 (parser, 1)), !=, NULL);
+  r_assert_cmpptr ((strtab = r_elf_parser_get_shdr64 (parser, 2)), !=, NULL);
+  symtab->type = R_ELF_STYPE_SYMTAB;
+  symtab->offset = syms;
+  symtab->size = strs - syms;
+  symtab->entsize = sizeof (RElf64Sym);
+  symtab->link = 2;
+  strtab->type = R_ELF_STYPE_STRTAB;
+  strtab->offset = strs;
+  strtab->size = sz - strs;
+  r_memset (buf + strs, 'a', sz - strs - 1);
+  for (i = 0; (sym = r_elf_parser_symtbl64_get_sym (parser, symtab, i)) != NULL; i++)
+    sym->name = 1;
+  r_assert_cmpuint (i, >, 300000);
+
+  r_assert_cmpptr (r_elf_parser_symtbl64_find_sym_by_name (parser, symtab, "aaaa", -1), ==, NULL);
+  r_assert_cmpptr (r_elf_parser_symtbl64_find_sym_by_name (parser, symtab, "ab", -1), ==, NULL);
+  sym = r_elf_parser_symtbl64_get_sym (parser, symtab, i - 1);
+  sym->name = (ruint32) strtab->size - 5;
+  r_assert_cmpptr (r_elf_parser_symtbl64_find_sym_by_name (parser, symtab, "aaaa", -1), ==, sym);
+  r_assert_cmpptr (r_elf_parser_symtbl64_find_sym_by_name (parser, symtab, "aaaab", 4), ==, sym);
+  r_assert_cmpptr (r_elf_parser_symtbl64_find_sym_by_name (parser, symtab, "aaaaa", -1), ==, NULL);
   r_elf_parser_unref (parser);
   r_free (buf);
 }

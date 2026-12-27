@@ -355,22 +355,39 @@ r_elf_normalize_notes (ruint8 * data, rsize size)
 
 /* Swap the per-entry contents of a section that holds fixed-layout entries
  * (symbol / relocation tables) or a note stream.  Opaque sections (PROGBITS,
- * STRTAB, ...) are left untouched.  The section header is already host order. */
-static void
-r_elf_normalize_section32 (ruint8 * base, rsize size, RElf32SHdr * sh)
+ * STRTAB, ...) are left untouched.  The section header is already host order.
+ * FALSE if the sections swap more than there is in the file.  They can only do
+ * that if they overlap, and it would take as long as someone wants it to. */
+static rboolean
+r_elf_normalize_section32 (ruint8 * base, rsize size, RElf32SHdr * sh, rsize * left)
 {
   rsize off = sh->offset, sz = sh->size, es = sh->entsize, i, n;
 
   if (off > size || size - off < sz)
-    return;
+    return TRUE;
+
+  switch (sh->type) {
+    case R_ELF_STYPE_NOTE:
+    case R_ELF_STYPE_SYMTAB:
+    case R_ELF_STYPE_DYNSYM:
+    case R_ELF_STYPE_REL:
+    case R_ELF_STYPE_RELA:
+    case R_ELF_STYPE_DYNAMIC:
+      if (sz > *left)
+        return FALSE;
+      *left -= sz;
+      break;
+    default:
+      return TRUE;
+  }
 
   if (sh->type == R_ELF_STYPE_NOTE) {
     r_elf_normalize_notes (base + off, sz);
-    return;
+    return TRUE;
   }
 
   if (es == 0)
-    return;
+    return TRUE;
   n = sz / es;
 
   switch (sh->type) {
@@ -394,23 +411,40 @@ r_elf_normalize_section32 (ruint8 * base, rsize size, RElf32SHdr * sh)
     default:
       break;
   }
+
+  return TRUE;
 }
 
-static void
-r_elf_normalize_section64 (ruint8 * base, rsize size, RElf64SHdr * sh)
+static rboolean
+r_elf_normalize_section64 (ruint8 * base, rsize size, RElf64SHdr * sh, rsize * left)
 {
   rsize off = sh->offset, sz = sh->size, es = sh->entsize, i, n;
 
   if (off > size || size - off < sz)
-    return;
+    return TRUE;
+
+  switch (sh->type) {
+    case R_ELF_STYPE_NOTE:
+    case R_ELF_STYPE_SYMTAB:
+    case R_ELF_STYPE_DYNSYM:
+    case R_ELF_STYPE_REL:
+    case R_ELF_STYPE_RELA:
+    case R_ELF_STYPE_DYNAMIC:
+      if (sz > *left)
+        return FALSE;
+      *left -= sz;
+      break;
+    default:
+      return TRUE;
+  }
 
   if (sh->type == R_ELF_STYPE_NOTE) {
     r_elf_normalize_notes (base + off, sz);
-    return;
+    return TRUE;
   }
 
   if (es == 0)
-    return;
+    return TRUE;
   n = sz / es;
 
   switch (sh->type) {
@@ -434,12 +468,15 @@ r_elf_normalize_section64 (ruint8 * base, rsize size, RElf64SHdr * sh)
     default:
       break;
   }
+
+  return TRUE;
 }
 
-static void
+static rboolean
 r_elf_normalize_tables32 (ruint8 * base, rsize size)
 {
   const RElf32EHdr eh = *(RElf32EHdr *) base;   /* it may be in one of the tables */
+  rsize left = size;
   ruint16 i;
 
   for (i = 0; i < eh.phnum; i++)
@@ -448,7 +485,8 @@ r_elf_normalize_tables32 (ruint8 * base, rsize size)
   for (i = 0; i < eh.shnum; i++) {
     RElf32SHdr * sh = (RElf32SHdr *)(base + eh.shoff + (rsize)i * eh.shentsize);
     r_elf_swap_shdr32 (sh);
-    r_elf_normalize_section32 (base, size, sh);
+    if (!r_elf_normalize_section32 (base, size, sh, &left))
+      return FALSE;
   }
 
   /* A section-less image (e.g. a core dump) carries notes only in PT_NOTE
@@ -457,17 +495,24 @@ r_elf_normalize_tables32 (ruint8 * base, rsize size)
   if (eh.shnum == 0) {
     for (i = 0; i < eh.phnum; i++) {
       RElf32PHdr * ph = (RElf32PHdr *)(base + eh.phoff + (rsize)i * eh.phentsize);
-      if (ph->type == R_ELF_PTYPE_NOTE && ph->offset <= size &&
-          size - ph->offset >= ph->filesz)
-        r_elf_normalize_notes (base + ph->offset, ph->filesz);
+      if (ph->type != R_ELF_PTYPE_NOTE || ph->offset > size ||
+          size - ph->offset < ph->filesz)
+        continue;
+      if (ph->filesz > left)
+        return FALSE;
+      left -= ph->filesz;
+      r_elf_normalize_notes (base + ph->offset, ph->filesz);
     }
   }
+
+  return TRUE;
 }
 
-static void
+static rboolean
 r_elf_normalize_tables64 (ruint8 * base, rsize size)
 {
   const RElf64EHdr eh = *(RElf64EHdr *) base;   /* it may be in one of the tables */
+  rsize left = size;
   ruint16 i;
 
   for (i = 0; i < eh.phnum; i++)
@@ -476,7 +521,8 @@ r_elf_normalize_tables64 (ruint8 * base, rsize size)
   for (i = 0; i < eh.shnum; i++) {
     RElf64SHdr * sh = (RElf64SHdr *)(base + eh.shoff + (rsize)i * eh.shentsize);
     r_elf_swap_shdr64 (sh);
-    r_elf_normalize_section64 (base, size, sh);
+    if (!r_elf_normalize_section64 (base, size, sh, &left))
+      return FALSE;
   }
 
   /* A section-less image (e.g. a core dump) carries notes only in PT_NOTE
@@ -485,11 +531,17 @@ r_elf_normalize_tables64 (ruint8 * base, rsize size)
   if (eh.shnum == 0) {
     for (i = 0; i < eh.phnum; i++) {
       RElf64PHdr * ph = (RElf64PHdr *)(base + eh.phoff + (rsize)i * eh.phentsize);
-      if (ph->type == R_ELF_PTYPE_NOTE && ph->offset <= size &&
-          size - ph->offset >= ph->filesz)
-        r_elf_normalize_notes (base + ph->offset, ph->filesz);
+      if (ph->type != R_ELF_PTYPE_NOTE || ph->offset > size ||
+          size - ph->offset < ph->filesz)
+        continue;
+      if (ph->filesz > left)
+        return FALSE;
+      left -= ph->filesz;
+      r_elf_normalize_notes (base + ph->offset, ph->filesz);
     }
   }
+
+  return TRUE;
 }
 
 /* Swap a non-native ELF (already copied to private memory) to host order:
@@ -517,10 +569,9 @@ r_elf_normalize_copy (rpointer mem, rsize size)
   if ((elfidx = _check_elf_header (mem, size)) < 0)
     return -1;
 
-  if (elfidx == RELF32_IDX)
-    r_elf_normalize_tables32 (mem, size);
-  else
-    r_elf_normalize_tables64 (mem, size);
+  if (!(elfidx == RELF32_IDX ? r_elf_normalize_tables32 (mem, size) :
+        r_elf_normalize_tables64 (mem, size)))
+    return -1;
 
   /* A table or a section on top of the header has swapped it once more. */
   return _check_elf_header (mem, size) == elfidx ? elfidx : -1;
@@ -698,6 +749,22 @@ r_elf_parser_get_str (const RElfParser * parser, ruint64 offset, ruint64 size, r
   if (table == NULL || idx >= size || table[size - 1] != 0)
     return NULL;
   return table + idx;
+}
+
+/* Whether @str, which has an end if there is one, is @name. It isn't read any further than
+ * that, however long it is. */
+static rboolean
+r_elf_str_is (const rchar * str, const rchar * name, rsize size)
+{
+  rsize i;
+
+  if (str == NULL)
+    return FALSE;
+  for (i = 0; i < size; i++) {
+    if (str[i] != name[i] || str[i] == 0)
+      return FALSE;
+  }
+  return str[size] == 0;
 }
 
 /* The @need bytes at @addr in a section that starts at @base. */
@@ -971,10 +1038,14 @@ RElf32SHdr *
 r_elf_parser_find_shdr32 (RElfParser * parser, const rchar * name, rssize size)
 {
   RElf32SHdr * shdr;
+  rsize nsize;
   ruint16 i;
 
+  if (R_UNLIKELY (name == NULL)) return NULL;
+
+  nsize = size < 0 ? r_strlen (name) : (rsize) size;
   for (i = 0; (shdr = r_elf_parser_get_shdr32 (parser, i)) != NULL; i++) {
-    if (r_strcmp_size (name, size, r_elf_parser_shdr32_get_name (parser, shdr), -1) == 0)
+    if (r_elf_str_is (r_elf_parser_shdr32_get_name (parser, shdr), name, nsize))
       return shdr;
   }
 
@@ -985,10 +1056,14 @@ RElf64SHdr *
 r_elf_parser_find_shdr64 (RElfParser * parser, const rchar * name, rssize size)
 {
   RElf64SHdr * shdr;
+  rsize nsize;
   ruint16 i;
 
+  if (R_UNLIKELY (name == NULL)) return NULL;
+
+  nsize = size < 0 ? r_strlen (name) : (rsize) size;
   for (i = 0; (shdr = r_elf_parser_get_shdr64 (parser, i)) != NULL; i++) {
-    if (r_strcmp_size (name, size, r_elf_parser_shdr64_get_name (parser, shdr), -1) == 0)
+    if (r_elf_str_is (r_elf_parser_shdr64_get_name (parser, shdr), name, nsize))
       return shdr;
   }
 
@@ -1381,16 +1456,15 @@ r_elf_parser_symtbl32_find_sym_by_name (RElfParser * parser,
     RElf32SHdr * shdr, const rchar * name, rssize size)
 {
   ruint32 i, c;
+  rsize nsize;
 
   if (R_UNLIKELY (parser == NULL || shdr == NULL || name == NULL)) return NULL;
 
+  nsize = size < 0 ? r_strlen (name) : (rsize) size;
   c = r_elf_parser_symtbl32_sym_count (parser, shdr);
   for (i = 0; i < c; i++) {
     RElf32Sym * sym = r_elf_parser_symtbl32_get_sym (parser, shdr, i);
-    const rchar * sname;
-    if (sym == NULL) continue;
-    sname = r_elf_parser_symtbl32_sym32_get_name (parser, shdr, sym);
-    if (sname != NULL && r_strcmp_size (sname, -1, name, size) == 0)
+    if (r_elf_str_is (r_elf_parser_symtbl32_sym32_get_name (parser, shdr, sym), name, nsize))
       return sym;
   }
   return NULL;
@@ -1401,16 +1475,15 @@ r_elf_parser_symtbl64_find_sym_by_name (RElfParser * parser,
     RElf64SHdr * shdr, const rchar * name, rssize size)
 {
   ruint64 i, c;
+  rsize nsize;
 
   if (R_UNLIKELY (parser == NULL || shdr == NULL || name == NULL)) return NULL;
 
+  nsize = size < 0 ? r_strlen (name) : (rsize) size;
   c = r_elf_parser_symtbl64_sym_count (parser, shdr);
   for (i = 0; i < c; i++) {
     RElf64Sym * sym = r_elf_parser_symtbl64_get_sym (parser, shdr, i);
-    const rchar * sname;
-    if (sym == NULL) continue;
-    sname = r_elf_parser_symtbl64_sym64_get_name (parser, shdr, sym);
-    if (sname != NULL && r_strcmp_size (sname, -1, name, size) == 0)
+    if (r_elf_str_is (r_elf_parser_symtbl64_sym64_get_name (parser, shdr, sym), name, nsize))
       return sym;
   }
   return NULL;
@@ -2099,7 +2172,7 @@ r_elf_load64 (RElfParser * parser)
   rboolean have = FALSE;
   RElfImage * img;
   ruint8 * image;
-  rsize size;
+  rsize size, left;
 
   for (i = 0; i < ph; i++) {
     RElf64PHdr * p = r_elf_parser_get_phdr64 (parser, i);
@@ -2115,6 +2188,7 @@ r_elf_load64 (RElfParser * parser)
     return NULL;
 
   size = (rsize) (end - base);
+  left = MIN (size, parser->size);
   if (size != end - base || (image = r_malloc0 (size)) == NULL)
     return NULL;
 
@@ -2126,6 +2200,13 @@ r_elf_load64 (RElfParser * parser)
     if (p->vaddr < base || (p->vaddr - base) > size ||
         size - (p->vaddr - base) < p->filesz)
       continue;
+    /* They overlap in the image or the file, and would take as long, or as much
+     * memory, as someone wants them to. */
+    if (p->filesz > left) {
+      r_free (image);
+      return NULL;
+    }
+    left -= p->filesz;
     r_memcpy (image + (p->vaddr - base),
         (ruint8 *)parser->mem + p->offset, p->filesz);
   }
