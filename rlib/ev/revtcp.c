@@ -110,7 +110,8 @@ struct REvTCP {
   RQueue qsend;
   rboolean send_failed;        /* what is queued can never go out */
   rboolean send_ended;         /* the write side is shut down */
-  ruint64 written;             /* bytes the system took */
+  ruint64 written;             /* bytes the system took ... */
+  ruint64 accepted;            /* ... of these */
 
   /* Graceful close (r_ev_tcp_close): closing is set while the send queue is
    * draining. Once qsend empties (or a send fails) the write side is shut
@@ -1805,6 +1806,12 @@ r_ev_tcp_has_input (REvTCP * evtcp)
 }
 
 ruint64
+r_ev_tcp_get_queued (const REvTCP * evtcp)
+{
+  return evtcp->accepted - evtcp->written;
+}
+
+ruint64
 r_ev_tcp_get_taken (REvTCP * evtcp)
 {
   int held;
@@ -1888,7 +1895,9 @@ r_ev_tcp_send (REvTCP * evtcp, RBuffer * buf,
         r_ev_tcp_unref (evtcp);
       }
     }
-    if (R_UNLIKELY (!ret)) {
+    if (R_LIKELY (ret)) {
+      evtcp->accepted += r_buffer_get_size (buf);
+    } else {
       ctx->datanotify = NULL;   /* the data stays with the caller */
       r_ev_tcp_send_ctx_free (ctx);
     }

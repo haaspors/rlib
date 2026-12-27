@@ -49,6 +49,9 @@
 /* What is queued on the selected TCP connection has this long to get out after the close. */
 #define R_RTC_ICE_TCP_LINGER      R_SECOND
 
+/* No more media is queued than that when the peer doesn't take it as fast as it is sent. */
+#define R_RTC_ICE_TCP_TX_MAX      (1024 * 1024)
+
 /* RFC 7675 section 5.1: the consent to send that the peer gives with a response expires, so it
  * is asked for again at random intervals, which are 5 s on average. */
 #define R_RTC_ICE_CONSENT_EXPIRY  (30 * R_SECOND)
@@ -495,12 +498,24 @@ r_rtc_ice_tcp_frame (RBuffer * buf)
   return ret;
 }
 
+/* RTP or RTCP, by the first byte (RFC 7983). Unlike the rest, it is of no use when it is late. */
+static rboolean
+r_rtc_ice_is_media (RBuffer * buf)
+{
+  ruint8 b;
+
+  return r_buffer_extract (buf, 0, &b, 1) == 1 && b >= 128 && b <= 191;
+}
+
 static rboolean
 r_rtc_ice_tcp_send (RRtcIceTcpConn * conn, RBuffer * buf)
 {
   RBuffer * framed;
   rboolean ret = FALSE;
 
+  if (conn->tcp != NULL && r_ev_tcp_get_queued (conn->tcp) > R_RTC_ICE_TCP_TX_MAX &&
+      r_rtc_ice_is_media (buf))
+    return FALSE;
   if (conn->tcp != NULL && (framed = r_rtc_ice_tcp_frame (buf)) != NULL) {
     ret = r_ev_tcp_send_and_forget (conn->tcp, framed);
     r_buffer_unref (framed);
