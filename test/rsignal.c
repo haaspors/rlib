@@ -17,6 +17,10 @@ static const struct {
   { R_MSECOND, 0 },
   { 0, R_MSECOND },
   { R_MSECOND, R_MSECOND },
+#ifdef R_OS_WIN32   /* has them in ms */
+  { R_USECOND, 0 },
+  { 0, R_USECOND },
+#endif
 };
 
 static volatile sig_atomic_t r_test_signal_alrms;

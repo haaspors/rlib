@@ -39,7 +39,8 @@
  *
  * Each timer arms the process @c SIGALRM and calls the supplied
  * @ref RSignalFunc from signal context, so the callback must be
- * async-signal-safe.
+ * async-signal-safe. Times are rounded up to what the system has, which is 1 ms on
+ * Windows.
  *
  * Not every system can have more than one timer at a time, and then there is
  * @c NULL instead of another one. Where it can, delete the last one first: each
