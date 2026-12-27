@@ -1354,6 +1354,7 @@ r_test_run_tests_full (const RTest * tests, rsize count, RTestRunFlag flags, FIL
       }
 
       for (it = it_start; it < it_end; it++, cur++) {
+        r_memset (&ret->runs[cur], 0, sizeof (RTestRun));
         ret->runs[cur].__i = it;
         ret->runs[cur].test = &tests[i];
 
