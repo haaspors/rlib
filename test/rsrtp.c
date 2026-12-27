@@ -320,10 +320,23 @@ static const struct {
   RBuffer * (*decrypt) (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err);
   const ruint8 * plain;
   rsize size;
+  rsize seqno;          /* where the sequence number ends, 0 for SRTCP, which gets one when encrypted */
 } r_test_srtp_protos[] = {
-  { r_srtp_encrypt_rtp,  r_srtp_decrypt_rtp,  pkt_rtp_opus, sizeof (pkt_rtp_opus) },
-  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes) },
+  { r_srtp_encrypt_rtp,  r_srtp_decrypt_rtp,  pkt_rtp_opus, sizeof (pkt_rtp_opus), 3 },
+  { r_srtp_encrypt_rtcp, r_srtp_decrypt_rtcp, pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes), 0 },
 };
+
+/* The packet to send after the plain one. */
+static RBuffer *
+r_test_srtp_proto_next (rsize idx)
+{
+  ruint8 raw[256];
+
+  r_memcpy (raw, r_test_srtp_protos[idx].plain, r_test_srtp_protos[idx].size);
+  if (r_test_srtp_protos[idx].seqno > 0)
+    raw[r_test_srtp_protos[idx].seqno]++;
+  return r_buffer_new_dup (raw, r_test_srtp_protos[idx].size);
+}
 
 /* The two ends each choose an SSRC, and for one that only sends receiver reports it's often 1. */
 RTEST_LOOP (rsrtp, same_ssrc_in_both_directions, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srtp_protos))
@@ -409,6 +422,49 @@ RTEST_LOOP (rsrtp, same_key_in_both_directions, RTEST_FAST, 0, R_N_ELEMENTS (r_t
   r_srtp_ctx_unref (a);
   r_srtp_ctx_unref (b);
   r_buffer_unref (buf);
+}
+RTEST_END;
+
+/* A packet that isn't authentic doesn't make a direction the first. */
+RTEST_LOOP (rsrtp, forged_packet_with_new_key, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srtp_protos))
+{
+  RSRTPCtx * a, * b;
+  RBuffer * buf, * enc, * dec;
+  RSRTPError err;
+  ruint8 key[sizeof (masterkey)];
+
+  r_memset (key, 0x5a, sizeof (key));
+  r_assert_cmpptr ((buf = r_buffer_new_dup (r_test_srtp_protos[__i].plain, r_test_srtp_protos[__i].size)), !=, NULL);
+  r_assert_cmpptr ((a = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((b = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_with_filter_dual (a, R_SRTP_FILTER_ANY,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey, masterkey2), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_crypto_context_with_filter_dual (b, R_SRTP_FILTER_ANY,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2, masterkey), ==, R_SRTP_ERROR_OK);
+
+  r_assert_cmpptr ((enc = r_test_srtp_protos[__i].encrypt (b, buf, &err)), !=, NULL);
+  r_assert_cmpptr ((dec = r_test_srtp_protos[__i].decrypt (a, enc, &err)), !=, NULL);
+  r_buffer_unref (dec);
+  r_buffer_unref (enc);
+
+  /* That goes for a stream which is there from before too. */
+  r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (a, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, key), ==, R_SRTP_ERROR_OK);
+  r_buffer_unref (buf);
+  r_assert_cmpptr ((buf = r_test_srtp_proto_next (__i)), !=, NULL);
+  r_assert_cmpptr ((enc = r_test_srtp_protos[__i].encrypt (b, buf, &err)), !=, NULL);
+  r_assert_cmpptr (r_test_srtp_protos[__i].decrypt (a, enc, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_AUTH);
+  r_buffer_unref (enc);
+
+  r_assert_cmpptr ((enc = r_test_srtp_protos[__i].encrypt (a, buf, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+  r_assert_cmpptr (r_test_srtp_protos[__i].decrypt (a, enc, &err), ==, NULL);
+  r_buffer_unref (enc);
+
+  r_buffer_unref (buf);
+  r_srtp_ctx_unref (a);
+  r_srtp_ctx_unref (b);
 }
 RTEST_END;
 

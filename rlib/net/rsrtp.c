@@ -771,6 +771,7 @@ r_srtp_update_crypto_context_for_ssrc (RSRTPCtx * ctx,
     }
     stream->cctx = cctx;
     stream->mkey = NULL;                    /* re-derive from the new key */
+    stream->used = 0;
     /* If EKT was already announcing this stream, this is a rollover: bump the
      * epoch and restart the Full burst so receivers learn the new key. */
     if (stream->ekt_tx_key != NULL) {
@@ -1727,6 +1728,15 @@ r_srtp_stream_mark_used (RSRTPStream * stream)
     r_srtp_stream_get_prev (stream);
 }
 
+/* A packet that isn't authentic has come, and tells nothing of who has the key. Without one that
+ * is, we can still be the ones to send with it (r_srtp_stream_key_is_taken). */
+static void
+r_srtp_stream_mark_forged (RSRTPStream * stream)
+{
+  if (stream->used == 0)
+    stream->mkey = NULL;
+}
+
 /* Check that @p rtp is authentic as the packet of index @p idx, which keys @p stream for it.
  * The size of what is encrypted goes to @p paysize. */
 static RSRTPError
@@ -1868,10 +1878,13 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       if ((err = r_srtp_stream_open_rtp (ctx, stream, &rtp, &ektfield, &idx, &payloadsize)) == R_SRTP_ERROR_OK) {
         r_srtp_stream_mark_used (stream);
         err = r_srtp_keep_stream (ctx, stream);
-      } else if ((prev = r_srtp_stream_get_prev (stream)) != NULL &&
-          r_srtp_stream_open_rtp (ctx, prev, &rtp, &ektfield, &idx, &payloadsize) == R_SRTP_ERROR_OK) {
-        stream = prev;
-        err = R_SRTP_ERROR_OK;
+      } else {
+        r_srtp_stream_mark_forged (stream);
+        if ((prev = r_srtp_stream_get_prev (stream)) != NULL &&
+            r_srtp_stream_open_rtp (ctx, prev, &rtp, &ektfield, &idx, &payloadsize) == R_SRTP_ERROR_OK) {
+          stream = prev;
+          err = R_SRTP_ERROR_OK;
+        }
       }
 
       if (err == R_SRTP_ERROR_OK) {
@@ -2161,10 +2174,13 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       if ((err = r_srtp_stream_verify_rtcp (ctx, stream, &rtcp.info, &idx, &newsize)) == R_SRTP_ERROR_OK) {
         r_srtp_stream_mark_used (stream);
         err = r_srtp_keep_stream (ctx, stream);
-      } else if ((prev = r_srtp_stream_get_prev (stream)) != NULL &&
-          r_srtp_stream_verify_rtcp (ctx, prev, &rtcp.info, &idx, &newsize) == R_SRTP_ERROR_OK) {
-        stream = prev;
-        err = R_SRTP_ERROR_OK;
+      } else {
+        r_srtp_stream_mark_forged (stream);
+        if ((prev = r_srtp_stream_get_prev (stream)) != NULL &&
+            r_srtp_stream_verify_rtcp (ctx, prev, &rtcp.info, &idx, &newsize) == R_SRTP_ERROR_OK) {
+          stream = prev;
+          err = R_SRTP_ERROR_OK;
+        }
       }
 
       if (err == R_SRTP_ERROR_OK) {
