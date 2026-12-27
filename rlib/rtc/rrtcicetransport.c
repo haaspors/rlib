@@ -3241,7 +3241,7 @@ _candidate_socket_close (rpointer key, rpointer value, rpointer user)
   if (candidate->proto == R_RTC_ICE_PROTO_UDP)
     r_ev_udp_recv_stop (value);
   else
-    r_ev_tcp_close (value, NULL, NULL, NULL);   /* TCP listener */
+    r_ev_tcp_abort (value, NULL, NULL, NULL);   /* a listener: its port is free at once */
   r_rtc_ice_set_socket (ice, candidate, NULL);
 }
 
