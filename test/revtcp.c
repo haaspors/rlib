@@ -872,6 +872,15 @@ r_test_conn_init (RTestConn * c)
   r_test_conn_init_full (c, NULL);
 }
 
+/* Let the system hold more than the peer has room for, so that it can't have everything before
+ * it reads. Some systems enlarge a receive buffer well beyond the size that was set. */
+static void
+r_test_conn_limit_peer (RTestConn * c)
+{
+  r_assert (r_socket_set_option (c->peer, SOL_SOCKET, SO_RCVBUF, 64 * 1024));
+  r_assert (r_socket_set_option (r_ev_tcp_get_socket (c->conn), SOL_SOCKET, SO_SNDBUF, 1024 * 1024));
+}
+
 static void
 r_test_conn_clear (RTestConn * c)
 {
@@ -1179,7 +1188,7 @@ RTEST_LOOP (revtcp, close_with_unread_input, RTEST_FAST | RTEST_SYSTEM, 0, R_N_E
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_test_conn_init_full (&c, clock);
   r_clock_unref (clock);
-  r_assert (r_socket_set_option (c.peer, SOL_SOCKET, SO_RCVBUF, 64 * 1024));
+  r_test_conn_limit_peer (&c);
   r_assert_cmpptr ((in = r_malloc0 (RTEST_UNREAD_SEND_SIZE)), !=, NULL);
   if (r_test_tcp_unread[__i].before > 0) {
     r_assert_cmpint (r_socket_send (c.peer, in, r_test_tcp_unread[__i].before, &n), ==, R_SOCKET_OK);
@@ -2984,6 +2993,7 @@ RTEST_LOOP (revtcp, close_lingers, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_test_conn_init_full (&c, clock);
+  r_test_conn_limit_peer (&c);
   r_ev_tcp_set_error_handler (c.conn, error_never, NULL, NULL);
   r_assert_cmpptr ((in = r_malloc (RTEST_UNREAD_SEND_SIZE)), !=, NULL);
 
@@ -3080,7 +3090,7 @@ RTEST (revtcp, close_in_alloc, RTEST_FAST | RTEST_SYSTEM)
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_test_conn_init_full (&c, clock);
-  r_assert (r_socket_set_option (c.peer, SOL_SOCKET, SO_RCVBUF, 64 * 1024));
+  r_test_conn_limit_peer (&c);
   r_assert_cmpptr ((in = r_malloc (RTEST_BLOCKING_SEND_SIZE)), !=, NULL);
   r_assert (r_socket_set_blocking (c.peer, FALSE));
   r_assert (r_ev_tcp_send_take (c.conn, r_malloc0 (RTEST_BLOCKING_SEND_SIZE),
@@ -3129,6 +3139,7 @@ RTEST (revtcp, close_lingers_with_flood, RTEST_FAST | RTEST_SYSTEM)
 
   r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
   r_test_conn_init_full (&c, clock);
+  r_test_conn_limit_peer (&c);
   r_assert_cmpptr ((out = r_malloc0 (RTEST_UNREAD_SEND_SIZE)), !=, NULL);
   r_test_conn_block_send (&c);
   r_assert (r_ev_tcp_close (c.conn, closed_once, &closes, close_notified));
@@ -3289,6 +3300,7 @@ RTEST (revtcp, abort_as_close_lingers, RTEST_FAST | RTEST_SYSTEM)
   ruint8 * in;
 
   r_test_conn_init (&c);
+  r_test_conn_limit_peer (&c);
   r_assert_cmpptr ((in = r_malloc (RTEST_UNREAD_SEND_SIZE)), !=, NULL);
   r_test_conn_block_send (&c);
   r_assert (r_ev_tcp_recv_start (c.conn, NULL, recv_never, c.conn, recv_again));
