@@ -4944,7 +4944,10 @@ test_ice_tcp_teardown (TestIceTcpCtx * ctx)
 {
   if (ctx->ice != NULL) {
     r_rtc_ice_transport_close (ctx->ice);
-    r_assert_cmpuint (r_clock_timeout_count (ctx->clock), ==, 0);
+    /* Until then the connection stays for what the peer hasn't got yet. */
+    if (ctx->tcp != NULL)
+      test_ice_tcp_hangup (ctx);
+    test_ice_tcp_run_until (ctx, r_clock_timeout_count (ctx->clock) == 0);
     r_rtc_ice_transport_unref (ctx->ice);
   }
   if (ctx->tcp != NULL)
@@ -5577,6 +5580,7 @@ RTEST (rrtcicetransport, tcp_close_sends_queued, RTEST_FAST | RTEST_SYSTEM)
 
   test_ice_tcp_run_until (&ctx, ctx.closed);
   r_assert_cmpuint (ctx.media, ==, 2);
+  test_ice_tcp_hangup (&ctx);
   test_ice_tcp_run_until (&ctx, r_clock_timeout_count (ctx.clock) == 0);
   test_ice_tcp_teardown (&ctx);
 }

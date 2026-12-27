@@ -89,8 +89,16 @@ R_API REvTCP * r_ev_tcp_new_bind (const RSocketAddress * addr, REvLoop * loop);
  * asynchronous: @p close_cb fires on the loop thread once the socket is
  * fully closed (the queue drained and the handle released), never before.
  *
+ * After the @c FIN it waits until the peer closes its side as well, or has
+ * acknowledged everything. Closing the socket before that would reset the
+ * connection if the peer still sends, and lose what it hasn't got yet. The wait
+ * ends when the peer has taken nothing for 10 seconds. Some systems, e.g.
+ * Windows, don't tell what it has taken. There it is at most 10 seconds, and
+ * all of them for a peer that keeps its side open.
+ *
  * Receiving is stopped immediately -- no further receive callbacks fire and
  * any unread inbound bytes are discarded; only the *write* side is drained.
+ * A connection that breaks during the wait isn't reported to the error handler.
  * If the peer is not reading, a full kernel send buffer can hold the flush
  * (and therefore @p close_cb) off indefinitely; use @ref r_ev_tcp_abort when
  * a bounded, immediate teardown matters more than delivering queued bytes.

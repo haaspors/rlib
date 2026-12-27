@@ -237,6 +237,10 @@ R_API_HIDDEN rboolean r_ev_tcp_has_input (REvTCP * evtcp);
 /* How many bytes the peer has got so far. The system can hold megabytes that it hasn't,
  * and those count where it doesn't tell (Windows). */
 R_API_HIDDEN ruint64 r_ev_tcp_get_taken (REvTCP * evtcp);
+/* Shut down the write side, which what the peer has got is counted without. */
+R_API_HIDDEN void r_ev_tcp_send_end (REvTCP * evtcp);
+/* TRUE if the system says that there is something the peer hasn't got. */
+R_API_HIDDEN rboolean r_ev_tcp_has_rest (const REvTCP * evtcp);
 /* Write @buf at once, for when the loop may never run again. What a full socket doesn't take
  * is lost. So is all of it if something that was sent before is still queued, as the peer
  * can't make sense of the one without the other. */

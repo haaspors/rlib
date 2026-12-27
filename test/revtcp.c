@@ -1,5 +1,10 @@
 #include <rlib/rev.h>
 #include "oomhook.h"
+#ifdef R_OS_WIN32
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#endif
 #ifdef R_OS_UNIX
 #include <sys/resource.h>
 #include <unistd.h>
@@ -1058,10 +1063,9 @@ RTEST (revtcp, close_and_unref_with_blocked_send, RTEST_FAST | RTEST_SYSTEM)
   }
   r_free (in);
 
+  r_socket_unref (c.peer);
   r_assert_cmpuint (r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP), ==, 0);
   r_assert (closed);
-  r_socket_close (c.peer);
-  r_socket_unref (c.peer);
   r_ev_loop_unref (c.loop);
 }
 RTEST_END;
@@ -1120,6 +1124,7 @@ RTEST (revtcp, close_again_until_closed, RTEST_FAST | RTEST_SYSTEM)
 {
   RTestConn c;
   RTestCloseAgain again = { NULL, 0, 0 };
+  RSocketStatus res;
   ruint8 in[32];
   rsize got = 0, n;
 
@@ -1128,11 +1133,17 @@ RTEST (revtcp, close_again_until_closed, RTEST_FAST | RTEST_SYSTEM)
   r_assert (r_ev_loop_add_callback (c.loop, FALSE, send_and_close_again, &again, NULL));
   r_assert (r_ev_tcp_send_dup (c.conn, "last", 4, NULL, NULL, NULL));
   r_assert (r_ev_tcp_close (c.conn, closed_once, &again, close_notified));
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+  do {
+    while ((res = r_socket_receive (c.peer, in + got, sizeof (in) - got, &n)) == R_SOCKET_WOULD_BLOCK)
+      r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+    r_assert_cmpint (res, ==, R_SOCKET_OK);
+    got += n;
+  } while (n > 0);
+  r_assert_cmpmemsize (in, got, ==, "last", 4);
+  r_socket_close (c.peer);
   while (again.closed == 0)
     r_ev_loop_run (c.loop, R_EV_LOOP_RUN_ONCE);
-  while (r_socket_receive (c.peer, in + got, sizeof (in) - got, &n) == R_SOCKET_OK && n > 0)
-    got += n;
-  r_assert_cmpmemsize (in, got, ==, "last", 4);
 
   r_test_conn_clear (&c);
   r_assert_cmpuint (again.closed, ==, 1);
@@ -1141,6 +1152,70 @@ RTEST (revtcp, close_again_until_closed, RTEST_FAST | RTEST_SYSTEM)
 RTEST_END;
 
 #define RTEST_UNREAD_SEND_SIZE      (1024 * 1024)
+
+/* What the peer has sent, and nobody reads any more, must not reset the connection: what
+ * it hasn't got by then would be lost. */
+static const struct {
+  rsize before;     /* sent by the peer before the close */
+  rsize after;      /* and while it reads */
+} r_test_tcp_unread[] = {
+  { 0, 0 },
+  { 10, 0 },
+  { 100000, 0 },
+  { 0, 10 },
+  { 10, 10 },
+};
+
+RTEST_LOOP (revtcp, close_with_unread_input, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_tcp_unread))
+{
+  RTestConn c;
+  RTestCloseAgain closes = { NULL, 0, 0 };
+  RClock * clock;
+  RSocketStatus res;
+  ruint8 * in;
+  rsize got = 0, n;
+
+  /* A clock that stands still, so that only the peer ends the close. */
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_test_conn_init_full (&c, clock);
+  r_clock_unref (clock);
+  r_assert (r_socket_set_option (c.peer, SOL_SOCKET, SO_RCVBUF, 64 * 1024));
+  r_assert_cmpptr ((in = r_malloc0 (RTEST_UNREAD_SEND_SIZE)), !=, NULL);
+  if (r_test_tcp_unread[__i].before > 0) {
+    r_assert_cmpint (r_socket_send (c.peer, in, r_test_tcp_unread[__i].before, &n), ==, R_SOCKET_OK);
+    r_assert_cmpuint (n, ==, r_test_tcp_unread[__i].before);
+    r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  }
+  r_assert (r_ev_tcp_send_dup (c.conn, in, RTEST_UNREAD_SEND_SIZE, NULL, NULL, NULL));
+  r_assert (r_ev_tcp_close (c.conn, closed_once, &closes, close_notified));
+  r_ev_tcp_unref (c.conn);
+
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+  r_test_conn_run (&c, 10);
+  for (;;) {
+    res = r_socket_receive (c.peer, in, 10000, &n);
+    if (res == R_SOCKET_OK && n == 0)
+      break;
+    if (res == R_SOCKET_OK) {
+      got += n;
+      /* As long as there is more than it has room for. */
+      if (r_test_tcp_unread[__i].after > 0 && got < RTEST_UNREAD_SEND_SIZE / 2)
+        r_assert_cmpint (r_socket_send (c.peer, in, r_test_tcp_unread[__i].after, NULL), ==, R_SOCKET_OK);
+    } else {
+      r_assert_cmpint (res, ==, R_SOCKET_WOULD_BLOCK);
+    }
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_assert_cmpuint (got, ==, RTEST_UNREAD_SEND_SIZE);
+
+  r_socket_unref (c.peer);
+  r_assert_cmpuint (r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (closes.closed, ==, 1);
+  r_assert_cmpuint (closes.notified, ==, 1);
+  r_ev_loop_unref (c.loop);
+  r_free (in);
+}
+RTEST_END;
 
 RTEST (revtcp, new_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
 {
@@ -1434,6 +1509,7 @@ RTEST (revtcp, send_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
   do {
     RTestConn c;
     RTestCloseAgain closes = { NULL, 0, 0 };
+    rboolean eos = FALSE;
     rsize got = 0, len;
     ruint errors = 0, i;
 
@@ -1449,13 +1525,18 @@ RTEST (revtcp, send_out_of_memory, RTEST_FAST | RTEST_SYSTEM)
     r_test_conn_run (&c, 4);
     failed = r_test_oom_disarm ();
     while (closes.notified == 0) {
-      if (r_socket_receive (c.peer, in, RTEST_BLOCKING_SEND_SIZE, &len) == R_SOCKET_OK)
+      if (r_socket_receive (c.peer, in, RTEST_BLOCKING_SEND_SIZE, &len) == R_SOCKET_OK) {
         got += len;
+        if (len == 0) {
+          r_socket_close (c.peer);
+          eos = TRUE;
+        }
+      }
       r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
     }
     /* What was sent may still be on its way */
-    r_assert (r_socket_set_blocking (c.peer, TRUE));
-    while (r_socket_receive (c.peer, in, RTEST_BLOCKING_SEND_SIZE, &len) == R_SOCKET_OK && len > 0)
+    r_assert (eos || r_socket_set_blocking (c.peer, TRUE));
+    while (!eos && r_socket_receive (c.peer, in, RTEST_BLOCKING_SEND_SIZE, &len) == R_SOCKET_OK && len > 0)
       got += len;
 
     if (failed == 0)
@@ -1816,6 +1897,9 @@ RTEST (revtcp, recv_start_after_close, RTEST_FAST | RTEST_SYSTEM)
   RTestRecvCount rc = { 0, FALSE };
 
   r_test_conn_init (&c);
+  r_test_conn_block_send (&c);
+  r_assert (r_ev_tcp_close (c.conn, NULL, NULL, NULL));
+  r_assert (!r_ev_tcp_recv_start (c.conn, NULL, data_count_eos, &rc, NULL));
   r_assert (r_ev_tcp_abort (c.conn, NULL, NULL, NULL));
   r_assert (!r_ev_tcp_recv_start (c.conn, NULL, data_count_eos, &rc, NULL));
   r_test_conn_clear (&c);
@@ -2474,6 +2558,7 @@ RTEST_LOOP (revtcp, close_while_connecting, RTEST_FAST | RTEST_SYSTEM, 0, R_N_EL
   REvTCP * evtcp;
   RTestConnectSend cs;
   RTestCloseAgain closes = { NULL, 0, 0 };
+  RSocketStatus res;
   ruint8 in[8];
   rsize got = 0, n;
 
@@ -2482,6 +2567,20 @@ RTEST_LOOP (revtcp, close_while_connecting, RTEST_FAST | RTEST_SYSTEM, 0, R_N_EL
   evtcp = r_test_connect_send (loop, addr, &cs);
   r_assert (r_ev_tcp_close (evtcp, closed_once, &closes, close_notified));
   r_ev_tcp_unref (evtcp);
+
+  if (r_test_tcp_connects[__i].status == R_SOCKET_OK) {
+    while (cs.done < r_test_tcp_connects[__i].done)
+      r_ev_loop_run (loop, R_EV_LOOP_RUN_ONCE);
+    r_assert_cmpptr ((peer = r_socket_accept (listener, NULL)), !=, NULL);
+    do {
+      while ((res = r_socket_receive (peer, in + got, sizeof (in) - got, &n)) == R_SOCKET_WOULD_BLOCK)
+        r_ev_loop_run (loop, R_EV_LOOP_RUN_NOWAIT);
+      r_assert_cmpint (res, ==, R_SOCKET_OK);
+      got += n;
+    } while (n > 0);
+    r_assert_cmpmemsize (in, got, ==, "abcd", 4);
+    r_socket_unref (peer);
+  }
   r_assert_cmpuint (r_ev_loop_run (loop, R_EV_LOOP_RUN_LOOP), ==, 0);
   r_assert_cmpuint (cs.connected, ==, 1);
   r_assert_cmpint (cs.status, ==, r_test_tcp_connects[__i].status);
@@ -2490,17 +2589,6 @@ RTEST_LOOP (revtcp, close_while_connecting, RTEST_FAST | RTEST_SYSTEM, 0, R_N_EL
   r_assert_cmpuint (cs.notified, ==, 2);
   r_assert_cmpuint (closes.closed, ==, 1);
   r_assert_cmpuint (closes.notified, ==, 1);
-
-  if (r_test_tcp_connects[__i].status == R_SOCKET_OK) {
-    r_assert_cmpptr ((peer = r_socket_accept (listener, NULL)), !=, NULL);
-    r_assert (r_socket_set_blocking (peer, TRUE));
-    do {
-      r_assert_cmpint (r_socket_receive (peer, in + got, sizeof (in) - got, &n), ==, R_SOCKET_OK);
-      got += n;
-    } while (n > 0);
-    r_assert_cmpmemsize (in, got, ==, "abcd", 4);
-    r_socket_unref (peer);
-  }
 
   r_socket_unref (listener);
   r_socket_address_unref (addr);
@@ -2855,6 +2943,229 @@ RTEST_LOOP (revtcp, close_after_loop_stopped, RTEST_FAST | RTEST_SYSTEM, 0, R_N_
 }
 RTEST_END;
 
+typedef enum {
+  R_TEST_TCP_LINGER_TIMEOUT,
+  R_TEST_TCP_LINGER_READ,
+  R_TEST_TCP_LINGER_ABORT,
+  R_TEST_TCP_LINGER_LOOP_STOP,
+  R_TEST_TCP_LINGER_RESET,
+} RTestTcpLingerEnd;
+
+static const RTestTcpLingerEnd r_test_tcp_linger_ends[] = {
+  R_TEST_TCP_LINGER_TIMEOUT,
+  R_TEST_TCP_LINGER_READ,
+  R_TEST_TCP_LINGER_ABORT,
+  R_TEST_TCP_LINGER_LOOP_STOP,
+#if !(defined (R_OS_WIN32) && defined (R_EV_USE_RPOLL))   /* it may not see that, as above */
+  R_TEST_TCP_LINGER_RESET,
+#endif
+};
+
+static void
+error_never (rpointer data, REvTCP * evtcp, RSocketStatus error)
+{
+  (void) data;
+  (void) evtcp;
+  (void) error;
+  r_assert_not_reached ();
+}
+
+/* A peer that hasn't got everything holds up the close, but not for good. */
+RTEST_LOOP (revtcp, close_lingers, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (r_test_tcp_linger_ends))
+{
+  RTestConn c;
+  RTestCloseAgain closes = { NULL, 0, 0 };
+  RClock * clock;
+  RClockTime start;
+  RSocketStatus res;
+  ruint8 * in;
+  rsize n;
+  ruint i, sent = 0;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_test_conn_init_full (&c, clock);
+  r_ev_tcp_set_error_handler (c.conn, error_never, NULL, NULL);
+  r_assert_cmpptr ((in = r_malloc (RTEST_UNREAD_SEND_SIZE)), !=, NULL);
+
+  /* The peer reads only until the system has the rest. */
+  for (i = 0; i < 8; i++)
+    r_assert (r_ev_tcp_send_take (c.conn, r_malloc0 (RTEST_BLOCKING_SEND_SIZE),
+          RTEST_BLOCKING_SEND_SIZE, NULL, &sent, count_released));
+  r_test_conn_run (&c, 4);
+  r_assert_cmpuint (sent, <, 8);
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+  while (sent < 8) {
+    r_socket_receive (c.peer, in, 10000, &n);
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+
+  r_assert (r_ev_tcp_close (c.conn, closed_once, &closes, close_notified));
+  r_assert (!r_ev_tcp_recv_stop (c.conn));
+  r_assert (!r_ev_tcp_recv_start (c.conn, NULL, recv_never, NULL, NULL));
+  r_assert (!r_ev_tcp_send_dup (c.conn, "late", 4, NULL, NULL, NULL));
+  r_assert (!r_ev_tcp_close (c.conn, NULL, NULL, NULL));
+  r_assert_cmpint (r_socket_send (c.peer, (const ruint8 *) "x", 1, NULL), ==, R_SOCKET_OK);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  r_test_conn_run (&c, 10);
+  r_assert_cmpuint (closes.closed, ==, 0);
+
+  start = r_clock_get_time (clock);
+  switch (r_test_tcp_linger_ends[__i]) {
+    case R_TEST_TCP_LINGER_READ:
+      do {
+        while ((res = r_socket_receive (c.peer, in, RTEST_UNREAD_SEND_SIZE, &n)) == R_SOCKET_WOULD_BLOCK)
+          r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+        r_assert_cmpint (res, ==, R_SOCKET_OK);
+      } while (n > 0);
+      r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+      /* fall through */
+    case R_TEST_TCP_LINGER_TIMEOUT:
+      while (closes.closed == 0) {
+        r_assert_cmpuint (r_clock_timeout_count (clock), ==, 1);
+        r_assert (r_test_clock_update_time (clock, r_clock_first_timeout (clock)));
+        if (r_test_tcp_linger_ends[__i] == R_TEST_TCP_LINGER_READ)
+          r_thread_usleep (10 * 1000);    /* for the last acknowledgement */
+        r_test_conn_run (&c, 2);
+      }
+      if (r_test_tcp_linger_ends[__i] == R_TEST_TCP_LINGER_TIMEOUT)
+        r_assert_cmpuint (r_clock_get_time (clock) - start, >=, 10 * R_SECOND);
+#if defined (R_OS_LINUX) || defined (R_OS_DARWIN)
+      else
+        r_assert_cmpuint (r_clock_get_time (clock) - start, <=, R_SECOND);
+#endif
+      r_assert_cmpuint (r_clock_get_time (clock) - start, <=, 30 * R_SECOND);
+      break;
+    case R_TEST_TCP_LINGER_ABORT:
+      r_assert (r_ev_tcp_abort (c.conn, NULL, NULL, NULL));
+      r_assert_cmpuint (closes.closed, ==, 0);
+      break;
+    case R_TEST_TCP_LINGER_LOOP_STOP:
+      r_ev_loop_stop (c.loop);
+      r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP);
+      r_assert_cmpuint (closes.closed, ==, 1);
+      break;
+    case R_TEST_TCP_LINGER_RESET:
+      r_assert (r_socket_set_linger (c.peer, TRUE, 0));
+      r_socket_close (c.peer);
+      while (closes.closed == 0)
+        r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+      break;
+  }
+  r_assert_cmpuint (closes.notified, ==, 1);
+  r_assert_cmpuint (r_clock_timeout_count (clock), ==, 0);
+
+  r_free (in);
+  r_test_conn_clear (&c);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
+static RBuffer *
+alloc_closes (rpointer data, REvTCP * evtcp)
+{
+  r_assert (r_ev_tcp_close (evtcp, closed_once, data, close_notified));
+  return NULL;
+}
+
+/* That there is no buffer for the connection doesn't matter to the close any longer. */
+RTEST (revtcp, close_in_alloc, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestCloseAgain closes = { NULL, 0, 0 };
+  RClock * clock;
+  RSocketStatus res;
+  ruint8 * in;
+  rsize got = 0, n;
+  ruint sent = 0;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_test_conn_init_full (&c, clock);
+  r_assert (r_socket_set_option (c.peer, SOL_SOCKET, SO_RCVBUF, 64 * 1024));
+  r_assert_cmpptr ((in = r_malloc (RTEST_BLOCKING_SEND_SIZE)), !=, NULL);
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+  r_assert (r_ev_tcp_send_take (c.conn, r_malloc0 (RTEST_BLOCKING_SEND_SIZE),
+        RTEST_BLOCKING_SEND_SIZE, NULL, &sent, count_released));
+  while (sent == 0) {     /* the system has the rest then */
+    if (r_socket_receive (c.peer, in, 10000, &n) == R_SOCKET_OK)
+      got += n;
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+
+  r_assert (r_ev_tcp_recv_start (c.conn, alloc_closes, recv_never, &closes, NULL));
+  r_assert_cmpint (r_socket_send (c.peer, (const ruint8 *) "x", 1, NULL), ==, R_SOCKET_OK);
+  r_thread_usleep (RTEST_LOOPBACK_SETTLE_US);
+  r_test_conn_run (&c, 4);
+  r_assert_cmpuint (closes.closed, ==, 0);
+  r_ev_tcp_unref (c.conn);
+
+  r_assert_cmpint (r_socket_send (c.peer, (const ruint8 *) "x", 1, NULL), ==, R_SOCKET_OK);
+  do {
+    while ((res = r_socket_receive (c.peer, in, RTEST_BLOCKING_SEND_SIZE, &n)) == R_SOCKET_WOULD_BLOCK)
+      r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+    r_assert_cmpint (res, ==, R_SOCKET_OK);
+    got += n;
+  } while (n > 0);
+  r_assert_cmpuint (got, ==, RTEST_BLOCKING_SEND_SIZE);
+
+  r_socket_unref (c.peer);
+  r_assert_cmpuint (r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (closes.closed, ==, 1);
+  r_assert_cmpuint (closes.notified, ==, 1);
+  r_free (in);
+  r_ev_loop_unref (c.loop);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
+/* A peer that goes on sending has to wait for others to get their turn. */
+RTEST (revtcp, close_lingers_with_flood, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestCloseAgain closes = { NULL, 0, 0 };
+  RClock * clock;
+  ruint8 * out;
+  rsize total = 0, stalled, n;
+  ruint i;
+
+  r_assert_cmpptr ((clock = r_test_clock_new (FALSE)), !=, NULL);
+  r_test_conn_init_full (&c, clock);
+  r_assert_cmpptr ((out = r_malloc0 (RTEST_UNREAD_SEND_SIZE)), !=, NULL);
+  r_test_conn_block_send (&c);
+  r_assert (r_ev_tcp_close (c.conn, closed_once, &closes, close_notified));
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+  while (r_clock_timeout_count (clock) == 0) {    /* until it is all with the system */
+    r_socket_receive (c.peer, out, 10000, &n);
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+
+  for (i = 0; i < 20; ) {
+    if (r_socket_send (c.peer, out, RTEST_UNREAD_SEND_SIZE, &n) == R_SOCKET_OK && n > 0) {
+      r_assert_cmpuint ((total += n), <, 256 * 1024 * 1024);
+      i = 0;
+    } else {
+      r_thread_usleep (1000);
+      i++;
+    }
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  stalled = total;
+  r_assert_cmpuint (closes.closed, ==, 0);
+
+  r_assert (r_test_clock_update_time (clock, r_clock_first_timeout (clock)));
+  while (total == stalled) {
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+    if (r_socket_send (c.peer, out, RTEST_UNREAD_SEND_SIZE, &n) == R_SOCKET_OK)
+      total += n;
+  }
+
+  r_assert (r_ev_tcp_abort (c.conn, NULL, NULL, NULL));
+  r_assert_cmpuint (closes.notified, ==, 1);
+  r_free (out);
+  r_test_conn_clear (&c);
+  r_clock_unref (clock);
+}
+RTEST_END;
+
 typedef struct {
   REvTCP * evtcp;
   rboolean (*close) (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotify datanotify);
@@ -2957,6 +3268,45 @@ RTEST (revtcp, abort_in_datanotify_of_failed_send, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 #endif
+
+static void
+abort_notified (rpointer data)
+{
+  r_ev_tcp_abort (data, NULL, NULL, NULL);
+}
+
+static void
+recv_again (rpointer data)
+{
+  r_assert (r_ev_tcp_recv_start (data, NULL, recv_never, data, abort_notified));
+}
+
+/* If what the close lets go of starts to receive again, that ends as it begins to linger. */
+RTEST (revtcp, abort_as_close_lingers, RTEST_FAST | RTEST_SYSTEM)
+{
+  RTestConn c;
+  RTestCloseAgain closes = { NULL, 0, 0 };
+  ruint8 * in;
+
+  r_test_conn_init (&c);
+  r_assert_cmpptr ((in = r_malloc (RTEST_UNREAD_SEND_SIZE)), !=, NULL);
+  r_test_conn_block_send (&c);
+  r_assert (r_ev_tcp_recv_start (c.conn, NULL, recv_never, c.conn, recv_again));
+  r_assert (r_ev_tcp_close (c.conn, closed_once, &closes, close_notified));
+  r_assert (r_socket_set_blocking (c.peer, FALSE));
+  while (closes.notified == 0) {
+    r_socket_receive (c.peer, in, 10000, NULL);
+    r_ev_loop_run (c.loop, R_EV_LOOP_RUN_NOWAIT);
+  }
+  r_assert_cmpuint (r_ev_loop_run (c.loop, R_EV_LOOP_RUN_LOOP), ==, 0);
+  r_assert_cmpuint (closes.closed, ==, 0);
+  r_assert_cmpuint (closes.notified, ==, 1);
+  r_assert_cmpuint (r_ref_refcount (c.conn), ==, 1);
+
+  r_free (in);
+  r_test_conn_clear (&c);
+}
+RTEST_END;
 
 /* Connect, exchange, and tear down repeatedly on one loop. Each round releases
  * the client and accepted fds, which the OS recycles into the next round --

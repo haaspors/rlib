@@ -109,14 +109,20 @@ struct REvTCP {
 
   RQueue qsend;
   rboolean send_failed;        /* what is queued can never go out */
+  rboolean send_ended;         /* the write side is shut down */
   ruint64 written;             /* bytes the system took */
 
-  /* Graceful close (r_ev_tcp_close): set while the send queue is draining
-   * before the half-close. Once qsend empties (or a send fails) the write
-   * side is shut down and these fire the deferred close; finishing is set
-   * until that is done. */
+  /* Graceful close (r_ev_tcp_close): closing is set while the send queue is
+   * draining. Once qsend empties (or a send fails) the write side is shut
+   * down, and lingering is set as well while the peer gets the rest. Then
+   * these fire the deferred close; finishing is set until that is done. */
   rboolean closing;
+  rboolean lingering;
   rboolean finishing;
+  RClockEntry * linger_timer;
+  ruint64 linger_taken;        /* by the peer, as of the last check */
+  RClockTime linger_deadline;  /* unless it takes more */
+  rsize linger_dropped;        /* since the last check */
   REvIOFunc close_cb;
   rpointer close_data;
   RDestroyNotify close_datanotify;
@@ -194,6 +200,8 @@ r_ev_tcp_free (REvTCP * evtcp)
   r_ev_tcp_accept_stop (evtcp);
   if (evtcp->accept_retry != NULL)
     r_clock_entry_unref (evtcp->accept_retry);
+  if (evtcp->linger_timer != NULL)
+    r_clock_entry_unref (evtcp->linger_timer);
   r_socket_unref (evtcp->socket);
   r_ev_io_clear (&evtcp->evio);
   r_free (evtcp);
@@ -226,6 +234,11 @@ r_ev_tcp_accept_later (REvTCP * ltcp)
 /* Finish a graceful close once its send queue has drained (defined with the
  * close API below; called from the send-completion paths above it). */
 static void r_ev_tcp_finalize_close (REvTCP * evtcp);
+static void r_ev_tcp_finish_close (REvTCP * evtcp);
+
+static rboolean r_ev_tcp_recv_begin (REvTCP * evtcp, REvTCPBufferAllocFunc alloc,
+    REvTCPBufferFunc recv, rpointer data, RDestroyNotify datanotify);
+static rboolean r_ev_tcp_recv_end (REvTCP * evtcp);
 
 /* What is still to be sent never will be. */
 static void
@@ -237,7 +250,10 @@ r_ev_tcp_loop_ended (REvIO * evio)
   evtcp->iocp_recv_active = FALSE;
   CancelIoEx ((HANDLE) evtcp->socket->handle, NULL);
 #endif
-  r_ev_tcp_finalize_close (evtcp);
+  if (evtcp->lingering)
+    r_ev_tcp_finish_close (evtcp);
+  else
+    r_ev_tcp_finalize_close (evtcp);
 }
 
 static REvTCP *
@@ -407,7 +423,7 @@ static void
 r_ev_tcp_iocp_recv_teardown (REvTCP * evtcp, RSocketStatus res)
 {
   evtcp->iocp_recv_active = FALSE;
-  if (res != R_SOCKET_OK && evtcp->error != NULL)
+  if (res != R_SOCKET_OK && evtcp->error != NULL && !evtcp->lingering)
     evtcp->error (evtcp->error_data, evtcp, res);
   else
     evtcp->recv (evtcp->recv_data, NULL, evtcp);
@@ -820,6 +836,52 @@ r_ev_tcp_iocp_connect_complete (REvIOCPOp * op, REvLoop * loop, rsize bytes)
 }
 #endif /* R_OS_WIN32 && !R_EV_USE_RPOLL */
 
+/* How many bytes the system holds that the peer hasn't acknowledged. FALSE if it doesn't tell. */
+static rboolean
+r_ev_tcp_get_held (const REvTCP * evtcp, int * held)
+{
+#if defined (SO_NWRITE)
+  socklen_t len = sizeof (*held);
+  return getsockopt (evtcp->evio.handle, SOL_SOCKET, SO_NWRITE, held, &len) == 0;
+#elif defined (HAVE_SYS_IOCTL_H) && defined (TIOCOUTQ)
+  if (ioctl (evtcp->evio.handle, TIOCOUTQ, held) != 0)
+    return FALSE;
+  if (evtcp->send_ended && *held > 0)
+    (*held)--;      /* that counts as one, and is the last to be acknowledged */
+  return TRUE;
+#else
+  (void) evtcp;
+  (void) held;
+  return FALSE;
+#endif
+}
+
+/* Whether the peer has acknowledged everything. @unknown if the system doesn't tell. */
+static rboolean
+r_ev_tcp_has_acked (const REvTCP * evtcp, rboolean unknown)
+{
+  int held;
+
+  if (evtcp->written == 0)
+    return TRUE;
+  return r_ev_tcp_get_held (evtcp, &held) ? held <= 0 : unknown;
+}
+
+#define r_ev_tcp_has_all(evtcp)     r_ev_tcp_has_acked (evtcp, FALSE)
+
+void
+r_ev_tcp_send_end (REvTCP * evtcp)
+{
+  r_io_socket_shutdown (evtcp->evio.handle, FALSE, TRUE);
+  evtcp->send_ended = TRUE;
+}
+
+rboolean
+r_ev_tcp_has_rest (const REvTCP * evtcp)
+{
+  return !r_ev_tcp_has_acked (evtcp, TRUE);
+}
+
 /* Tear down all I/O watches, mark the handle closed, and schedule @close_cb.
  * The underlying socket is released when the last reference drops in
  * r_ev_tcp_free. Shared by the immediate abort and the graceful-close
@@ -843,7 +905,7 @@ r_ev_tcp_teardown (REvTCP * evtcp, REvIOFunc close_cb, rpointer data,
   CancelIoEx ((HANDLE) evtcp->socket->handle, NULL);
   r_ev_tcp_iocp_recv_release (evtcp);
 #else
-  r_ev_tcp_recv_stop (evtcp);
+  r_ev_tcp_recv_end (evtcp);
 
   r_ev_tcp_stop_iocb (evtcp, &evtcp->send_iocb_ctx);
   r_ev_tcp_stop_iocb (evtcp, &evtcp->connect_iocb_ctx);
@@ -886,24 +948,127 @@ r_ev_tcp_finalize_teardown (rpointer data, REvLoop * loop)
   r_ev_tcp_teardown (evtcp, close_cb, cdata, cnotify);
 }
 
-/* The send queue has drained (or a send failed) during a graceful close:
- * half-close the write side so the peer reads end-of-stream, then finish the
- * teardown. Idempotent -- only the first call, while still closing, acts. */
+/* How long to linger while the peer takes nothing, and how often to look. */
+#define R_EV_TCP_LINGER_TIMEOUT     (10 * R_SECOND)
+#define R_EV_TCP_LINGER_INTERVAL    (100 * R_MSECOND)
+/* How much to drop at a time. A peer that sends faster than that waits for the next look, so
+ * that it can't keep the loop from everything else. */
+#define R_EV_TCP_LINGER_MAX_DROP    (16 * 1024 * 1024)
+
 static void
-r_ev_tcp_finalize_close (REvTCP * evtcp)
+r_ev_tcp_linger_stop (REvTCP * evtcp)
 {
-  if (!evtcp->closing)
-    return;
+  if (evtcp->lingering) {
+    evtcp->lingering = FALSE;
+    r_ev_loop_cancel_timer (evtcp->evio.loop, evtcp->linger_timer);
+    r_ev_tcp_recv_end (evtcp);
+  }
+}
+
+/* Defer the watch teardown: we may be called from within the send path, where
+ * stopping the send watcher synchronously would corrupt loop iteration. This
+ * passes on the reference held since r_ev_tcp_close. */
+static void
+r_ev_tcp_finish_close (REvTCP * evtcp)
+{
+  r_ev_tcp_linger_stop (evtcp);
   evtcp->closing = FALSE;
   evtcp->finishing = TRUE;
   r_ev_io_release (&evtcp->evio);
 
-  r_io_socket_shutdown (evtcp->evio.handle, FALSE, TRUE);
-  /* Defer the watch teardown: we are called from within the send path, where
-   * stopping the send watcher synchronously would corrupt loop iteration.
-   * This passes on the reference held since r_ev_tcp_close. */
   r_ev_loop_add_link_after (evtcp->evio.loop, &evtcp->finish_link,
       (RFunc)r_ev_tcp_finalize_teardown, evtcp, r_ev_tcp_unref, evtcp->evio.loop, NULL);
+}
+
+/* What is unread as the socket is closed, or comes after that, makes the system
+ * reset the connection and drop what the peer hasn't got yet. So when the write
+ * side is shut down, look if there is any of that before closing the socket. */
+static rboolean
+r_ev_tcp_must_linger (REvTCP * evtcp)
+{
+#if !defined (R_OS_WIN32) || defined (R_EV_USE_RPOLL)
+  ruint8 buf[4096];
+  RSocketStatus res;
+  rsize size, dropped = 0;
+
+  do {
+    if ((res = r_socket_receive (evtcp->socket, buf, sizeof (buf), &size)) == R_SOCKET_WOULD_BLOCK)
+      break;
+    if (res != R_SOCKET_OK || size == 0)
+      return FALSE;
+  } while ((dropped += size) < R_EV_TCP_LINGER_MAX_DROP);
+#endif
+
+  return !evtcp->send_failed && !r_ev_loop_has_ended (evtcp->evio.loop) &&
+    !r_ev_tcp_has_all (evtcp);
+}
+
+static void
+r_ev_tcp_linger_recv (rpointer data, RBuffer * buf, REvTCP * evtcp)
+{
+  (void) data;
+
+  if (buf == NULL)
+    r_ev_tcp_finish_close (evtcp);
+  else if ((evtcp->linger_dropped += r_buffer_get_size (buf)) >= R_EV_TCP_LINGER_MAX_DROP)
+    r_ev_tcp_recv_end (evtcp);
+}
+
+static void
+r_ev_tcp_linger_check (rpointer data, REvLoop * loop)
+{
+  REvTCP * evtcp = data;
+  RClockTime now = r_clock_get_time (r_ev_loop_get_clock (loop));
+  ruint64 taken = r_ev_tcp_get_taken (evtcp);
+  rboolean full = evtcp->linger_dropped >= R_EV_TCP_LINGER_MAX_DROP;
+
+  if (taken != evtcp->linger_taken) {
+    evtcp->linger_taken = taken;
+    evtcp->linger_deadline = now + R_EV_TCP_LINGER_TIMEOUT;
+  }
+  evtcp->linger_dropped = 0;
+  r_ev_loop_add_entry_later (loop, evtcp->linger_timer, R_EV_TCP_LINGER_INTERVAL);
+  if (r_ev_tcp_has_all (evtcp) || now >= evtcp->linger_deadline ||
+      (full && !r_ev_tcp_recv_begin (evtcp, NULL, r_ev_tcp_linger_recv, NULL, NULL)))
+    r_ev_tcp_finish_close (evtcp);
+}
+
+/* Read and drop what comes until the peer closes as well, or has got everything. */
+static void
+r_ev_tcp_linger (REvTCP * evtcp)
+{
+  REvLoop * loop = evtcp->evio.loop;
+
+  r_ev_tcp_recv_end (evtcp);
+  if (R_UNLIKELY (!evtcp->closing))   /* that let go of data which aborted it */
+    return;
+  if ((evtcp->linger_timer = r_clock_entry_new (
+          (RFunc)r_ev_tcp_linger_check, evtcp, loop)) != NULL &&
+      r_ev_tcp_recv_begin (evtcp, NULL, r_ev_tcp_linger_recv, NULL, NULL)) {
+    evtcp->lingering = TRUE;
+    evtcp->linger_taken = r_ev_tcp_get_taken (evtcp);
+    evtcp->linger_deadline = r_clock_get_time (r_ev_loop_get_clock (loop)) + R_EV_TCP_LINGER_TIMEOUT;
+    r_ev_loop_add_entry_later (loop, evtcp->linger_timer, R_EV_TCP_LINGER_INTERVAL);
+  } else {
+    r_ev_tcp_finish_close (evtcp);
+  }
+}
+
+/* The send queue has drained (or a send failed) during a graceful close:
+ * half-close the write side so the peer reads end-of-stream, then finish the
+ * teardown once nothing can be lost by it. Idempotent -- only the first call,
+ * while still closing, acts. */
+static void
+r_ev_tcp_finalize_close (REvTCP * evtcp)
+{
+  if (!evtcp->closing || evtcp->lingering)
+    return;
+
+  r_ev_tcp_send_end (evtcp);
+  if (r_ev_tcp_must_linger (evtcp))
+    r_ev_tcp_linger (evtcp);
+  else
+    r_ev_tcp_finish_close (evtcp);
 }
 
 static inline rboolean
@@ -926,6 +1091,8 @@ r_ev_tcp_discard_sends (REvTCP * evtcp)
 rboolean
 r_ev_tcp_close (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotify datanotify)
 {
+  rboolean flushed;
+
   if (R_UNLIKELY (evtcp == NULL)) return FALSE;
 
   R_LOG_DEBUG ("loop %p evio "R_EV_IO_FORMAT,
@@ -934,7 +1101,7 @@ r_ev_tcp_close (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
   r_ev_tcp_ref (evtcp);
   if (!r_ev_tcp_is_closing (evtcp)) {
     /* Receiving stops immediately; only the write side is drained. */
-    r_ev_tcp_recv_stop (evtcp);
+    r_ev_tcp_recv_end (evtcp);
     if (evtcp->send_failed || r_ev_loop_has_ended (evtcp->evio.loop))
       r_ev_tcp_discard_sends (evtcp);
   }
@@ -948,24 +1115,27 @@ r_ev_tcp_close (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
     return FALSE;
   }
 
-  /* With nothing queued there is nothing to flush: half-close and finish now.
-   * Otherwise hand off to the send path, which finalizes once the queue
-   * drains (or a send fails and the tail becomes undeliverable). */
-  if (r_queue_peek (&evtcp->qsend) == NULL) {
-    rboolean ret;
-
-    r_io_socket_shutdown (evtcp->evio.handle, FALSE, TRUE);
-    ret = r_ev_tcp_teardown (evtcp, close_cb, data, datanotify);
-    r_ev_tcp_unref (evtcp);
-    return ret;
+  /* With nothing queued there is nothing to flush: half-close, and finish now
+   * if the peer has got everything. Otherwise hand off to the send path, which
+   * finalizes once the queue drains (or a send fails and the tail becomes
+   * undeliverable). */
+  if ((flushed = r_queue_peek (&evtcp->qsend) == NULL)) {
+    r_ev_tcp_send_end (evtcp);
+    if (!r_ev_tcp_must_linger (evtcp)) {
+      rboolean ret = r_ev_tcp_teardown (evtcp, close_cb, data, datanotify);
+      r_ev_tcp_unref (evtcp);
+      return ret;
+    }
   }
 
-  /* The reference stays until the queue has drained. */
+  /* The reference stays until it is torn down. */
   r_ev_io_hold (&evtcp->evio);
   evtcp->closing = TRUE;
   evtcp->close_cb = close_cb;
   evtcp->close_data = data;
   evtcp->close_datanotify = datanotify;
+  if (flushed)
+    r_ev_tcp_linger (evtcp);
   return TRUE;
 }
 
@@ -990,6 +1160,7 @@ r_ev_tcp_abort (REvTCP * evtcp, REvIOFunc close_cb, rpointer data, RDestroyNotif
 
   /* A graceful close may have been mid-drain: drop its deferred state and the
    * data it was holding before tearing the socket down underneath it. */
+  r_ev_tcp_linger_stop (evtcp);
   if ((closing = evtcp->closing))
     r_ev_io_release (&evtcp->evio);
   evtcp->closing = FALSE;
@@ -1312,7 +1483,7 @@ r_ev_tcp_recv_teardown (REvTCP * evtcp, RSocketStatus res)
 
   r_ev_tcp_ref (evtcp);
   evtcp->recv_iocb_ctx = NULL;
-  if (res != R_SOCKET_OK && evtcp->error != NULL)
+  if (res != R_SOCKET_OK && evtcp->error != NULL && !evtcp->lingering)
     evtcp->error (evtcp->error_data, evtcp, res);
   else
     evtcp->recv (evtcp->recv_data, NULL, evtcp);
@@ -1324,18 +1495,21 @@ r_ev_tcp_recv_teardown (REvTCP * evtcp, RSocketStatus res)
 static void
 r_ev_tcp_recv_iocb (REvTCP * evtcp)
 {
+  rpointer ctx;
   RBuffer * buf;
   RSocketStatus res = R_SOCKET_WOULD_BLOCK;
   rsize size;
 
   /* No recv_iocb_ctx means stopped or closed, possibly by a callback. */
-  while (evtcp->recv_iocb_ctx != NULL) {
-    if ((buf = evtcp->alloc (evtcp->recv_data, evtcp)) == NULL) {
-      res = R_SOCKET_OOM;
-      break;
+  while ((ctx = evtcp->recv_iocb_ctx) != NULL) {
+    buf = evtcp->alloc (evtcp->recv_data, evtcp);
+    if (evtcp->recv_iocb_ctx != ctx) {    /* there may be a new one, as after a close */
+      if (buf != NULL)
+        r_buffer_unref (buf);
+      continue;
     }
-    if (evtcp->recv_iocb_ctx == NULL) {
-      r_buffer_unref (buf);
+    if (buf == NULL) {
+      res = R_SOCKET_OOM;
       break;
     }
 
@@ -1357,8 +1531,9 @@ r_ev_tcp_recv_iocb (REvTCP * evtcp)
       case R_SOCKET_WOULD_BLOCK:
         break;
       default:
-        R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" res %d",
-            evtcp->evio.loop, R_EV_IO_ARGS (evtcp), res);
+        if (!evtcp->lingering)
+          R_LOG_ERROR ("loop %p evio "R_EV_IO_FORMAT" res %d",
+              evtcp->evio.loop, R_EV_IO_ARGS (evtcp), res);
         break;
     }
     r_buffer_unref (buf);
@@ -1478,8 +1653,8 @@ r_ev_tcp_error_iocb (REvTCP * evtcp)
 {
   RSocketStatus err;
 
-  /* Aborted by a callback for this same event. */
-  if (evtcp->evio.flags & R_EV_IO_CLOSED)
+  /* Aborted by a callback for this same event, or nothing left to fail. */
+  if ((evtcp->evio.flags & R_EV_IO_CLOSED) || evtcp->lingering || evtcp->finishing)
     return;
 
   err = r_socket_get_error (evtcp->socket);
@@ -1527,6 +1702,15 @@ r_ev_tcp_send_ready (rpointer data, REvIOEvents events, REvIO * evio)
 
 rboolean
 r_ev_tcp_recv_start (REvTCP * evtcp,
+    REvTCPBufferAllocFunc alloc, REvTCPBufferFunc recv,
+    rpointer data, RDestroyNotify datanotify)
+{
+  if (R_UNLIKELY (r_ev_tcp_is_closing (evtcp))) return FALSE;
+  return r_ev_tcp_recv_begin (evtcp, alloc, recv, data, datanotify);
+}
+
+static rboolean
+r_ev_tcp_recv_begin (REvTCP * evtcp,
     REvTCPBufferAllocFunc alloc, REvTCPBufferFunc recv,
     rpointer data, RDestroyNotify datanotify)
 {
@@ -1579,6 +1763,14 @@ r_ev_tcp_recv_start (REvTCP * evtcp,
 rboolean
 r_ev_tcp_recv_stop (REvTCP * evtcp)
 {
+  /* What it receives then is for the close, which goes on. */
+  if (R_UNLIKELY (evtcp->lingering)) return FALSE;
+  return r_ev_tcp_recv_end (evtcp);
+}
+
+static rboolean
+r_ev_tcp_recv_end (REvTCP * evtcp)
+{
 #if defined (R_OS_WIN32) && !defined (R_EV_USE_RPOLL)
   /* Stop re-arming and cancel any in-flight WSARecv. It may already have
    * completed; the completion checks iocp_recv_active before calling back. */
@@ -1615,18 +1807,9 @@ r_ev_tcp_has_input (REvTCP * evtcp)
 ruint64
 r_ev_tcp_get_taken (REvTCP * evtcp)
 {
-  int held = 0;
+  int held;
 
-#if defined (SO_NWRITE)
-  socklen_t len = sizeof (held);
-  if (getsockopt (evtcp->evio.handle, SOL_SOCKET, SO_NWRITE, &held, &len) != 0)
-    held = 0;
-#elif defined (HAVE_SYS_IOCTL_H) && defined (TIOCOUTQ)
-  if (ioctl (evtcp->evio.handle, TIOCOUTQ, &held) != 0)
-    held = 0;
-#endif
-
-  return evtcp->written - (ruint64) held;
+  return evtcp->written - (ruint64) (r_ev_tcp_get_held (evtcp, &held) ? held : 0);
 }
 
 void

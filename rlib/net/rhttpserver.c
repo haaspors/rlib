@@ -235,6 +235,13 @@ r_http_client_ctx_closed (rpointer data, REvIO * evio)
   r_ptr_array_remove_first_fast (ctx->server->clients, ctx);
 }
 
+static void
+r_http_client_ctx_abort (RHttpClientCtx * ctx)
+{
+  ctx->state = R_HTTP_CLIENT_CTX_CLOSING;
+  r_ev_tcp_abort (ctx->evtcp, r_http_client_ctx_closed, r_ref_ref (ctx), r_ref_unref);
+}
+
 /* A client may take as long as it likes for a response, but has to go on with it. The
  * reset tells it that this isn't the end of the response. */
 static void
@@ -248,9 +255,8 @@ r_http_client_ctx_check_sending (RHttpClientCtx * ctx)
   } else if (++ctx->checks == R_HTTP_SERVER_SEND_CHECKS) {
     R_LOG_DEBUG ("%p: "R_EV_IO_FORMAT" doesn't take the response",
         ctx->server, R_EV_IO_ARGS (ctx->evtcp));
-    ctx->state = R_HTTP_CLIENT_CTX_CLOSING;
     r_socket_set_linger (r_ev_tcp_get_socket (ctx->evtcp), TRUE, 0);
-    r_ev_tcp_abort (ctx->evtcp, r_http_client_ctx_closed, r_ref_ref (ctx), r_ref_unref);
+    r_http_client_ctx_abort (ctx);
     return;
   }
   r_http_client_ctx_start_timer (ctx, ctx->interval, r_http_client_ctx_check_sending);
@@ -314,8 +320,10 @@ r_http_client_ctx_sent (rpointer data, RBuffer * buf, REvTCP * evtcp)
     r_http_client_ctx_stop_timer (ctx);
     r_http_client_ctx_next (ctx);
   } else if (ctx->state == R_HTTP_CLIENT_CTX_LINGERING) {
-    r_socket_shutdown (r_ev_tcp_get_socket (evtcp), FALSE, TRUE);
+    r_ev_tcp_send_end (evtcp);
     r_http_client_ctx_start_timer (ctx, R_HTTP_SERVER_LINGER_TIMEOUT, r_http_client_ctx_timeout);
+  } else if (ctx->state == R_HTTP_CLIENT_CTX_CLOSING) {
+    r_http_client_ctx_stop_timer (ctx);   /* the close has a limit of its own */
   }
 }
 
@@ -494,6 +502,8 @@ r_http_client_ctx_timeout (RHttpClientCtx * ctx)
 {
   if (ctx->state == R_HTTP_CLIENT_CTX_RECEIVING && ctx->begun)
     r_http_client_ctx_refuse (ctx, R_HTTP_STATUS_REQUEST_TIMEOUT);
+  else if (ctx->state == R_HTTP_CLIENT_CTX_LINGERING && !r_ev_tcp_has_rest (ctx->evtcp))
+    r_http_client_ctx_abort (ctx);    /* a close could wait once more */
   else
     r_http_client_ctx_close (ctx);
 }
