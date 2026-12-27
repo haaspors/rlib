@@ -46,8 +46,10 @@
 /* How long a TCP connection has to come up, in which a system tries about four times. */
 #define R_RTC_ICE_TCP_CONNECT     (10 * R_SECOND)
 
-/* What is queued on the selected TCP connection has this long to get out after the close. */
+/* After the close, what was sent on the selected TCP connection has this long to get out. It has
+ * the same again each time that the peer took some of it, but only so many times. */
 #define R_RTC_ICE_TCP_LINGER      R_SECOND
+#define R_RTC_ICE_TCP_LINGER_MAX  10
 
 /* No more media is queued than that when the peer doesn't take it as fast as it is sent. */
 #define R_RTC_ICE_TCP_TX_MAX      (1024 * 1024)
@@ -256,6 +258,8 @@ typedef struct {
   REvTCP * tcp;               /* borrowed: it frees this when it's closed */
   REvLoop * loop;             /* likewise */
   RRtcIceTimer timer;
+  ruint64 taken;              /* by the peer, as of when it was armed */
+  ruint count;
 } RRtcIceTcpLinger;
 
 static void
@@ -271,10 +275,16 @@ static void
 r_rtc_ice_tcp_linger_end (rpointer data, REvLoop * loop)
 {
   RRtcIceTcpLinger * linger = data;
+  ruint64 taken = r_ev_tcp_get_taken (linger->tcp);
   (void) loop;
 
   linger->timer.armed = FALSE;
-  r_ev_tcp_abort (linger->tcp, NULL, NULL, NULL);
+  if (taken != linger->taken && ++linger->count < R_RTC_ICE_TCP_LINGER_MAX) {
+    linger->taken = taken;
+    r_rtc_ice_timer_arm (&linger->timer, linger->loop, R_RTC_ICE_TCP_LINGER);
+  } else {
+    r_ev_tcp_abort (linger->tcp, NULL, NULL, NULL);
+  }
 }
 
 /* The last that is sent tells the peer that it's over, which is still queued. A peer that
@@ -294,6 +304,7 @@ r_rtc_ice_tcp_conn_linger (RRtcIceTcpConn * conn)
   }
 
   r_ev_tcp_set_error_handler (conn->tcp, NULL, NULL, NULL);
+  linger->taken = r_ev_tcp_get_taken (conn->tcp);
   r_ev_tcp_close (conn->tcp, NULL, linger, r_rtc_ice_tcp_linger_free);
   if (!R_EV_IO_IS_CLOSED (((REvIO *) conn->tcp)))
     r_rtc_ice_timer_arm (&linger->timer, linger->loop, R_RTC_ICE_TCP_LINGER);

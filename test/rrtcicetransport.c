@@ -5809,35 +5809,129 @@ test_ice_tcp_count (rpointer data, RBuffer * buf, REvTCP * tcp)
     ctx->closed = TRUE;
 }
 
+/* How much is sent: more than all of the systems buffer, or less than ours does. That still
+ * goes to the peer after the connection is dropped. */
+static const struct {
+  rsize size;
+  rboolean all;
+} test_ice_tcp_unread[] = {
+  { 32 * 1024 * 1024, FALSE },
+#ifdef R_OS_LINUX
+  { 1024 * 1024, TRUE },
+#endif
+};
+
 /* But a peer that doesn't read doesn't keep the connection for longer than a second. */
-RTEST (rrtcicetransport, tcp_close_gives_up, RTEST_FAST | RTEST_SYSTEM)
+RTEST_LOOP (rrtcicetransport, tcp_close_gives_up, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_unread))
 {
   static ruint8 data[60000];
   TestIceTcpCtx ctx;
+  RClockTime start;
   RBuffer * buf;
   rsize sent;
 
   test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
   test_ice_tcp_connect (&ctx);
   r_assert (r_ev_tcp_recv_stop (ctx.tcp));
+#ifdef R_OS_LINUX
+  r_assert (r_socket_set_option (r_ev_tcp_get_socket (ctx.tcp), SOL_SOCKET, SO_RCVBUF, 64 * 1024));
+#endif
   r_assert_cmpptr ((buf = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
-  /* More than the system buffers. */
-  for (sent = 0; sent < 32 * 1024 * 1024; sent += sizeof (data))
+  for (sent = 0; sent < test_ice_tcp_unread[__i].size; sent += sizeof (data) + 2)
     r_assert_cmpint (r_rtc_crypto_transport_send (ctx.raw, buf), ==, R_RTC_OK);
   r_buffer_unref (buf);
+  test_ice_tcp_settle (&ctx);
+  r_thread_usleep (50 * 1000);
+  test_ice_tcp_settle (&ctx);
 
   r_assert_cmpint (r_rtc_ice_transport_close (ctx.ice), ==, R_RTC_OK);
   test_ice_tcp_settle (&ctx);
-  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 1);
-  r_assert_cmpuint (r_clock_first_timeout (ctx.clock) - r_clock_get_time (ctx.clock), <=, R_SECOND);
-  test_ice_tcp_skip (&ctx);
-  test_ice_tcp_settle (&ctx);
-  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 0);
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), >, 0);
+  start = r_clock_get_time (ctx.clock);
+  while (r_clock_timeout_count (ctx.clock) > 0) {
+    test_ice_tcp_skip (&ctx);
+    test_ice_tcp_settle (&ctx);
+  }
+  /* Once more if the peer has told late what it took before. */
+  r_assert_cmpuint (r_clock_get_time (ctx.clock) - start, <=, 2 * R_SECOND);
 
   ctx.rxlen = 0;
   r_assert (r_ev_tcp_recv_start (ctx.tcp, NULL, test_ice_tcp_count, &ctx, NULL));
   test_ice_tcp_run_until (&ctx, ctx.closed);
-  r_assert_cmpuint (ctx.rxlen, <, sent);
+  if (test_ice_tcp_unread[__i].all)
+    r_assert_cmpuint (ctx.rxlen, ==, sent);
+  else
+    r_assert_cmpuint (ctx.rxlen, <, sent);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
+
+static rsize test_ice_tcp_count_max;
+
+/* Reads that much, and then no more. */
+static void
+test_ice_tcp_count_some (rpointer data, RBuffer * buf, REvTCP * tcp)
+{
+  TestIceTcpCtx * ctx = data;
+
+  test_ice_tcp_count (data, buf, tcp);
+  if (!ctx->closed && ctx->rxlen >= test_ice_tcp_count_max)
+    r_assert (r_ev_tcp_recv_stop (tcp));
+}
+
+/* The part of it all that the peer reads each second. */
+static const struct {
+  ruint part;
+  rboolean all;
+} test_ice_tcp_slow[] = {
+  { 6, TRUE },
+#ifdef R_OS_LINUX   /* the system of the peer mustn't have much of it */
+  { 40, FALSE },
+#endif
+};
+
+/* One that is slow, but goes on with it, gets everything, unless that takes too long. */
+RTEST_LOOP (rrtcicetransport, tcp_close_to_slow_peer, RTEST_FAST | RTEST_SYSTEM, 0, R_N_ELEMENTS (test_ice_tcp_slow))
+{
+  const ruint part = test_ice_tcp_slow[__i].part;
+  static ruint8 data[60000];
+  TestIceTcpCtx ctx;
+  RClockTime start;
+  RBuffer * buf;
+  rsize sent;
+
+  test_ice_tcp_setup (&ctx, "passive", "127.0.0.1", TRUE);
+  test_ice_tcp_connect (&ctx);
+  r_assert (r_ev_tcp_recv_stop (ctx.tcp));
+#ifdef R_OS_LINUX
+  r_assert (r_socket_set_option (r_ev_tcp_get_socket (ctx.tcp), SOL_SOCKET, SO_RCVBUF, 64 * 1024));
+#endif
+  r_assert_cmpptr ((buf = r_buffer_new_dup (data, sizeof (data))), !=, NULL);
+  for (sent = 0; sent < 32 * 1024 * 1024; sent += sizeof (data) + 2)
+    r_assert_cmpint (r_rtc_crypto_transport_send (ctx.raw, buf), ==, R_RTC_OK);
+  r_buffer_unref (buf);
+  r_assert_cmpint (r_rtc_ice_transport_close (ctx.ice), ==, R_RTC_OK);
+  test_ice_tcp_settle (&ctx);
+
+  ctx.rxlen = 0;
+  start = r_clock_get_time (ctx.clock);
+  while (!ctx.closed) {
+    /* Once it is dropped, what the systems have is all there is. */
+    test_ice_tcp_count_max = r_clock_timeout_count (ctx.clock) > 0 ? ctx.rxlen + sent / part : RSIZE_MAX;
+    r_assert (r_ev_tcp_recv_start (ctx.tcp, NULL, test_ice_tcp_count_some, &ctx, NULL));
+    test_ice_tcp_run_until (&ctx, ctx.closed || ctx.rxlen >= test_ice_tcp_count_max);
+    test_ice_tcp_settle (&ctx);
+    if (!ctx.closed && r_clock_timeout_count (ctx.clock) > 0) {
+      r_assert (r_test_clock_update_time (ctx.clock, r_clock_get_time (ctx.clock) + R_SECOND));
+      test_ice_tcp_settle (&ctx);
+    }
+  }
+  if (test_ice_tcp_slow[__i].all) {
+    r_assert_cmpuint (ctx.rxlen, ==, sent);
+  } else {
+    r_assert_cmpuint (ctx.rxlen, <, sent);
+    r_assert_cmpuint (r_clock_get_time (ctx.clock) - start, ==, 10 * R_SECOND);
+  }
   test_ice_tcp_teardown (&ctx);
 }
 RTEST_END;

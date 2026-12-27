@@ -95,8 +95,8 @@ R_API RRtcError r_rtc_ice_transport_start (RRtcIceTransport * ice, REvLoop * loo
  *
  * Connectivity checks and gathering stop, TURN allocations are released, and
  * TCP connections are dropped. Only the one in use stays until the peer has got
- * what was sent on it, for a second at the most, which takes that the loop still
- * runs.
+ * what was sent on it, which takes that the loop still runs. It is dropped too
+ * when the peer has taken nothing for a second, and after 10 seconds.
  * May be called from the transport's own callbacks, which may also drop the
  * last reference.
  *
