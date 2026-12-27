@@ -1790,6 +1790,84 @@ RTEST (rsrtp, rekey_out_of_memory, RTEST_FAST)
 }
 RTEST_END;
 
+/* A stream that couldn't be keyed for another master key isn't left with half of the state that
+ * it had for the one before, which it may go back to. */
+RTEST_LOOP (rsrtp, key_change_out_of_memory, RTEST_FAST, 0, 4)
+{
+  const rboolean decrypts = (__i & 1) != 0, rtcp = (__i & 2) != 0;
+  RBuffer * (*encrypt) (RSRTPCtx *, RBuffer *, RSRTPError *) = rtcp ? r_srtp_encrypt_rtcp : r_srtp_encrypt_rtp;
+  RBuffer * (*decrypt) (RSRTPCtx *, RBuffer *, RSRTPError *) = rtcp ? r_srtp_decrypt_rtcp : r_srtp_decrypt_rtp;
+  ruint8 raw[sizeof (pkt_rtp_opus)];
+  RSRTPCtx * ctx[2];
+  RBuffer * plain, * srtp, * bad, * out;
+  RSRTPError err;
+  ruint8 last;
+  ruint i, n = 0, failed;
+
+  r_test_oom_install ();
+  r_test_oom_max = 1;
+  do {
+    for (i = 0; i < R_N_ELEMENTS (ctx); i++) {
+      r_assert_cmpptr ((ctx[i] = r_srtp_ctx_new ()), !=, NULL);
+      r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc_with_mki (ctx[i], ssrc,
+            R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, sizeof (mkiA), masterkey, masterkey, mkiA), ==, R_SRTP_ERROR_OK);
+      r_assert_cmpint (r_srtp_add_master_key (ctx[i], ssrc, masterkey2, masterkey2, mkiB), ==, R_SRTP_ERROR_OK);
+      r_assert_cmpint (r_srtp_set_encrypted_header_extension (ctx[i], 1, TRUE), ==, R_SRTP_ERROR_OK);
+    }
+
+    /* The first key, the second one that there is no memory for, and the first again. */
+    r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+    for (failed = 0, i = 0; i < 3; i++) {
+      raw[3]++;
+      plain = rtcp ? r_buffer_new_dup (pkt_rtcp_sr_sdes, sizeof (pkt_rtcp_sr_sdes)) :
+          r_buffer_new_dup (raw, sizeof (raw));
+      r_assert_cmpptr (plain, !=, NULL);
+      r_assert_cmpint (r_srtp_set_send_master_key (ctx[0], ssrc, i == 1 ? mkiB : mkiA), ==, R_SRTP_ERROR_OK);
+
+      if (i == 1 && !decrypts)
+        r_test_oom_arm (n++);
+      srtp = encrypt (ctx[0], plain, &err);
+      if (i == 1 && !decrypts)
+        failed = r_test_oom_disarm ();
+      else
+        r_assert_cmpptr (srtp, !=, NULL);
+
+      if (srtp != NULL) {
+        if (i != 1) {
+          /* Whatever is left of a state, it's none that takes a forged packet. */
+          r_assert_cmpuint (r_buffer_extract (srtp, r_buffer_get_size (srtp) - 1, &last, 1), ==, 1);
+          last ^= 0x01;
+          r_assert_cmpptr ((bad = r_buffer_copy (srtp, 0, -1)), !=, NULL);
+          r_assert_cmpuint (r_buffer_fill (bad, r_buffer_get_size (bad) - 1, &last, 1), ==, 1);
+          r_assert_cmpptr (decrypt (ctx[1], bad, &err), ==, NULL);
+          r_assert_cmpint (err, ==, R_SRTP_ERROR_AUTH);
+          r_buffer_unref (bad);
+        }
+
+        if (i == 1 && decrypts)
+          r_test_oom_arm (n++);
+        out = decrypt (ctx[1], srtp, &err);
+        if (i == 1 && decrypts) {
+          failed = r_test_oom_disarm ();
+          if (out != NULL)
+            r_buffer_unref (out);
+        } else {
+          r_assert_cmpptr (out, !=, NULL);
+          r_buffer_unref (out);
+        }
+        r_buffer_unref (srtp);
+      }
+      r_buffer_unref (plain);
+    }
+
+    r_srtp_ctx_unref (ctx[0]);
+    r_srtp_ctx_unref (ctx[1]);
+  } while (failed > 0);
+  r_test_oom_uninstall ();
+  r_assert_cmpuint (n, >, 6);
+}
+RTEST_END;
+
 static const struct {
   RBuffer * (*encrypt) (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err);
   RBuffer * (*decrypt) (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * err);

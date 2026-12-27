@@ -396,6 +396,8 @@ r_srtp_stream_key (RSRTPStream * stream, const RSRTPMasterKey * mk)
   rsize saltsize = cctx->csinfo->saltbits / 8;
   RCryptoCipherResult res;
 
+  /* If this breaks off, the state is of no key at all. */
+  stream->mkey = NULL;
   if (R_UNLIKELY ((kdcipher = r_crypto_cipher_new (cctx->csinfo->kdprf,
             key)) == NULL)) {
     R_LOG_WARNING ("Unable to create key derivation PRF cipher");
@@ -1534,8 +1536,9 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
                   stream->cctx->mkisize);
 
             /* add auth tag */
-            if (stream->rtp.mac != NULL && tagsize > 0) {
+            if (tagsize > 0) {
               ruint32 roc = RUINT32_TO_BE ((ruint32)(idx >> 16));
+              ruint8 calctag[32];
 
               r_hmac_reset (stream->rtp.mac);
               if (r_hmac_update (stream->rtp.mac, rtp.hdr.data, rtp.hdr.size) &&
@@ -1544,14 +1547,11 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
                    (rtp.ext.data == NULL ||
                     r_hmac_update (stream->rtp.mac, rtp.ext.data, rtp.ext.size))) &&
                   r_hmac_update (stream->rtp.mac, info.data + extlead, rtp.pay.size) &&
-                  r_hmac_update (stream->rtp.mac, &roc, sizeof (ruint32))) {
-                ruint8 calctag[32];
-                rsize calcsize;
-
-                r_hmac_get_data (stream->rtp.mac, calctag, sizeof (calctag), &calcsize);
+                  r_hmac_update (stream->rtp.mac, &roc, sizeof (ruint32)) &&
+                  r_hmac_get_data (stream->rtp.mac, calctag, sizeof (calctag), NULL)) {
                 r_memcpy (info.data + srtplen - tagsize, calctag, tagsize);
               } else {
-                R_LOG_ERROR ("HMAC update for SRTP auth failed");
+                R_LOG_ERROR ("HMAC for SRTP auth failed");
                 err = R_SRTP_ERROR_INTERNAL;
                 goto beach_map;
               }
@@ -1713,7 +1713,7 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           goto beach_map;
         }
 
-        if (stream->rtp.mac != NULL && tagsize > 0) {
+        if (tagsize > 0) {
           ruint8 * authtag = rtp.pay.data + rtp.pay.size - tagsize;
           ruint32 roc = RUINT32_TO_BE ((ruint32)(idx >> 16));
 
@@ -1730,7 +1730,7 @@ r_srtp_decrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
               goto beach_map;
             }
           } else {
-            R_LOG_ERROR ("HMAC update for SRTP auth failed");
+            R_LOG_ERROR ("HMAC for SRTP auth failed");
             err = R_SRTP_ERROR_INTERNAL;
             goto beach_map;
           }
@@ -1889,17 +1889,16 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           }
 
           /* add auth tag */
-          if (stream->rtcp.mac != NULL && tagsize > 0) {
+          if (tagsize > 0) {
+            ruint8 calctag[32];
+
             r_hmac_reset (stream->rtcp.mac);
             if (r_hmac_update (stream->rtcp.mac, info.data,
-                  newsize - stream->cctx->mkisize - tagsize)) {
-              ruint8 calctag[32];
-              rsize calcsize;
-
-              r_hmac_get_data (stream->rtcp.mac, calctag, sizeof (calctag), &calcsize);
+                  newsize - stream->cctx->mkisize - tagsize) &&
+                r_hmac_get_data (stream->rtcp.mac, calctag, sizeof (calctag), NULL)) {
               r_memcpy (info.data + newsize - tagsize, calctag, tagsize);
             } else {
-              R_LOG_ERROR ("HMAC update for SRTP auth failed");
+              R_LOG_ERROR ("HMAC for SRTP auth failed");
               err = R_SRTP_ERROR_INTERNAL;
               goto beach_map;
             }
@@ -2024,7 +2023,7 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           goto beach_map;
         }
 
-        if (stream->rtcp.mac != NULL && tagsize > 0) {
+        if (tagsize > 0) {
           r_hmac_reset (stream->rtcp.mac);
           if (r_hmac_update (stream->rtcp.mac, rtcp.info.data, newsize + sizeof (ruint32))) {
             if (R_UNLIKELY (!r_hmac_verify (stream->rtcp.mac, authtag, tagsize))) {
@@ -2034,7 +2033,7 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
               goto beach_map;
             }
           } else {
-            R_LOG_ERROR ("HMAC update for SRTP auth failed");
+            R_LOG_ERROR ("HMAC for SRTP auth failed");
             err = R_SRTP_ERROR_INTERNAL;
             goto beach_map;
           }
