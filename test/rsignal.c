@@ -85,6 +85,21 @@ RTEST_LOOP (rsignal, alrm_timer_out_of_memory, RTEST_FAST, 0, R_N_ELEMENTS (r_te
 }
 RTEST_END;
 
+#ifdef R_OS_WIN32
+RTEST (rsignal, alrm_timer_too_long, RTEST_FAST)
+{
+  const RClockTime most = (RUINT32_MAX - 1) * R_MSECOND;
+  RSigAlrmTimer * timer;
+
+  r_assert_cmpptr ((timer = r_sig_alrm_timer_new_interval (most, r_test_signal_alrm)), !=, NULL);
+  r_sig_alrm_timer_cancel (timer);
+  r_assert_cmpptr (r_sig_alrm_timer_new_oneshot (most + 1, r_test_signal_alrm), ==, NULL);
+  r_assert_cmpptr (r_sig_alrm_timer_new_interval_delayed (R_MSECOND, most + 1,
+        r_test_signal_alrm), ==, NULL);
+}
+RTEST_END;
+#endif
+
 #ifdef R_OS_LINUX
 /* The alarm must not come when the old handler, which may be the default one, is back. */
 RTEST (rsignal, alrm_timer_cancel_as_it_fires, RTEST_FAST)
