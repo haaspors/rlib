@@ -48,7 +48,8 @@
  *
  * Timers can be deleted in any order, but not in a callback, nor by several threads
  * at a time. Except on Windows, the callback of the last one is called for the alarms
- * of all of them, and can still run in another thread as its timer is deleted.
+ * of all of them, and can still run in another thread as its timer is deleted. A child
+ * after @c fork has none of the timers of its parent, and can make its own.
  *
  * @{
  */
