@@ -1067,14 +1067,30 @@ RTEST_F (rtlsserver, dtls_handshake_error_alert, RTEST_FAST)
 }
 RTEST_END;
 
-RTEST_F (rtlsserver, tls_handshake_error_alert, RTEST_FAST)
+static const ruint8 r_test_tls_certificate[] = {
+  0x16, 0x03, 0x03, 0x00, 0x04, 0x0b, 0x00, 0x00, 0x00
+};
+/* One with extensions that a ClientHello has, and a suite that we can do. */
+static const ruint8 r_test_tls_server_hello[] = {
+  0x16, 0x03, 0x03, 0x00, 0x4d, 0x02, 0x00, 0x00, 0x49, 0x03, 0x03,
+  0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
+  0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20,
+  0x00, 0xc0, 0x2f, 0x00, 0x00, 0x21,
+  0x00, 0x17, 0x00, 0x00,
+  0x00, 0x0a, 0x00, 0x04, 0x00, 0x02, 0x00, 0x1d,
+  0x00, 0x0d, 0x00, 0x06, 0x00, 0x04, 0x08, 0x04, 0x04, 0x01,
+  0x00, 0x0b, 0x00, 0x02, 0x01, 0x00,
+  0xff, 0x01, 0x00, 0x01, 0x00
+};
+static const struct { const ruint8 * data; rsize size; } r_test_tls_no_client_hellos[] = {
+  { r_test_tls_certificate, sizeof (r_test_tls_certificate) },
+  { r_test_tls_server_hello, sizeof (r_test_tls_server_hello) },
+};
+
+RTEST_LOOP_F (rtlsserver, tls_handshake_error_alert, RTEST_FAST, 0, R_N_ELEMENTS (r_test_tls_no_client_hellos))
 {
   /* As above but over a (non-DTLS) TLS 1.2 record, exercising the
-   * r_tls_write_alert framing path. 0x0b = Certificate, unexpected in
-   * the hello state. */
-  static const ruint8 pkt_bad_hs[] = {
-    0x16, 0x03, 0x03, 0x00, 0x04, 0x0b, 0x00, 0x00, 0x00
-  };
+   * r_tls_write_alert framing path. Neither is expected in the hello state. */
   RBuffer * buf;
   RTLSParser parser = R_TLS_PARSER_INIT;
   RTLSAlertLevel alevel;
@@ -1083,7 +1099,10 @@ RTEST_F (rtlsserver, tls_handshake_error_alert, RTEST_FAST)
   r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng),
       ==, R_TLS_ERROR_OK);
 
-  r_test_tls_server_incoming_data (pkt_bad_hs);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (r_test_tls_no_client_hellos[__i].data,
+          r_test_tls_no_client_hellos[__i].size)), !=, NULL);
+  r_assert (r_tls_server_incoming_data (fixture->server, buf));
+  r_buffer_unref (buf);
 
   r_assert (fixture->got_error);
   r_assert_cmpuint (fixture->last_alert, ==, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE);

@@ -3937,8 +3937,13 @@ static RTLSError
 r_tls_server_state_hello (RTLSServer * server, const RTLSParser * parser)
 {
   RTLSError err;
+  RTLSHandshakeType type;
 
-  if ((err = r_tls_parser_parse_hello (parser, &server->hello)) == R_TLS_ERROR_OK &&
+  /* The parser takes a ServerHello as well. */
+  if ((err = r_tls_parser_parse_handshake_peek_type (parser, &type)) == R_TLS_ERROR_OK &&
+      type != R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO)
+    err = R_TLS_ERROR_WRONG_TYPE;
+  if (err == R_TLS_ERROR_OK && (err = r_tls_parser_parse_hello (parser, &server->hello)) == R_TLS_ERROR_OK &&
       server->hrr_sent) {
     /* Second ClientHello after our HelloRetryRequest. The transcript already
      * holds message_hash(CH1) || HelloRetryRequest, so validate the retry, fold
