@@ -1802,9 +1802,7 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 
     if ((stream = r_srtp_get_stream (ctx, r_rtcp_packet_get_ssrc (rtcppacket),
             R_SRTP_DIRECTION_OUTBOUND, &err)) != NULL) {
-      rsize tagsize, newsize, srtcplen, ektlen = 0;
-      const RSRTPEktKey * ektkey = NULL;
-      rboolean ekt_full = FALSE;
+      rsize tagsize, newsize;
       ruint32 idx;
 
       if (R_UNLIKELY (stream->dir != R_SRTP_DIRECTION_OUTBOUND)) {
@@ -1836,16 +1834,7 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
       }
 
       tagsize = stream->cctx->csinfo->srtcp_tagbits / 8;
-      /* EKT (RFC 8870): Full field in the startup burst, else Short; it trails
-       * the auth tag, so srtcplen bounds the SRTP-authenticated part. */
-      ektkey = ctx->ekt != NULL ? ctx->ekt->sendkey : NULL;
-      if (ctx->ekt != NULL) {
-        if (ektkey != NULL)
-          ekt_full = r_srtp_ekt_tx_prepare (ctx->ekt, stream);
-        ektlen = ekt_full ? r_srtp_ekt_full_size (ektkey) : 1;
-      }
-      srtcplen = rtcp.info.size + sizeof (ruint32) + tagsize + stream->rtpmkisize;
-      newsize = srtcplen + ektlen;
+      newsize = rtcp.info.size + sizeof (ruint32) + tagsize + stream->rtpmkisize;
       if ((ret = r_buffer_new_alloc (NULL, newsize, NULL)) != NULL) {
         if (r_buffer_map (ret, &info, R_MEM_MAP_WRITE)) {
           rsize ivsize = stream->rtcp.cipher->info->ivsize;
@@ -1882,33 +1871,17 @@ r_srtp_encrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
           if (stream->rtcp.mac != NULL && tagsize > 0) {
             r_hmac_reset (stream->rtcp.mac);
             if (r_hmac_update (stream->rtcp.mac, info.data,
-                  srtcplen - stream->rtpmkisize - tagsize)) {
+                  newsize - stream->rtpmkisize - tagsize)) {
               ruint8 calctag[32];
               rsize calcsize;
 
               r_hmac_get_data (stream->rtcp.mac, calctag, sizeof (calctag), &calcsize);
-              r_memcpy (info.data + srtcplen - tagsize, calctag, tagsize);
+              r_memcpy (info.data + newsize - tagsize, calctag, tagsize);
             } else {
               R_LOG_ERROR ("HMAC update for SRTP auth failed");
               err = R_SRTP_ERROR_INTERNAL;
               goto beach_map;
             }
-          }
-
-          /* EKT field (RFC 8870), after the auth tag; not covered by it. */
-          if (ekt_full) {
-            rsize keysize = stream->cctx->csinfo->cipher->keybits / 8;
-            const ruint8 * mk = r_srtp_master_key_blob (stream->cctx,
-                stream->cctx->sendkey, R_SRTP_DIRECTION_OUTBOUND);
-            if (R_UNLIKELY (!r_srtp_ekt_build_full (ektkey, mk, keysize,
-                    stream->ssrc, (ruint32)(stream->rtp.index >> 16),
-                    stream->ekt_tx_epoch, info.data + srtcplen))) {
-              err = R_SRTP_ERROR_INTERNAL;
-              goto beach_map;
-            }
-            r_srtp_ekt_tx_sent_full (ctx->ekt, stream);
-          } else if (ektlen == 1) {
-            info.data[srtcplen] = R_SRTP_EKT_TYPE_SHORT;
           }
 
           err = R_SRTP_ERROR_OK;
@@ -1943,43 +1916,12 @@ r_srtp_decrypt_rtcp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
 {
   RSRTPError err;
   RBuffer * ret = NULL;
-  RBuffer * srtcp;
-  RBuffer * ektview = NULL;
   RRTCPBuffer rtcp = R_RTCP_BUFFER_INIT;
 
   if (R_UNLIKELY (ctx == NULL)) R_SRTP_ERRRET (R_SRTP_ERROR_INVAL, beach);
   if (R_UNLIKELY (packet == NULL)) R_SRTP_ERRRET (R_SRTP_ERROR_INVAL, beach);
-  srtcp = packet;
 
-  /* EKT (RFC 8870): ingest the trailing EKT field (a Full field installs the
-   * sender's key) and decode the SRTCP packet from a view with it stripped.
-   * The sender SSRC sits just after the 4-byte RTCP header. */
-  if (ctx->ekt != NULL) {
-    RMemMapInfo info = R_MEM_MAP_INFO_INIT;
-    rsize fieldlen = 0;
-    ruint32 ssrc;
-
-    if (R_UNLIKELY (!r_buffer_map (packet, &info, R_MEM_MAP_READ)))
-      R_SRTP_ERRRET (R_SRTP_ERROR_BAD_RTP_HDR, beach);
-    if (R_UNLIKELY (info.size < 8)) {
-      r_buffer_unmap (packet, &info);
-      R_SRTP_ERRRET (R_SRTP_ERROR_BAD_RTP_HDR, beach);
-    }
-    ssrc = ((ruint32) info.data[4] << 24) | ((ruint32) info.data[5] << 16) |
-        ((ruint32) info.data[6] << 8) | (ruint32) info.data[7];
-    err = r_srtp_ekt_ingest (ctx, ssrc, info.data, info.size, &fieldlen);
-    r_buffer_unmap (packet, &info);
-    if (R_UNLIKELY (err != R_SRTP_ERROR_OK))
-      goto beach;
-    if (R_UNLIKELY (fieldlen >= r_buffer_get_size (packet)))
-      R_SRTP_ERRRET (R_SRTP_ERROR_INVAL, beach);
-    if (R_UNLIKELY ((ektview = r_buffer_view (packet, 0,
-            r_buffer_get_size (packet) - fieldlen)) == NULL))
-      R_SRTP_ERRRET (R_SRTP_ERROR_OOM, beach);
-    srtcp = ektview;
-  }
-
-  if (r_rtcp_buffer_map (&rtcp, srtcp, R_MEM_MAP_READ)) {
+  if (r_rtcp_buffer_map (&rtcp, packet, R_MEM_MAP_READ)) {
     RMemMapInfo info = R_MEM_MAP_INFO_INIT;
     RRTCPPacket * rtcppacket;
     RSRTPStream * stream;
@@ -2112,14 +2054,12 @@ beach_map:
       r_buffer_unref (ret);
       ret = NULL;
     }
-    r_rtcp_buffer_unmap (&rtcp, srtcp);
+    r_rtcp_buffer_unmap (&rtcp, packet);
   } else {
     err = R_SRTP_ERROR_BAD_RTP_HDR;
   }
 
 beach:
-  if (ektview != NULL)
-    r_buffer_unref (ektview);
   if (errout != NULL)
     *errout = err;
   return ret;
