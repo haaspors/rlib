@@ -279,6 +279,10 @@ typedef enum {
  * until an SRTP packet with a Full field has come. An SSRC that sends SRTCP
  * only, like that of an endpoint without media, needs its key by other means.
  *
+ * Those that share an EKTKey need SSRCs of their own: a field that would bring
+ * a key for an SSRC that @p ctx sends with is refused, with
+ * @ref R_SRTP_ERROR_WRONG_DIRECTION, as it may be one of its own sent back.
+ *
  * The @p spi selects this EKTKey in EKT fields. @p cipher and @p key are the
  * AES Key Wrap cipher and key-encryption key that wrap/unwrap the master key.
  * @p cs is the SRTP cipher suite the transported keys are used with, and

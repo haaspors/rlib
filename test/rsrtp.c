@@ -1072,6 +1072,37 @@ RTEST (rsrtp, ekt_rollover_before_first_packet, RTEST_FAST)
 }
 RTEST_END;
 
+/* All have the same EKTKey, so our own field is good if someone sends it back to us. */
+RTEST (rsrtp, ekt_own_field_comes_back, RTEST_FAST)
+{
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)];
+  ruint i;
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  for (i = 0; i < 3; i++) {
+    raw[2] = (ruint8)(0x41 + i);
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+    r_assert_cmpptr (r_srtp_decrypt_rtp (enc, res, &err), ==, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_WRONG_DIRECTION);
+    r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+    r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+    r_buffer_unref (out);
+    r_buffer_unref (res);
+    r_buffer_unref (buf);
+  }
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
 static const struct {
   ruint8 field[8];
   rsize size;

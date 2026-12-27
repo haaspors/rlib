@@ -1319,11 +1319,12 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
   const ruint8 * field;
   const RSRTPEktKey * k;
   RSRTPEktRx * rxhead, * rxnode;
-  RSRTPStream * stream = NULL;
+  RSRTPStream * stream;
   ruint8 pt[64];
   rsize flen, ctlen, ptlen, mklen;
   ruint16 spi, epoch;
   ruint32 inner_ssrc, roc;
+  rboolean keyed;
   RSRTPError err;
 
   if (R_UNLIKELY (size < 1))
@@ -1358,6 +1359,12 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
   if (R_UNLIKELY ((k = r_srtp_ekt_find_key (ctx->ekt, spi)) == NULL))
     return R_SRTP_ERROR_NO_CRYPTO_CTX;
 
+  /* All have the same EKTKey, so one of ours is good too if it's sent back to us. The key in it
+   * would replace the stream that we send with. */
+  stream = r_hash_table_lookup (ctx->streams, RUINT_TO_POINTER (ssrc));
+  if (R_UNLIKELY (stream != NULL && stream->dir == R_SRTP_DIRECTION_OUTBOUND))
+    return R_SRTP_ERROR_WRONG_DIRECTION;
+
   /* Already keyed at this epoch or newer for this SPI (the startup burst
    * repeats an epoch; a replay repeats or lowers it): keep the packet but skip
    * re-installing. Tracking is per (SPI, SSRC) so alternating SPIs cannot
@@ -1369,12 +1376,10 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
     if (rxnode->spi == spi)
       break;
   }
-  if (rxnode != NULL && rxnode->keyed && epoch <= rxnode->epoch) {
-    stream = r_hash_table_lookup (ctx->streams, RUINT_TO_POINTER (ssrc));
-    if (epoch < rxnode->epoch || stream == NULL || !stream->rtp.roconly) {
-      *fieldlen = flen;
-      return R_SRTP_ERROR_OK;
-    }
+  keyed = rxnode != NULL && rxnode->keyed && epoch <= rxnode->epoch;
+  if (keyed && (epoch < rxnode->epoch || stream == NULL || !stream->rtp.roconly)) {
+    *fieldlen = flen;
+    return R_SRTP_ERROR_OK;
   }
 
   if (R_UNLIKELY (!r_cipher_aes_key_unwrap_pad (k->kek, pt, &ptlen, field, ctlen)))
@@ -1395,7 +1400,7 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
     return R_SRTP_ERROR_AUTH;
   }
 
-  if (stream != NULL) {
+  if (keyed) {
     /* No packet came since the key did, so only the field can tell of a rollover. */
     if (roc > (ruint32)(stream->rtp.index >> 16))
       stream->rtp.index = ((ruint64) roc) << 16;
