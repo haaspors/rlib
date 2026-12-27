@@ -140,7 +140,7 @@ R_API RBuffer * r_buffer_new_rtp_buffer_alloc (rsize payload, ruint8 pad, ruint8
  */
 R_API RBuffer * r_buffer_new_rtp_buffer_ext (RBuffer * payload, ruint8 pad, ruint8 cc, ruint16 profile, rconstpointer extdata, rsize extsize);
 
-/** @brief Map @p buf into @p rtp for header/payload access. */
+/** @brief Map @p buf into @p rtp for header/payload access; without a payload @c rtp->pay is empty, with no data. */
 R_API rboolean r_rtp_buffer_map (RRTPBuffer * rtp, RBuffer * buf, RMemMapFlags flags);
 /** @brief Unmap @p buf, releasing the regions mapped into @p rtp. */
 R_API rboolean r_rtp_buffer_unmap (RRTPBuffer * rtp, RBuffer * buf);

@@ -242,7 +242,9 @@ r_rtp_buffer_map (RRTPBuffer * rtp, RBuffer * buf, RMemMapFlags flags)
           goto beach;
       }
 
-      if (!(ret = r_buffer_map_byte_range (buf,
+      /* There may be no payload, as in a packet that is sent just for its header extensions. */
+      if (r_buffer_get_size (buf) > rtp->hdr.size + rtp->ext.size &&
+          !(ret = r_buffer_map_byte_range (buf,
               rtp->hdr.size + rtp->ext.size, -1, &rtp->pay, flags)))
         goto beach;
 
