@@ -4862,10 +4862,17 @@ test_ice_tcp_exchange (TestIceTcpCtx * ctx)
   test_ice_tcp_run_until (ctx, ctx->media > 0 && ctx->obs.count > 0);
 }
 
-/* Without @raw the transport can only do checks. */
 static void
-test_ice_tcp_setup (TestIceTcpCtx * ctx, const rchar * tcptype, const rchar * ip,
-    rboolean raw)
+test_ice_tcp_set_credentials (TestIceTcpCtx * ctx)
+{
+  r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (ctx->ice,
+          R_STR_WITH_SIZE_ARGS ("peer"), R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD)), ==, R_RTC_OK);
+}
+
+/* Without @raw the transport can only do checks. With a @bind address, @ip is a mapping of that. */
+static void
+test_ice_tcp_setup_full (TestIceTcpCtx * ctx, const rchar * tcptype, const rchar * ip,
+    const rchar * bind, rboolean raw, rboolean credentials)
 {
   RSocketAddress * lo;
   RRtcIceCandidate * cand;
@@ -4883,14 +4890,20 @@ test_ice_tcp_setup (TestIceTcpCtx * ctx, const rchar * tcptype, const rchar * ip
           test_datagram_recv, &ctx->obs, NULL), ==, R_RTC_OK);
   }
   r_assert_cmpint (r_rtc_ice_transport_set_role (ctx->ice, R_RTC_ICE_ROLE_CONTROLLED), ==, R_RTC_OK);
-  r_assert_cmpint (r_rtc_ice_transport_set_remote_credentials (ctx->ice,
-          R_STR_WITH_SIZE_ARGS ("peer"), R_STR_WITH_SIZE_ARGS (TEST_RELAY_REMOTE_PWD)), ==, R_RTC_OK);
+  if (credentials)
+    test_ice_tcp_set_credentials (ctx);
 
   r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string (ip, 0)), !=, NULL);
   r_assert_cmpptr ((cand = test_ice_tcp_candidate ("1", lo, tcptype)), !=, NULL);
-  r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (ctx->ice, cand), ==, R_RTC_OK);
-  r_rtc_ice_candidate_unref (cand);
   r_socket_address_unref (lo);
+  if (bind != NULL) {
+    r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string (bind, 0)), !=, NULL);
+    r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate_mapped (ctx->ice, cand, lo), ==, R_RTC_OK);
+    r_socket_address_unref (lo);
+  } else {
+    r_assert_cmpint (r_rtc_ice_transport_add_local_host_candidate (ctx->ice, cand), ==, R_RTC_OK);
+  }
+  r_rtc_ice_candidate_unref (cand);
 
   r_assert_cmpptr ((lo = r_socket_address_ipv4_new_from_string ("127.0.0.1", 0)), !=, NULL);
   r_assert_cmpptr ((ctx->port = r_socket_new (R_SOCKET_FAMILY_IPV4,
@@ -4911,6 +4924,13 @@ test_ice_tcp_setup (TestIceTcpCtx * ctx, const rchar * tcptype, const rchar * ip
   }
 }
 
+static void
+test_ice_tcp_setup (TestIceTcpCtx * ctx, const rchar * tcptype, const rchar * ip,
+    rboolean raw)
+{
+  test_ice_tcp_setup_full (ctx, tcptype, ip, NULL, raw, TRUE);
+}
+
 /* The peer dials, and nominates the pair. */
 static void
 test_ice_tcp_connect (TestIceTcpCtx * ctx)
@@ -4924,10 +4944,8 @@ test_ice_tcp_connect (TestIceTcpCtx * ctx)
 
 /* The transport dials, and the peer nominates the pair. */
 static void
-test_ice_tcp_connect_active (TestIceTcpCtx * ctx, rboolean raw)
+test_ice_tcp_be_dialed (TestIceTcpCtx * ctx, rboolean raw)
 {
-  test_ice_tcp_setup (ctx, "active", "127.0.0.1", raw);
-  test_ice_tcp_add_remote (ctx, test_ice_tcp_candidate ("2", ctx->addr, "passive"));
   test_ice_tcp_run_until (ctx, ctx->tcp != NULL);
   test_ice_tcp_run_until (ctx, r_clock_timeout_count (ctx->clock) > 0);
   test_ice_tcp_skip (ctx);
@@ -4937,6 +4955,14 @@ test_ice_tcp_connect_active (TestIceTcpCtx * ctx, rboolean raw)
   test_ice_tcp_run_until (ctx, test_ice_tcp_is (ctx, R_RTC_ICE_STATE_CONNECTED));
   if (raw)
     test_ice_tcp_exchange (ctx);
+}
+
+static void
+test_ice_tcp_connect_active (TestIceTcpCtx * ctx, rboolean raw)
+{
+  test_ice_tcp_setup (ctx, "active", "127.0.0.1", raw);
+  test_ice_tcp_add_remote (ctx, test_ice_tcp_candidate ("2", ctx->addr, "passive"));
+  test_ice_tcp_be_dialed (ctx, raw);
 }
 
 static void
@@ -5402,6 +5428,29 @@ RTEST (rrtcicetransport, tcp_peer_has_spare_connection, RTEST_FAST | RTEST_SYSTE
 }
 RTEST_END;
 #endif
+
+/* The peer's candidates can be there before its credentials. */
+RTEST (rrtcicetransport, tcp_credentials_come_last, RTEST_FAST | RTEST_SYSTEM)
+{
+  TestIceTcpCtx ctx;
+
+  test_ice_tcp_setup_full (&ctx, "active", "127.0.0.1", NULL, TRUE, FALSE);
+  test_ice_tcp_add_remote (&ctx, test_ice_tcp_candidate ("2", ctx.addr, "passive"));
+  test_ice_tcp_settle (&ctx);
+  r_assert (test_ice_tcp_is (&ctx, R_RTC_ICE_STATE_NEW));
+  test_ice_tcp_set_credentials (&ctx);
+  test_ice_tcp_set_credentials (&ctx);    /* dials only once */
+  test_ice_tcp_be_dialed (&ctx, TRUE);
+  test_ice_tcp_set_credentials (&ctx);
+  test_ice_tcp_exchange (&ctx);
+
+  r_assert_cmpint (r_rtc_ice_transport_close (ctx.ice), ==, R_RTC_OK);
+  test_ice_tcp_hangup (&ctx);
+  test_ice_tcp_set_credentials (&ctx);
+  r_assert_cmpuint (r_clock_timeout_count (ctx.clock), ==, 0);
+  test_ice_tcp_teardown (&ctx);
+}
+RTEST_END;
 
 /* The transport loses a connection it made before the pair is selected, and
  * makes another one when it gets a new candidate. */

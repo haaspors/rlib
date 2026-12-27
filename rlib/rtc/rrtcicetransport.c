@@ -3529,10 +3529,29 @@ r_rtc_ice_transport_get_role (const RRtcIceTransport * ice)
   return ice->role;
 }
 
+typedef struct {
+  RRtcIceTransport * ice;
+  RRtcIceCandidate * remote;
+  RRtcError ret;
+} RRtcIcePairRemote;
+
+static void
+r_rtc_ice_start_active_cb (rpointer key, rpointer value, rpointer user)
+{
+  RRtcIceCandidate * local = key;
+  RRtcIcePairRemote * ctx = user;
+  (void) value;
+
+  if (local->proto == R_RTC_ICE_PROTO_TCP &&
+      R_UNLIKELY (!r_rtc_ice_tcp_start_candidate (ctx->ice, local)))
+    ctx->ret = R_RTC_OOM;
+}
+
 RRtcError
 r_rtc_ice_transport_set_remote_credentials (RRtcIceTransport * ice,
     const rchar * ufrag, rssize usize, const rchar * pwd, rssize psize)
 {
+  RRtcIcePairRemote ctx = { ice, NULL, R_RTC_OK };
   RStrReplace strs[2];
 
   if (R_UNLIKELY (ice == NULL)) return R_RTC_INVAL;
@@ -3543,15 +3562,12 @@ r_rtc_ice_transport_set_remote_credentials (RRtcIceTransport * ice,
   if (R_UNLIKELY (!r_str_replace_all (strs, R_N_ELEMENTS (strs))))
     return R_RTC_OOM;
 
-  r_rtc_ice_schedule_checks (ice);    /* of the candidates that came first */
-  return R_RTC_OK;
+  /* For the candidates that came first. */
+  r_rtc_ice_schedule_checks (ice);
+  if (ice->state != R_RTC_ICE_STATE_CLOSED)
+    r_hash_table_foreach (ice->candidateSockets, r_rtc_ice_start_active_cb, &ctx);
+  return ctx.ret;
 }
-
-typedef struct {
-  RRtcIceTransport * ice;
-  RRtcIceCandidate * remote;
-  RRtcError ret;
-} RRtcIcePairRemote;
 
 static void
 r_rtc_ice_pair_new_remote_cb (rpointer key, rpointer value, rpointer user)

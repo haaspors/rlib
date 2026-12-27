@@ -183,7 +183,11 @@ R_API RRtcIceRole r_rtc_ice_transport_get_role (const RRtcIceTransport * ice);
  * @p pwd (of @p psize bytes), taken from the remote SDP.
  *
  * The remote @p pwd keys the MESSAGE-INTEGRITY of the Binding requests this
- * transport sends; both are required before connectivity checks can run.
+ * transport sends; both are required before connectivity checks can run. The
+ * candidates of the peer can be added before that.
+ *
+ * @return @c R_RTC_OK, or @c R_RTC_OOM if there was no memory for them or for some
+ *   of the TCP connections to these candidates; setting them again tries those.
  */
 R_API RRtcError r_rtc_ice_transport_set_remote_credentials (RRtcIceTransport * ice,
     const rchar * ufrag, rssize usize, const rchar * pwd, rssize psize);
