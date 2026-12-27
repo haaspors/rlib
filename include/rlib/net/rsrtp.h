@@ -326,6 +326,25 @@ R_API RSRTPError r_srtp_add_ekt_key (RSRTPCtx * ctx, ruint16 spi,
     RSRTPCipherSuite cs, const ruint8 * salt, rsize saltsize);
 
 /**
+ * @brief Remove an EKTKey, as when a participant that has it is to leave.
+ *
+ * No key is taken under it any longer: @ref r_srtp_decrypt_rtp returns
+ * @ref R_SRTP_ERROR_NO_CRYPTO_CTX for a packet with a Full field under @p spi.
+ * The SRTP master keys that have come under it go on. If it is the one to send
+ * with, packets have Short fields until another is selected with
+ * @ref r_srtp_set_ekt_send_key.
+ *
+ * SRTP packets keep their EKT field after the last EKTKey is removed, as the
+ * peers go on using them.
+ *
+ * @param ctx  The SRTP context.
+ * @param spi  SPI of a configured EKTKey (see @ref r_srtp_add_ekt_key).
+ * @return @ref R_SRTP_ERROR_OK, @ref R_SRTP_ERROR_INVAL or
+ *   @ref R_SRTP_ERROR_NO_CRYPTO_CTX (no EKTKey with that SPI).
+ */
+R_API RSRTPError r_srtp_remove_ekt_key (RSRTPCtx * ctx, ruint16 spi);
+
+/**
  * @brief Select the EKTKey, by @p spi, used to build outbound Full EKT fields.
  *
  * Sending an SSRC's SRTP packets then appends an EKT field carrying that SSRC's
