@@ -3452,14 +3452,11 @@ r_tls_client_takes_hello_verify (const RTLSClient * client)
  * part of the transcript (RFC 6347 4.2.1). There is no 1.3 in it, as that has no place for
  * this cookie (RFC 9147 5.3). */
 static RTLSError
-r_tls_client_recv_hello_verify_request (RTLSClient * client, const RTLSParser * parser)
+r_tls_client_recv_hello_verify_request (RTLSClient * client, ruint64 seqno,
+    const ruint8 * cookie, ruint8 cookielen)
 {
-  const ruint8 * cookie;
-  ruint8 cookielen;
   RTLSError err;
 
-  if ((err = r_tls_parser_parse_hello_verify_request (parser, &cookie, &cookielen)) != R_TLS_ERROR_OK)
-    return err;
   /* Another copy of the one that we answered. It can ask for another cookie, though. */
   if (client->hello_verified && cookielen == client->cookielen &&
       r_memcmp (cookie, client->cookie, cookielen) == 0)
@@ -3468,8 +3465,8 @@ r_tls_client_recv_hello_verify_request (RTLSClient * client, const RTLSParser * 
    * an earlier one, the server can have taken the last one already, and another would not be
    * in its transcript. A server that gives all of them the same number has refused one that
    * stays unanswered. */
-  if (client->hello_verified && parser->seqno < client->hello_seqno &&
-      (parser->seqno != client->hello_request || !client->rtx.resent || !r_dtls_reassembler_is_empty (client->reasm)))
+  if (client->hello_verified && seqno < client->hello_seqno &&
+      (seqno != client->hello_request || !client->rtx.resent || !r_dtls_reassembler_is_empty (client->reasm)))
     return R_TLS_ERROR_OK;
   /* Each starts the wait for the server over, so with ever new cookies there is no end. */
   if (client->hello_requests >= R_TLS_CLIENT_HELLO_REQUESTS_MAX)
@@ -3481,7 +3478,7 @@ r_tls_client_recv_hello_verify_request (RTLSClient * client, const RTLSParser * 
   client->cookielen = cookielen;
   client->hello_verified = TRUE;
   client->hello_requests++;
-  client->hello_request = parser->seqno;
+  client->hello_request = seqno;
   client->hello_seqno = client->client.seqno;
   r_free (client->clienthello);
   client->clienthello = NULL;
@@ -3499,10 +3496,7 @@ r_tls_client_state_server_hello (RTLSClient * client, const RTLSParser * parser)
   RTLSHandshakeType type;
 
   if ((err = r_tls_parser_parse_handshake_peek_type (parser, &type)) == R_TLS_ERROR_OK) {
-    if (type == R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST && r_tls_client_takes_hello_verify (client)) {
-      if ((err = r_tls_client_recv_hello_verify_request (client, parser)) == R_TLS_ERROR_OK)
-        return err;
-    } else if (type != R_TLS_HANDSHAKE_TYPE_SERVER_HELLO)
+    if (type != R_TLS_HANDSHAKE_TYPE_SERVER_HELLO)
       err = R_TLS_ERROR_WRONG_TYPE;
     else if ((err = r_tls_client_nego_server_hello (client, parser)) == R_TLS_ERROR_OK &&
              !client->hrr_just_sent)
@@ -4186,7 +4180,7 @@ r_tls_client_takes_message (const RTLSClient * client, RTLSHandshakeType type)
 {
   switch (client->state) {
     case R_TLS_CLIENT_SERVER_HELLO:
-      return type == R_TLS_HANDSHAKE_TYPE_SERVER_HELLO || type == R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST;
+      return type == R_TLS_HANDSHAKE_TYPE_SERVER_HELLO;
     case R_TLS_CLIENT_CERTIFICATE:
       return type == R_TLS_HANDSHAKE_TYPE_CERTIFICATE;
     case R_TLS_CLIENT_SERVER_HELLO_DONE:
@@ -4224,7 +4218,7 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
   RTLSHandshakeType type;
   ruint16 msgseq;
   rboolean progressed, done = client->state >= R_TLS_CLIENT_APPDATA;
-  ruint32 prefix;
+  ruint32 prefix, len, foff, flen;
   rsize queued = r_queue_size (&client->qsend);
   RTLSError err;
 
@@ -4236,13 +4230,23 @@ r_tls_client_recv_dtls_handshake (RTLSClient * client, const RTLSParser * parser
     return R_TLS_ERROR_OOM;
 
   if (client->state == R_TLS_CLIENT_SERVER_HELLO && r_tls_client_takes_hello_verify (client)) {
-    if ((err = r_tls_parser_parse_handshake_full (parser, &type, NULL, &msgseq, NULL, NULL)) != R_TLS_ERROR_OK)
+    if ((err = r_tls_parser_parse_handshake_full (parser, &type, &len, &msgseq, &foff, &flen)) != R_TLS_ERROR_OK)
       return err;
     /* A server that keeps nothing of us numbers each request for a cookie 0, and can
-     * go on from our message_seq rather than its own. */
+     * go on from our message_seq rather than its own. One in fragments can't be put
+     * together, as the cookie can be another each time. Anyone can send that or one that
+     * is malformed, so neither ends the handshake. */
     if (type == R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST) {
-      if ((err = statefuncs[client->state] (client, parser)) == R_TLS_ERROR_OK)
+      const ruint8 * cookie;
+      ruint8 cookielen;
+
+      if (foff > 0 || flen < len ||
+          r_tls_parser_parse_hello_verify_request (parser, &cookie, &cookielen) != R_TLS_ERROR_OK)
+        return R_TLS_ERROR_OK;
+      if ((err = r_tls_client_recv_hello_verify_request (client, parser->seqno, cookie, cookielen)) == R_TLS_ERROR_OK)
         r_dtls_reassembler_goto (client->reasm, (ruint16) (msgseq + 1));
+      else
+        r_tls_client_send_alert (client, r_tls_alert_for_error (err));
       return err;
     }
     if (type == R_TLS_HANDSHAKE_TYPE_SERVER_HELLO && client->hello_verified)

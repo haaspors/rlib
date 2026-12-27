@@ -2960,6 +2960,8 @@ r_test_tls13_peer_send_finished (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture,
     r_test_tls13_peer_send_record (fixture, peer, peer->packed, peer->npacked);
 }
 
+static void r_test_tls_wait (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, RClockTimeDiff time);
+
 /* Read what the other end has sent with these keys, and check its Finished. */
 static void
 r_test_tls13_peer_recv (RTestTls13Peer * peer, RQueue * q, const ruint8 * secret)
@@ -3774,19 +3776,18 @@ RTEST_END;
 static const struct {
   RTLSVersion min, version;     /* of the client */
   int extra;                    /* in its length */
-  rboolean late;                /* and so ignored, without an alert */
-  RTLSAlertType alert;
+  rboolean late;                /* the server has answered */
 } r_test_dtls_bad_requests[] = {
-  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, 1, FALSE, R_TLS_ALERT_TYPE_DECODE_ERROR },
-  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, -1, FALSE, R_TLS_ALERT_TYPE_DECODE_ERROR },
-  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, 0, TRUE, R_TLS_ALERT_TYPE_CLOSE_NOTIFY },
-  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, 1, FALSE, R_TLS_ALERT_TYPE_DECODE_ERROR },
-  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, 0, TRUE, R_TLS_ALERT_TYPE_CLOSE_NOTIFY },
-  { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3, 0, FALSE, R_TLS_ALERT_TYPE_UNEXPECTED_MESSAGE },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, 1, FALSE },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, -1, FALSE },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2, 0, TRUE },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, 1, FALSE },
+  { R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_3, 0, TRUE },
+  { R_TLS_VERSION_DTLS_1_3, R_TLS_VERSION_DTLS_1_3, 0, FALSE },
 };
 
-/* One that is too short or too long for its cookie is refused, as is one that comes to a
- * client of another version. Once the server has answered it is an old one. */
+/* Anyone can send one, so it is dropped if it is too short or too long for its cookie, if the
+ * client only has 1.3, or if the server has answered already. */
 RTEST_LOOP_F (rtlsclient, dtls12_bad_hello_verify_request, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_bad_requests))
 {
   static const ruint8 cookie[] = { 1, 2, 3, 4 };
@@ -3806,15 +3807,38 @@ RTEST_LOOP_F (rtlsclient, dtls12_bad_hello_verify_request, RTEST_FAST, 0, R_N_EL
   r_queue_clear (&fixture->cli_out, r_buffer_unref);
 
   r_test_dtls_hello_verify (fixture, 0, 0, cookie, sizeof (cookie), r_test_dtls_bad_requests[__i].extra);
-  if (r_test_dtls_bad_requests[__i].late) {
-    r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 0);
-    r_test_tls_loopback_pump (fixture);
-    r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
-    r_test_tls_assert_works (fixture);
-    return;
-  }
-  r_assert (fixture->cli_error);
-  r_assert_cmpint (fixture->cli_alert, ==, r_test_dtls_bad_requests[__i].alert);
+  r_assert (!fixture->cli_error);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 0);
+  r_test_tls_wait (fixture, 2 * R_SECOND);          /* what was taken off the queue comes again */
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+static const struct { ruint8 off, size; } r_test_dtls_request_pieces[] = { { 0, 0 }, { 0, 3 }, { 3, 4 } };
+
+/* Anyone can send a piece of one, and that doesn't end the handshake. */
+RTEST_LOOP_F (rtlsclient, dtls_hello_verify_request_piece, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions) * R_N_ELEMENTS (r_test_dtls_request_pieces))
+{
+  static const ruint8 body[] = { 0xfe, 0xff, 4, 1, 2, 3, 4 };
+  ruint8 rec[R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE + sizeof (body)];
+  rsize left = __i, hdrlen;
+  RTLSVersion version = R_TEST_PICK (&left, r_test_dtls_versions);
+  ruint8 off = r_test_dtls_request_pieces[left].off, size = r_test_dtls_request_pieces[left].size;
+
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng, version), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_dtls_write_handshake (rec, sizeof (rec), &hdrlen, R_TLS_VERSION_DTLS_1_0,
+        R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST, sizeof (body), 0, 0, 0, off, size), ==, R_TLS_ERROR_OK);
+  r_store_be16 (rec + R_DTLS_RECORD_HDR_SIZE - 2, (ruint16) (R_DTLS_HS_HDR_SIZE + size));
+  r_memcpy (rec + hdrlen, body + off, size);
+  r_assert (r_test_tls_deliver (fixture, FALSE, rec, hdrlen + size));
+  r_assert (!fixture->cli_error);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_tls_assert_works (fixture);
 }
 RTEST_END;
 
@@ -6716,7 +6740,7 @@ r_test_dtls_deliver_forged (RTEST_FIXTURE_STRUCT (rtlsclient) * fixture, rboolea
 
 static const ruint16 r_test_dtls_forged_frags[] = { 0, R_TEST_DTLS_FRAG };
 static const RTLSHandshakeType r_test_dtls_forged_types[] = { R_TLS_HANDSHAKE_TYPE_HELLO_REQUEST,
-  R_TLS_HANDSHAKE_TYPE_FINISHED, R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO };
+  R_TLS_HANDSHAKE_TYPE_FINISHED, R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO, R_TLS_HANDSHAKE_TYPE_HELLO_VERIFY_REQUEST };
 
 /* What anyone can send ahead of a message doesn't keep that from being taken. In between the
  * fragments of one, it costs what has come of it, but not what is sent again. */
