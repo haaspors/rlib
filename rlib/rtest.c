@@ -658,9 +658,7 @@ _r_test_fork_timeout_handler (int sig)
     return;
 
   if (g__r_test_fork_ctx->thread == r_thread_current ()) {
-    R_LOG_WARNING ("SIGALRM: killing forked process %u", g__r_test_fork_ctx->pid);
     g__r_test_fork_ctx->state = R_TEST_RUN_STATE_TIMEOUT;
-    _r_test_dump_progress (stderr);
     kill (g__r_test_fork_ctx->pid, SIGKILL);
   } else {
     R_LOG_INFO ("SIGALRM: fwd signal to thread %p", g__r_test_fork_ctx->thread);
@@ -732,6 +730,12 @@ r_test_run_fork (const RTest * test, rsize __i, rboolean notimeout,
     r_test_run_fork_setup (&ctx, pid, r_test_get_timeout (test, notimeout));
     wpid = waitpid (pid, &status, 0);
     r_test_run_fork_cleanup (&ctx);
+
+    /* This allocates, so it isn't for the signal handler. */
+    if (ctx.state == R_TEST_RUN_STATE_TIMEOUT) {
+      R_LOG_WARNING ("SIGALRM: killed forked process %u", pid);
+      _r_test_dump_progress (stderr);
+    }
 
     if (wpid == pid) {
       if (WIFEXITED (status) && (*exitcode = WEXITSTATUS (status)) == 0) {
