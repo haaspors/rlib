@@ -1352,6 +1352,54 @@ RTEST (rsrtp, ekt_key_after_that_of_app, RTEST_FAST)
 }
 RTEST_END;
 
+/* The key that a peer tells of can be the one that the app has for it already, and may have been
+ * used. It's as good as any other, and stays if the app goes on to another. */
+RTEST_LOOP (rsrtp, ekt_key_that_app_has, RTEST_FAST, 0, 2)
+{
+  const rboolean used = __i == 1;
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)], pkt[256];
+  rsize size;
+  ruint i;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  r_assert_cmpint (r_srtp_set_ekt_full_interval (enc, 1), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtp_add_ssrc (dec), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_set_ekt_send_key (dec, EKT_SPI), ==, R_SRTP_ERROR_OK);
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  for (i = 0; i < 6; i++) {
+    raw[3]++;
+    if (i == 3) {
+      r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (dec, ssrc,
+            R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2), ==, R_SRTP_ERROR_OK);
+    }
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    r_buffer_unref (buf);
+    if (i == 0 && used) {
+      size = r_buffer_extract (res, 0, pkt, sizeof (pkt)) - EKT_FULL_LEN;
+      pkt[size++] = 0x00;
+      r_buffer_unref (res);
+      r_assert_cmpptr ((res = r_buffer_new_dup (pkt, size)), !=, NULL);
+    }
+    r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+    r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+    r_buffer_unref (out);
+    r_assert_cmpptr (r_srtp_decrypt_rtp (dec, res, &err), ==, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_REPLAYED);
+    r_buffer_unref (res);
+  }
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
 static const struct {
   ruint8 field[8];
   rsize size;
@@ -1571,6 +1619,51 @@ RTEST (rsrtp, ekt_old_field_comes_late, RTEST_FAST)
   }
 
   r_buffer_unref (late);
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (enc2);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
+/* A field that brings the key that is there already doesn't bring back the packets so far. */
+RTEST (rsrtp, ekt_same_key_again, RTEST_FAST)
+{
+  RSRTPCtx * enc, * enc2, * dec;
+  RBuffer * buf, * res, * first, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)];
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((enc2 = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  r_assert_cmpint (r_srtp_add_ekt_key (dec, EKT_SPI2, R_SRTP_EKT_CIPHER_AESKW_128,
+        ektkek128b, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey + 16, 14), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_test_srtp_add_ssrc (enc2), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_ekt_key (enc2, EKT_SPI2, R_SRTP_EKT_CIPHER_AESKW_128,
+        ektkek128b, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey + 16, 14), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_set_ekt_send_key (enc2, EKT_SPI2), ==, R_SRTP_ERROR_OK);
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+  r_assert_cmpptr ((first = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+  r_buffer_unref (buf);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, first, &err)), !=, NULL);
+  r_buffer_unref (out);
+
+  raw[3]++;
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc2, buf, &err)), !=, NULL);
+  r_buffer_unref (buf);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+  r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+  r_buffer_unref (out);
+  r_buffer_unref (res);
+
+  r_assert_cmpptr (r_srtp_decrypt_rtp (dec, first, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_REPLAYED);
+
+  r_buffer_unref (first);
   r_srtp_ctx_unref (enc);
   r_srtp_ctx_unref (enc2);
   r_srtp_ctx_unref (dec);
