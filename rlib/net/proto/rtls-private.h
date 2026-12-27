@@ -73,6 +73,8 @@ typedef struct {
   rboolean capturing;                     /* accumulate emitted records into the flight */
   rboolean fresh;                         /* the flight has got more since the timer was armed */
   rint32 answers;                           /* message_seq that ends what the flight answers, or -1 */
+  ruint8 answers_type;
+  ruint32 answers_len;
   ruint repeats;                          /* how often that has come again without protection */
 } RDtlsRtx;
 
@@ -169,6 +171,8 @@ typedef struct {
 
 typedef struct {
   ruint16 next;                           /* next message_seq to deliver */
+  ruint8 last_type;                       /* and what was delivered before that */
+  ruint32 last_len;
   RDtlsReasmSlot slots[R_DTLS_REASM_SLOTS];
 } RDtlsReassembler;
 
