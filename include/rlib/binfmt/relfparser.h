@@ -38,7 +38,10 @@
  * (@ref r_elf_parser_get_class returns @c R_ELF_CLASS32 or
  * @c R_ELF_CLASS64) or by passing the file through one of the
  * sized accessor families and observing @c NULL when the class
- * doesn't match. Non-native-endianness images are normalized to host
+ * doesn't match. What the headers and tables of a file say is only
+ * followed as far as the file goes: an entry or data that isn't in it
+ * is @c NULL, and a table that isn't has no entries.
+ * Non-native-endianness images are normalized to host
  * byte order at parse time, and @ref r_elf_parser_load builds an
  * in-memory, self-relocated image of a single object.
  */
@@ -194,6 +197,8 @@ R_API rchar * r_elf_parser_shdr64_get_name (RElfParser * parser, RElf64SHdr * sh
  * @param parser  The parser.
  * @param shdr    Section header naming the bytes to slice.
  * @param size    Out: section payload size in bytes.
+ * @return Pointer to the bytes, or @c NULL if they aren't in the file, as for
+ *         @c .bss. @p size is 0 then.
  */
 R_API rpointer r_elf_parser_shdr32_get_data (RElfParser * parser, RElf32SHdr * shdr, rsize * size);
 /**
@@ -201,6 +206,8 @@ R_API rpointer r_elf_parser_shdr32_get_data (RElfParser * parser, RElf32SHdr * s
  * @param parser  The parser.
  * @param shdr    Section header naming the bytes to slice.
  * @param size    Out: section payload size in bytes.
+ * @return Pointer to the bytes, or @c NULL if they aren't in the file, as for
+ *         @c .bss. @p size is 0 then.
  */
 R_API rpointer r_elf_parser_shdr64_get_data (RElfParser * parser, RElf64SHdr * shdr, rsize * size);
 /** @brief Convenience: ELF32 section payload by index. */
@@ -258,6 +265,8 @@ R_API rchar * r_elf_parser_symtbl64_sym64_get_name (RElfParser * parser, RElf64S
  * @param shdr    SYMTAB / DYNSYM section @p sym lives in.
  * @param sym     Symbol whose backing bytes to return.
  * @param size    Out: payload size, taken from the symbol's @c st_size.
+ * @return Pointer to the bytes, or @c NULL if they aren't in the section that
+ *         the symbol refers to. @p size is 0 then.
  */
 R_API rpointer r_elf_parser_symtbl32_sym32_get_data (RElfParser * parser, RElf32SHdr * shdr, RElf32Sym * sym, rsize * size);
 /**
@@ -266,6 +275,8 @@ R_API rpointer r_elf_parser_symtbl32_sym32_get_data (RElfParser * parser, RElf32
  * @param shdr    SYMTAB / DYNSYM section @p sym lives in.
  * @param sym     Symbol whose backing bytes to return.
  * @param size    Out: payload size from @c st_size.
+ * @return Pointer to the bytes, or @c NULL if they aren't in the section that
+ *         the symbol refers to. @p size is 0 then.
  */
 R_API rpointer r_elf_parser_symtbl64_sym64_get_data (RElfParser * parser, RElf64SHdr * shdr, RElf64Sym * sym, rsize * size);
 /** @brief First ELF32 symbol whose name matches @p name, or @c NULL. */
@@ -304,9 +315,15 @@ R_API RElf64Sym * r_elf_parser_rel64_get_sym (RElfParser * parser, RElf64SHdr * 
 /**
  * @brief Pointer to the ELF32 location patched by a REL entry
  * (i.e. the byte position the relocation rewrites).
+ *
+ * @c NULL if that isn't in the section. How many bytes it rewrites depends on
+ * the type of the relocation, and there can be fewer than 4 up to the end of
+ * the section. If @p shdr has @c SHF_ALLOC set, this is the address in the
+ * loaded program instead, unchecked.
  */
 R_API ruint32 * r_elf_parser_rel32_get_dst (RElfParser * parser, RElf32SHdr * shdr, RElf32Rel * rel);
-/** @brief Pointer to the ELF64 location patched by a REL entry. */
+/** @brief Pointer to the ELF64 location patched by a REL entry, see
+ * @ref r_elf_parser_rel32_get_dst. There can be fewer than 8 bytes. */
 R_API ruint64 * r_elf_parser_rel64_get_dst (RElfParser * parser, RElf64SHdr * shdr, RElf64Rel * rel);
 
 /** @brief Number of relocations in an ELF32 RELA section. */
@@ -337,9 +354,15 @@ R_API RElf64Sym * r_elf_parser_rela64_get_sym (RElfParser * parser, RElf64SHdr *
 /**
  * @brief Pointer to the ELF32 location patched by a RELA entry
  * (i.e. the byte position the relocation rewrites).
+ *
+ * @c NULL if that isn't in the section. How many bytes it rewrites depends on
+ * the type of the relocation, and there can be fewer than 4 up to the end of
+ * the section. If @p shdr has @c SHF_ALLOC set, this is the address in the
+ * loaded program instead, unchecked.
  */
 R_API ruint32 * r_elf_parser_rela32_get_dst (RElfParser * parser, RElf32SHdr * shdr, RElf32Rela * rela);
-/** @brief Pointer to the ELF64 location patched by a RELA entry. */
+/** @brief Pointer to the ELF64 location patched by a RELA entry, see
+ * @ref r_elf_parser_rela32_get_dst. There can be fewer than 8 bytes. */
 R_API ruint64 * r_elf_parser_rela64_get_dst (RElfParser * parser, RElf64SHdr * shdr, RElf64Rela * rela);
 
 /* ELF Section Header / Program Header - note */

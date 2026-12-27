@@ -322,6 +322,15 @@ r_elf_swap_dyn64 (RElf64Dyn * d)
   d->un.val = (rint64) RUINT64_BSWAP ((ruint64) d->un.val);
 }
 
+/* With the name and the descriptor, each padded to 4 bytes. In 64 bits, as what a file
+ * says can be more than fits in an rsize. */
+static ruint64
+r_elf_note_size (const RElf32NHdr * n)
+{
+  return sizeof (RElf32NHdr) + (((ruint64) n->namesz + 3) & ~(ruint64) 3) +
+    (((ruint64) n->descsz + 3) & ~(ruint64) 3);
+}
+
 /* Swap the multi-byte header fields (namesz/descsz/type) of every note in a
  * NOTE section's packed stream; the name/descriptor payloads are opaque bytes.
  * Each field is swapped before its swapped value is used to advance, so the
@@ -331,18 +340,15 @@ r_elf_normalize_notes (ruint8 * data, rsize size)
 {
   rsize off = 0;
 
-  while (off + sizeof (RElf32NHdr) <= size) {
+  while (size - off >= sizeof (RElf32NHdr)) {
     RElf32NHdr * n = (RElf32NHdr *)(data + off);
-    rsize esz;
+    ruint64 esz;
     n->namesz = RUINT32_BSWAP (n->namesz);
     n->descsz = RUINT32_BSWAP (n->descsz);
     n->type   = RUINT32_BSWAP (n->type);
-    esz = sizeof (RElf32NHdr) +
-        (((rsize) n->namesz + 3) & ~(rsize)3) +
-        (((rsize) n->descsz + 3) & ~(rsize)3);
-    if (esz < sizeof (RElf32NHdr) || esz > size - off)
+    if ((esz = r_elf_note_size (n)) > size - off)
       break;
-    off += esz;
+    off += (rsize) esz;
   }
 }
 
@@ -663,6 +669,34 @@ r_elf_parser_unref (RElfParser * parser)
     r_elf_parser_free (parser);
 }
 
+/* The @size bytes of the file at @offset. NULL if it doesn't have them. */
+static rpointer
+r_elf_parser_get_range (const RElfParser * parser, ruint64 offset, ruint64 size)
+{
+  if (offset > parser->size || size > parser->size - offset)
+    return NULL;
+  return (ruint8 *)parser->mem + offset;
+}
+
+/* How many entries of at least @need bytes a table has. None if it isn't in the file. */
+static ruint64
+r_elf_parser_count_entries (const RElfParser * parser, ruint64 offset, ruint64 size,
+    ruint64 entsize, rsize need)
+{
+  if (entsize < need || r_elf_parser_get_range (parser, offset, size) == NULL)
+    return 0;
+  return size / entsize;
+}
+
+/* The @need bytes at @offset in a section. */
+static rpointer
+r_elf_parser_get_at (ruint8 * data, rsize size, ruint64 offset, ruint64 need)
+{
+  if (offset > size || need > size - offset)
+    return NULL;
+  return data + offset;
+}
+
 ruint8
 r_elf_parser_get_class (RElfParser * parser)
 {
@@ -715,14 +749,14 @@ static ruint16
 r_elf_parser_ehdr32_prg_header_count (RElfParser * parser)
 {
   RElf32EHdr * ehdr = r_elf_parser_get_ehdr32 (parser);
-  return ehdr != NULL ? ehdr->phnum : 0;
+  return ehdr != NULL && ehdr->phoff != 0 ? ehdr->phnum : 0;
 }
 
 static ruint16
 r_elf_parser_ehdr64_prg_header_count (RElfParser * parser)
 {
   RElf64EHdr * ehdr = r_elf_parser_get_ehdr64 (parser);
-  return ehdr != NULL ? ehdr->phnum : 0;
+  return ehdr != NULL && ehdr->phoff != 0 ? ehdr->phnum : 0;
 }
 
 ruint16
@@ -780,7 +814,7 @@ r_elf_parser_get_base_addr32 (RElfParser * parser)
 
   for (i = 0; i < count; i++) {
     RElf32PHdr * hdr = r_elf_parser_get_phdr32 (parser, i);
-    if (hdr->type == R_ELF_PTYPE_LOAD)
+    if (hdr != NULL && hdr->type == R_ELF_PTYPE_LOAD)
       return hdr->vaddr;
   }
 
@@ -794,7 +828,7 @@ r_elf_parser_get_base_addr64 (RElfParser * parser)
 
   for (i = 0; i < count; i++) {
     RElf64PHdr * hdr = r_elf_parser_get_phdr64 (parser, i);
-    if (hdr->type == R_ELF_PTYPE_LOAD)
+    if (hdr != NULL && hdr->type == R_ELF_PTYPE_LOAD)
       return hdr->vaddr;
   }
 
@@ -838,45 +872,39 @@ r_elf_parser_find_phdr64_by_type (RElfParser * parser, ruint32 type)
 rpointer
 r_elf_parser_phdr32_get_data (RElfParser * parser, RElf32PHdr * phdr, rsize * size)
 {
-  if (parser != NULL && phdr != NULL && phdr->offset <= parser->size &&
-      parser->size - phdr->offset >= phdr->filesz) {
-    if (size != NULL)
-      *size = phdr->filesz;
-    return (ruint8 *)parser->mem + phdr->offset;
-  }
+  rpointer ret = NULL;
 
+  if (parser != NULL && phdr != NULL)
+    ret = r_elf_parser_get_range (parser, phdr->offset, phdr->filesz);
   if (size != NULL)
-    *size = 0;
-  return NULL;
+    *size = ret != NULL ? phdr->filesz : 0;
+  return ret;
 }
 
 rpointer
 r_elf_parser_phdr64_get_data (RElfParser * parser, RElf64PHdr * phdr, rsize * size)
 {
-  if (parser != NULL && phdr != NULL && phdr->offset <= parser->size &&
-      parser->size - phdr->offset >= phdr->filesz) {
-    if (size != NULL)
-      *size = phdr->filesz;
-    return (ruint8 *)parser->mem + phdr->offset;
-  }
+  rpointer ret = NULL;
 
+  if (parser != NULL && phdr != NULL)
+    ret = r_elf_parser_get_range (parser, phdr->offset, phdr->filesz);
   if (size != NULL)
-    *size = 0;
-  return NULL;
+    *size = ret != NULL ? phdr->filesz : 0;
+  return ret;
 }
 
 static ruint16
 r_elf_parser_ehdr32_section_header_count (RElfParser * parser)
 {
   RElf32EHdr * ehdr = r_elf_parser_get_ehdr32 (parser);
-  return ehdr->shnum;
+  return ehdr != NULL && ehdr->shoff != 0 ? ehdr->shnum : 0;
 }
 
 static ruint16
 r_elf_parser_ehdr64_section_header_count (RElfParser * parser)
 {
   RElf64EHdr * ehdr = r_elf_parser_get_ehdr64 (parser);
-  return ehdr->shnum;
+  return ehdr != NULL && ehdr->shoff != 0 ? ehdr->shnum : 0;
 }
 
 ruint16
@@ -930,19 +958,12 @@ r_elf_parser_get_shdr64 (RElfParser * parser, ruint32 idx)
 RElf32SHdr *
 r_elf_parser_find_shdr32 (RElfParser * parser, const rchar * name, rssize size)
 {
-  RElf32EHdr * ehdr;
+  RElf32SHdr * shdr;
+  ruint16 i;
 
-  if ((ehdr = r_elf_parser_get_ehdr32 (parser)) != NULL) {
-    ruint16 i;
-    ruint8 * ptr = parser->mem;
-    ptr += ehdr->shoff;
-
-    for (i = 0; i < ehdr->shnum; i++) {
-      RElf32SHdr * shdr = (RElf32SHdr *)(ptr + ehdr->shentsize * i);
-      rchar * secname = r_elf_parser_strtbl_get_str (parser, shdr->name);
-      if (r_strcmp_size (name, size, secname, -1) == 0)
-        return shdr;
-    }
+  for (i = 0; (shdr = r_elf_parser_get_shdr32 (parser, i)) != NULL; i++) {
+    if (r_strcmp_size (name, size, r_elf_parser_shdr32_get_name (parser, shdr), -1) == 0)
+      return shdr;
   }
 
   return NULL;
@@ -951,19 +972,12 @@ r_elf_parser_find_shdr32 (RElfParser * parser, const rchar * name, rssize size)
 RElf64SHdr *
 r_elf_parser_find_shdr64 (RElfParser * parser, const rchar * name, rssize size)
 {
-  RElf64EHdr * ehdr;
+  RElf64SHdr * shdr;
+  ruint16 i;
 
-  if ((ehdr = r_elf_parser_get_ehdr64 (parser)) != NULL) {
-    ruint16 i;
-    ruint8 * ptr = parser->mem;
-    ptr += ehdr->shoff;
-
-    for (i = 0; i < ehdr->shnum; i++) {
-      RElf64SHdr * shdr = (RElf64SHdr *)(ptr + ehdr->shentsize * i);
-      rchar * secname = r_elf_parser_strtbl_get_str (parser, shdr->name);
-      if (r_strcmp_size (name, size, secname, -1) == 0)
-        return shdr;
-    }
+  for (i = 0; (shdr = r_elf_parser_get_shdr64 (parser, i)) != NULL; i++) {
+    if (r_strcmp_size (name, size, r_elf_parser_shdr64_get_name (parser, shdr), -1) == 0)
+      return shdr;
   }
 
   return NULL;
@@ -972,17 +986,12 @@ r_elf_parser_find_shdr64 (RElfParser * parser, const rchar * name, rssize size)
 RElf32SHdr *
 r_elf_parser_find_shdr32_by_type (RElfParser * parser, ruint32 type)
 {
-  RElf32EHdr * ehdr;
+  RElf32SHdr * shdr;
+  ruint16 i;
 
-  if ((ehdr = r_elf_parser_get_ehdr32 (parser)) != NULL) {
-    ruint16 i;
-    ruint8 * ptr = parser->mem;
-    ptr += ehdr->shoff;
-
-    for (i = 0; i < ehdr->shnum; i++) {
-      RElf32SHdr * shdr = (RElf32SHdr *)(ptr + ehdr->shentsize * i);
-      if (shdr->type == type) return shdr;
-    }
+  for (i = 0; (shdr = r_elf_parser_get_shdr32 (parser, i)) != NULL; i++) {
+    if (shdr->type == type)
+      return shdr;
   }
 
   return NULL;
@@ -991,17 +1000,12 @@ r_elf_parser_find_shdr32_by_type (RElfParser * parser, ruint32 type)
 RElf64SHdr *
 r_elf_parser_find_shdr64_by_type (RElfParser * parser, ruint32 type)
 {
-  RElf64EHdr * ehdr;
+  RElf64SHdr * shdr;
+  ruint16 i;
 
-  if ((ehdr = r_elf_parser_get_ehdr64 (parser)) != NULL) {
-    ruint16 i;
-    ruint8 * ptr = parser->mem;
-    ptr += ehdr->shoff;
-
-    for (i = 0; i < ehdr->shnum; i++) {
-      RElf64SHdr * shdr = (RElf64SHdr *)(ptr + ehdr->shentsize * i);
-      if (shdr->type == type) return shdr;
-    }
+  for (i = 0; (shdr = r_elf_parser_get_shdr64 (parser, i)) != NULL; i++) {
+    if (shdr->type == type)
+      return shdr;
   }
 
   return NULL;
@@ -1010,20 +1014,16 @@ r_elf_parser_find_shdr64_by_type (RElfParser * parser, ruint32 type)
 RElf32SHdr *
 r_elf_parser_find_reloc_shdr32 (RElfParser * parser, ruint32 secidx)
 {
-  RElf32EHdr * ehdr;
+  RElf32SHdr * shdr;
+  ruint16 i;
 
-  if (secidx != R_ELF_SHN_UNDEF &&
-      (ehdr = r_elf_parser_get_ehdr32 (parser)) != NULL) {
-    ruint16 i;
-    ruint8 * ptr = parser->mem;
-    ptr += ehdr->shoff;
+  if (secidx == R_ELF_SHN_UNDEF)
+    return NULL;
 
-    for (i = 0; i < ehdr->shnum; i++) {
-      RElf32SHdr * shdr = (RElf32SHdr *)(ptr + ehdr->shentsize * i);
-      if ((shdr->type == R_ELF_STYPE_REL || shdr->type == R_ELF_STYPE_RELA) &&
-          shdr->info == secidx)
-        return shdr;
-    }
+  for (i = 0; (shdr = r_elf_parser_get_shdr32 (parser, i)) != NULL; i++) {
+    if ((shdr->type == R_ELF_STYPE_REL || shdr->type == R_ELF_STYPE_RELA) &&
+        shdr->info == secidx)
+      return shdr;
   }
 
   return NULL;
@@ -1032,20 +1032,16 @@ r_elf_parser_find_reloc_shdr32 (RElfParser * parser, ruint32 secidx)
 RElf64SHdr *
 r_elf_parser_find_reloc_shdr64 (RElfParser * parser, ruint32 secidx)
 {
-  RElf64EHdr * ehdr;
+  RElf64SHdr * shdr;
+  ruint16 i;
 
-  if (secidx != R_ELF_SHN_UNDEF &&
-      (ehdr = r_elf_parser_get_ehdr64 (parser)) != NULL) {
-    ruint16 i;
-    ruint8 * ptr = parser->mem;
-    ptr += ehdr->shoff;
+  if (secidx == R_ELF_SHN_UNDEF)
+    return NULL;
 
-    for (i = 0; i < ehdr->shnum; i++) {
-      RElf64SHdr * shdr = (RElf64SHdr *)(ptr + ehdr->shentsize * i);
-      if ((shdr->type == R_ELF_STYPE_REL || shdr->type == R_ELF_STYPE_RELA) &&
-          shdr->info == secidx)
-        return shdr;
-    }
+  for (i = 0; (shdr = r_elf_parser_get_shdr64 (parser, i)) != NULL; i++) {
+    if ((shdr->type == R_ELF_STYPE_REL || shdr->type == R_ELF_STYPE_RELA) &&
+        shdr->info == secidx)
+      return shdr;
   }
 
   return NULL;
@@ -1070,25 +1066,25 @@ r_elf_parser_shdr64_get_name (RElfParser * parser, RElf64SHdr * shdr)
 rpointer
 r_elf_parser_shdr32_get_data (RElfParser * parser, RElf32SHdr * shdr, rsize * size)
 {
-  if (shdr != NULL && shdr->offset > 0) {
-    if (size != NULL)
-      *size = shdr->size;
-    return (ruint8 *)parser->mem + shdr->offset;
-  }
+  rpointer ret = NULL;
 
-  return NULL;
+  if (parser != NULL && shdr != NULL && shdr->offset > 0 && shdr->type != R_ELF_STYPE_NOBITS)
+    ret = r_elf_parser_get_range (parser, shdr->offset, shdr->size);
+  if (size != NULL)
+    *size = ret != NULL ? shdr->size : 0;
+  return ret;
 }
 
 rpointer
 r_elf_parser_shdr64_get_data (RElfParser * parser, RElf64SHdr * shdr, rsize * size)
 {
-  if (shdr != NULL && shdr->offset > 0) {
-    if (size != NULL)
-      *size = shdr->size;
-    return (ruint8 *)parser->mem + shdr->offset;
-  }
+  rpointer ret = NULL;
 
-  return NULL;
+  if (parser != NULL && shdr != NULL && shdr->offset > 0 && shdr->type != R_ELF_STYPE_NOBITS)
+    ret = r_elf_parser_get_range (parser, shdr->offset, shdr->size);
+  if (size != NULL)
+    *size = ret != NULL ? shdr->size : 0;
+  return ret;
 }
 
 static rpointer
@@ -1207,9 +1203,10 @@ r_elf_parser_strtbl64_get_str (RElfParser * parser, RElf64SHdr * shdr, ruint64 i
 ruint32
 r_elf_parser_symtbl32_sym_count (RElfParser * parser, RElf32SHdr * shdr)
 {
-  if (parser != NULL && shdr != NULL && shdr->entsize >= sizeof (RElf32Sym) &&
+  if (parser != NULL && shdr != NULL &&
       (shdr->type == R_ELF_STYPE_SYMTAB || shdr->type == R_ELF_STYPE_DYNSYM))
-    return shdr->size / shdr->entsize;
+    return (ruint32) r_elf_parser_count_entries (parser, shdr->offset, shdr->size,
+        shdr->entsize, sizeof (RElf32Sym));
 
   return 0;
 }
@@ -1217,9 +1214,10 @@ r_elf_parser_symtbl32_sym_count (RElfParser * parser, RElf32SHdr * shdr)
 ruint64
 r_elf_parser_symtbl64_sym_count (RElfParser * parser, RElf64SHdr * shdr)
 {
-  if (parser != NULL && shdr != NULL && shdr->entsize >= sizeof (RElf64Sym) &&
+  if (parser != NULL && shdr != NULL &&
       (shdr->type == R_ELF_STYPE_SYMTAB || shdr->type == R_ELF_STYPE_DYNSYM))
-    return shdr->size / shdr->entsize;
+    return r_elf_parser_count_entries (parser, shdr->offset, shdr->size,
+        shdr->entsize, sizeof (RElf64Sym));
 
   return 0;
 }
@@ -1277,35 +1275,41 @@ r_elf_parser_symtbl64_sym64_get_name (RElfParser * parser, RElf64SHdr * shdr, RE
 rpointer
 r_elf_parser_symtbl32_sym32_get_data (RElfParser * parser, RElf32SHdr * shdr, RElf32Sym * sym, rsize * size)
 {
+  rpointer ret = NULL;
+
   if (parser != NULL && shdr != NULL && sym != NULL && sym->shndx != 0 &&
       (shdr->type == R_ELF_STYPE_SYMTAB || shdr->type == R_ELF_STYPE_DYNSYM)) {
-    RElf32SHdr * shdr;
-    if ((shdr = r_elf_parser_get_shdr32 (parser, sym->shndx)) != NULL) {
-      ruint8 * mem = parser->mem;
-      if (size != NULL)
-        *size = sym->size;
-      return mem + shdr->offset + sym->value;
-    }
+    RElf32SHdr * sec = r_elf_parser_get_shdr32 (parser, sym->shndx);
+    rsize secsize;
+    ruint8 * data;
+
+    if ((data = r_elf_parser_shdr32_get_data (parser, sec, &secsize)) != NULL)
+      ret = r_elf_parser_get_at (data, secsize, sym->value, sym->size);
   }
 
-  return NULL;
+  if (size != NULL)
+    *size = ret != NULL ? sym->size : 0;
+  return ret;
 }
 
 rpointer
 r_elf_parser_symtbl64_sym64_get_data (RElfParser * parser, RElf64SHdr * shdr, RElf64Sym * sym, rsize * size)
 {
+  rpointer ret = NULL;
+
   if (parser != NULL && shdr != NULL && sym != NULL && sym->shndx != 0 &&
       (shdr->type == R_ELF_STYPE_SYMTAB || shdr->type == R_ELF_STYPE_DYNSYM)) {
-    RElf64SHdr * shdr;
-    if ((shdr = r_elf_parser_get_shdr64 (parser, sym->shndx)) != NULL) {
-      ruint8 * mem = parser->mem;
-      if (size != NULL)
-        *size = sym->size;
-      return mem + shdr->offset + sym->value;
-    }
+    RElf64SHdr * sec = r_elf_parser_get_shdr64 (parser, sym->shndx);
+    rsize secsize;
+    ruint8 * data;
+
+    if ((data = r_elf_parser_shdr64_get_data (parser, sec, &secsize)) != NULL)
+      ret = r_elf_parser_get_at (data, secsize, sym->value, sym->size);
   }
 
-  return NULL;
+  if (size != NULL)
+    *size = ret != NULL ? sym->size : 0;
+  return ret;
 }
 
 RElf32Sym *
@@ -1351,9 +1355,9 @@ r_elf_parser_symtbl64_find_sym_by_name (RElfParser * parser,
 ruint32
 r_elf_parser_relatbl32_rela_count (RElfParser * parser, RElf32SHdr * shdr)
 {
-  if (parser != NULL && shdr != NULL && shdr->entsize >= sizeof (RElf32Rela) &&
-      shdr->type == R_ELF_STYPE_RELA)
-    return shdr->size / shdr->entsize;
+  if (parser != NULL && shdr != NULL && shdr->type == R_ELF_STYPE_RELA)
+    return (ruint32) r_elf_parser_count_entries (parser, shdr->offset, shdr->size,
+        shdr->entsize, sizeof (RElf32Rela));
 
   return 0;
 }
@@ -1361,9 +1365,9 @@ r_elf_parser_relatbl32_rela_count (RElfParser * parser, RElf32SHdr * shdr)
 ruint64
 r_elf_parser_relatbl64_rela_count (RElfParser * parser, RElf64SHdr * shdr)
 {
-  if (parser != NULL && shdr != NULL && shdr->entsize >= sizeof (RElf64Rela) &&
-      shdr->type == R_ELF_STYPE_RELA)
-    return shdr->size / shdr->entsize;
+  if (parser != NULL && shdr != NULL && shdr->type == R_ELF_STYPE_RELA)
+    return r_elf_parser_count_entries (parser, shdr->offset, shdr->size,
+        shdr->entsize, sizeof (RElf64Rela));
 
   return 0;
 }
@@ -1436,38 +1440,58 @@ r_elf_parser_rela64_get_sym (RElfParser * parser, RElf64SHdr * shdr,
   return NULL;
 }
 
+static ruint32 *
+r_elf_parser_reloc32_get_dst (RElfParser * parser, RElf32SHdr * shdr, ruint32 offset)
+{
+  RElf32SHdr * sec;
+  ruint8 * data;
+  rsize size;
+
+  if (shdr->flags & R_ELF_SFLAGS_ALLOC)
+    return RUINT_TO_POINTER (offset);
+  if (shdr->info == R_ELF_SHN_UNDEF)
+    return NULL;
+
+  sec = r_elf_parser_get_shdr32 (parser, shdr->info);
+  if ((data = r_elf_parser_shdr32_get_data (parser, sec, &size)) == NULL)
+    return NULL;
+  return r_elf_parser_get_at (data, size, offset, 1);
+}
+
 ruint32 *
 r_elf_parser_rela32_get_dst (RElfParser * parser,
     RElf32SHdr * shdr, RElf32Rela * rela)
 {
-  if (parser != NULL && shdr != NULL && rela != NULL) {
-    if (shdr->flags & R_ELF_SFLAGS_ALLOC) {
-      return RUINT_TO_POINTER (rela->offset);
-    } else {
-      if (shdr->info != R_ELF_SHN_UNDEF) {
-        return (ruint32 *)((ruint8 *)r_elf_parser_shdr32_get_data_by_idx (parser,
-              shdr->info, NULL) + rela->offset);
-      }
-    }
-  }
+  if (parser != NULL && shdr != NULL && rela != NULL)
+    return r_elf_parser_reloc32_get_dst (parser, shdr, rela->offset);
 
   return NULL;
+}
+
+static ruint64 *
+r_elf_parser_reloc64_get_dst (RElfParser * parser, RElf64SHdr * shdr, ruint64 offset)
+{
+  RElf64SHdr * sec;
+  ruint8 * data;
+  rsize size;
+
+  if (shdr->flags & R_ELF_SFLAGS_ALLOC)
+    return RUINT_TO_POINTER (offset);
+  if (shdr->info == R_ELF_SHN_UNDEF)
+    return NULL;
+
+  sec = r_elf_parser_get_shdr64 (parser, shdr->info);
+  if ((data = r_elf_parser_shdr64_get_data (parser, sec, &size)) == NULL)
+    return NULL;
+  return r_elf_parser_get_at (data, size, offset, 1);
 }
 
 ruint64 *
 r_elf_parser_rela64_get_dst (RElfParser * parser,
     RElf64SHdr * shdr, RElf64Rela * rela)
 {
-  if (parser != NULL && shdr != NULL && rela != NULL) {
-    if (shdr->flags & R_ELF_SFLAGS_ALLOC) {
-      return RUINT_TO_POINTER (rela->offset);
-    } else {
-      if (shdr->info != R_ELF_SHN_UNDEF) {
-        return (ruint64 *)((ruint8 *)r_elf_parser_shdr64_get_data_by_idx (parser,
-              shdr->info, NULL) + rela->offset);
-      }
-    }
-  }
+  if (parser != NULL && shdr != NULL && rela != NULL)
+    return r_elf_parser_reloc64_get_dst (parser, shdr, rela->offset);
 
   return NULL;
 }
@@ -1475,9 +1499,9 @@ r_elf_parser_rela64_get_dst (RElfParser * parser,
 ruint32
 r_elf_parser_reltbl32_rel_count (RElfParser * parser, RElf32SHdr * shdr)
 {
-  if (parser != NULL && shdr != NULL && shdr->entsize >= sizeof (RElf32Rel) &&
-      shdr->type == R_ELF_STYPE_REL)
-    return shdr->size / shdr->entsize;
+  if (parser != NULL && shdr != NULL && shdr->type == R_ELF_STYPE_REL)
+    return (ruint32) r_elf_parser_count_entries (parser, shdr->offset, shdr->size,
+        shdr->entsize, sizeof (RElf32Rel));
 
   return 0;
 }
@@ -1485,9 +1509,9 @@ r_elf_parser_reltbl32_rel_count (RElfParser * parser, RElf32SHdr * shdr)
 ruint64
 r_elf_parser_reltbl64_rel_count (RElfParser * parser, RElf64SHdr * shdr)
 {
-  if (parser != NULL && shdr != NULL && shdr->entsize >= sizeof (RElf64Rel) &&
-      shdr->type == R_ELF_STYPE_REL)
-    return shdr->size / shdr->entsize;
+  if (parser != NULL && shdr != NULL && shdr->type == R_ELF_STYPE_REL)
+    return r_elf_parser_count_entries (parser, shdr->offset, shdr->size,
+        shdr->entsize, sizeof (RElf64Rel));
 
   return 0;
 }
@@ -1564,16 +1588,8 @@ ruint32 *
 r_elf_parser_rel32_get_dst (RElfParser * parser,
     RElf32SHdr * shdr, RElf32Rel * rel)
 {
-  if (parser != NULL && shdr != NULL && rel != NULL) {
-    if (shdr->flags & R_ELF_SFLAGS_ALLOC) {
-      return RUINT_TO_POINTER (rel->offset);
-    } else {
-      if (shdr->info != R_ELF_SHN_UNDEF) {
-        return (ruint32 *)((ruint8 *)r_elf_parser_shdr32_get_data_by_idx (parser,
-              shdr->info, NULL) + rel->offset);
-      }
-    }
-  }
+  if (parser != NULL && shdr != NULL && rel != NULL)
+    return r_elf_parser_reloc32_get_dst (parser, shdr, rel->offset);
 
   return NULL;
 }
@@ -1582,16 +1598,8 @@ ruint64 *
 r_elf_parser_rel64_get_dst (RElfParser * parser,
     RElf64SHdr * shdr, RElf64Rel * rel)
 {
-  if (parser != NULL && shdr != NULL && rel != NULL) {
-    if (shdr->flags & R_ELF_SFLAGS_ALLOC) {
-      return RUINT_TO_POINTER (rel->offset);
-    } else {
-      if (shdr->info != R_ELF_SHN_UNDEF) {
-        return (ruint64 *)((ruint8 *)r_elf_parser_shdr64_get_data_by_idx (parser,
-              shdr->info, NULL) + rel->offset);
-      }
-    }
-  }
+  if (parser != NULL && shdr != NULL && rel != NULL)
+    return r_elf_parser_reloc64_get_dst (parser, shdr, rel->offset);
 
   return NULL;
 }
@@ -1604,19 +1612,18 @@ r_elf_parser_rel64_get_dst (RElfParser * parser,
 /* Walk the note stream in [data, data+size).  With out_count != NULL, count
  * all well-formed notes; otherwise return the @p want-th note or NULL. */
 static rpointer
-r_elf_note_walk (ruint8 * data, rsize size, rsize want, rsize * out_count)
+r_elf_note_walk (ruint8 * data, rsize size, ruint64 want, rsize * out_count)
 {
   rsize off = 0, idx = 0;
 
-  while (off + sizeof (RElf32NHdr) <= size) {
+  while (size - off >= sizeof (RElf32NHdr)) {
     RElf32NHdr * n = (RElf32NHdr *)(data + off);
-    rsize esz = sizeof (RElf32NHdr) +
-        R_ELF_NOTE_ALIGN ((rsize) n->namesz) + R_ELF_NOTE_ALIGN ((rsize) n->descsz);
-    if (esz < sizeof (RElf32NHdr) || esz > size - off)
-      break;                                /* truncated or overflow */
+    ruint64 esz = r_elf_note_size (n);
+    if (esz > size - off)
+      break;                                /* truncated */
     if (out_count == NULL && idx == want)
       return n;
-    off += esz;
+    off += (rsize) esz;
     idx++;
   }
 
@@ -1768,13 +1775,12 @@ r_elf_parser_phdr64_get_note (RElfParser * parser, RElf64PHdr * phdr, ruint64 id
   return NULL;
 }
 
-
 ruint32
 r_elf_parser_dyntbl32_dyn_count (RElfParser * parser, RElf32SHdr * shdr)
 {
-  if (parser != NULL && shdr != NULL && shdr->entsize >= sizeof (RElf32Dyn) &&
-      shdr->type == R_ELF_STYPE_DYNAMIC)
-    return shdr->size / shdr->entsize;
+  if (parser != NULL && shdr != NULL && shdr->type == R_ELF_STYPE_DYNAMIC)
+    return (ruint32) r_elf_parser_count_entries (parser, shdr->offset, shdr->size,
+        shdr->entsize, sizeof (RElf32Dyn));
 
   return 0;
 }
@@ -1782,9 +1788,9 @@ r_elf_parser_dyntbl32_dyn_count (RElfParser * parser, RElf32SHdr * shdr)
 ruint64
 r_elf_parser_dyntbl64_dyn_count (RElfParser * parser, RElf64SHdr * shdr)
 {
-  if (parser != NULL && shdr != NULL && shdr->entsize >= sizeof (RElf64Dyn) &&
-      shdr->type == R_ELF_STYPE_DYNAMIC)
-    return shdr->size / shdr->entsize;
+  if (parser != NULL && shdr != NULL && shdr->type == R_ELF_STYPE_DYNAMIC)
+    return r_elf_parser_count_entries (parser, shdr->offset, shdr->size,
+        shdr->entsize, sizeof (RElf64Dyn));
 
   return 0;
 }

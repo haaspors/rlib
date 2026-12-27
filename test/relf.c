@@ -45,7 +45,7 @@ build_min_elf64 (ruint8 * buf, ruint8 data)
 
   cur = sizeof (RElf64EHdr);
   off_ph = cur;     cur += 2 * sizeof (RElf64PHdr);   /* PT_LOAD + PT_NOTE */
-  off_text = cur;   cur += 4;
+  off_text = cur;   cur += 16;
   off_shstr = cur;  cur += sizeof (shstr);
   off_symstr = cur; cur += sizeof (symstr);
   cur = (cur + 7) & ~(rsize)7;
@@ -101,7 +101,7 @@ build_min_elf64 (ruint8 * buf, ruint8 data)
   w64 (p + 48, be, 4);                      /* align */
 
   /* .text */
-  r_memset (buf + off_text, 0x90, 4);
+  r_memset (buf + off_text, 0x90, 16);
 
   /* string tables */
   r_memcpy (buf + off_shstr, shstr, sizeof (shstr));
@@ -140,7 +140,7 @@ build_min_elf64 (ruint8 * buf, ruint8 data)
       0, R_ELF_STYPE_NULL, 0, 0, 0, 0, 0, 0, 0, 0);
   wr_shdr64 (buf + off_sht + 1 * sizeof (RElf64SHdr), be,
       n_text, R_ELF_STYPE_PROGBITS, R_ELF_SFLAGS_ALLOC | R_ELF_SFLAGS_EXECINSTR,
-      0, off_text, 4, 0, 0, 1, 0);
+      0, off_text, 16, 0, 0, 1, 0);
   wr_shdr64 (buf + off_sht + 2 * sizeof (RElf64SHdr), be,
       n_symtab, R_ELF_STYPE_SYMTAB, 0, 0, off_symtab, 2 * sizeof (RElf64Sym),
       6, 1, 8, sizeof (RElf64Sym));
@@ -483,7 +483,7 @@ build_min_elf32 (ruint8 * buf, ruint8 data)
 
   cur = sizeof (RElf32EHdr);
   off_ph = cur;     cur += sizeof (RElf32PHdr);
-  off_text = cur;   cur += 4;
+  off_text = cur;   cur += 16;
   off_shstr = cur;  cur += sizeof (shstr);
   off_symstr = cur; cur += sizeof (symstr);
   cur = (cur + 3) & ~(rsize)3;
@@ -526,7 +526,7 @@ build_min_elf32 (ruint8 * buf, ruint8 data)
   w32 (p + 24, be, R_ELF_PFLAGS_R | R_ELF_PFLAGS_X);
   w32 (p + 28, be, 0x1000);
 
-  r_memset (buf + off_text, 0x90, 4);
+  r_memset (buf + off_text, 0x90, 16);
   r_memcpy (buf + off_shstr, shstr, sizeof (shstr));
   r_memcpy (buf + off_symstr, symstr, sizeof (symstr));
 
@@ -564,7 +564,7 @@ build_min_elf32 (ruint8 * buf, ruint8 data)
       0, R_ELF_STYPE_NULL, 0, 0, 0, 0, 0, 0, 0, 0);
   wr_shdr32 (buf + off_sht + 1 * sizeof (RElf32SHdr), be,
       n_text, R_ELF_STYPE_PROGBITS, R_ELF_SFLAGS_ALLOC | R_ELF_SFLAGS_EXECINSTR,
-      0, off_text, 4, 0, 0, 1, 0);
+      0, off_text, 16, 0, 0, 1, 0);
   wr_shdr32 (buf + off_sht + 2 * sizeof (RElf32SHdr), be,
       n_symtab, R_ELF_STYPE_SYMTAB, 0, 0, off_symtab, 2 * sizeof (RElf32Sym),
       7, 1, 4, sizeof (RElf32Sym));
@@ -629,7 +629,7 @@ verify_min_elf64 (RElfParser * parser)
 
   r_assert_cmpptr ((sh = r_elf_parser_find_shdr64 (parser, ".text", -1)), !=, NULL);
   r_assert_cmpuint (sh->type, ==, R_ELF_STYPE_PROGBITS);
-  r_assert_cmpuint (sh->size, ==, 4);
+  r_assert_cmpuint (sh->size, ==, 16);
 
   r_assert_cmpptr ((sh = r_elf_parser_find_shdr64_by_type (parser,
         R_ELF_STYPE_SYMTAB)), !=, NULL);
@@ -1121,6 +1121,135 @@ RTEST_LOOP (relf, section_on_header, RTEST_FAST, 0, 2)
 }
 RTEST_END;
 
+static void
+r_test_elf_in_file (RElfParser * parser, rsize filesize, rconstpointer data, rsize size)
+{
+  const ruint8 * mem = r_elf_parser_get_elf_header (parser), * ptr = data;
+
+  if (ptr != NULL) {
+    r_assert_cmpptr (ptr, >=, mem);
+    r_assert_cmpuint (size, <=, filesize);
+    r_assert_cmpuint ((rsize) (ptr - mem), <=, filesize - size);
+  }
+}
+
+static void
+r_test_elf_str_in_file (RElfParser * parser, rsize filesize, const rchar * str)
+{
+  r_test_elf_in_file (parser, filesize, str, 1);
+}
+
+/* Ask for everything there is. */
+#define R_TEST_ELF_VISIT(bits)                                                \
+static void                                                                   \
+r_test_elf_visit##bits (RElfParser * p, rsize sz)                             \
+{                                                                             \
+  RElf##bits##PHdr * ph;                                                      \
+  RElf##bits##SHdr * sh, * symtbl;                                            \
+  RElf##bits##NHdr * note;                                                    \
+  rsize size;                                                                 \
+  rpointer data;                                                              \
+  ruint16 s;                                                                  \
+  ruint i;                                                                    \
+                                                                              \
+  r_elf_parser_get_base_addr##bits (p);                                       \
+  if (r_elf_parser_get_class (p) == R_ELF_CLASS##bits) {                      \
+    r_assert_cmpptr (r_elf_parser_get_phdr##bits (p, r_elf_parser_prg_header_count (p)), ==, NULL); \
+    r_assert_cmpptr (r_elf_parser_get_shdr##bits (p, r_elf_parser_section_header_count (p)), ==, NULL); \
+  }                                                                           \
+  for (s = 0; (ph = r_elf_parser_get_phdr##bits (p, s)) != NULL; s++) {       \
+    data = r_elf_parser_phdr##bits##_get_data (p, ph, &size);                 \
+    r_test_elf_in_file (p, sz, data, size);                                   \
+    for (i = 0; i < r_elf_parser_phdr##bits##_note_count (p, ph); i++) {      \
+      note = r_elf_parser_phdr##bits##_get_note (p, ph, i);                   \
+      r_test_elf_in_file (p, sz, note, sizeof (*note));                       \
+    }                                                                         \
+  }                                                                           \
+                                                                              \
+  r_assert_cmpptr (r_elf_parser_find_shdr##bits (p, "none", -1), ==, NULL);   \
+  for (s = 0; (sh = r_elf_parser_get_shdr##bits (p, s)) != NULL; s++) {       \
+    data = r_elf_parser_shdr##bits##_get_data (p, sh, &size);                 \
+    r_test_elf_in_file (p, sz, data, size);                                   \
+    r_test_elf_str_in_file (p, sz, r_elf_parser_shdr##bits##_get_name (p, sh)); \
+                                                                              \
+    for (i = 0; i < r_elf_parser_symtbl##bits##_sym_count (p, sh); i++) {     \
+      RElf##bits##Sym * sym = r_elf_parser_symtbl##bits##_get_sym (p, sh, i); \
+      r_test_elf_in_file (p, sz, sym, sizeof (*sym));                         \
+      r_test_elf_str_in_file (p, sz,                                          \
+          r_elf_parser_symtbl##bits##_sym##bits##_get_name (p, sh, sym));     \
+      data = r_elf_parser_symtbl##bits##_sym##bits##_get_data (p, sh, sym, &size); \
+      r_test_elf_in_file (p, sz, data, size);                                 \
+    }                                                                         \
+    r_assert_cmpptr (r_elf_parser_symtbl##bits##_get_sym (p, sh, i), ==, NULL); \
+    r_elf_parser_symtbl##bits##_find_sym_by_name (p, sh, "none", -1);         \
+                                                                              \
+    for (i = 0; i < r_elf_parser_relatbl##bits##_rela_count (p, sh); i++) {   \
+      RElf##bits##Rela * r = r_elf_parser_relatbl##bits##_get_rela (p, sh, i); \
+      r_test_elf_in_file (p, sz, r, sizeof (*r));                             \
+      r_test_elf_in_file (p, sz,                                              \
+          r_elf_parser_rela##bits##_get_sym (p, sh, r, &symtbl), sizeof (RElf##bits##Sym)); \
+      if ((sh->flags & R_ELF_SFLAGS_ALLOC) == 0)                              \
+        r_test_elf_in_file (p, sz, r_elf_parser_rela##bits##_get_dst (p, sh, r), 1); \
+    }                                                                         \
+    for (i = 0; i < r_elf_parser_reltbl##bits##_rel_count (p, sh); i++) {     \
+      RElf##bits##Rel * r = r_elf_parser_reltbl##bits##_get_rel (p, sh, i);   \
+      r_test_elf_in_file (p, sz, r, sizeof (*r));                             \
+      r_test_elf_in_file (p, sz,                                              \
+          r_elf_parser_rel##bits##_get_sym (p, sh, r, &symtbl), sizeof (RElf##bits##Sym)); \
+      if ((sh->flags & R_ELF_SFLAGS_ALLOC) == 0)                              \
+        r_test_elf_in_file (p, sz, r_elf_parser_rel##bits##_get_dst (p, sh, r), 1); \
+    }                                                                         \
+                                                                              \
+    for (i = 0; i < r_elf_parser_dyntbl##bits##_dyn_count (p, sh); i++) {     \
+      RElf##bits##Dyn * dyn = r_elf_parser_dyntbl##bits##_get_dyn (p, sh, i); \
+      r_test_elf_in_file (p, sz, dyn, sizeof (*dyn));                         \
+      r_test_elf_str_in_file (p, sz, r_elf_parser_dyn##bits##_get_str (p, sh, dyn)); \
+    }                                                                         \
+    for (i = 0; i < r_elf_parser_notetbl##bits##_note_count (p, sh); i++) {   \
+      note = r_elf_parser_notetbl##bits##_get_note (p, sh, i);                \
+      r_test_elf_in_file (p, sz, note, sizeof (*note));                       \
+      r_test_elf_str_in_file (p, sz, r_elf_nhdr##bits##_get_name (note));     \
+      data = r_elf_nhdr##bits##_get_desc (note, &size);                       \
+      r_test_elf_in_file (p, sz, data, size);                                 \
+    }                                                                         \
+  }                                                                           \
+}
+
+R_TEST_ELF_VISIT (32)
+R_TEST_ELF_VISIT (64)
+
+static rsize (* const r_test_elf_files[]) (ruint8 * buf, ruint8 data) = {
+  build_min_elf32, build_min_elf64, build_min_note_elf64, build_min_dyn_elf64,
+};
+
+static const ruint8 r_test_elf_encs[] = { R_ELF_DATA2LSB, R_ELF_DATA2MSB };
+
+/* With any word of it damaged, all that is found still lies in the file. */
+RTEST_LOOP (relf, damaged, RTEST_FAST, 0, R_N_ELEMENTS (r_test_elf_files) * R_N_ELEMENTS (r_test_elf_encs))
+{
+  const ruint8 enc = r_test_elf_encs[__i % R_N_ELEMENTS (r_test_elf_encs)];
+  ruint8 org[1024], * buf;
+  rsize sz = r_test_elf_files[__i / R_N_ELEMENTS (r_test_elf_encs)] (org, enc), i, j;
+  const rsize values[] = { 0, 1, 15, sz - 1, sz, 0x7fffffff, 0xffffffff };
+  RElfParser * parser;
+
+  /* It has no bytes to spare. */
+  r_assert_cmpptr ((buf = r_malloc (sz)), !=, NULL);
+  for (i = 0; i + 4 <= sz; i += 4) {
+    for (j = 0; j < R_N_ELEMENTS (values); j++) {
+      r_memcpy (buf, org, sz);
+      w32 (buf + i, enc == R_ELF_DATA2MSB, values[j]);
+      if ((parser = r_elf_parser_new_from_mem (buf, sz)) != NULL) {
+        r_test_elf_visit32 (parser, sz);
+        r_test_elf_visit64 (parser, sz);
+        r_elf_parser_unref (parser);
+      }
+    }
+  }
+  r_free (buf);
+}
+RTEST_END;
+
 RTEST (relf, load_malformed, RTEST_FAST)
 {
   ruint8 buf[2048];
@@ -1178,7 +1307,7 @@ RTEST (relf, parse32, RTEST_FAST)
     r_assert_cmpptr ((sh = r_elf_parser_find_shdr32 (parser, ".text", -1)),
         !=, NULL);
     r_assert_cmpuint (sh->type, ==, R_ELF_STYPE_PROGBITS);
-    r_assert_cmpuint (sh->size, ==, 4);
+    r_assert_cmpuint (sh->size, ==, 16);
 
     r_assert_cmpptr ((sh = r_elf_parser_find_shdr32_by_type (parser,
           R_ELF_STYPE_SYMTAB)), !=, NULL);
