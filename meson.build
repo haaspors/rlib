@@ -465,7 +465,8 @@ foreach h : check_headers
 endforeach
 
 foreach f : check_funcs
-  if cc.has_function(f[0], prefix : '#define _GNU_SOURCE\n#include <@0@>'.format(f[1]))
+  # Older versions of glibc have the timers in librt.
+  if cc.has_function(f[0], prefix : '#define _GNU_SOURCE\n#include <@0@>'.format(f[1]), dependencies : librt)
     conf.set('HAVE_' + f[0].underscorify().to_upper(), 1)
   endif
 endforeach
