@@ -336,13 +336,18 @@ check_headers = [
   'sys/ioctl.h',
   'sys/select.h',
   'sys/syscall.h',
-  'sys/sysctl.h',
   'sys/stat.h',
   'sys/time.h',
   'sys/wait.h',
   'sys/epoll.h',
   'sys/event.h',
 ]
+
+# Some versions of glibc have it for Linux as well, where nothing here needs it,
+# and warn that it is deprecated.
+if host_machine.system() != 'linux' and host_machine.system() != 'android'
+  check_headers += [ 'sys/sysctl.h' ]
+endif
 
 if host_machine.system() == 'linux' or host_machine.system() == 'android'
   check_headers += [
