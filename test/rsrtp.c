@@ -1225,6 +1225,63 @@ RTEST (rsrtp, ekt_rollover_before_first_packet, RTEST_FAST)
 }
 RTEST_END;
 
+/* The sender goes on with its old key for a while after it has told of the new one, and the sequence
+ * numbers can wrap around in that time, before the last field or after it. */
+RTEST_LOOP (rsrtp, ekt_rollover_before_new_key, RTEST_FAST, 0, 2)
+{
+  static const ruint16 seqs[] = { 0xfff0, 0xfff1, 0xfff2, 0xffff, 0x0000, 0xfffe, 0x0001, 0x0002, 0x0003, 0x0004 };
+  const rsize told = 3 + __i;   /* the last packet with a field, of those under the old key */
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * srtp[R_N_ELEMENTS (seqs)], * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)], key[sizeof (masterkey)], pkt[256];
+  rsize i, size, newsize;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  r_memcpy (key, masterkey2, 16);
+  r_memcpy (key + 16, masterkey + 16, 14);
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  for (i = 0; i < R_N_ELEMENTS (seqs); i++) {
+    if (i == 5) {
+      r_assert_cmpint (r_srtp_update_crypto_context_for_ssrc (enc, ssrc,
+            R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, key), ==, R_SRTP_ERROR_OK);
+    }
+    r_store_be16 (raw + 2, seqs[i]);
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    r_assert_cmpptr ((srtp[i] = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+    r_buffer_unref (buf);
+  }
+
+  /* The fields with the new key, those of packets 5 and 6, go with 3 and 4. */
+  for (i = 3; i <= told; i++) {
+    size = r_buffer_get_size (srtp[i]) - 1;
+    newsize = r_buffer_get_size (srtp[i + 2]) - EKT_FULL_LEN;
+    r_assert_cmpuint (r_buffer_extract (srtp[i], 0, pkt, size), ==, size);
+    r_assert_cmpuint (r_buffer_extract (srtp[i + 2], newsize, pkt + size, EKT_FULL_LEN), ==, EKT_FULL_LEN);
+    r_buffer_unref (srtp[i]);
+    r_assert_cmpptr ((srtp[i] = r_buffer_new_dup (pkt, size + EKT_FULL_LEN)), !=, NULL);
+  }
+
+  for (i = 0; i < R_N_ELEMENTS (seqs); i++) {
+    if (i < 5 || i > 7) {       /* those with short fields come under the new key first */
+      r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, srtp[i], &err)), !=, NULL);
+      r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+      r_assert_cmpbufmem (out, 4, -1, ==, raw + 4, sizeof (raw) - 4);
+      r_buffer_unref (out);
+      r_assert_cmpptr (r_srtp_decrypt_rtp (dec, srtp[i], &err), ==, NULL);
+      r_assert_cmpint (err, ==, i < 5 && i >= 3 ? R_SRTP_ERROR_AUTH : R_SRTP_ERROR_REPLAYED);
+    }
+    r_buffer_unref (srtp[i]);
+  }
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
 /* The packets of a receiver may stop while those of the sender go on, as for one that a
  * conference doesn't show. If the sequence numbers wrap around meanwhile, only a field can tell. */
 RTEST (rsrtp, ekt_rollover_unseen, RTEST_FAST)
