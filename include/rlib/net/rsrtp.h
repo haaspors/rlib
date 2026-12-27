@@ -297,6 +297,10 @@ typedef enum {
  * @p salt is the master salt paired with those keys (its length must match the
  * suite's salt size); both come from signalling alongside the EKTKey.
  *
+ * Add the EKTKeys in the order in which they come into use. Once a key for an
+ * SSRC has come under one of them, fields under those added before it are taken
+ * for replays, and the key stays as it is.
+ *
  * EKT and MKI (@ref r_srtp_add_crypto_context_for_ssrc_with_mki) are mutually
  * exclusive on one context -- an EKT-ingested key installs an MKI-less crypto
  * context -- so this returns @ref R_SRTP_ERROR_INVAL if an MKI crypto context

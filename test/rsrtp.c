@@ -1095,6 +1095,13 @@ RTEST (rsrtp, ekt_mki_mutually_exclusive, RTEST_FAST)
 }
 RTEST_END;
 
+static RSRTPError
+r_test_srtp_add_ssrc (RSRTPCtx * ctx)
+{
+  return r_srtp_add_crypto_context_for_ssrc (ctx, ssrc,
+      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey);
+}
+
 static void
 ekt_setup (RSRTPCtx * enc, RSRTPCtx * dec)
 {
@@ -1509,8 +1516,8 @@ RTEST (rsrtp, ekt_multi_spi_no_downgrade, RTEST_FAST)
   r_buffer_unref (res);
   r_buffer_unref (buf);
 
-  /* Replay A's captured Full field. Per-(SPI,SSRC) epoch tracking rejects the
-   * stale epoch, so the receiver does NOT downgrade back to key A: the replayed
+  /* Replay A's captured Full field. It came under an EKTKey from before the
+   * current one, so the receiver does NOT downgrade back to key A: the replayed
    * packet no longer decrypts. */
   r_assert_cmpptr ((replay = r_buffer_new_dup (cap, caplen)), !=, NULL);
   r_assert_cmpptr (r_srtp_decrypt_rtp (dec, replay, &err), ==, NULL);
@@ -1518,6 +1525,54 @@ RTEST (rsrtp, ekt_multi_spi_no_downgrade, RTEST_FAST)
 
   r_srtp_ctx_unref (enca);
   r_srtp_ctx_unref (encb);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
+/* A field that never got here may be sent again once there is a newer key, and the stream has to
+ * go on. */
+RTEST (rsrtp, ekt_old_field_comes_late, RTEST_FAST)
+{
+  RSRTPCtx * enc, * enc2, * dec;
+  RBuffer * buf, * res, * late, * out;
+  RSRTPError err;
+  ruint8 raw[sizeof (pkt_rtp_opus)];
+  ruint i;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((enc2 = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  r_assert_cmpint (r_srtp_add_ekt_key (dec, EKT_SPI2, R_SRTP_EKT_CIPHER_AESKW_128,
+        ektkek128b, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2 + 16, 14), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (enc2, ssrc,
+        R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_ekt_key (enc2, EKT_SPI2, R_SRTP_EKT_CIPHER_AESKW_128,
+        ektkek128b, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey2 + 16, 14), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_set_ekt_send_key (enc2, EKT_SPI2), ==, R_SRTP_ERROR_OK);
+
+  r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
+  r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+  r_assert_cmpptr ((late = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+  r_buffer_unref (buf);
+
+  for (i = 0; i < 5; i++) {
+    raw[3]++;
+    r_assert_cmpptr ((buf = r_buffer_new_dup (raw, sizeof (raw))), !=, NULL);
+    r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc2, buf, &err)), !=, NULL);
+    r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+    r_assert_cmpbufmem (out, 0, -1, ==, raw, sizeof (raw));
+    r_buffer_unref (out);
+    r_buffer_unref (res);
+    r_buffer_unref (buf);
+
+    r_assert_cmpptr (r_srtp_decrypt_rtp (dec, late, &err), ==, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_AUTH);
+  }
+
+  r_buffer_unref (late);
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (enc2);
   r_srtp_ctx_unref (dec);
 }
 RTEST_END;
@@ -1967,13 +2022,6 @@ RTEST (rsrtcp, ekt_key_from_rtp, RTEST_FAST)
   r_srtp_ctx_unref (dec);
 }
 RTEST_END;
-
-static RSRTPError
-r_test_srtp_add_ssrc (RSRTPCtx * ctx)
-{
-  return r_srtp_add_crypto_context_for_ssrc (ctx, ssrc,
-      R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, masterkey);
-}
 
 static RSRTPError
 r_test_srtp_add_filter (RSRTPCtx * ctx)
