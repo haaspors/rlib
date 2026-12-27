@@ -75,7 +75,8 @@ typedef enum {
   R_RTC_ICE_STATE_DISCONNECTED,       /**< The TCP connection is lost; fails if there is no new one for some time. */
   R_RTC_ICE_STATE_FAILED,             /**< Checks failed; no usable pair, unless a new candidate or
                                        * the peer brings one. Or the peer is gone, which is final
-                                       * unless there is a new TCP connection to it. */
+                                       * unless there is a new TCP connection to it, or has revoked
+                                       * its consent, which always is. */
   R_RTC_ICE_STATE_CLOSED,             /**< Transport closed. */
 } RRtcIceState;
 
@@ -117,9 +118,10 @@ R_API RRtcError r_rtc_ice_transport_close (RRtcIceTransport * ice);
  * check over the new connection has succeeded, and fails if none has within 30
  * seconds, or several attempts to dial didn't work.
  *
- * When the peer doesn't consent to be sent to any longer, which is when it has not
- * responded for 30 seconds or says so, a transport connected over UDP fails for
- * good. One connected over TCP drops the connection, and goes on as above.
+ * When the peer has not responded for 30 seconds, a transport connected over UDP
+ * fails for good. One connected over TCP drops the connection, and goes on as
+ * above. When the peer says that it doesn't consent to be sent to any longer
+ * (RFC 7675 5.2), either fails for good.
  */
 R_API RRtcIceState r_rtc_ice_transport_get_state (const RRtcIceTransport * ice);
 
