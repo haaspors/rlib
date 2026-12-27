@@ -1874,8 +1874,8 @@ test_ice_pair_teardown (TestIcePair * pair)
       r_rtc_crypto_transport_close (pair->crypto[i]);
     r_rtc_ice_transport_close (pair->ice[i]);
   }
-  for (i = 0; i < 8; i++)
-    r_ev_loop_run (pair->loop, R_EV_LOOP_RUN_NOWAIT);
+  /* A connection stays until the other end is closed as well. */
+  r_assert_cmpuint (r_ev_loop_run (pair->loop, R_EV_LOOP_RUN_LOOP), ==, 0);
 
   for (i = 0; i < R_N_ELEMENTS (pair->ice); i++) {
     if (pair->crypto[i] != NULL)

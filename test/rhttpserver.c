@@ -3202,6 +3202,38 @@ RTEST_F (rhttpserverconn, slow_client, RTEST_FAST | RTEST_SYSTEM)
 }
 RTEST_END;
 
+#ifdef R_OS_LINUX
+/* So does one that is still sending, after the server has nothing more for it. */
+RTEST_F (rhttpserverconn, last_response_to_slow_client, RTEST_FAST | RTEST_SYSTEM)
+{
+  static ruint8 data[128 * 1024];
+  rsize total = 0, n = 0;
+  RSocketStatus res;
+  ruint i;
+
+  r_assert (r_http_server_set_handler (fixture->srv, "/one", -1, r_test_http_large_handler,
+        RSIZE_TO_POINTER (1), NULL));
+  r_assert (r_socket_set_option (fixture->s, SOL_SOCKET, SO_RCVBUF, 64 * 1024));
+  r_test_http_conn_send (fixture, "GET /one HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+  for (i = 0; i < 20; i++)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+
+  while ((res = r_socket_receive (fixture->s, data, sizeof (data), &n)) != R_SOCKET_OK || n > 0) {
+    if (res == R_SOCKET_OK) {
+      total += n;
+      if (total < 512 * 1024)
+        r_test_http_conn_send (fixture, "GET /b HTTP/1.1\r\nHost: x\r\n\r\n");
+      r_test_http_conn_pass (fixture, 4 * R_SECOND);
+    } else {
+      r_assert_cmpint (res, ==, R_SOCKET_WOULD_BLOCK);
+      r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+    }
+  }
+  r_assert_cmpuint (total, >, 1 << 20);
+}
+RTEST_END;
+#endif
+
 /* The time that a handler takes is its own. */
 static RHttpResponse *
 r_test_http_slow_handler (rpointer data, RHttpRequest * req, RSocketAddress * addr,
@@ -3367,6 +3399,54 @@ RTEST_LOOP_F (rhttpserverconn, https_send_timeout, RTEST_FAST | RTEST_SYSTEM, 0,
   r_socket_address_unref (addr);
 }
 RTEST_END;
+
+#ifdef R_OS_LINUX
+/* That is for as long as something is sent. The end of the session is the last of it. */
+RTEST_LOOP_F (rhttpserverconn, https_send_timeout_ends, RTEST_FAST | RTEST_SYSTEM, 0,
+    R_N_ELEMENTS (r_test_https_versions))
+{
+  RHttpServer * srv;
+  RSocketAddress * addr;
+  RTestTLSClient c = { NULL, NULL, NULL, NULL, NULL, R_TLS_VERSION_UNKNOWN, NULL,
+      FALSE, FALSE, r_test_https_versions[__i], "GET /one HTTP/1.1\r\nHost: x\r\n\r\n" };
+  RClockTime start;
+  ruint i;
+
+  r_assert_cmpptr ((srv = r_test_https_server_new (fixture, &addr)), !=, NULL);
+  r_http_server_set_send_timeout (srv, 4 * R_SECOND);
+  r_assert (r_http_server_set_handler (srv, "/one", -1, r_test_http_large_handler,
+        RSIZE_TO_POINTER (1), NULL));
+  c.loop = fixture->loop;
+  r_assert_cmpptr ((c.prng = r_prng_new_mt ()), !=, NULL);
+  r_assert_cmpptr ((c.resp = r_buffer_new ()), !=, NULL);
+  r_assert_cmpptr ((c.tls = r_tls_client_new (&g_test_tls_client_once_cbs, &c, NULL)), !=, NULL);
+  r_assert_cmpptr ((c.tcp = r_ev_tcp_new (R_SOCKET_FAMILY_IPV4, fixture->loop)), !=, NULL);
+  r_assert_cmpint (r_ev_tcp_connect (c.tcp, addr, r_test_tls_client_connected, &c, NULL), >=, R_SOCKET_OK);
+  while (!c.got_response)
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_tls_client_close (c.tls);
+  for (i = 0; i < 20; i++) {
+    r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+    r_thread_usleep (1000);
+  }
+
+  start = r_clock_get_time (fixture->clock);
+  while (r_ref_refcount (srv) > 1)    /* the connection has one */
+    r_test_http_conn_pass (fixture, R_SECOND);
+  r_assert_cmpuint (r_clock_get_time (fixture->clock) - start, >=, 10 * R_SECOND);
+
+  r_ev_tcp_abort (c.tcp, NULL, NULL, NULL);
+  r_ev_tcp_unref (c.tcp);
+  r_tls_client_unref (c.tls);
+  r_buffer_unref (c.resp);
+  r_prng_unref (c.prng);
+  r_http_server_stop (srv, NULL, NULL, NULL);
+  r_ev_loop_run (fixture->loop, R_EV_LOOP_RUN_NOWAIT);
+  r_http_server_unref (srv);
+  r_socket_address_unref (addr);
+}
+RTEST_END;
+#endif
 
 /* The same with TLS, where the end of the session, or what isn't a record at all,
  * says nothing about whether the client has read the answer. */
