@@ -448,6 +448,10 @@ typedef struct RElfImage RElfImage;
  * RELA-style relocations (whose addends come from the normalized relocation
  * entries) are meaningful across byte orders.
  *
+ * A table of relocations that isn't in the image as a whole is left out, and so
+ * is a relocation outside of it. The size of the image is what the file asks for,
+ * whatever that is.
+ *
  * @return A refcounted @ref RElfImage, or @c NULL, also for any machine but
  *   x86-64, as the relocations of others aren't known. Loading is 64-bit only by
  *   design: a 32-bit object parses fully, but its relocation slots cannot
