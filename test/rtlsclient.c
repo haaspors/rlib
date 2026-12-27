@@ -7046,9 +7046,12 @@ RTEST_END;
 
 /* An end that sends its flight once more hasn't got the answer to it, so that is sent
  * again right away, in records of their own (RFC 6347 4.2.4). It takes the last message to
- * tell, and without keys there is an end to it. */
+ * tell, not just one with its number, and without keys there is an end to it. */
 RTEST_F (rtlsclient, dtls12_repeated_flight, RTEST_FAST)
 {
+  static const ruint8 types[] = { R_TLS_HANDSHAKE_TYPE_CLIENT_HELLO, R_TLS_HANDSHAKE_TYPE_SERVER_HELLO_DONE };
+  ruint8 forged[R_DTLS_RECORD_HDR_SIZE + R_DTLS_HS_HDR_SIZE] = {
+    R_TLS_CONTENT_TYPE_HANDSHAKE, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, R_DTLS_HS_HDR_SIZE };
   RBuffer * hello, * done = NULL, * last, * buf;
   ruint64 seq = 0;
   ruint8 hdr[R_DTLS_RECORD_HDR_SIZE];
@@ -7058,6 +7061,11 @@ RTEST_F (rtlsclient, dtls12_repeated_flight, RTEST_FAST)
   r_assert_cmpptr ((hello = r_queue_pop (&fixture->cli_out)), !=, NULL);
   r_test_tls_deliver_buffer (fixture, TRUE, hello);
   r_assert_cmpuint ((flight = r_queue_size (&fixture->srv_out)), >=, 3);
+  for (i = 0; i < R_N_ELEMENTS (types); i++) {
+    forged[R_DTLS_RECORD_HDR_SIZE] = types[i];
+    r_test_tls_deliver (fixture, TRUE, forged, sizeof (forged));
+    r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, flight);
+  }
   for (i = 1; i < 12; i++) {
     r_test_tls_deliver_buffer (fixture, TRUE, hello);
     r_assert_cmpuint (r_queue_size (&fixture->srv_out), ==, flight * MIN (i + 1, 9));

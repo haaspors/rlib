@@ -1514,6 +1514,8 @@ r_dtls_reassembler_next (RDtlsReassembler * r, RTLSVersion version, RTLSParser *
   if (buf == NULL)
     return R_TLS_ERROR_OOM;
   r->next++;
+  r->last_type = s->type;
+  r->last_len = s->len;
 
   r_memclear (msg, sizeof (*msg));
   msg->buf = buf;                             /* parser owns it now */
@@ -2025,6 +2027,8 @@ r_dtls_rtx_begin (RDtlsRtx * rtx, REvLoop * loop, const RDtlsReassembler * r)
 {
   r_dtls_rtx_cancel (rtx, loop);
   rtx->answers = (ruint16) (r->next - 1);
+  rtx->answers_type = r->last_type;
+  rtx->answers_len = r->last_len;
 }
 
 rboolean
@@ -2032,6 +2036,7 @@ r_dtls_rtx_repeat (RDtlsRtx * rtx, REvLoop * loop, const RDtlsReassembler * r,
     const RTLSParser * parser)
 {
   RTLSParser msg;
+  RTLSHandshakeType type;
   ruint32 len, foff, flen;
   ruint16 msgseq;
   rsize off = 0;
@@ -2045,9 +2050,9 @@ r_dtls_rtx_repeat (RDtlsRtx * rtx, REvLoop * loop, const RDtlsReassembler * r,
     if (off >= parser->fragment.size)
       return FALSE;
     r_tls_parser_handshake_at (parser, &off, &msg);
-    if (r_tls_parser_parse_handshake_full (&msg, NULL, &len, &msgseq, &foff, &flen) != R_TLS_ERROR_OK)
+    if (r_tls_parser_parse_handshake_full (&msg, &type, &len, &msgseq, &foff, &flen) != R_TLS_ERROR_OK)
       return FALSE;
-  } while (msgseq != rtx->answers || foff + flen != len);
+  } while (msgseq != rtx->answers || type != rtx->answers_type || len != rtx->answers_len || foff + flen != len);
 
   /* That can be from anyone if it isn't protected, and a flight is larger than what it
    * takes to ask for it. */
