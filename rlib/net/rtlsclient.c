@@ -36,7 +36,7 @@
 /* How many answers to a post-handshake CertificateRequest the server can leave
  * unacknowledged before we take no more of its messages (DTLS 1.3). */
 #define R_TLS_CLIENT_ANSWERS_MAX        4
-/* How many HelloVerifyRequests we answer in a handshake. */
+/* How many HelloVerifyRequests we answer until the timer fires. */
 #define R_TLS_CLIENT_HELLO_REQUESTS_MAX 8
 
 /* The parts of a ClientHello. ALPN and the ticket, which the server chooses the
@@ -203,7 +203,8 @@ struct RTLSClient {
   rboolean hello_verified;              /* it is that of a HelloVerifyRequest (DTLS 1.2) */
   ruint64 hello_seqno;                  /* first record of the ClientHello with that cookie */
   ruint64 hello_request;                /* record number of the HelloVerifyRequest */
-  ruint hello_requests;                 /* how many of those we answered */
+  ruint hello_requests;                 /* how many of those we answered since the timer fired */
+  ruint hello_rounds;                   /* how often it fired after that */
   rboolean served;                      /* the server has more than ACKs for us, so it has our Finished (DTLS 1.3) */
   RTLSClientSession * resume;           /* session to offer for resumption, or NULL */
   rboolean psk13_offered;               /* the last ClientHello had a pre_shared_key for it */
@@ -854,6 +855,11 @@ r_tls_client_retransmit (RTLSClient * client)
       client->cb.error (client->userdata, R_TLS_ALERT_TYPE_INTERNAL_ERROR, client);
     return;
   }
+
+  /* None of the requests for a cookie may have been from the server, which can still ask for
+   * its own. That has an end, as each of them starts the wait for the server over. */
+  if (client->hello_requests > 0 && client->hello_rounds++ < R_DTLS_RTX_TRIES)
+    client->hello_requests = 0;
 
   r_tls_client_resend_lost (client);
   /* The server has stopped halfway, so say what has come of its flight. */

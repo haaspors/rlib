@@ -14138,8 +14138,47 @@ RTEST_LOOP_F (rtlsclient, dtls_hello_verify_request_without_end, RTEST_FAST, 0, 
     r_queue_clear (&fixture->cli_out, r_buffer_unref);
   }
   r_assert_cmpuint (answered, >, 2);
-  r_assert_cmpuint (answered, <=, 8);
+  r_assert_cmpuint (answered, <=, 16);
   r_assert (fixture->cli_error && r_tls_client_get_timed_out (fixture->client));
+}
+RTEST_END;
+
+/* Those that anyone sent don't keep the server from having its own answered, once the
+ * ClientHello has gone out again. */
+RTEST_LOOP_F (rtlsclient, dtls_forged_hello_verify_requests, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions))
+{
+  static const ruint8 own[] = { 1, 2, 3, 4, 5 };
+  ruint8 cookie[] = { 0, 1, 2, 3 };
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  RTLSHelloMsg hello;
+  RBuffer * buf;
+  rsize i, answered;
+
+  r_assert_cmpint (r_tls_server_set_version_range (fixture->server,
+        R_TLS_VERSION_DTLS_1_2, R_TLS_VERSION_DTLS_1_2), ==, R_TLS_ERROR_OK);
+  r_buffer_unref (r_test_tls_client_hello (fixture, r_test_dtls_versions[__i]));
+  for (i = 0; i < 20; i++) {
+    cookie[0]++;
+    r_test_dtls_hello_verify (fixture, i, 0, cookie, sizeof (cookie), 0);
+  }
+  r_assert_cmpuint ((answered = r_queue_size (&fixture->cli_out)), <, i);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+
+  r_test_tls_wait (fixture, 2 * R_SECOND);
+  r_assert_cmpuint (r_queue_size (&fixture->cli_out), ==, 1);
+  r_queue_clear (&fixture->cli_out, r_buffer_unref);
+  r_test_dtls_hello_verify (fixture, answered + 1, 0, own, sizeof (own), 0);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_parser_parse_hello (&parser, &hello), ==, R_TLS_ERROR_OK);
+  r_assert_cmpmemsize (hello.cookie, hello.cookielen, ==, own, sizeof (own));
+  r_tls_parser_clear (&parser);
+
+  r_test_tls_deliver_buffer (fixture, TRUE, buf);
+  r_buffer_unref (buf);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_dtls_assert_settles (fixture);
 }
 RTEST_END;
 
