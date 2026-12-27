@@ -1173,6 +1173,16 @@ r_srtp_ekt_full_size (const RSRTPEktKey * k)
   return R_AES_KEY_WRAP_PAD_SIZE (1 + keysize + 8) + R_SRTP_EKT_FULL_TRAILER;
 }
 
+/* TRUE if @p k is for the suite and the master salt that we send with. The field doesn't tell of
+ * them, so for a receiver it's those of the EKTKey that go with the key (RFC 8870 4.3.2). */
+static rboolean
+r_srtp_ekt_key_fits (const RSRTPEktKey * k, const RSRTPCryptoCtx * cctx)
+{
+  return k->csinfo == cctx->csinfo &&
+      r_memcmp (r_srtp_master_key_blob (cctx, cctx->sendkey, R_SRTP_DIRECTION_OUTBOUND) +
+          cctx->csinfo->cipher->keybits / 8, k->salt, k->saltsize) == 0;
+}
+
 /* TRUE while @p k may still wrap a key, counting the wrap. RFC 8870 4.5 / 5.2.2:
  * a sender must stop using an EKTKey past its TTL or the cipher's wrap cap. */
 static rboolean
@@ -1493,6 +1503,12 @@ r_srtp_encrypt_rtp (RSRTPCtx * ctx, RBuffer * packet, RSRTPError * errout)
         rsize payloadsize;
 
         if (ctx->ekt != NULL) {
+          if (R_UNLIKELY (ektkey != NULL && !r_srtp_ekt_key_fits (ektkey, stream->cctx))) {
+            R_LOG_WARNING ("stream: 0x%.8x - EKTKey 0x%.4x is for another suite or salt",
+                stream->ssrc, ektkey->spi);
+            err = R_SRTP_ERROR_INVAL;
+            goto beach_map;
+          }
           if (ektkey != NULL)
             ekt_full = r_srtp_ekt_tx_prepare (ctx->ekt, stream);
           ektlen = ekt_full ? r_srtp_ekt_full_size (ektkey) : 1;
