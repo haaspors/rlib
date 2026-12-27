@@ -5035,8 +5035,14 @@ r_tls_server_recv_dtls_handshake (RTLSServer * server, const RTLSParser * parser
       return R_TLS_ERROR_OK;
     /* The first ClientHello that we see can be the second one that the client sent, for want
      * of a cookie. */
-    if (!server->hrr_sent)
+    if (!server->hrr_sent) {
       r_dtls_reassembler_goto (server->reasm, msgseq);
+      /* What asked for the cookie numbered its records that way too, and the client can drop a
+       * number that it has seen (RFC 6347 4.2.1). Anyone can send one that leaves no room for
+       * those that follow. */
+      if (parser->seqno <= RUINT32_MAX)
+        server->server.seqno = parser->seqno;
+    }
   }
 
   prefix = r_dtls_reassembler_prefix (server->reasm);

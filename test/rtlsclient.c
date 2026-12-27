@@ -3740,6 +3740,8 @@ RTEST_LOOP_F (rtlsclient, dtls12_hello_verify_request, RTEST_FAST, 0, R_N_ELEMEN
   ruint8 size = r_test_dtls_cookies[__i].size;
   ruint8 cookie[RUINT8_MAX], other[32];
   RBuffer * first, * buf;
+  RTLSParser parser = R_TLS_PARSER_INIT;
+  ruint64 seqno;
   rsize i;
 
   for (i = 0; i < sizeof (cookie); i++)
@@ -3764,9 +3766,40 @@ RTEST_LOOP_F (rtlsclient, dtls12_hello_verify_request, RTEST_FAST, 0, R_N_ELEMEN
     r_test_dtls_expect_hello ((buf = r_queue_pop (&fixture->cli_out)), first, 2, other, sizeof (other));
   }
 
+  /* The server goes on from the record number too, as each request has that of its ClientHello. */
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint ((seqno = parser.seqno), >, 0);
+  r_tls_parser_clear (&parser);
   r_test_tls_deliver_buffer (fixture, TRUE, buf);
   r_buffer_unref (buf);
   r_buffer_unref (first);
+  r_assert_cmpptr ((buf = r_queue_peek (&fixture->srv_out)), !=, NULL);
+  r_assert_cmpint (r_tls_parser_init_buffer (&parser, buf), ==, R_TLS_ERROR_OK);
+  r_assert_cmpuint (parser.seqno, ==, seqno);
+  r_tls_parser_clear (&parser);
+  r_test_tls_loopback_pump (fixture);
+  r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
+  r_test_tls_assert_works (fixture);
+}
+RTEST_END;
+
+/* A ClientHello can have the last record number there is, but the server doesn't go on from that. */
+RTEST_LOOP_F (rtlsclient, dtls_hello_last_seqno, RTEST_FAST, 0, R_N_ELEMENTS (r_test_dtls_versions))
+{
+  ruint8 seq[6], hdr[R_DTLS_RECORD_HDR_SIZE];
+  RBuffer * buf;
+
+  r_memset (seq, 0xff, sizeof (seq));
+  r_assert_cmpint (r_tls_server_start (fixture->server, fixture->evloop, fixture->prng), ==, R_TLS_ERROR_OK);
+  r_assert_cmpint (r_tls_client_start (fixture->client, fixture->evloop, fixture->prng,
+        r_test_dtls_versions[__i]), ==, R_TLS_ERROR_OK);
+  r_assert_cmpptr ((buf = r_queue_pop (&fixture->cli_out)), !=, NULL);
+  r_assert_cmpuint (r_buffer_fill (buf, R_DTLS_RECORD_HDR_SIZE - 8, seq, sizeof (seq)), ==, sizeof (seq));
+  r_test_tls_deliver_buffer (fixture, TRUE, buf);
+  r_buffer_unref (buf);
+  r_assert_cmpptr ((buf = r_queue_peek (&fixture->srv_out)), !=, NULL);
+  r_assert_cmpuint (r_buffer_extract (buf, 0, hdr, sizeof (hdr)), ==, sizeof (hdr));
+  r_assert_cmpuint (r_load_be64 (hdr + 3), ==, 0);
   r_test_tls_loopback_pump (fixture);
   r_assert (fixture->cli_hs_done && fixture->srv_hs_done);
   r_test_tls_assert_works (fixture);
