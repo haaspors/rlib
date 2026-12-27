@@ -848,6 +848,55 @@ RTEST (rsrtp, ekt_roundtrip, RTEST_FAST)
 }
 RTEST_END;
 
+/* A receiver takes suite and salt from the EKTKey, so no one could decrypt what we send with
+ * others. */
+static const struct {
+  RSRTPCipherSuite cs;
+  RSRTPCipherSuite ektcs;
+  rsize salt;             /* where it is in the master key */
+  rboolean fits;
+} r_test_srtp_ekt_suites[] = {
+  { R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, 16, TRUE },
+  { R_SRTP_CS_AES_128_CM_HMAC_SHA1_32, R_SRTP_CS_AES_128_CM_HMAC_SHA1_32, 16, TRUE },
+  { R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, R_SRTP_CS_AES_128_CM_HMAC_SHA1_32, 16, FALSE },
+  { R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, R_SRTP_CS_AES_128_CM_HMAC_SHA1_80, 15, FALSE },
+};
+
+RTEST_LOOP (rsrtp, ekt_suite, RTEST_FAST, 0, R_N_ELEMENTS (r_test_srtp_ekt_suites))
+{
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpint (r_srtp_add_crypto_context_for_ssrc (enc, ssrc,
+        r_test_srtp_ekt_suites[__i].cs, masterkey), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_ekt_key (enc, EKT_SPI, R_SRTP_EKT_CIPHER_AESKW_128, ektkek128,
+        r_test_srtp_ekt_suites[__i].ektcs, masterkey + r_test_srtp_ekt_suites[__i].salt, 14), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_add_ekt_key (dec, EKT_SPI, R_SRTP_EKT_CIPHER_AESKW_128, ektkek128,
+        r_test_srtp_ekt_suites[__i].ektcs, masterkey + r_test_srtp_ekt_suites[__i].salt, 14), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpint (r_srtp_set_ekt_send_key (enc, EKT_SPI), ==, R_SRTP_ERROR_OK);
+
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_rtp_opus, sizeof (pkt_rtp_opus))), !=, NULL);
+  res = r_srtp_encrypt_rtp (enc, buf, &err);
+  if (r_test_srtp_ekt_suites[__i].fits) {
+    r_assert_cmpptr (res, !=, NULL);
+    r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+    r_assert_cmpbufmem (out, 0, -1, ==, pkt_rtp_opus, sizeof (pkt_rtp_opus));
+    r_buffer_unref (out);
+    r_buffer_unref (res);
+  } else {
+    r_assert_cmpptr (res, ==, NULL);
+    r_assert_cmpint (err, ==, R_SRTP_ERROR_INVAL);
+  }
+
+  r_buffer_unref (buf);
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
 RTEST (rsrtp, ekt_burst_then_short, RTEST_FAST)
 {
   RSRTPCtx * enc, * dec;

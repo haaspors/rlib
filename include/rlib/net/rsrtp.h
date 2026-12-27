@@ -318,6 +318,9 @@ R_API RSRTPError r_srtp_add_ekt_key (RSRTPCtx * ctx, ruint16 spi,
  * Without a send key, SRTP packets still carry a Short field so the
  * stream remains EKT-framed. The master key wrapped is the one already
  * installed for the sending SSRC (see @ref r_srtp_add_crypto_context_for_ssrc).
+ * As receivers use it with the cipher suite and the master salt of the EKTKey,
+ * @ref r_srtp_encrypt_rtp returns @ref R_SRTP_ERROR_INVAL for an SSRC that has
+ * another suite or salt.
  *
  * @param ctx  The SRTP context.
  * @param spi  SPI of a configured EKTKey (see @ref r_srtp_add_ekt_key).
