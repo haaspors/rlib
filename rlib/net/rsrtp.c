@@ -1307,28 +1307,35 @@ r_srtp_ekt_build_full (const RSRTPEktKey * k, const ruint8 * mk, rsize keysize,
   return TRUE;
 }
 
+/* The context for master key @p mk, which came for @p ssrc under @p k. */
+static RSRTPCryptoCtx *
+r_srtp_ekt_crypto_ctx_new (const RSRTPEktKey * k, ruint32 ssrc, const ruint8 * mk)
+{
+  rsize keysize = k->csinfo->cipher->keybits / 8;
+  ruint8 blob[R_SRTP_EKT_MAX_MASTERKEY + R_SRTP_MAX_SALT_SIZE];
+  RSRTPCryptoCtx * ret;
+
+  r_memcpy (blob, mk, keysize);
+  r_memcpy (blob + keysize, k->salt, k->saltsize);
+  ret = r_srtp_crypto_ctx_new (k->csinfo, ssrc, 0, 0, blob, blob, NULL);
+  r_memclear (blob, sizeof (blob));
+  return ret;
+}
+
 /* Install a master key recovered from a FullEKTField for what we receive from
  * @p ssrc, replacing any prior stream, and seed the ROC (RFC 8870 4.3.2). */
 static RSRTPError
 r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
     const ruint8 * mk, rsize mklen, ruint16 epoch, ruint32 roc)
 {
-  const RSRTPCipherSuiteInfo * info = k->csinfo;
-  rsize keysize = info->cipher->keybits / 8;
-  ruint8 blob[R_SRTP_EKT_MAX_MASTERKEY + R_SRTP_MAX_SALT_SIZE];
   RSRTPCryptoCtx * cctx;
   RSRTPStream * stream;
   const RSRTPStream * old;
   RSRTPError err;
 
-  if (R_UNLIKELY (mklen != keysize))
+  if (R_UNLIKELY (mklen != k->csinfo->cipher->keybits / 8))
     return R_SRTP_ERROR_INTERNAL;
-
-  r_memcpy (blob, mk, keysize);
-  r_memcpy (blob + keysize, k->salt, k->saltsize);
-  cctx = r_srtp_crypto_ctx_new (info, ssrc, 0, 0, blob, blob, NULL);
-  r_memclear (blob, sizeof (blob));
-  if (R_UNLIKELY (cctx == NULL))
+  if (R_UNLIKELY ((cctx = r_srtp_ekt_crypto_ctx_new (k, ssrc, mk)) == NULL))
     return R_SRTP_ERROR_OOM;
   if (R_UNLIKELY ((stream = r_srtp_stream_new (ssrc, cctx, R_SRTP_DIRECTION_INBOUND,
             ctx->hdrext_ids != NULL)) == NULL)) {
@@ -1351,6 +1358,32 @@ r_srtp_ekt_install (RSRTPCtx * ctx, const RSRTPEktKey * k, ruint32 ssrc,
   return R_SRTP_ERROR_OK;
 }
 
+/* TRUE if @p mk under @p k is the key that @p stream has already. */
+static rboolean
+r_srtp_ekt_is_same_key (const RSRTPStream * stream, const RSRTPEktKey * k, const ruint8 * mk, rsize mklen)
+{
+  const ruint8 * blob = r_srtp_master_key_blob (stream->cctx, stream->cctx->keys, R_SRTP_DIRECTION_INBOUND);
+
+  return stream->cctx->csinfo == k->csinfo && mklen == k->csinfo->cipher->keybits / 8 &&
+      r_memcmp (blob, mk, mklen) == 0 && r_memcmp (blob + mklen, k->salt, k->saltsize) == 0;
+}
+
+/* The app has given the key that is in a field now, and may replace it. As this one is for its
+ * sender to replace, the stream gets it from here on (r_srtp_update_crypto_context_for_ssrc). */
+static RSRTPError
+r_srtp_ekt_adopt (RSRTPStream * stream, const RSRTPEktKey * k, const ruint8 * mk)
+{
+  RSRTPCryptoCtx * cctx;
+
+  if (R_UNLIKELY ((cctx = r_srtp_ekt_crypto_ctx_new (k, stream->ssrc, mk)) == NULL))
+    return R_SRTP_ERROR_OOM;
+  if (stream->mkey != NULL)
+    stream->mkey = cctx->keys;
+  stream->cctx = stream->ekt_cctx = cctx;
+  stream->app_keyed = TRUE;
+  return R_SRTP_ERROR_OK;
+}
+
 /* Process the EKT field trailing an inbound @p size-octet packet for @p ssrc,
  * returning its length to strip in @p fieldlen. A ShortEKTField is a no-op, and
  * so is one of an unknown type (RFC 8870 4.1); a FullEKTField installs the
@@ -1368,7 +1401,7 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
   rsize flen, ctlen, ptlen, mklen;
   ruint16 spi, epoch;
   ruint32 inner_ssrc, roc;
-  rboolean repeated;
+  rboolean repeated, same;
   RSRTPError err = R_SRTP_ERROR_OK;
 
   if (R_UNLIKELY (size < 1))
@@ -1440,11 +1473,19 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
     return R_SRTP_ERROR_AUTH;
   }
 
-  if (!repeated) {
+  /* A new EKTKey should come with a new master key (RFC 8870 4.5). If it doesn't, starting over
+   * would let all packets so far be replayed. */
+  same = stream != NULL && r_srtp_ekt_is_same_key (stream, k, pt + 1, mklen);
+  if (same && stream->ekt_cctx == NULL)
+    err = r_srtp_ekt_adopt (stream, k, pt + 1);
+  if (same && err == R_SRTP_ERROR_OK) {
+    stream->ekt_rx_order = k->order;
+    stream->ekt_rx_epoch = epoch;
+    /* If no packet came since the key did, only the field can tell of a rollover. */
+    if (stream->rtp.roconly && roc > (ruint32)(stream->rtp.index >> 16))
+      stream->rtp.index = ((ruint64) roc) << 16;
+  } else if (!same && !repeated) {
     err = r_srtp_ekt_install (ctx, k, ssrc, pt + 1, mklen, epoch, roc);
-  } else if (roc > (ruint32)(stream->rtp.index >> 16)) {
-    /* No packet came since the key did, so only the field can tell of a rollover. */
-    stream->rtp.index = ((ruint64) roc) << 16;
   }
   r_memclear (pt, sizeof (pt));
   if (R_UNLIKELY (err != R_SRTP_ERROR_OK))
