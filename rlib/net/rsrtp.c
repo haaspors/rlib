@@ -117,11 +117,9 @@ struct _RSRTPEktKey {
   const RSRTPCipherSuiteInfo * csinfo;    /* suite for keys carried under this SPI */
   ruint8 salt[R_SRTP_MAX_SALT_SIZE];
   rsize saltsize;
-  /* Usage limits (RFC 8870 4.5 / 5.2.2): once the key has wrapped for ttl or
-   * hit the cipher's wrap cap, the sender stops emitting Full fields under it. */
-  RClockTime ttl;                         /* lifetime once first used; 0 = unlimited */
-  RClockTime first_used;                  /* monotonic time of the first wrap */
-  rboolean used;                          /* whether first_used has been stamped */
+  /* Usage limits (RFC 8870 4.3.2 / 4.4): once the key has expired or hit the
+   * cipher's wrap cap, the sender stops emitting Full fields under it. */
+  RClockTime expires;                     /* monotonic time; 0 = never */
   ruint64 uses;                           /* Full fields wrapped under this key */
 };
 
@@ -1022,13 +1020,15 @@ RSRTPError
 r_srtp_set_ekt_key_ttl (RSRTPCtx * ctx, ruint16 spi, RClockTime ttl)
 {
   RSRTPEktKey * k;
+  RClockTime now;
 
   if (R_UNLIKELY (ctx == NULL)) return R_SRTP_ERROR_INVAL;
   if (R_UNLIKELY (ctx->ekt == NULL)) return R_SRTP_ERROR_NO_CRYPTO_CTX;
   if (R_UNLIKELY ((k = r_srtp_ekt_find_key (ctx->ekt, spi)) == NULL))
     return R_SRTP_ERROR_NO_CRYPTO_CTX;
 
-  k->ttl = ttl;
+  now = r_time_get_ts_monotonic ();
+  k->expires = ttl > 0 && ttl <= R_CLOCK_TIME_NONE - now ? now + ttl : 0;
   return R_SRTP_ERROR_OK;
 }
 
@@ -1252,17 +1252,20 @@ r_srtp_ekt_key_fits (const RSRTPEktKey * k, const RSRTPCryptoCtx * cctx)
           cctx->csinfo->cipher->keybits / 8, k->salt, k->saltsize) == 0;
 }
 
-/* TRUE while @p k may still wrap a key, counting the wrap. RFC 8870 4.5 / 5.2.2:
- * a sender must stop using an EKTKey past its TTL or the cipher's wrap cap. */
+/* TRUE once the lifetime of @p k is over. It MUST NOT be used to encrypt nor to decrypt from then
+ * on (RFC 8870 5.2.2). */
+static rboolean
+r_srtp_ekt_key_expired (const RSRTPEktKey * k)
+{
+  return k->expires > 0 && r_time_get_ts_monotonic () >= k->expires;
+}
+
+/* TRUE while @p k may still wrap a key: a sender must stop using an EKTKey past
+ * its TTL or the cipher's wrap cap (RFC 8870 4.3.2). */
 static rboolean
 r_srtp_ekt_key_usable (const RSRTPEktKey * k)
 {
-  if (R_UNLIKELY (k->uses >= R_SRTP_EKT_MAX_USES))
-    return FALSE;
-  if (k->ttl > 0 && k->used &&
-      r_time_get_ts_monotonic () - k->first_used >= k->ttl)
-    return FALSE;
-  return TRUE;
+  return R_LIKELY (k->uses < R_SRTP_EKT_MAX_USES) && !r_srtp_ekt_key_expired (k);
 }
 
 /* Decide whether an outbound packet carries a Full EKT field, and advance the
@@ -1272,7 +1275,7 @@ r_srtp_ekt_key_usable (const RSRTPEktKey * k)
  * it never wraps a key beyond its limits; the app is expected to have rolled to
  * a fresh EKTKey by then. This only decides -- the wrap is counted when the
  * Full field is actually emitted (r_srtp_ekt_tx_sent_full), so a protect that
- * fails after sizing neither burns usage nor starts the TTL clock. */
+ * fails after sizing doesn't burn usage. */
 static rboolean
 r_srtp_ekt_tx_prepare (const RSRTPEkt * ekt, RSRTPStream * stream)
 {
@@ -1293,21 +1296,14 @@ r_srtp_ekt_tx_prepare (const RSRTPEkt * ekt, RSRTPStream * stream)
 }
 
 /* Record an emitted Full field: retire a burst slot, restart the periodic
- * timer, and count the wrap under the send EKTKey (stamping its first use). */
+ * timer, and count the wrap under the send EKTKey. */
 static void
 r_srtp_ekt_tx_sent_full (RSRTPEkt * ekt, RSRTPStream * stream)
 {
-  RSRTPEktKey * k = ekt->sendkey;
-
   if (stream->ekt_tx_burst > 0)
     stream->ekt_tx_burst--;
   stream->ekt_tx_last_full = r_time_get_ts_monotonic ();
-
-  if (!k->used) {
-    k->used = TRUE;
-    k->first_used = stream->ekt_tx_last_full;
-  }
-  k->uses++;
+  ekt->sendkey->uses++;
 }
 
 /* Build a FullEKTField into @p out: AES-KW(EKTPlaintext) followed by
@@ -1505,6 +1501,13 @@ r_srtp_ekt_ingest (RSRTPCtx * ctx, ruint32 ssrc, const ruint8 * data,
     return R_SRTP_ERROR_OK;
   }
   repeated = stream != NULL && stream->ekt_rx_order == k->order && stream->ekt_rx_epoch == epoch;
+
+  if (R_UNLIKELY (r_srtp_ekt_key_expired (k))) {
+    if (!repeated)
+      return R_SRTP_ERROR_NO_CRYPTO_CTX;
+    info->size = flen;
+    return R_SRTP_ERROR_OK;
+  }
 
   /* All have the same EKTKey, so one of ours is good too if it's sent back to us. What we sent
    * would then be taken for what another sends. */

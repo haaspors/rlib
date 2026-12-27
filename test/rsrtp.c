@@ -1983,10 +1983,8 @@ RTEST (rsrtp, ekt_ttl_expires, RTEST_FAST)
   r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
   r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
   ekt_setup (enc, dec);
-  /* Smallest TTL: once the first wrap stamps the clock, every later packet is
-   * past the lifetime, so the startup burst is cut short -- Full fields stop
-   * and degrade to Short. Without the TTL the burst would carry three. */
-  r_assert_cmpint (r_srtp_set_ekt_key_ttl (enc, EKT_SPI, 1), ==, R_SRTP_ERROR_OK);
+  /* More than there is time for is no limit. */
+  r_assert_cmpint (r_srtp_set_ekt_key_ttl (enc, EKT_SPI, RUINT64_MAX), ==, R_SRTP_ERROR_OK);
 
   r_memcpy (raw, pkt_rtp_opus, sizeof (raw));
   for (i = 0; i < 5; i++) {
@@ -2003,10 +2001,46 @@ RTEST (rsrtp, ekt_ttl_expires, RTEST_FAST)
     r_buffer_unref (out);
     r_buffer_unref (res);
     r_buffer_unref (buf);
-  }
-  r_assert_cmpuint (fulls, >=, 1);
-  r_assert_cmpuint (fulls, <, 3);        /* fewer than the full startup burst */
 
+    /* The lifetime ends within the startup burst, which would carry three:
+     * Full fields stop and degrade to Short. For the receiver it ends before
+     * that, and what repeats the key that it has does no harm. */
+    if (i == 0)
+      r_assert_cmpint (r_srtp_set_ekt_key_ttl (dec, EKT_SPI, 1), ==, R_SRTP_ERROR_OK);
+    else if (i == 1)
+      r_assert_cmpint (r_srtp_set_ekt_key_ttl (enc, EKT_SPI, 1), ==, R_SRTP_ERROR_OK);
+  }
+  r_assert_cmpuint (fulls, ==, 2);
+
+  r_srtp_ctx_unref (enc);
+  r_srtp_ctx_unref (dec);
+}
+RTEST_END;
+
+/* Someone who has left may still have the old EKTKey, so no key is taken under it any longer. */
+RTEST (rsrtp, ekt_ttl_expires_for_receiving, RTEST_FAST)
+{
+  RSRTPCtx * enc, * dec;
+  RBuffer * buf, * res, * out;
+  RSRTPError err;
+
+  r_assert_cmpptr ((enc = r_srtp_ctx_new ()), !=, NULL);
+  r_assert_cmpptr ((dec = r_srtp_ctx_new ()), !=, NULL);
+  ekt_setup (enc, dec);
+  r_assert_cmpptr ((buf = r_buffer_new_dup (pkt_rtp_opus, sizeof (pkt_rtp_opus))), !=, NULL);
+  r_assert_cmpptr ((res = r_srtp_encrypt_rtp (enc, buf, &err)), !=, NULL);
+
+  r_assert_cmpint (r_srtp_set_ekt_key_ttl (dec, EKT_SPI, 1), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpptr (r_srtp_decrypt_rtp (dec, res, &err), ==, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_NO_CRYPTO_CTX);
+
+  r_assert_cmpint (r_srtp_set_ekt_key_ttl (dec, EKT_SPI, R_SECOND * 60), ==, R_SRTP_ERROR_OK);
+  r_assert_cmpptr ((out = r_srtp_decrypt_rtp (dec, res, &err)), !=, NULL);
+  r_assert_cmpint (err, ==, R_SRTP_ERROR_OK);
+
+  r_buffer_unref (out);
+  r_buffer_unref (res);
+  r_buffer_unref (buf);
   r_srtp_ctx_unref (enc);
   r_srtp_ctx_unref (dec);
 }
